@@ -23,6 +23,7 @@ import { localDateString } from "@/components/tasks/TodayView";
 import { useVoiceWake } from "@/components/voice/VoiceProvider";
 import { VoiceView } from "@/components/voice/VoiceView";
 import { useWorkspace } from "@/contexts/workspace-context";
+import { activityFor } from "@/lib/hud/core";
 import { browserAudioContext, EarconPlayer, earconFor, type EarconPlayerDeps } from "@/lib/hud/earcons";
 import { frameBudget } from "@/lib/hud/frame-loop";
 import { loadHudSettings, saveHudSettings, type HudSettings, DEFAULT_HUD_SETTINGS } from "@/lib/hud/settings";
@@ -145,6 +146,10 @@ export function HudView({
   }, [player]);
 
   const label = tr.hud.states[state];
+  const activity =
+    state === "tool-running"
+      ? activityFor(data?.terminal?.items, data?.approvals.tools_running ?? 0) ?? "generic"
+      : null;
   const multiNode = showNodesPanel(data?.nodes);
   const mic = micState(muted, presence.phase, wake.snapshot.state);
   const level = useMemo(() => () => readVoiceLevel(), []);
@@ -185,9 +190,11 @@ export function HudView({
             fps={fps}
             reducedMotion={env.reducedMotion}
             level={level}
-            size={240}
+            size={settings.orbStyle === "core" ? 280 : 240}
             webglAvailable={webglAvailable}
             source={fromNode ? "node" : "browser"}
+            variant={settings.orbStyle}
+            activity={activity}
           />
           <p className="flex items-center gap-2 text-lg font-semibold" data-testid="hud-state-label">
             <span
@@ -202,6 +209,11 @@ export function HudView({
               </span>
             ) : null}
           </p>
+          {activity ? (
+            <p className="text-xs text-hud-caption-muted" data-testid="hud-activity" data-activity={activity}>
+              {tr.hud.activity[activity]}
+            </p>
+          ) : null}
           {/* Every state is announced (A8). */}
           <p className="sr-only" role="status" aria-live="polite" data-testid="hud-state-announcement">
             {tr.hud.stateAnnouncement(label)}
@@ -244,6 +256,18 @@ export function HudView({
             <label className="flex items-center gap-2">
               <input type="checkbox" checked={settings.earcons} onChange={(e) => update({ earcons: e.target.checked })} />
               {tr.hud.settings.earcons}
+            </label>
+            <label className="flex items-center gap-2">
+              {tr.hud.settings.orbStyle}
+              <select
+                className="rounded-md border border-border/60 bg-transparent px-1 py-0.5"
+                value={settings.orbStyle}
+                onChange={(e) => update({ orbStyle: e.target.value === "classic" ? "classic" : "core" })}
+                data-testid="hud-orb-style"
+              >
+                <option value="core">{tr.hud.settings.orbStyles.core}</option>
+                <option value="classic">{tr.hud.settings.orbStyles.classic}</option>
+              </select>
             </label>
           </fieldset>
         </div>

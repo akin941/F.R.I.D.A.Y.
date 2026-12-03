@@ -1,0 +1,123 @@
+import { describe, expect, it } from "vitest";
+import {
+  activityFor,
+  activityForCapability,
+  CORE_MOTION,
+  CORE_PALETTE,
+  coreEnergy,
+  speechEnvelope,
+  tickShape,
+} from "@/lib/hud/core";
+import { HUD_STATES } from "@/lib/hud/states";
+
+describe("activityForCapability", () => {
+  it.each([
+    ["repo.command.run", "terminal"],
+    ["git.status", "terminal"],
+    ["claude.sessions.list", "read"],
+    ["codex.transcripts.owner_turns", "read"],
+    ["usage.ccusage", "read"],
+    ["windows.list", "read"],
+    ["apps.frontmost", "read"],
+    ["apps.open", "control"],
+    ["apps.focus", "control"],
+    ["ax.press", "control"],
+    ["ax.type_text", "control"],
+    ["applescript.recipe.run", "control"],
+    ["something.new", "generic"],
+    ["", "generic"],
+  ])("%s -> %s", (capability, kind) => {
+    expect(activityForCapability(capability)).toBe(kind);
+  });
+});
+
+describe("activityFor", () => {
+  it("the first running node action decides", () => {
+    expect(
+      activityFor(
+        [
+          { capability: "apps.open", running: false },
+          { capability: "repo.command.run", running: true },
+          { capability: "ax.press", running: true },
+        ],
+        0,
+      ),
+    ).toBe("terminal");
+  });
+
+  it("a server tool without a node action is generic", () => {
+    expect(activityFor([{ capability: "repo.command.run", running: false }], 2)).toBe("generic");
+    expect(activityFor(null, 1)).toBe("generic");
+  });
+
+  it("nothing running -> null", () => {
+    expect(activityFor(undefined, 0)).toBeNull();
+    expect(activityFor([], 0)).toBeNull();
+  });
+});
+
+describe("palette and motion", () => {
+  it("cover every HUD state", () => {
+    for (const state of HUD_STATES) {
+      expect(CORE_PALETTE[state]).toHaveLength(2);
+      for (const colour of CORE_PALETTE[state]) expect(colour).toMatch(/^#[0-9a-f]{6}$/);
+      expect(CORE_MOTION[state]).toBeDefined();
+    }
+  });
+
+  it("muted, error and an approval wait hold the segment ring still", () => {
+    expect(CORE_MOTION.muted.segments).toBe(0);
+    expect(CORE_MOTION.error.segments).toBe(0);
+    expect(CORE_MOTION["awaiting-approval"].segments).toBe(0);
+  });
+});
+
+describe("energy", () => {
+  it("speechEnvelope stays in 0..1 and moves", () => {
+    const samples = Array.from({ length: 200 }, (_, i) => speechEnvelope(i * 0.033));
+    for (const v of samples) {
+      expect(v).toBeGreaterThanOrEqual(0);
+      expect(v).toBeLessThanOrEqual(1);
+    }
+    expect(Math.max(...samples) - Math.min(...samples)).toBeGreaterThan(0.4);
+  });
+
+  it("speaking follows a live level when there is one", () => {
+    expect(coreEnergy("speaking", 1, 0)).toBeCloseTo(1);
+    expect(coreEnergy("speaking", 0.5, 0)).toBeCloseTo(0.35 + 0.5 * 0.65);
+  });
+
+  it("speaking without a live level uses the speech envelope", () => {
+    const t = 0.37;
+    expect(coreEnergy("speaking", 0, t)).toBeCloseTo(0.35 + speechEnvelope(t) * 0.65);
+  });
+
+  it("listening rises with the mic level", () => {
+    expect(coreEnergy("listening", 0.9, 0)).toBeGreaterThan(coreEnergy("listening", 0, 0));
+  });
+
+  it("muted, error and disconnected are steady", () => {
+    for (const state of ["muted", "error", "disconnected"] as const) {
+      expect(coreEnergy(state, 1, 0)).toBe(coreEnergy(state, 0, 5));
+    }
+  });
+
+  it("every state's energy is in 0..1, also for bad levels", () => {
+    for (const state of HUD_STATES) {
+      for (const level of [-1, 0, 0.5, 2, Number.NaN]) {
+        const e = coreEnergy(state, level, 1.7);
+        expect(e).toBeGreaterThanOrEqual(0);
+        expect(e).toBeLessThanOrEqual(1);
+      }
+    }
+  });
+
+  it("tickShape is 0 at zero energy and bounded", () => {
+    expect(tickShape(3, 72, 1, 0)).toBe(0);
+    for (let i = 0; i < 72; i += 1) {
+      const v = tickShape(i, 72, 2.2, 1);
+      expect(v).toBeGreaterThanOrEqual(0);
+      expect(v).toBeLessThanOrEqual(1);
+    }
+  });
+});
