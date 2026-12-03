@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { act, render, screen, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import { HudView } from "@/components/hud/HudView";
 import type { HudData, HudStreamCallbacks } from "@/lib/hud/events";
 import { HUD_STATES, type HudState } from "@/lib/hud/states";
@@ -272,7 +272,7 @@ describe("HudView (A8)", () => {
     expect(screen.getByTestId("hud-health-mic")).toHaveAttribute("data-mic", "open");
   });
 
-  it("reduced motion: static orb (0 fps, canvas), the state still in text", () => {
+  it("reduced motion: static core (0 fps), the state still in text", () => {
     vi.spyOn(window, "matchMedia").mockImplementation(
       (query: string) =>
         ({
@@ -285,7 +285,7 @@ describe("HudView (A8)", () => {
     setup();
     act(() => publishVoicePresence({ phase: "speaking", heard: "", reply: "", error: null }));
     expect(screen.getByTestId("hud")).toHaveAttribute("data-fps", "0");
-    expect(screen.getByTestId("hud-orb")).toHaveAttribute("data-renderer", "canvas");
+    expect(screen.getByTestId("hud-orb")).toHaveAttribute("data-renderer", "core");
     expect(screen.getByTestId("hud-state-label")).toHaveTextContent(tr.hud.states.speaking);
   });
 
@@ -340,11 +340,23 @@ describe("HudView (A8)", () => {
     expect(stateOf()).toBe("tool-running");
     expect(screen.getByTestId("hud")).toHaveAttribute("data-fps", "0");
     expect(screen.getByTestId("hud-state-label")).toHaveTextContent(tr.hud.states["tool-running"]);
+    // The core shows what kind of work runs, with a text twin.
+    expect(screen.getByTestId("hud-activity")).toHaveAttribute("data-activity", "terminal");
+    expect(screen.getByTestId("hud-activity")).toHaveTextContent(tr.hud.activity.terminal);
+    expect(screen.getByTestId("hud-core-canvas")).toHaveAttribute("data-activity", "terminal");
     expect(screen.getByTestId("hud-terminal")).toBeInTheDocument();
     expect(terminalStreamFactory).toHaveBeenCalledWith(
       "/api/hud/terminal/dddddddd-dddd-4ddd-8ddd-dddddddddddd/stream",
       expect.anything(),
     );
+  });
+
+  it("the owner can switch to the classic orb on this device, and it is remembered", () => {
+    setup();
+    expect(screen.getByTestId("hud-orb")).toHaveAttribute("data-renderer", "core");
+    fireEvent.change(screen.getByTestId("hud-orb-style"), { target: { value: "classic" } });
+    expect(screen.getByTestId("hud-orb")).toHaveAttribute("data-renderer", "canvas");
+    expect(JSON.parse(window.localStorage.getItem("friday:hud:settings")!).orbStyle).toBe("classic");
   });
 
   it("the ring shows the Mac's live voice while the browser is idle (Phase 11 D15)", () => {

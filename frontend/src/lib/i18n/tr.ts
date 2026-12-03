@@ -596,6 +596,15 @@ export const tr = {
       heading: "Bu cihazda",
       animateOnBattery: "Pilde boşta animasyon",
       earcons: "Durum sesleri",
+      orbStyle: "Görünüm",
+      orbStyles: { core: "Friday çekirdeği", classic: "Klasik küre" },
+    },
+    // What kind of work the core's activity layer shows (text twin).
+    activity: {
+      terminal: "Komut çalışıyor",
+      read: "Veri okunuyor",
+      control: "Uygulama kontrol ediliyor",
+      generic: "Araç çalışıyor",
     },
     noWorkspace: "Önce bir çalışma alanı seç.",
     // Phase 11 D15: the ring shows the Mac's live voice when the browser is idle.
