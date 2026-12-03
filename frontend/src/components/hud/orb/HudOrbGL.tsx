@@ -31,9 +31,14 @@ export interface HudOrbGLProps {
   size?: number;
   /** Called when the GL context cannot be created or is lost for good. */
   onFailure?: () => void;
+  /**
+   * Draw for a dark background. Unset: follow the site theme (the `dark`
+   * class on <html>); the full-screen HUD sets it (its stage is always dark).
+   */
+  dark?: boolean;
 }
 
-export default function HudOrbGL({ state, fps, level, size = 260, onFailure }: HudOrbGLProps) {
+export default function HudOrbGL({ state, fps, level, size = 260, onFailure, dark }: HudOrbGLProps) {
   return (
     <div
       aria-hidden
@@ -53,7 +58,7 @@ export default function HudOrbGL({ state, fps, level, size = 260, onFailure }: H
           });
         }}
       >
-        <Scene state={state} level={level} />
+        <Scene state={state} level={level} dark={dark} />
         <Driver fps={fps} state={state} />
       </Canvas>
     </div>
@@ -84,7 +89,7 @@ function Driver({ fps, state }: { fps: number; state: HudState }) {
   return null;
 }
 
-function Scene({ state, level }: { state: HudState; level?: () => number }) {
+function Scene({ state, level, dark }: { state: HudState; level?: () => number; dark?: boolean }) {
   const meshRef = useRef<THREE.Mesh<THREE.CircleGeometry, THREE.ShaderMaterial>>(null);
   const stateRef = useRef(state);
   const levelRef = useRef(level);
@@ -102,14 +107,16 @@ function Scene({ state, level }: { state: HudState; level?: () => number }) {
     const apply = () => {
       const material = meshRef.current?.material;
       if (material) {
-        material.uniforms.uInverted!.value = document.documentElement.classList.contains("dark") ? 1 : 0;
+        const isDark = dark ?? document.documentElement.classList.contains("dark");
+        material.uniforms.uInverted!.value = isDark ? 1 : 0;
       }
     };
     apply();
+    if (dark !== undefined) return;
     const observer = new MutationObserver(apply);
     observer.observe(document.documentElement, { attributes: true, attributeFilter: ["class"] });
     return () => observer.disconnect();
-  }, []);
+  }, [dark]);
 
   const [motion] = useState(createMotion);
 

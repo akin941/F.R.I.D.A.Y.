@@ -8,9 +8,10 @@ import type { HudState } from "@/lib/hud/states";
  * and the energy that drives the rings -- so they are unit-tested without a
  * canvas.
  *
- * The design is Friday's own: concentric tick, segment and dash rings
- * around a glowing hexagonal lens, on a dark well so the glow reads the same
- * in both themes. Each state has its own motion; while work runs, an
+ * The design is Friday's own: a holographic particle sphere (a Fibonacci
+ * lattice that ripples, swirls or pulses with the state) inside gyroscope
+ * orbits, a fine instrument ring with degree numerals, segment arcs and a
+ * rotating text ring. Each state has its own motion; while work runs, an
  * activity layer shows WHAT kind of work it is (a command sweep, data
  * streaming in, an app being driven, or a generic tool orbit).
  */
@@ -134,4 +135,62 @@ export function tickShape(i: number, count: number, t: number, energy: number): 
   const wave =
     0.5 + 0.3 * Math.sin(a * 3 + t * 5.1) + 0.2 * Math.sin(a * 7 - t * 3.7) * Math.sin(a * 2 + t * 1.3);
   return clamp01(wave * energy);
+}
+
+/** A point on the unit sphere as latitude / longitude (radians). */
+export interface SpherePoint {
+  lat: number;
+  lon: number;
+}
+
+/** `n` points spread evenly over the sphere (Fibonacci lattice). */
+export function fibonacciSphere(n: number): SpherePoint[] {
+  const golden = Math.PI * (3 - Math.sqrt(5));
+  return Array.from({ length: Math.max(0, Math.floor(n)) }, (_, i) => {
+    const y = 1 - (2 * (i + 0.5)) / n;
+    return { lat: Math.asin(Math.max(-1, Math.min(1, y))), lon: i * golden };
+  });
+}
+
+/** A cheap deterministic hash 0..1 of two integers (the error glitch). */
+export function hash01(a: number, b: number): number {
+  const v = Math.sin(a * 127.1 + b * 311.7) * 43758.5453;
+  return v - Math.floor(v);
+}
+
+/**
+ * The sphere's radius factor for one point this frame (about 0.75..1.35):
+ * how the hologram moves in each state. `i` is the point's index (the
+ * glitch picks points by it).
+ */
+export function sphereWarp(state: HudState, p: SpherePoint, t: number, energy: number, i = 0): number {
+  const { lat, lon } = p;
+  switch (state) {
+    case "speaking": {
+      const amp = 0.05 + 0.25 * energy;
+      const wave = 0.6 * Math.sin(5 * lat + t * 7) * Math.sin(3 * lon - t * 4) + 0.4 * Math.sin(9 * lat - t * 9);
+      return 1 + amp * wave;
+    }
+    case "listening": {
+      const amp = 0.03 + 0.12 * energy;
+      return 0.97 - 0.05 * energy + amp * Math.sin(7 * lat + t * 3) * Math.sin(2 * lon + t);
+    }
+    case "thinking":
+      return 1 + 0.06 * Math.sin(4 * lon + 3 * lat - t * 4);
+    case "tool-running":
+      return 1 + 0.04 * Math.sin(6 * lat - t * 5);
+    case "awaiting-approval": {
+      const beat = Math.pow(Math.max(0, Math.sin(t * 3)), 8);
+      return 1 + 0.06 * beat;
+    }
+    case "error": {
+      const glitch = hash01(i, Math.floor(t * 12)) > 0.94 ? 0.18 : 0;
+      return 1 + glitch;
+    }
+    case "muted":
+    case "disconnected":
+      return 1;
+    default:
+      return 1 + 0.025 * Math.sin(3 * lat + t) * Math.sin(2 * lon + t * 0.7);
+  }
 }

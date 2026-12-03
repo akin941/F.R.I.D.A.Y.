@@ -18,6 +18,7 @@ import type {
 } from "@/lib/hud/events";
 import { phaseCaption } from "@/lib/hud/states";
 import type { VoicePresence } from "@/lib/voice/presence";
+import { HUD_HEADING, HUD_PANEL } from "@/lib/hud/panel";
 
 /**
  * The HUD panels (Phase 6 A8). Read-only views of the event stream and the
@@ -25,8 +26,8 @@ import type { VoicePresence } from "@/lib/voice/presence";
  * `/approvals/<id>` -- never a decide control, D8), live cost and health.
  */
 
-const PANEL = "flex min-w-0 flex-col gap-2 rounded-xl border border-border/60 p-3 sm:p-4";
-const HEADING = "text-xs font-semibold tracking-wide text-hud-caption-muted uppercase";
+const PANEL = HUD_PANEL;
+const HEADING = HUD_HEADING;
 
 function approvalTitle(tool: string): string {
   if (tr.approvals.toolTitles[tool]) return tr.approvals.toolTitles[tool];
@@ -34,9 +35,46 @@ function approvalTitle(tool: string): string {
   return connector ? tr.approvals.connectorWriteTitle(connector[1]!, connector[2]!) : tool;
 }
 
-export function CaptionsPanel({ presence }: { presence: VoicePresence }) {
+/**
+ * Live captions. `stage`: the full-screen HUD's centre line under the core
+ * -- no frame, larger type, what you said above Friday's reply.
+ */
+export function CaptionsPanel({ presence, variant = "panel" }: { presence: VoicePresence; variant?: "panel" | "stage" }) {
   const caption = phaseCaption(presence.phase);
   const hasText = Boolean(presence.heard || presence.reply);
+  if (variant === "stage") {
+    return (
+      <section
+        className="flex w-full max-w-2xl flex-col items-center gap-1 text-center"
+        aria-labelledby="hud-captions"
+        data-testid="hud-captions"
+        data-variant="stage"
+      >
+        <h2 id="hud-captions" className="sr-only">
+          {tr.hud.captions.heading}
+        </h2>
+        <div aria-live="polite" className="flex flex-col items-center gap-1.5">
+          {presence.heard ? (
+            <p className="text-sm text-hud-caption-muted" data-testid="hud-caption-heard">
+              <span className="sr-only">{tr.hud.captions.heard}: </span>“{presence.heard}”
+            </p>
+          ) : null}
+          {caption ? (
+            <p className="font-mono text-xs tracking-[0.2em] text-hud-caption-muted uppercase" data-testid="hud-caption-phase">
+              {tr.hud.captions[caption]}
+            </p>
+          ) : null}
+          {presence.reply ? (
+            <p className="text-lg leading-snug text-hud-caption sm:text-xl" data-testid="hud-caption-reply">
+              <span className="sr-only">{tr.hud.captions.reply}: </span>
+              {presence.reply}
+            </p>
+          ) : null}
+          {!hasText && !caption ? <p className="text-sm text-hud-caption-muted">{tr.hud.captions.empty}</p> : null}
+        </div>
+      </section>
+    );
+  }
   return (
     <section className={PANEL} aria-labelledby="hud-captions" data-testid="hud-captions">
       <h2 id="hud-captions" className={HEADING}>

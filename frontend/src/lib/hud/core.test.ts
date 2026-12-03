@@ -7,7 +7,10 @@ import {
   CORE_MOTION,
   CORE_PALETTE,
   coreEnergy,
+  fibonacciSphere,
+  hash01,
   speechEnvelope,
+  sphereWarp,
   tickShape,
 } from "@/lib/hud/core";
 import { HUD_STATES } from "@/lib/hud/states";
@@ -167,6 +170,56 @@ describe("energy", () => {
       const v = tickShape(i, 72, 2.2, 1);
       expect(v).toBeGreaterThanOrEqual(0);
       expect(v).toBeLessThanOrEqual(1);
+    }
+  });
+});
+
+describe("the hologram sphere", () => {
+  it("fibonacciSphere spreads n points over both hemispheres", () => {
+    const points = fibonacciSphere(900);
+    expect(points).toHaveLength(900);
+    const north = points.filter((p) => p.lat > 0).length;
+    expect(Math.abs(north - 450)).toBeLessThanOrEqual(1);
+    for (const p of points) {
+      expect(Math.abs(p.lat)).toBeLessThanOrEqual(Math.PI / 2);
+    }
+    expect(fibonacciSphere(0)).toEqual([]);
+  });
+
+  it("sphereWarp stays within the drawable band for every state", () => {
+    const points = fibonacciSphere(200);
+    for (const state of HUD_STATES) {
+      for (const t of [0, 0.4, 3.7, 12.2]) {
+        for (const energy of [0, 0.5, 1]) {
+          points.forEach((p, i) => {
+            const k = sphereWarp(state, p, t, energy, i);
+            expect(k).toBeGreaterThan(0.7);
+            expect(k).toBeLessThan(1.4);
+          });
+        }
+      }
+    }
+  });
+
+  it("speaking moves the surface more as the energy rises", () => {
+    const points = fibonacciSphere(300);
+    const spread = (energy: number) =>
+      Math.max(...points.map((p) => Math.abs(sphereWarp("speaking", p, 1.3, energy) - 1)));
+    expect(spread(1)).toBeGreaterThan(spread(0) * 2);
+  });
+
+  it("muted and disconnected hold the sphere still", () => {
+    const p = fibonacciSphere(10)[3]!;
+    expect(sphereWarp("muted", p, 5, 1)).toBe(1);
+    expect(sphereWarp("disconnected", p, 5, 1)).toBe(1);
+  });
+
+  it("hash01 is deterministic and in 0..1", () => {
+    expect(hash01(3, 7)).toBe(hash01(3, 7));
+    for (let i = 0; i < 50; i += 1) {
+      const v = hash01(i, i * 3);
+      expect(v).toBeGreaterThanOrEqual(0);
+      expect(v).toBeLessThan(1);
     }
   });
 });
