@@ -195,6 +195,7 @@ export function HudView({
             variant={settings.orbStyle}
             activity={activity}
             ringText={label}
+            dark
           />
           <div className="flex flex-col items-center gap-1.5">
             <p
@@ -303,7 +304,13 @@ function useCoreSize(ref: RefObject<HTMLDivElement | null>): number {
   useEffect(() => {
     const element = ref.current;
     if (!element) return;
-    const measure = () => setSize(coreSizeFor(element.clientWidth, window.innerHeight));
+    // Grow at once; shrink only by more than one step, so a scrollbar that
+    // appears and goes with the core's own size cannot make it oscillate.
+    const measure = () =>
+      setSize((current) => {
+        const next = coreSizeFor(element.clientWidth, window.innerHeight);
+        return next > current || current - next > 20 ? next : current;
+      });
     measure();
     window.addEventListener("resize", measure);
     const observer = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(measure);

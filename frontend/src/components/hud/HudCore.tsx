@@ -97,7 +97,7 @@ export function HudCore({
     canvas.height = size * dpr;
     const start = performance.now();
     const points = fibonacciSphere(POINTS);
-    const family = monoFamily();
+    let family = monoFamily();
     let smoothed = 0;
     let last = start;
     let tickAngle = 0;
@@ -489,7 +489,20 @@ export function HudCore({
     loopRef.current = loop;
     draw(performance.now());
     loop.refresh();
+    // A canvas draw does not load a web font: the rings baked before the
+    // mono font arrived use the fallback, so rebuild them once it is ready.
+    let cancelled = false;
+    document.fonts?.ready
+      .then(() => {
+        if (cancelled) return;
+        instrumentKey = "";
+        textKey = "";
+        family = monoFamily();
+        draw(performance.now());
+      })
+      .catch(() => undefined);
     return () => {
+      cancelled = true;
       loop.stop();
       loopRef.current = null;
       drawRef.current = null;

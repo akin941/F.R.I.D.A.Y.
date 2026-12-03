@@ -6,13 +6,15 @@ import type { FrameLoopDeps } from "@/lib/hud/frame-loop";
 import { HUD_STATES } from "@/lib/hud/states";
 
 vi.mock("@/components/hud/orb/HudOrbGL", () => ({
-  default: () => <div data-testid="hud-orb-gl-stub" />,
+  default: ({ dark }: { dark?: boolean }) => <div data-testid="hud-orb-gl-stub" data-dark={String(dark)} />,
 }));
 
 function fake2d() {
   const gradient = { addColorStop: vi.fn() };
   return {
     setTransform: vi.fn(),
+    scale: vi.fn(),
+    lineCap: "butt",
     clearRect: vi.fn(),
     beginPath: vi.fn(),
     closePath: vi.fn(),
@@ -177,6 +179,53 @@ describe("HudCore layers", () => {
   });
 });
 
+describe("HudCore rebuilds", () => {
+  it("rebuilds the instrument ring when the state colour changes", () => {
+    const raf = fakeRaf();
+    const { rerender } = render(<HudCore state="idle" fps={0} frameDeps={raf.deps} />);
+    const numerals = () => ctx.fillText.mock.calls.filter(([text]) => text === "030").length;
+    const before = numerals();
+    rerender(<HudCore state="error" fps={0} frameDeps={raf.deps} />);
+    expect(numerals()).toBe(before + 1);
+  });
+
+  it("rebuilds everything when the size changes", () => {
+    const raf = fakeRaf();
+    const { rerender } = render(<HudCore state="idle" fps={0} size={300} frameDeps={raf.deps} />);
+    const numerals = () => ctx.fillText.mock.calls.filter(([text]) => text === "030").length;
+    const before = numerals();
+    rerender(<HudCore state="idle" fps={0} size={400} frameDeps={raf.deps} />);
+    expect(numerals()).toBeGreaterThan(before);
+    expect(screen.getByTestId("hud-core-canvas").style.width).toBe("400px");
+  });
+
+  it("at 0 fps draws the rotated rings in its static frame and holds no rAF", () => {
+    const raf = fakeRaf();
+    render(<HudCore state="speaking" fps={0} frameDeps={raf.deps} />);
+    expect(ctx.drawImage).toHaveBeenCalled();
+    const images = ctx.drawImage.mock.calls.length;
+    raf.tick(5);
+    expect(raf.pending.size).toBe(0);
+    expect(ctx.drawImage.mock.calls.length).toBe(images);
+  });
+
+  it("rebuilds the rings once the web fonts are ready", async () => {
+    let ready: () => void = () => undefined;
+    const fonts = { ready: new Promise<void>((resolve) => (ready = resolve)) };
+    Object.defineProperty(document, "fonts", { value: fonts, configurable: true });
+    try {
+      render(<HudCore state="idle" fps={0} ringText="Boşta" frameDeps={fakeRaf().deps} />);
+      const before = ctx.fillText.mock.calls.length;
+      ready();
+      await fonts.ready;
+      await Promise.resolve();
+      expect(ctx.fillText.mock.calls.length).toBeGreaterThan(before);
+    } finally {
+      delete (document as { fonts?: unknown }).fonts;
+    }
+  });
+});
+
 describe("HudOrb core variant", () => {
   it("renders the core, also under reduced motion, and never probes WebGL", () => {
     const probe = vi.fn(() => true);
@@ -185,6 +234,12 @@ describe("HudOrb core variant", () => {
     expect(screen.getByTestId("hud-core-canvas")).toBeInTheDocument();
     expect(screen.queryByTestId("hud-orb-gl-stub")).toBeNull();
     expect(probe).not.toHaveBeenCalled();
+  });
+
+  it("the classic orb on the HUD is told its background is dark, whatever the site theme", async () => {
+    document.documentElement.classList.remove("dark");
+    render(<HudOrb state="idle" fps={30} reducedMotion={false} variant="classic" dark webglAvailable={() => true} />);
+    expect(await screen.findByTestId("hud-orb-gl-stub")).toHaveAttribute("data-dark", "true");
   });
 
   it("passes the activity through", () => {

@@ -78,8 +78,11 @@ export function HudClock() {
     return () => window.clearInterval(id);
   }, []);
   return (
-    <div className="flex flex-col items-center leading-tight" data-testid="hud-clock">
-      <time className="font-mono text-base tracking-[0.2em] text-hud-caption tabular-nums sm:text-lg">
+    <div className="flex flex-col items-center leading-tight" data-testid="hud-clock" aria-hidden={now ? undefined : true}>
+      <time
+        className="font-mono text-base tracking-[0.2em] text-hud-caption tabular-nums sm:text-lg"
+        dateTime={now ? now.toISOString() : undefined}
+      >
         {now ? TIME.format(now) : "--:--:--"}
       </time>
       <span className="font-mono text-[0.6rem] tracking-[0.2em] text-hud-caption-muted uppercase">

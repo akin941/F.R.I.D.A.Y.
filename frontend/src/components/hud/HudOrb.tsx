@@ -43,6 +43,8 @@ export interface HudOrbProps {
   activity?: CoreActivity | null;
   /** The core's rotating text ring (the state label). */
   ringText?: string;
+  /** The background is always dark (the full-screen HUD stage). */
+  dark?: boolean;
 }
 
 export function detectWebGL(): boolean {
@@ -82,6 +84,7 @@ export function HudOrb({
   variant = "classic",
   activity = null,
   ringText = "",
+  dark,
 }: HudOrbProps) {
   // Detected after mount: the server render (and the first client render)
   // is always the canvas orb, so hydration never mismatches.
@@ -113,7 +116,7 @@ export function HudOrb({
   return (
     <div data-testid="hud-orb" data-renderer="webgl" data-state={state} data-source={source}>
       <GLBoundary fallback={fallback} onError={() => setFailed(true)}>
-        <HudOrbGL state={state} fps={fps} level={level} size={size} onFailure={() => setFailed(true)} />
+        <HudOrbGL state={state} fps={fps} level={level} size={size} dark={dark} onFailure={() => setFailed(true)} />
       </GLBoundary>
     </div>
   );
