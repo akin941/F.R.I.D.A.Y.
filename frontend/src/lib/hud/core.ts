@@ -20,21 +20,17 @@ export type CoreActivity = "terminal" | "read" | "control" | "generic";
 
 export const CORE_ACTIVITIES: readonly CoreActivity[] = ["terminal", "read", "control", "generic"];
 
-/** A node capability id (`repo.command.run`, `ax.press`, ...) -> its kind. */
+/**
+ * A node capability id (`repo.command.run`, `ax.press`, ...) -> its kind.
+ * Kept in step with backend/nodes/capabilities/v1, v2 and v2/recipes by
+ * `core.test.ts`, which reads every manifest id; an unknown id is generic.
+ */
 export function activityForCapability(capability: string): CoreActivity {
   const id = capability.toLowerCase();
-  if (id.startsWith("repo.") || id.startsWith("git.")) return "terminal";
+  if (id.startsWith("repo.") || id.startsWith("git.") || id.startsWith("terminal.")) return "terminal";
   if (id.startsWith("apps.frontmost") || id.startsWith("windows.")) return "read";
   if (id.startsWith("apps.") || id.startsWith("ax.") || id.startsWith("applescript.")) return "control";
-  if (
-    id.startsWith("claude.") ||
-    id.startsWith("codex.") ||
-    id.startsWith("usage.") ||
-    id.endsWith(".read") ||
-    id.endsWith(".list")
-  ) {
-    return "read";
-  }
+  if (id.startsWith("claude.") || id.startsWith("codex.") || id.startsWith("usage.")) return "read";
   return "generic";
 }
 

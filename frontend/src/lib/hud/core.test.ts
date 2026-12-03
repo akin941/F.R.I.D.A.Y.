@@ -1,3 +1,5 @@
+import { readdirSync, readFileSync } from "node:fs";
+import path from "node:path";
 import { describe, expect, it } from "vitest";
 import {
   activityFor,
@@ -28,6 +30,53 @@ describe("activityForCapability", () => {
     ["", "generic"],
   ])("%s -> %s", (capability, kind) => {
     expect(activityForCapability(capability)).toBe(kind);
+  });
+});
+
+// Every node capability the backend ships, with the kind the core shows.
+// The test below fails when a manifest is added or removed without this
+// table (and so the mapping) being reviewed.
+const SHIPPED: Record<string, string> = {
+  "apps.frontmost": "read",
+  "claude.sessions.list": "read",
+  "claude.sessions.read": "read",
+  "claude.transcripts.owner_turns": "read",
+  "codex.threads.list": "read",
+  "codex.threads.read": "read",
+  "codex.transcripts.owner_turns": "read",
+  "git.status": "terminal",
+  "usage.ccusage": "read",
+  "windows.list": "read",
+  "applescript.recipe.run": "control",
+  "apps.focus": "control",
+  "apps.open": "control",
+  "ax.press": "control",
+  "ax.type_text": "control",
+  "repo.command.run": "terminal",
+  "finder.reveal_repo": "generic",
+  "music.next_track": "generic",
+  "music.play_pause": "generic",
+  "system.volume_set": "generic",
+  "terminal.open_repo": "terminal",
+};
+
+function shippedIds(): string[] {
+  const root = path.resolve(__dirname, "../../../../backend/nodes/capabilities");
+  const dirs = ["v1", "v2", "v2/recipes"].map((d) => path.join(root, d));
+  return dirs.flatMap((dir) =>
+    readdirSync(dir)
+      .filter((name) => name.endsWith(".json"))
+      .map((name) => (JSON.parse(readFileSync(path.join(dir, name), "utf8")) as { name: string }).name),
+  );
+}
+
+describe("the shipped capability manifests", () => {
+  it("are all in the mapping table", () => {
+    expect(shippedIds().sort()).toEqual(Object.keys(SHIPPED).sort());
+  });
+
+  it.each(Object.entries(SHIPPED))("%s shows as %s", (id, kind) => {
+    expect(activityForCapability(id)).toBe(kind);
   });
 });
 

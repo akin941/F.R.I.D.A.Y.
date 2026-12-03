@@ -78,8 +78,10 @@ describe("HudCore", () => {
     raf.tick(4);
     expect(ctx.clearRect).toHaveBeenCalled();
     expect(ctx.stroke).toHaveBeenCalled();
-    // Compositing is always reset at the end of a frame.
+    // Canvas state is always reset at the end of a frame.
     expect(ctx.globalCompositeOperation).toBe("source-over");
+    expect(ctx.shadowBlur).toBe(0);
+    expect(ctx.globalAlpha).toBe(1);
   });
 
   it.each(["terminal", "read", "control", "generic"] as const)("draws the %s activity layer", (activity) => {
@@ -102,6 +104,19 @@ describe("HudCore", () => {
     const drawn = ctx.clearRect.mock.calls.length;
     raf.tick(10);
     expect(ctx.clearRect.mock.calls.length).toBe(drawn);
+  });
+
+  it("re-arms the animation frame when the budget goes from 0 to 30 fps, and drops it again", () => {
+    const raf = fakeRaf();
+    const { rerender } = render(<HudCore state="idle" fps={0} frameDeps={raf.deps} />);
+    expect(raf.pending.size).toBe(0);
+    rerender(<HudCore state="thinking" fps={30} frameDeps={raf.deps} />);
+    expect(raf.pending.size).toBe(1);
+    const before = ctx.clearRect.mock.calls.length;
+    raf.tick(6);
+    expect(ctx.clearRect.mock.calls.length).toBeGreaterThan(before);
+    rerender(<HudCore state="thinking" fps={0} frameDeps={raf.deps} />);
+    expect(raf.pending.size).toBe(0);
   });
 
   it("redraws on a state change at 0 fps", () => {

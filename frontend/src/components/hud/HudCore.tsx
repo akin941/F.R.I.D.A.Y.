@@ -66,6 +66,11 @@ export function HudCore({ state, fps, level, size = 280, activity = null, frameD
 
     const c = size / 2;
     const R = size * 0.48;
+    // The well never changes: one gradient per size.
+    const well = ctx.createRadialGradient(c, c, R * 0.1, c, c, R);
+    well.addColorStop(0, "#0b1424");
+    well.addColorStop(0.75, "#060b16");
+    well.addColorStop(1, "#03060c");
 
     function stroke(color: string, width: number, alpha: number, glow = 0) {
       if (!ctx) return;
@@ -114,10 +119,6 @@ export function HudCore({ state, fps, level, size = 280, activity = null, frameD
       ctx.clearRect(0, 0, size, size);
 
       // The well: a dark lens so the glow reads the same in both themes.
-      const well = ctx.createRadialGradient(c, c, R * 0.1, c, c, R);
-      well.addColorStop(0, "#0b1424");
-      well.addColorStop(0.75, "#060b16");
-      well.addColorStop(1, "#03060c");
       circle(R);
       ctx.fillStyle = well;
       ctx.fill();
@@ -129,7 +130,7 @@ export function HudCore({ state, fps, level, size = 280, activity = null, frameD
       // Halo behind everything.
       const halo = ctx.createRadialGradient(c, c, R * 0.15, c, c, R * 0.95);
       halo.addColorStop(0, core);
-      halo.addColorStop(1, "transparent");
+      halo.addColorStop(1, `${core}00`);
       circle(R * 0.95);
       ctx.globalAlpha = 0.1 + 0.18 * energy;
       ctx.fillStyle = halo;
@@ -152,7 +153,6 @@ export function HudCore({ state, fps, level, size = 280, activity = null, frameD
           major || lit > 0.6 ? glow : core,
           major ? 1.6 : 1.2,
           Math.min(1, (major ? 0.75 : 0.45) * (0.6 + 0.4 * energy) + lit * 0.4),
-          4,
         );
       }
 
@@ -192,10 +192,12 @@ export function HudCore({ state, fps, level, size = 280, activity = null, frameD
       // Thinking: a comet chases round the segment ring.
       if (current === "thinking") {
         const head = t * 3.2;
-        for (let k = 0; k < 14; k += 1) {
-          arc(segRadius, head - k * 0.07, 0.07);
-          stroke(glow, R * 0.05, (1 - k / 14) * 0.9, 12);
+        for (let k = 1; k < 5; k += 1) {
+          arc(segRadius, head - k * 0.2, 0.2);
+          stroke(glow, R * 0.05, (1 - k / 5) * 0.55);
         }
+        arc(segRadius, head - 0.2, 0.2);
+        stroke(glow, R * 0.05, 0.95, 12);
       }
 
       // Dashed inner ring, turning against the segments.
@@ -226,7 +228,7 @@ export function HudCore({ state, fps, level, size = 280, activity = null, frameD
       lens.addColorStop(0, "#ffffff");
       lens.addColorStop(0.35, glow);
       lens.addColorStop(0.7, core);
-      lens.addColorStop(1, "transparent");
+      lens.addColorStop(1, `${core}00`);
       circle(coreRadius * 1.6);
       ctx.globalAlpha = 0.5 + 0.5 * energy;
       ctx.shadowBlur = 0;
@@ -235,11 +237,12 @@ export function HudCore({ state, fps, level, size = 280, activity = null, frameD
 
       const hexRadius = R * 0.3;
       ctx.beginPath();
-      for (let i = 0; i <= 6; i += 1) {
+      for (let i = 0; i < 6; i += 1) {
         const [x, y] = polar(hexRadius, tickAngle * -2 + (i / 6) * TAU + Math.PI / 6);
         if (i === 0) ctx.moveTo(x, y);
         else ctx.lineTo(x, y);
       }
+      ctx.closePath();
       stroke(glow, 1.4, 0.55 + 0.4 * energy, 10);
       circle(R * 0.38);
       stroke(core, 1, 0.3);
