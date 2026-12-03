@@ -1,12 +1,11 @@
 "use client";
 
-import { useEffect, useMemo, useRef, useState } from "react";
-import Link from "next/link";
-import { X } from "lucide-react";
+import { useEffect, useMemo, useRef, useState, type CSSProperties, type RefObject } from "react";
 import { HudLearningPanel, HudSessionsPanel } from "@/components/hud/HudLearningPanels";
 import { HudNodesPanel, showNodesPanel } from "@/components/hud/HudNodesPanel";
 import { HudNoticesPanel } from "@/components/hud/HudNoticesPanel";
 import { HudOrb } from "@/components/hud/HudOrb";
+import { HudTopBar } from "@/components/hud/HudTopBar";
 import { DigestCard } from "@/components/proactive/DigestCard";
 import type { DigestPlayerDeps } from "@/components/proactive/use-digest-player";
 import { HudTerminalPanel, type TerminalStreamFactory } from "@/components/hud/HudTerminalPanel";
@@ -23,7 +22,8 @@ import { localDateString } from "@/components/tasks/TodayView";
 import { useVoiceWake } from "@/components/voice/VoiceProvider";
 import { VoiceView } from "@/components/voice/VoiceView";
 import { useWorkspace } from "@/contexts/workspace-context";
-import { activityFor } from "@/lib/hud/core";
+import { activityFor, CORE_PALETTE } from "@/lib/hud/core";
+import { HUD_HEADING, HUD_PANEL } from "@/lib/hud/panel";
 import { browserAudioContext, EarconPlayer, earconFor, type EarconPlayerDeps } from "@/lib/hud/earcons";
 import { frameBudget } from "@/lib/hud/frame-loop";
 import { loadHudSettings, saveHudSettings, type HudSettings, DEFAULT_HUD_SETTINGS } from "@/lib/hud/settings";
@@ -153,72 +153,81 @@ export function HudView({
   const multiNode = showNodesPanel(data?.nodes);
   const mic = micState(muted, presence.phase, wake.snapshot.state);
   const level = useMemo(() => () => readVoiceLevel(), []);
+  const centerRef = useRef<HTMLDivElement>(null);
+  const coreSize = useCoreSize(centerRef);
 
   function update(next: Partial<HudSettings>) {
     setSettings(saveHudSettings(next));
   }
 
+  const accent = CORE_PALETTE[state][0];
+
   return (
     <div
-      // Full screen: the shell hides its sidebar on /hud (Sidebar.tsx).
-      className={cn(VIEW_SCROLL_ROOT, "bg-hud-surface text-hud-caption")}
+      // Full screen: the shell hides its sidebar on /hud (Sidebar.tsx). The
+      // HUD always uses the dark palette (`dark`) on its own stage.
+      className={cn(VIEW_SCROLL_ROOT, "dark hud-stage text-hud-caption")}
+      style={{ "--hud-accent": accent } as CSSProperties}
       data-testid="hud"
       data-state={state}
       data-fps={fps}
     >
-      <header className="flex items-center justify-between gap-2 px-4 pt-3 sm:px-6">
-        <h1 className="text-sm font-semibold">{tr.hud.title}</h1>
-        <Link
-          href="/voice"
-          className="inline-flex items-center gap-1 rounded-md px-2 py-1 text-xs text-hud-caption-muted hover:text-hud-caption"
-        >
-          <X aria-hidden className="size-4" />
-          {tr.hud.exit}
-        </Link>
-      </header>
+      <HudTopBar stateLabel={label} stream={status} mic={mic} />
 
-      <div className="grid flex-1 grid-cols-1 gap-3 p-4 sm:p-6 lg:grid-cols-[minmax(0,1fr)_minmax(0,1.3fr)_minmax(0,1fr)]">
-        <div className="order-2 flex flex-col gap-3 lg:order-1">
+      <div className="grid flex-1 grid-cols-1 gap-4 p-4 sm:p-6 lg:grid-cols-[minmax(15rem,21rem)_minmax(0,1fr)_minmax(15rem,21rem)]">
+        <div className={cn(SIDE_COLUMN, "order-2 lg:order-1")}>
           <TasksPanel tasks={data?.tasks ?? null} />
           <ApprovalsPanel approvals={data?.approvals ?? null} />
           <HudTerminalPanel terminal={data?.terminal ?? null} streamFactory={terminalStreamFactory} />
+          {/* Phase 8A branch 6: the sessions panel and the morning-card summary. */}
+          <HudSessionsPanel />
         </div>
 
-        <div className="order-1 flex flex-col items-center gap-3 lg:order-2">
+        <div ref={centerRef} className="order-1 flex min-w-0 flex-col items-center gap-4 lg:order-2">
           <HudOrb
             state={state}
             fps={fps}
             reducedMotion={env.reducedMotion}
             level={level}
-            size={settings.orbStyle === "core" ? 280 : 240}
+            size={settings.orbStyle === "core" ? coreSize : 240}
             webglAvailable={webglAvailable}
             source={fromNode ? "node" : "browser"}
             variant={settings.orbStyle}
             activity={activity}
+            ringText={label}
           />
-          <p className="flex items-center gap-2 text-lg font-semibold" data-testid="hud-state-label">
-            <span
-              aria-hidden
-              className="inline-block size-3 rounded-full"
-              style={{ backgroundColor: `var(${visual.token})` }}
-            />
-            <span style={{ color: `var(${visual.token})` }}>{label}</span>
-            {fromNode ? (
-              <span className="text-xs text-hud-caption-muted" data-testid="hud-state-source">
-                {tr.hud.fromNode}
-              </span>
-            ) : null}
-          </p>
-          {activity ? (
-            <p className="text-xs text-hud-caption-muted" data-testid="hud-activity" data-activity={activity}>
-              {tr.hud.activity[activity]}
+          <div className="flex flex-col items-center gap-1.5">
+            <p
+              className="flex items-center gap-2.5 font-mono text-sm font-semibold tracking-[0.3em] uppercase sm:text-base"
+              data-testid="hud-state-label"
+            >
+              <span
+                aria-hidden
+                className="inline-block size-2 rotate-45"
+                style={{ backgroundColor: `var(${visual.token})`, boxShadow: `0 0 10px var(${visual.token})` }}
+              />
+              <span style={{ color: `var(${visual.token})` }}>{label}</span>
+              {fromNode ? (
+                <span className="text-xs tracking-normal text-hud-caption-muted normal-case" data-testid="hud-state-source">
+                  {tr.hud.fromNode}
+                </span>
+              ) : null}
             </p>
-          ) : null}
+            {activity ? (
+              <p
+                className="font-mono text-[0.7rem] tracking-[0.2em] text-hud-caption-muted uppercase"
+                data-testid="hud-activity"
+                data-activity={activity}
+              >
+                {tr.hud.activity[activity]}
+              </p>
+            ) : null}
+          </div>
           {/* Every state is announced (A8). */}
           <p className="sr-only" role="status" aria-live="polite" data-testid="hud-state-announcement">
             {tr.hud.stateAnnouncement(label)}
           </p>
-          <CaptionsPanel presence={presence} />
+          <CaptionsPanel presence={presence} variant="stage" />
           {workspaceId ? (
             <VoiceView variant="hud" />
           ) : (
@@ -226,7 +235,7 @@ export function HudView({
           )}
         </div>
 
-        <div className="order-3 flex flex-col gap-3">
+        <div className={cn(SIDE_COLUMN, "order-3")}>
           {/* Phase 12 D7/D20: the digest card ("Dinle", speak_on_open) and notices. */}
           <DigestCard
             digest={data?.digest ?? null}
@@ -236,15 +245,13 @@ export function HudView({
             playerDeps={digestPlayerDeps}
           />
           <HudNoticesPanel notices={data?.notices ?? null} />
-          <CostPanel cost={data?.cost ?? null} />
           {/* Phase 13 D4: one row per node when there is more than one; the line otherwise. */}
           {multiNode && data?.nodes ? <HudNodesPanel nodes={data.nodes} /> : null}
           <HealthPanel health={data?.health ?? null} mic={mic} stream={status} hideNodeLine={multiNode} />
-          {/* Phase 8A branch 6: the sessions panel and the morning-card summary. */}
-          <HudSessionsPanel />
+          <CostPanel cost={data?.cost ?? null} />
           <HudLearningPanel />
-          <fieldset className={cn("flex flex-col gap-1 rounded-xl border border-border/60 p-3 text-xs")}>
-            <legend className="px-1 text-hud-caption-muted">{tr.hud.settings.heading}</legend>
+          <fieldset className={cn(HUD_PANEL, "gap-1.5 text-xs")}>
+            <legend className={cn(HUD_HEADING, "px-1")}>{tr.hud.settings.heading}</legend>
             <label className="flex items-center gap-2">
               <input
                 type="checkbox"
@@ -260,7 +267,7 @@ export function HudView({
             <label className="flex items-center gap-2">
               {tr.hud.settings.orbStyle}
               <select
-                className="rounded-md border border-border/60 bg-transparent px-1 py-0.5"
+                className="rounded-sm border border-white/15 bg-transparent px-1 py-0.5"
                 value={settings.orbStyle}
                 onChange={(e) => update({ orbStyle: e.target.value === "classic" ? "classic" : "core" })}
                 data-testid="hud-orb-style"
@@ -274,4 +281,37 @@ export function HudView({
       </div>
     </div>
   );
+}
+
+/** Side columns (the HUD root is the one scroll region, VIEW_SCROLL_ROOT). */
+const SIDE_COLUMN = "flex min-w-0 flex-col gap-3";
+
+const CORE_MIN = 260;
+const CORE_MAX = 720;
+
+/**
+ * The core's size: as wide as the centre column allows and at most ~58 % of
+ * the viewport height, in 20 px steps (each change rebuilds the canvas).
+ */
+export function coreSizeFor(width: number, height: number): number {
+  const fit = Math.min(width || CORE_MIN, (height || CORE_MIN / 0.58) * 0.58, CORE_MAX);
+  return Math.max(CORE_MIN, Math.floor(fit / 20) * 20);
+}
+
+function useCoreSize(ref: RefObject<HTMLDivElement | null>): number {
+  const [size, setSize] = useState(CORE_MIN);
+  useEffect(() => {
+    const element = ref.current;
+    if (!element) return;
+    const measure = () => setSize(coreSizeFor(element.clientWidth, window.innerHeight));
+    measure();
+    window.addEventListener("resize", measure);
+    const observer = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(measure);
+    observer?.observe(element);
+    return () => {
+      window.removeEventListener("resize", measure);
+      observer?.disconnect();
+    };
+  }, [ref]);
+  return size;
 }

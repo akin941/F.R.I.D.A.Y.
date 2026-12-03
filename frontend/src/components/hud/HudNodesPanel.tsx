@@ -20,9 +20,10 @@ import type { HudNodePresence, HudNodes } from "@/lib/hud/events";
 import { tr } from "@/lib/i18n/tr";
 import { cn } from "@/lib/utils";
 import type { ApiNodeRole } from "@/types/api";
+import { HUD_HEADING, HUD_PANEL } from "@/lib/hud/panel";
 
-const PANEL = "flex min-w-0 flex-col gap-2 rounded-xl border border-border/60 p-3 sm:p-4";
-const HEADING = "text-xs font-semibold tracking-wide text-hud-caption-muted uppercase";
+const PANEL = HUD_PANEL;
+const HEADING = HUD_HEADING;
 
 const STATUS_ICON: Record<HudNodePresence["status"], typeof CircleCheck> = {
   connected: CircleCheck,

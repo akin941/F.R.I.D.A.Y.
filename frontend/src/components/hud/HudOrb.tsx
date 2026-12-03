@@ -41,6 +41,8 @@ export interface HudOrbProps {
   variant?: "core" | "classic";
   /** The running work's kind, for the core's activity layer. */
   activity?: CoreActivity | null;
+  /** The core's rotating text ring (the state label). */
+  ringText?: string;
 }
 
 export function detectWebGL(): boolean {
@@ -79,6 +81,7 @@ export function HudOrb({
   source = "browser",
   variant = "classic",
   activity = null,
+  ringText = "",
 }: HudOrbProps) {
   // Detected after mount: the server render (and the first client render)
   // is always the canvas orb, so hydration never mismatches.
@@ -95,7 +98,7 @@ export function HudOrb({
     // static frame (the caller's budget), not a different renderer.
     return (
       <div data-testid="hud-orb" data-renderer="core" data-state={state} data-source={source}>
-        <HudCore state={state} fps={fps} level={level} size={size} activity={activity} />
+        <HudCore state={state} fps={fps} level={level} size={size} activity={activity} ringText={ringText} />
       </div>
     );
   }

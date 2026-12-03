@@ -22,6 +22,18 @@ function fake2d() {
     stroke: vi.fn(),
     fill: vi.fn(),
     createRadialGradient: vi.fn(() => gradient),
+    ellipse: vi.fn(),
+    rect: vi.fn(),
+    save: vi.fn(),
+    restore: vi.fn(),
+    translate: vi.fn(),
+    rotate: vi.fn(),
+    drawImage: vi.fn(),
+    fillText: vi.fn(),
+    measureText: vi.fn(() => ({ width: 6 })),
+    font: "",
+    textAlign: "start",
+    textBaseline: "alphabetic",
     globalAlpha: 1,
     globalCompositeOperation: "source-over",
     shadowBlur: 0,
@@ -134,6 +146,34 @@ describe("HudCore", () => {
     render(<HudCore state="speaking" fps={30} level={level} frameDeps={raf.deps} />);
     raf.tick(3);
     expect(level).toHaveBeenCalled();
+  });
+});
+
+describe("HudCore layers", () => {
+  it("draws the sphere in depth batches, not one fill per point", () => {
+    render(<HudCore state="idle" fps={0} frameDeps={fakeRaf().deps} />);
+    // 900 points become a handful of fills per frame.
+    expect(ctx.rect.mock.calls.length).toBeGreaterThan(800);
+    expect(ctx.fill.mock.calls.length).toBeLessThan(60);
+  });
+
+  it("builds the static rings once and only rotates them per frame", () => {
+    const raf = fakeRaf();
+    render(<HudCore state="idle" fps={30} ringText="Boşta" frameDeps={raf.deps} />);
+    const texts = ctx.fillText.mock.calls.length;
+    expect(texts).toBeGreaterThan(12);
+    raf.tick(6);
+    expect(ctx.fillText.mock.calls.length).toBe(texts);
+    expect(ctx.drawImage).toHaveBeenCalled();
+  });
+
+  it("rebuilds the text ring when the words change", () => {
+    const raf = fakeRaf();
+    const { rerender } = render(<HudCore state="idle" fps={0} ringText="Boşta" frameDeps={raf.deps} />);
+    const before = ctx.fillText.mock.calls.length;
+    rerender(<HudCore state="idle" fps={0} ringText="Dinliyor" frameDeps={raf.deps} />);
+    expect(ctx.fillText.mock.calls.length).toBeGreaterThan(before);
+    expect(ctx.fillText.mock.calls.some(([ch]) => ch === "N")).toBe(true);
   });
 });
 

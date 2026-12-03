@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, fireEvent, render, screen, within } from "@testing-library/react";
-import { HudView } from "@/components/hud/HudView";
+import { coreSizeFor, HudView } from "@/components/hud/HudView";
 import type { HudData, HudStreamCallbacks } from "@/lib/hud/events";
 import { HUD_STATES, type HudState } from "@/lib/hud/states";
 import { tr } from "@/lib/i18n/tr";
@@ -351,6 +351,25 @@ describe("HudView (A8)", () => {
     );
   });
 
+  it("full screen: a dark stage tinted by the state, with the top bar and clock (v2)", () => {
+    const h = setup();
+    h.push(data());
+    const hud = screen.getByTestId("hud");
+    expect(hud).toHaveClass("dark", "hud-stage");
+    expect(hud.style.getPropertyValue("--hud-accent")).toMatch(/^#[0-9a-f]{6}$/);
+    expect(screen.getByRole("heading", { level: 1 })).toHaveTextContent("F.R.I.D.A.Y.");
+    expect(screen.getByTestId("hud-clock")).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: tr.hud.exit })).toHaveAttribute("href", "/voice");
+    expect(screen.getByTestId("hud-captions")).toHaveAttribute("data-variant", "stage");
+  });
+
+  it("speaking puts Friday's reply under the core, with what was heard", () => {
+    setup();
+    act(() => publishVoicePresence({ phase: "speaking", heard: "bugün ne var", reply: "Üç görevin var.", error: null }));
+    expect(screen.getByTestId("hud-caption-heard")).toHaveTextContent("bugün ne var");
+    expect(screen.getByTestId("hud-caption-reply")).toHaveTextContent("Üç görevin var.");
+  });
+
   it("the owner can switch to the classic orb on this device, and it is remembered", () => {
     setup();
     expect(screen.getByTestId("hud-orb")).toHaveAttribute("data-renderer", "core");
@@ -490,5 +509,18 @@ describe("HudView nodes layout (Phase 13 D4)", () => {
     const panel = screen.getByTestId("hud-nodes");
     expect(within(panel).getAllByTestId("hud-nodes-row")).toHaveLength(2);
     expect(within(panel).getByText("Masaüstü")).toBeInTheDocument();
+  });
+});
+
+describe("coreSizeFor", () => {
+  it("fits the column width and ~58 % of the viewport height, in 20 px steps", () => {
+    expect(coreSizeFor(900, 900)).toBe(520);
+    expect(coreSizeFor(400, 1200)).toBe(400);
+    expect(coreSizeFor(2000, 2000)).toBe(720);
+  });
+
+  it("never goes below the minimum (also unmeasured, 0 x 0)", () => {
+    expect(coreSizeFor(0, 0)).toBe(260);
+    expect(coreSizeFor(120, 300)).toBe(260);
   });
 });

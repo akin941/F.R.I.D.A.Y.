@@ -6,6 +6,7 @@ import { formatDateTime, formatRelativeTime } from "@/lib/format/relative-time";
 import { tr } from "@/lib/i18n/tr";
 import { cn } from "@/lib/utils";
 import type { CodingSessionStatus } from "@/types/api";
+import { HUD_HEADING, HUD_PANEL } from "@/lib/hud/panel";
 
 /**
  * Phase 8A branch 6 HUD cards: the coding-sessions panel (the slot Phase 6
@@ -14,8 +15,8 @@ import type { CodingSessionStatus } from "@/types/api";
  * a time, never from the HUD.
  */
 
-const PANEL = "flex min-w-0 flex-col gap-2 rounded-xl border border-border/60 p-3 sm:p-4";
-const HEADING = "text-xs font-semibold tracking-wide text-hud-caption-muted uppercase";
+const PANEL = HUD_PANEL;
+const HEADING = HUD_HEADING;
 const MAX_ROWS = 4;
 
 /**
