@@ -48,7 +48,10 @@ export function activityFor(
   return toolsRunning > 0 ? "generic" : null;
 }
 
-/** Core colours per state: [core, glow] (hex; drawn on the dark well). */
+/**
+ * Core colours per state: [core, glow], drawn on the dark well. Always
+ * 6-digit `#rrggbb`: the renderer appends `00` for its fade-out stops.
+ */
 export const CORE_PALETTE: Record<HudState, readonly [string, string]> = {
   idle: ["#22d3ee", "#a5f3fc"],
   armed: ["#2dd4bf", "#99f6e4"],
