@@ -618,6 +618,33 @@ def test_a_name_only_matches_at_a_word_start(owner, workspace, make_account, ada
     }
 
 
+def test_a_name_must_end_at_a_word_end_too(owner, workspace, make_account, adapters):
+    """Closeout: "Ali" never matches inside "Alice"."""
+    ali = pair(make_account(), owner, external_id="ali-1", display="Ali")
+    alice = pair(make_account(kind="discord"), owner, external_id="alice-1", display="Alice")
+    assert _web_draft(owner, workspace, "Alice'e yaz: selam", ali) == channel_send.ASK_WHICH_CONTACT
+    assert _web_draft(owner, workspace, "Alice'e yaz: selam", alice) == {
+        "arguments": {"peer": str(alice.pk), "text": "merhaba"}
+    }
+    assert _web_draft(owner, workspace, "Ali'ye yaz: selam", ali) == {
+        "arguments": {"peer": str(ali.pk), "text": "merhaba"}
+    }
+
+
+def test_the_longest_matching_contact_wins(owner, workspace, make_account, adapters):
+    ali = pair(make_account(), owner, external_id="ali-1", display="Ali")
+    ali_veli = pair(make_account(kind="slack"), owner, external_id="av-1", display="Ali Veli")
+    said = "Ali Veli'ye yaz: selam"
+    assert _web_draft(owner, workspace, said, ali) == channel_send.ASK_WHICH_CONTACT
+    assert _web_draft(owner, workspace, said, ali_veli) == {
+        "arguments": {"peer": str(ali_veli.pk), "text": "merhaba"}
+    }
+    # Both named separately: the shorter one is still a real match.
+    assert _web_draft(owner, workspace, "Ali Veli ve Ali'ye yaz", ali) == {
+        "arguments": {"peer": str(ali.pk), "text": "merhaba"}
+    }
+
+
 def test_the_vocabulary_strips_control_characters(owner, workspace, peer):
     from channels.models import ChannelPeer
 
