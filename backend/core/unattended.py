@@ -130,7 +130,7 @@ def deny_if_unattended(effect: str, subject: str | None = None) -> None:
     context = _current.get()
     if context is None:
         return
-    if subject is not None and (str(effect), str(subject)) in context.allowed_effects:
+    if isinstance(subject, str) and (str(effect), subject) in context.allowed_effects:
         return
     denial = UnattendedDenial(effect=str(effect), run_id=context.run_id, step=context.step)
     context.denials.append(denial)

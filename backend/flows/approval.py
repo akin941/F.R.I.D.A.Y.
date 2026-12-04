@@ -21,9 +21,16 @@ TRUSTED_ROOTS = frozenset({"now"})
 
 
 def spec_fingerprint(spec) -> str:
+    """The tool's declared surface (argument names and field types, data
+    class, channels, mode, context, scope fields) -- not its code: a change
+    to `execute` is a reviewed code change, not drift."""
     serializer = spec.argument_serializer
     try:
-        fields = sorted(serializer().fields) if serializer is not None else []
+        fields = (
+            sorted(f"{name}:{type(field).__name__}" for name, field in serializer().fields.items())
+            if serializer is not None
+            else []
+        )
     except Exception:  # noqa: BLE001 -- an unusual serializer still fingerprints by name
         fields = [getattr(serializer, "__name__", "unknown")]
     material = {
@@ -32,6 +39,7 @@ def spec_fingerprint(spec) -> str:
         "data_class": spec.data_class,
         "channels": sorted(spec.channels),
         "mode": spec.mode,
+        "accepts_context": spec.accepts_context,
         "scope_fields": sorted(spec.scope_fields) if spec.scope_fields is not None else None,
     }
     return hashlib.sha256(

@@ -190,12 +190,16 @@ def approve_version(version, *, actor, channel, sha256, allowlist_hash):
         FlowVersion.objects.filter(flow=flow, status=FlowVersion.Status.APPROVED).update(
             status=FlowVersion.Status.RETIRED
         )
-        FlowVersion.objects.filter(pk=version.pk).update(
+        approved = FlowVersion.objects.filter(
+            pk=version.pk, status=FlowVersion.Status.DRAFT
+        ).update(
             status=FlowVersion.Status.APPROVED,
             approved_by=actor,
             approved_at=now,
             effect_allowlist=preview["allowlist"],
         )
+        if not approved:
+            raise FlowsError("Only a draft can be approved.")
         _audit(
             "flow.version_approved",
             actor=actor,
@@ -210,10 +214,13 @@ def approve_version(version, *, actor, channel, sha256, allowlist_hash):
 
 def retire_version(version, *, actor, channel):
     _require_owner(actor=actor, workspace=version.flow.workspace, channel=channel)
-    updated = FlowVersion.objects.filter(
-        pk=version.pk,
-        status__in=[FlowVersion.Status.DRAFT, FlowVersion.Status.APPROVED],
-    ).update(status=FlowVersion.Status.RETIRED)
+    with transaction.atomic():
+        # The same lock as approval, so a retire cannot interleave with it.
+        Flow.objects.select_for_update().filter(pk=version.flow_id).first()
+        updated = FlowVersion.objects.filter(
+            pk=version.pk,
+            status__in=[FlowVersion.Status.DRAFT, FlowVersion.Status.APPROVED],
+        ).update(status=FlowVersion.Status.RETIRED)
     if not updated:
         raise FlowsError("This version is already retired.")
     _audit(

@@ -34,8 +34,9 @@ steps.
 2. **The unattended allowlist is computed, stored and narrow.** At
    approval Friday computes the version's *effect allowlist* from its
    definition: each read tool named by a `read` step together with a
-   fingerprint of that tool's spec (name, argument serializer fields, data
-   class, channels), the gateway purposes of its `llm` steps (closed set
+   fingerprint of that tool's declared surface (name, argument fields and
+   their types, data class, channels, mode, context, scope fields — not its
+   code), the gateway purposes of its `llm` steps (closed set
    `flows.*`), the gated tools its `approval` steps may propose, and the
    notice effect if it has `notify` steps. The allowlist is stored on the
    version and shown on the approval screen. A spec whose fingerprint has
