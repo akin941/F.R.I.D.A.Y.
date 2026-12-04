@@ -17,8 +17,9 @@ shows the code until the cause is fixed; nothing after it is lost, and
 nothing is skipped silently.
 
 Accounts are polled one after the other: Telegram's 25-second long poll and
-Signal's 10-second `receive` on the local signal-cli daemon (D5). `Runner.run_once()` is one iteration (the
-tests' seam); `Runner.run()` loops until `stop()`.
+Signal's 10-second `receive` on the local signal-cli daemon (D5).
+`Runner.run_once()` is one iteration (the tests' seam); `Runner.run()`
+loops until `stop()`.
 
 Streaming kinds (Phase 16 D4: the Discord gateway, Slack Socket Mode) do not
 fit a 25-second poll: a websocket stays open for hours. For each enabled
