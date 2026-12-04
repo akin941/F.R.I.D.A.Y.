@@ -121,3 +121,57 @@ def test_pairing_locks_and_pending_requests_warn(owner_ws):
 def test_the_channels_section_is_registered_after_connectors():
     names = [name for name, _ in preflight.CHECKS]
     assert names.index("channels") == names.index("connectors") + 1
+
+
+def test_one_run_channels_iteration_makes_a_healthy_telegram_account_pass(owner_ws, settings):
+    """Phase 16 D3 end to end: `run_channels --once` with the real Telegram
+    adapter over a mocked Bot API (no network) stamps `last_ok_at`, and the
+    `channels_poll` row goes PASS; a bad token is a WARN with its code."""
+    import io
+
+    import httpx
+    from django.core.management import call_command
+
+    from channels.adapters import get_adapter
+    from channels.models import ChannelAccount
+
+    _, workspace = owner_ws
+    settings.TELEGRAM_BOT_TOKEN = "123:ENV-TOKEN"
+    settings.TELEGRAM_MODE = "poll"
+    account = ChannelAccount.objects.create(
+        workspace=workspace, kind="telegram", enabled=True, personal=True, pairing_mode="reply"
+    )
+    assert preflight._check_channels_poll().status == WARN
+    calls = []
+
+    def bot_api(request):
+        method = request.url.path.rsplit("/", 1)[-1]
+        calls.append(method)
+        if method == "getUpdates":
+            return httpx.Response(200, json={"ok": True, "result": []})
+        if request.url.path.startswith("/botBAD"):
+            return httpx.Response(401, json={"ok": False})
+        return httpx.Response(200, json={"ok": True, "result": True})
+
+    adapter = get_adapter("telegram")
+    saved = adapter._transport
+    adapter._transport = httpx.MockTransport(bot_api)
+    adapter._webhook_cleared.discard(account.pk)
+    try:
+        call_command("run_channels", "--once", stdout=io.StringIO())
+        assert calls == ["deleteWebhook", "getUpdates"]
+        account.refresh_from_db()
+        assert account.last_ok_at is not None and account.last_error == ""
+        row = preflight._check_channels_poll()
+        assert row.status == PASS, row.detail
+        assert "123:ENV-TOKEN" not in row.detail
+
+        settings.TELEGRAM_BOT_TOKEN = "BAD"
+        adapter._webhook_cleared.discard(account.pk)
+        ChannelAccount.objects.filter(pk=account.pk).update(last_ok_at=None)
+        call_command("run_channels", "--once", stdout=io.StringIO())
+        row = preflight._check_channels_poll()
+        assert row.status == WARN and "telegram@" in row.detail and "=auth_failed" in row.detail
+    finally:
+        adapter._transport = saved
+        adapter._webhook_cleared.discard(account.pk)

@@ -439,6 +439,9 @@ jobs:
       # smoke.e2e.ts's TELEGRAM_WEBHOOK_SECRET default exactly.
       TELEGRAM_BOT_TOKEN: "e2e-fixture-bot-token"
       TELEGRAM_WEBHOOK_SECRET: "e2e-fixture-webhook-secret"
+      # Phase 16 D3: the e2e drives the webhook, which answers 404 in the
+      # default poll mode.
+      TELEGRAM_MODE: "webhook"
       # A fixed path this job's own env shares between the backend process
       # (started below) and the frontend/Playwright process (started later
       # in this same job) -- global-setup.ts creates the directory before

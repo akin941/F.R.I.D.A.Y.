@@ -32,3 +32,9 @@ services:
   worker:
     environment:
       <<: *mac_env
+
+  # Phase 16 D3: the channels poller declares the platform like worker
+  # (preflight runs in web, but one env for every backend process).
+  channels:
+    environment:
+      <<: *mac_env

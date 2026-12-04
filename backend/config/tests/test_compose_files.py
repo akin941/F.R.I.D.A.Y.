@@ -156,7 +156,8 @@ def test_the_make_target_layers_the_mac_server_files_in_order():
 
 def test_the_mac_override_declares_macos_and_publishes_nothing():
     services = _yaml("compose.mac.yml")["services"]
-    assert set(services) == {"web", "worker"}
+    # Phase 16 D3: the `channels` poller declares the platform too.
+    assert set(services) == {"web", "worker", "channels"}
     for service, spec in services.items():
         assert spec["environment"] == {"HOME_SERVER_PLATFORM": "macos"}, service
         assert set(spec) == {"environment"}, service  # no ports, volumes, network_mode

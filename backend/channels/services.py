@@ -16,6 +16,7 @@ from assistant.services import create_conversation
 from channels import pairing, trail
 from channels.kinds import KINDS, default_pairing_mode
 from channels.models import ChannelAccount, ChannelPeer, PairingRequest
+from core.channels import CHANNEL_WEB
 from core.owner_web import OwnerWebRequired, require_owner_web
 from core.unattended import deny_if_unattended
 from workspaces.models import Workspace
@@ -204,6 +205,38 @@ def revoke_peer(*, actor, channel, peer_id):
             peer=trail.peer_hash(peer.account, peer.external_id),
         )
     return peer
+
+
+def revoke_own_linked_peers(*, actor, channel, workspace, kind):
+    """Telegram's web "unlink" (MVP 9, Phase 16 D3): the user revokes the
+    peers they linked themselves on `workspace`'s `kind` account. Web only,
+    the personal workspace's own user (the person who minted the link code,
+    who need not be the install owner), denied inside an unattended run.
+    Returns the number revoked; each is audited like `revoke_peer`."""
+    deny_if_unattended("channel_write")
+    if channel != CHANNEL_WEB:
+        raise ChannelPermissionDenied("Only a web session can do this.")
+    if workspace.type != Workspace.Type.PERSONAL or str(workspace.owner_id) != str(actor.pk):
+        raise ChannelPermissionDenied("Channels belong to the personal workspace.")
+    now = timezone.now()
+    revoked = 0
+    peers = ChannelPeer.objects.for_actor(actor, workspace=workspace).filter(
+        account__kind=kind, user=actor, revoked_at__isnull=True
+    )
+    for peer in peers.select_related("account"):
+        if ChannelPeer.objects.filter(pk=peer.pk, revoked_at__isnull=True).update(
+            revoked_at=now, updated_at=now
+        ):
+            revoked += 1
+            trail.record(
+                "channel.peer.revoked",
+                account=peer.account,
+                actor=actor,
+                resource=peer,
+                peer=trail.peer_hash(peer.account, peer.external_id),
+                via="unlink",
+            )
+    return revoked
 
 
 # --- pairing decisions ---

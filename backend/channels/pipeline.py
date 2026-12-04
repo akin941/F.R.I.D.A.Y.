@@ -4,20 +4,23 @@
 `channels.tasks.process_inbound`) and returns its outcome:
 
 1. a disabled account, a non-direct message or an empty text: silence;
-2. an unknown sender: pairing (D2) -- a chat kind gets a request (and, in
+2. a registered chat command (Telegram `/link <code>`, `channels.commands`)
+   runs instead of a turn -- before pairing, so a web-minted link code pairs
+   an unknown sender (strangers still spend their own budget first);
+3. an unknown sender: pairing (D2) -- a chat kind gets a request (and, in
    `reply` mode, one notice with its code), email gets silence;
-3. a revoked peer: silence;
-4. the paired user must still be active and a member of the personal
+4. a revoked peer: silence;
+5. the paired user must still be active and a member of the personal
    workspace, else silence;
-5. per-peer (the `chat` throttle) and per-account
+6. per-peer (the `chat` throttle) and per-account
    (`CHANNEL_INBOUND_PER_HOUR`) rate limits;
-6. the same `classify_intent -> build_gateway_stream -> persist` path the
+7. the same `classify_intent -> build_gateway_stream -> persist` path the
    web chat and the Telegram relay run, with `channel = account.kind` (a
    low-trust constant: no connector read, no card -- tool/task drafts come
    back as "do it from the web" text). A non-personal account's turn is an
    empty-context turn (`context_scope="none"`) in a private conversation,
    so no memory extraction runs on it either (N1);
-7. the reply goes to that peer's immutable id only (ADR-020's amendment
+8. the reply goes to that peer's immutable id only (ADR-020's amendment
    to ADR-004: a reply to the peer's own turn is not a gated send).
 
 Audited as `channel.turn` and `channel.reply` with the kind, a peer hash,
@@ -40,7 +43,7 @@ from assistant.services import (
     iter_assistant_reply_events,
     mark_conversation_private,
 )
-from channels import pairing, trail
+from channels import commands, pairing, trail
 from channels.adapters import SendFailed, get_adapter
 from channels.models import ChannelAccount, ChannelPeer, InboundMessage
 from workspaces.models import Workspace
@@ -144,10 +147,16 @@ def process(row):
         .select_related("user", "workspace", "conversation")
         .first()
     )
+    # Strangers spend their own budget, never the paired peers'.
+    if peer is None and stranger_rate_limited(account):
+        return Outcome.RATE_LIMITED, None
+    command = commands.match(account.kind, text)
+    if command is not None:
+        # Before pairing: a web-minted `/link` code pairs an unknown sender
+        # (D2's second path) or re-links a revoked one.
+        _run_command(account, row, *command)
+        return Outcome.COMMAND, peer
     if peer is None:
-        # Strangers spend their own budget, never the paired peers'.
-        if stranger_rate_limited(account):
-            return Outcome.RATE_LIMITED, None
         return _unknown_sender(account, row), None
     if peer.revoked_at is not None:
         return Outcome.REVOKED, peer
@@ -161,6 +170,12 @@ def process(row):
 
     _run_turn(account, peer, text)
     return Outcome.ANSWERED, peer
+
+
+def _run_command(account, row, handler, argument):
+    reply = handler(account, external_id=row.external_id, display=row.display, argument=argument)
+    if reply:
+        _send(account, row.external_id, reply, kind_of_send="command")
 
 
 def _unknown_sender(account, row):

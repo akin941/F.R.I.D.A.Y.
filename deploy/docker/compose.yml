@@ -124,6 +124,9 @@ services:
       # updates.
       TELEGRAM_BOT_TOKEN: "${TELEGRAM_BOT_TOKEN:-}"
       TELEGRAM_WEBHOOK_SECRET: "${TELEGRAM_WEBHOOK_SECRET:-}"
+      # Phase 16 D3: `poll` (default) -- the `channels` service long-polls and
+      # the webhook answers 404; `webhook` only for a future VPS (and e2e).
+      TELEGRAM_MODE: "${TELEGRAM_MODE:-poll}"
       # Connector sidecar URLs (Phase 5, ADR-010): only the URL -- each
       # credential lives in its sidecar's own environment, never here.
       GITHUB_MCP_URL: "${GITHUB_MCP_URL:-}"
@@ -210,6 +213,30 @@ services:
       timeout: 15s
       retries: 3
       start_period: 40s
+
+  # Channels poller (Phase 16 D3, ADR-020): `manage.py run_channels` dials
+  # out to the chat providers (Telegram getUpdates long polling) and only
+  # stores + enqueues each message; the worker runs the turn. It listens on
+  # nothing and publishes no port. One process; a second one would skip
+  # every account (Postgres advisory lock per account). Kept small for the
+  # 8 GB Mac: no beat, no Celery worker, just the poll loop. The grace
+  # period covers one 25 s long poll.
+  channels:
+    build:
+      context: ../..
+      dockerfile: deploy/docker/Dockerfile.dev
+    command: uv run python manage.py run_channels
+    volumes:
+      - ../../backend:/app
+    environment: *backend_env
+    mem_limit: 256m
+    stop_grace_period: 35s
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
 
   # Friday Node gateway (Phase 9 branch 4, brief D3): the WebSocket server
   # a paired Mac node connects to (`/ws/node/v1`), in its own process --
