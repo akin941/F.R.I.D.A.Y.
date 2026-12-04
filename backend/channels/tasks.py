@@ -98,3 +98,22 @@ def sweep_inbound():
 def sweep_pairing_requests():
     """Expire pending pairing requests past their hour (audited)."""
     return pairing.expire_stale(PairingRequest.objects.all())
+
+
+@shared_task
+def run_channel_send(send_id):
+    """D7: send one approved `channel_send` card, at most once. The broker
+    carries only the `ChannelSend` id."""
+    from channels import send
+
+    return send.run(send_id)
+
+
+@shared_task
+def sweep_channel_sends():
+    """D7: re-publish sends whose dispatch was lost; a send whose worker
+    was lost ends `unknown_outcome` (never re-sent)."""
+    from channels import send
+
+    redispatched, lost = send.recover_sends()
+    return {"redispatched": redispatched, "lost": lost}

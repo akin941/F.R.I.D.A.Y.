@@ -37,3 +37,9 @@ class ChannelsConfig(AppConfig):
         ):
             if get_adapter(adapter_class.kind) is None:
                 register_adapter(adapter_class())
+
+        # D7: the outbound gated write `channel_send`, registered into
+        # `tools.registry` like a connector manifest's writes.
+        from channels import send
+
+        send.register()

@@ -1296,6 +1296,7 @@ export const tr = {
       mail_send: "E-posta gönderme onayı",
       calendar_create_event: "Takvim etkinliği oluşturma onayı",
       node_action: "Mac'te işlem onayı",
+      channel_send: "Kanal mesajı onayı",
     } as Record<string, string>,
     // Phase 10 D6/D12: the `node_action` card summary.
     nodeAction: {
@@ -1392,6 +1393,12 @@ export const tr = {
         approve:
           "Onaylarsan Friday bu etkinliği bağlı Google takvimine yukarıdaki alanlarla oluşturur; katılımcı varsa Google onlara davet e-postası gönderir.",
         reject: "Reddedersen takvime hiçbir şey eklenmez.",
+      },
+      // Phase 16 D7: a message Friday starts itself on a paired channel.
+      channel_send: {
+        approve:
+          "Onaylarsan Friday bu mesajı yukarıdaki kanaldan, yukarıdaki kişiye tam olarak bu metinle bir kez gönderir. Gönderilen mesaj geri alınamaz.",
+        reject: "Reddedersen hiçbir mesaj gönderilmez.",
       },
       connector_write: {
         approve:

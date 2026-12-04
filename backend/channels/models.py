@@ -158,3 +158,50 @@ class InboundMessage(WorkspaceScopedModel, TimestampedModel):
 
     def __str__(self):
         return f"inbound {self.pk} ({self.outcome})"
+
+
+class ChannelSend(WorkspaceScopedModel, TimestampedModel):
+    """The execution record of one approved `channel_send` card (Phase 16
+    D7, ADR-020 decision 4): a message Friday **starts itself** on a
+    channel, sent only after the owner approved it over the web. Like a
+    connector write it is **never retried**: only a `pending` row is ever
+    claimed; a `running` row whose worker was lost ends `unknown_outcome`.
+    A new attempt is a new card and a new decision.
+
+    Holds no message text (it stays on the approval's snapshot) and no
+    external id (the peer row has it); `error_code` is a closed token."""
+
+    class Status(models.TextChoices):
+        PENDING = "pending"
+        RUNNING = "running"
+        SUCCEEDED = "succeeded"
+        FAILED = "failed"
+        UNKNOWN_OUTCOME = "unknown_outcome"
+
+    TERMINAL = frozenset({Status.SUCCEEDED, Status.FAILED, Status.UNKNOWN_OUTCOME})
+
+    approval_request = models.OneToOneField(
+        "approvals.ApprovalRequest", on_delete=models.CASCADE, related_name="channel_send"
+    )
+    peer = models.ForeignKey(
+        ChannelPeer, null=True, blank=True, on_delete=models.SET_NULL, related_name="sends"
+    )
+    kind = models.CharField(max_length=20)
+    length = models.PositiveIntegerField(default=0)
+    status = models.CharField(max_length=20, choices=Status.choices, default=Status.PENDING)
+    # A closed token (`peer_unavailable`, `rate_limited`, an adapter's
+    # `SendFailed` code, ...), never provider or exception text.
+    error_code = models.CharField(max_length=40, blank=True, default="")
+    # Set in the same transaction that claims the row: the moment the one
+    # send may start. Counted by the per-peer daily cap.
+    started_at = models.DateTimeField(null=True, blank=True)
+    finished_at = models.DateTimeField(null=True, blank=True)
+
+    class Meta:
+        indexes = [
+            models.Index(fields=["peer", "started_at"]),
+            models.Index(fields=["status", "created_at"]),
+        ]
+
+    def __str__(self):
+        return f"channel send {self.pk} ({self.status})"

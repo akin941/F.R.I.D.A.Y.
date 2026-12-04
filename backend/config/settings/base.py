@@ -1469,6 +1469,10 @@ CHANNEL_STRANGER_PER_HOUR = env.int("CHANNEL_STRANGER_PER_HOUR", default=30)
 # Pairing-code notices sent per channel account per hour; beyond it an
 # unknown sender's request is still recorded but nothing is sent.
 CHANNEL_PAIRING_NOTICES_PER_HOUR = env.int("CHANNEL_PAIRING_NOTICES_PER_HOUR", default=10)
+# Phase 16 D7: approved `channel_send` messages per paired peer per 24 hours
+# (counted at request and again at send time; beyond it the card is refused
+# or its execution ends `rate_limited`).
+CHANNEL_SEND_PER_PEER_PER_DAY = env.int("CHANNEL_SEND_PER_PEER_PER_DAY", default=20)
 
 # Error tracking — active only when a DSN is configured.
 SENTRY_DSN = env("SENTRY_DSN", default="")

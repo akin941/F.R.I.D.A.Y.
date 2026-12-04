@@ -193,6 +193,12 @@ export const calendarCreateEventRenderer = connectorWriteRenderer(
   (_request, decision) => consequences.calendar_create_event[decision],
 );
 
+/** Phase 16 D7: `channel_send` -- kind, recipient and the whole message. */
+export const channelSendRenderer = connectorWriteRenderer(
+  "channel_send",
+  (_request, decision) => consequences.channel_send[decision],
+);
+
 /** Any `mcp_<connector>_<tool>` write without its own renderer. */
 export const genericConnectorWriteRenderer = connectorWriteRenderer(
   null,
