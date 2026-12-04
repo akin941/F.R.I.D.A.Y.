@@ -245,6 +245,10 @@ services:
         condition: service_healthy
       redis:
         condition: service_healthy
+      # web runs the migrations the poller's tables need (it crashed once
+      # on a fresh `up` before they existed).
+      web:
+        condition: service_healthy
 
   # Friday Node gateway (Phase 9 branch 4, brief D3): the WebSocket server
   # a paired Mac node connects to (`/ws/node/v1`), in its own process --
