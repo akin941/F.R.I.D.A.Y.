@@ -48,9 +48,10 @@
   page creation).
 
 ## Drafting and flows
-- Reads are flow reads (literal page ids, written as dashed UUIDs: the
-  flow scrubber redacts 32 bare hex characters as a possible secret,
-  which fails closed). The write is drafted by the
+- Reads are flow reads (literal page ids). In a flow's `approval` step
+  the parent id must be a dashed UUID: card arguments pass the flow
+  scrubber, which redacts 32 bare hex characters as a possible secret
+  (the card is refused: fail closed). The write is drafted by the
   chat router or a flow's `approval` step (`draft_arguments`,
   personal-data providers only); nothing is sent before the owner
   approves the card over the web. The approved arguments include the
