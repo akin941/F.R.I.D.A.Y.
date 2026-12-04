@@ -23,6 +23,10 @@ independent review: IMAP polled every 2 min from `run_channels` (no IDLE in
 Python 3.12's `imaplib`), SMTP replies over TLS, owner-initiated pairing by
 mailed code, the fenced `inbound_message` block, preflight
 `channels_email_auth`.
+Branch 6 `feat/p16-channel-send` (D7) implemented 2026-12-05, awaiting its
+independent review: `channels.send` registers the gated `channel_send`
+(`ChannelSend` outcome rows, `channel.send` audit, per-peer daily cap,
+email refused as `unsupported_kind`: email stays reply-only).
 
 ## Goal
 Reach Friday from the chat apps the owner already uses, the way

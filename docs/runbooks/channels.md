@@ -314,3 +314,33 @@ What Friday does with a mail:
   to the new folder's end (no backlog is answered).
 - **Stop email:** turn the account's **enabled** off; revoke a paired
   address on `/integrations` (its conversation stays).
+
+## Messages Friday starts itself — `channel_send` (Phase 16 branch 6, D7)
+
+A reply to a contact's own message goes out directly. Anything Friday
+**starts** on a channel is a `channel_send` card on `/approvals`.
+
+- **Who proposes it:** the web chat ("Ayşe'ye Telegram'dan yaz: …" — the
+  router fills `peer` from your paired, enabled contacts) or a flow's
+  approval step (`{"kind": "approval", "tool": "channel_send", "args":
+  {"peer": "<peer UUID, dashed>", "text": "…"}}`; the peer must be a
+  literal, the text may come from earlier steps). A message sent to Friday
+  over a channel never creates the card — it only answers as text.
+- **Deciding:** only on the web, only by you (the owner who paired the
+  contact). The card shows the channel kind, the contact's name, whether
+  the account is personal and the whole message. Approving sends it once.
+- **Refusals (closed codes on the card):** `peer_unavailable` (unknown,
+  revoked or no longer eligible), `account_disabled`, `unsupported_kind`
+  (email — not yet), `rate_limited` (more than
+  `CHANNEL_SEND_PER_PEER_PER_DAY`, default 20, per contact per 24 h),
+  `snapshot_changed`, `no_adapter`. A contact revoked or an account turned
+  off after the card was made: approving ends it `failed`, nothing sent.
+- **Failures:** an adapter error ends `failed` with its code (`timeout`,
+  `auth_failed`, …); an unexpected error or a lost worker ends
+  `unknown_outcome`. Nothing is ever re-sent — make a new card. A long
+  message whose later piece fails may arrive partly.
+- **Audit:** `channel.send` rows (kind, peer hash, length, outcome, code);
+  the text and the contact's provider id are never logged or audited.
+- **Recovery scan:** `channels.tasks.sweep_channel_sends` (every minute)
+  re-publishes approved sends whose dispatch was lost and moves a send
+  stuck `running` for 10 minutes to `unknown_outcome`.

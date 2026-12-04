@@ -68,6 +68,29 @@ scoping or the personal-data rules.
    message Friday **starts itself** on a channel is a `channel_send` write
    behind the approval gate, decided over the web; an unattended flow may
    only propose it (ADR-019), never execute it.
+   **`channel_send` (Phase 16 D7, branch 6)** — defined in
+   `channels.send` and registered into `tools.registry` at startup (gate
+   `channel_send`, `draft_arguments`, `destination_fields={"peer"}` so a
+   flow names the recipient only as a literal). Arguments: `peer` (a
+   `ChannelPeer` UUID, dashed form) and `text` (1–4 000 characters). The
+   card is refused unless the peer is reached through `for_actor()` in the
+   card's workspace, belongs to the proposing owner, is paired, unrevoked
+   and still eligible, on an enabled account of a supported kind and under
+   `CHANNEL_SEND_PER_PEER_PER_DAY` (default 20, counted again at send
+   time). The decision dialog shows kind, the peer's display, the account's
+   personal flag and the whole text — never the external id. Only the
+   peer's own user approves (another admin: 403). A peer revoked, an
+   account disabled or a snapshot changed since the proposal ends the
+   `ChannelSend` `failed` with a closed code (`peer_unavailable`,
+   `account_disabled`, `snapshot_changed`) and nothing is sent. Delivery
+   is the kind's adapter `send` (it chunks), once, never retried
+   (`SendFailed` → `failed` with the adapter's code; anything else or a
+   lost worker → `unknown_outcome`); the send itself is denied inside any
+   unattended run. Audited `channel.send` (kind, peer hash, length,
+   outcome, code). Email is refused (`unsupported_kind`) until D6 adds an
+   SMTP path for messages Friday starts itself (its reply path marks mail
+   `Auto-Submitted: auto-replied`). Non-personal accounts are allowed: it
+   is an owner-approved send.
 5. **Non-personal accounts get empty-context turns.** A `ChannelAccount`
    carries the owner's `personal` flag (default off, flipped only over the
    web, audited). Off: the turn's context scope is `none` — no memory, fact,
