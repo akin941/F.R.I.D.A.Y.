@@ -1000,6 +1000,15 @@ detail in `docs/prompts/phase-3-harness-v2/brief.md` branch table.
   is a web-session channel but approval decisions still need an explicit
   on-screen confirm; then the visual identity layer.
 
+### Friday v2 plan (proposed 2026-12-04)
+
+Automations, integrations, channels and a learning agent, after a feature
+survey of n8n, OpenClaw and Hermes Agent: Phase 14 Flows (ADR-019,
+Proposed), 15 Connector SDK + catalogue, 16 Channels, 17 Agent tools, 18
+Learning loop v2, 19 Providers and media. Plan:
+`docs/research/2026-12-friday-v2-plan.md`; Phase 14 brief:
+`docs/prompts/phase-14-flows/brief.md`.
+
 ### Friday 3.0 phases (accepted 2026-11-20)
 
 Plan: `docs/research/2026-11-roadmap-proposal.md` (revision 2; the owner

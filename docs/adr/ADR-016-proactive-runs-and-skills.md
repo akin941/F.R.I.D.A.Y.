@@ -9,6 +9,9 @@ Builds on ADR-001 (workspace axis), ADR-003 and its 2026-11-20 amendment
 decision 3 (gated actions are decided by the owner over the web),
 ADR-005/ADR-012 (learned content is proposed, never auto-promoted) and
 ADR-013 decision 6 (owner away = deny, for the node). Amends nothing.
+**Amended by ADR-019 (Proposed 2026-12-04):** decision 1's "no allow list"
+gains one narrow, computed exception — the effect allowlist of an
+owner-approved flow version.
 
 ## Context
 Until Phase 12 every action Friday took started from something the owner
