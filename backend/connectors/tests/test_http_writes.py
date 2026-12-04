@@ -65,7 +65,12 @@ def call(op=POST, arguments=None):
         else {"topic": "t1", "message": "Merhaba", "title": "Friday"}
     )
     return HttpBridge((op,)).call_tool(
-        MANIFEST, server_tool=op.server_tool, arguments=arguments, schema_sha256=op.pin(), timeout=5
+        MANIFEST,
+        server_tool=op.server_tool,
+        arguments=arguments,
+        schema_sha256=op.pin(),
+        timeout=5,
+        write=op.method == "POST",
     )
 
 
@@ -152,3 +157,42 @@ def test_the_write_pipeline_passes_the_workspace_and_maps_rate_limits():
     assert "workspace=execution.workspace" in source
     assert '"rate_limited": ErrorType.RATE_LIMITED' in source
     assert ConnectorWriteExecution.ErrorType.RATE_LIMITED == "rate_limited"
+
+
+def test_a_post_runs_only_from_the_write_pipeline_and_a_get_never_from_it(net):
+    with pytest.raises(ConnectorError) as exc:
+        HttpBridge((POST,)).call_tool(
+            MANIFEST,
+            server_tool="publish",
+            arguments={"topic": "t", "message": "m"},
+            schema_sha256=POST.pin(),
+            timeout=5,
+        )
+    assert exc.value.code == "not_allowed" and net["requests"] == []
+    get = HttpOperation(server_tool="g", host="api.example.org", path="/x", projection={"a": "a"})
+    with pytest.raises(ConnectorError):
+        HttpBridge((get,)).call_tool(
+            MANIFEST, server_tool="g", arguments={}, schema_sha256=get.pin(), timeout=5, write=True
+        )
+
+
+def test_policy_kinds_must_match_operation_methods():
+    from connectors.manifest import TOOL_READ, TOOL_WRITE
+    from connectors.manifests import check_http_policies
+
+    bridge = HttpBridge((POST,))
+    read = SimpleNamespace(
+        name="m", tools=(SimpleNamespace(name="p", kind=TOOL_READ, server_tool="publish"),)
+    )
+    with pytest.raises(ValueError):
+        check_http_policies(read, bridge)
+    write = SimpleNamespace(
+        name="m", tools=(SimpleNamespace(name="p", kind=TOOL_WRITE, server_tool="publish"),)
+    )
+    check_http_policies(write, bridge)
+
+
+def test_non_ascii_header_values_are_refused_before_any_send(net):
+    with pytest.raises(ConnectorError) as exc:
+        call(arguments={"topic": "t1", "message": "x", "title": "Günaydın"})
+    assert exc.value.code == "not_allowed" and net["requests"] == []

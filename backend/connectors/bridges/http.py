@@ -172,6 +172,10 @@ def validate_operation(op: HttpOperation) -> None:
             "authorization"
         }:
             raise ValueError(f"{op.server_tool}: header {name!r} cannot be declared")
+    if op.auth.startswith("header:") and op.auth[7:].lower() in {
+        name.lower() for name in op.request_headers
+    }:
+        raise ValueError(f"{op.server_tool}: a declared header collides with the credential")
     if op.auth and not op.credential:
         raise ValueError(f"{op.server_tool}: auth needs a credential name")
     if op.auth not in ("", "bearer") and not re.match(r"\Aheader:[A-Za-z0-9-]{1,40}\Z", op.auth):
@@ -452,7 +456,7 @@ def _mapped(mapping: dict, arguments: dict) -> dict:
 
 def _header_value(value) -> str:
     text = str(value)
-    if any(ch in text for ch in "\r\n\x00") or len(text) > 500:
+    if not text.isascii() or any(ch in text for ch in "\r\n\x00") or len(text) > 500:
         raise ConnectorError("not_allowed")
     return text
 
@@ -578,11 +582,23 @@ class HttpBridge:
         return {op.auth.split(":", 1)[1]: value}
 
     def call_tool(
-        self, manifest, *, server_tool, arguments, schema_sha256, timeout, workspace=None
+        self,
+        manifest,
+        *,
+        server_tool,
+        arguments,
+        schema_sha256,
+        timeout,
+        workspace=None,
+        write=False,
     ):
         op = self.operation(server_tool)
         if op is None:
             raise ConnectorError("tool_missing")
+        if (op.method == "POST") != bool(write):
+            # A POST runs only from the gated write pipeline; a GET never
+            # from it (CLAUDE.md rule 4).
+            raise ConnectorError("not_allowed")
         if op.pin() != schema_sha256:
             raise ConnectorError("pin_mismatch")
         cacheable = op.method == "GET" and not op.credential and op.cache_seconds > 0
@@ -609,6 +625,10 @@ class HttpBridge:
                     dropped_blocks=0,
                     listing=None,
                 )
+            if headers:
+                dumped = json.dumps(structured, ensure_ascii=False)
+                if any(secret and secret in dumped for secret in _secrets(headers)):
+                    structured = {}  # an echoed credential is never stored
             return CallResult(
                 texts=(),
                 structured={**structured, "status": status},

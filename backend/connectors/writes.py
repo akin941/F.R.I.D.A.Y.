@@ -330,6 +330,7 @@ def execute_claimed_write(execution_id, claim_token):
             schema_sha256=payload["schema_sha256"],
             timeout=settings.CONNECTOR_WRITE_TIMEOUT_SECONDS,
             workspace=execution.workspace,
+            write=True,
         )
     except mcp_client.ConnectorError as exc:
         if exc.listing is not None:

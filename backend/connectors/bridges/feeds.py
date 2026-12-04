@@ -144,11 +144,19 @@ class FeedsBridge:
     needs_workspace: bool = True
 
     def call_tool(
-        self, manifest, *, server_tool, arguments, schema_sha256, timeout, workspace=None
+        self,
+        manifest,
+        *,
+        server_tool,
+        arguments,
+        schema_sha256,
+        timeout,
+        workspace=None,
+        write=False,
     ):
         from connectors.feeds import FeedError, check_feed_url, live_feed
 
-        if server_tool != "items":
+        if server_tool != "items" or write:
             raise ConnectorError("tool_missing")
         if schema_sha256 != shape_pin():
             raise ConnectorError("pin_mismatch")
