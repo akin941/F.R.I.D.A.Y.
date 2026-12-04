@@ -316,9 +316,13 @@ class FlowWebhookView(APIView):
     `X-Friday-Signature` over `"<X-Friday-Timestamp>.<raw body>"` with the
     flow's secret. Checked in this order, before any run is created: the
     per-flow rate (cache counter), the body size, the timestamp window,
-    the signature (constant time), the replay cache. Every refusal looks
-    the same from outside (404 for an unknown flow or one without a
-    webhook; 401 for a bad or replayed signature) and stores nothing. The
+    the signature (constant time), the replay cache. An unknown flow, a
+    flow without a readable secret and a bad or replayed signature all get
+    the same 401 and store nothing. The rate counter is per flow and
+    counted before authentication (decision 10: no database work first),
+    so a caller who knows a flow's id can use up its minute -- accepted for
+    a loopback-only endpoint (Caddy exposes no `/api/v1/flows/hooks/`
+    path; exposing it needs an explicit matcher and per-IP limits). The
     JSON body reaches the run only as its untrusted `input`."""
 
     permission_classes = [AllowAny]
@@ -329,7 +333,10 @@ class FlowWebhookView(APIView):
         if cache.get_or_set(rate_key, 0, 120) >= settings.FLOWS_WEBHOOK_PER_MINUTE:
             return Response({"code": "throttled"}, status=status.HTTP_429_TOO_MANY_REQUESTS)
         cache.incr(rate_key)
-        length = int(request.headers.get("Content-Length") or 0)
+        try:
+            length = int(request.headers.get("Content-Length") or 0)
+        except ValueError:
+            return Response({"code": "invalid"}, status=status.HTTP_400_BAD_REQUEST)
         if length > settings.FLOWS_WEBHOOK_MAX_BYTES:
             return Response({"code": "invalid"}, status=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE)
         body = request.body
@@ -338,7 +345,8 @@ class FlowWebhookView(APIView):
         flow = Flow.objects.select_related("workspace__owner").filter(pk=flow_id).first()
         secret = decrypt_secret(flow.webhook_secret) if flow is not None else None
         if flow is None or not secret:
-            return _not_found()
+            # The same answer as a bad signature: no flow-existence oracle.
+            return Response({"code": "not_authenticated"}, status=status.HTTP_401_UNAUTHORIZED)
         timestamp = request.headers.get("X-Friday-Timestamp", "")
         signature = request.headers.get("X-Friday-Signature", "")
         try:

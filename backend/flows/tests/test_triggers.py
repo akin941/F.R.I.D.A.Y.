@@ -122,10 +122,38 @@ def test_approval_sets_the_next_run_and_the_beat_starts_it_once(owner, workspace
 def test_missed_runs_are_not_caught_up(owner, workspace):
     flow = approved(owner, workspace, {"kind": "schedule", "every_minutes": 30})
     much_later = flow.next_run_at + timedelta(days=2)
-    assert services.run_due_schedules(now=much_later) == 1
+    assert services.run_due_schedules(now=much_later) == 0
     flow.refresh_from_db()
     assert flow.next_run_at == much_later + timedelta(minutes=30)
-    assert FlowRun.objects.filter(flow=flow).count() == 1
+    assert not FlowRun.objects.filter(flow=flow).exists()
+    assert services.run_due_schedules(now=flow.next_run_at) == 1
+
+
+def test_re_enabling_starts_from_the_next_occurrence(owner, workspace):
+    flow = approved(owner, workspace, {"kind": "schedule", "every_minutes": 30})
+    services.update_flow(flow, actor=owner, channel=CHANNEL_WEB, fields={"enabled": False})
+    Flow.objects.filter(pk=flow.pk).update(next_run_at=timezone.now() - timedelta(hours=5))
+    flow.refresh_from_db()
+    services.update_flow(flow, actor=owner, channel=CHANNEL_WEB, fields={"enabled": True})
+    flow.refresh_from_db()
+    assert flow.next_run_at > timezone.now()
+    assert services.run_due_schedules() == 0
+
+
+def test_retiring_the_approved_version_clears_the_schedule(owner, workspace):
+    flow = approved(owner, workspace, {"kind": "schedule", "every_minutes": 30})
+    services.retire_version(flow.versions.get(), actor=owner, channel=CHANNEL_WEB)
+    flow.refresh_from_db()
+    assert flow.next_run_at is None
+
+
+def test_a_waiting_run_is_never_pruned(owner, workspace):
+    flow = approved(owner, workspace, {"kind": "manual"})
+    run = services.request_run(flow, actor=owner, channel=CHANNEL_WEB)
+    FlowRun.objects.filter(pk=run.pk).update(
+        status=FlowRun.Status.WAITING, created_at=timezone.now() - timedelta(days=90)
+    )
+    assert services.prune_runs() == 0
 
 
 def test_disabled_retired_and_manual_flows_never_start(owner, workspace):
@@ -204,11 +232,48 @@ def test_a_replayed_call_is_refused(hooked):
     assert FlowRun.objects.count() == 1
 
 
-def test_unknown_flows_and_flows_without_a_secret_are_404(owner, workspace, credential_key):
+def test_unknown_flows_and_flows_without_a_secret_look_like_a_bad_signature(
+    owner, workspace, credential_key
+):
+    import uuid
+
     flow = approved(owner, workspace, {"kind": "webhook"})
-    assert post_hook(flow, "anything", {}).status_code == 404
+    assert post_hook(flow, "anything", {}).status_code == 401
     Flow.objects.filter(pk=flow.pk).update(webhook_secret="garbage")
-    assert post_hook(flow, "anything", {}).status_code == 404
+    assert post_hook(flow, "anything", {}).status_code == 401
+    flow.pk = uuid.uuid4()
+    assert post_hook(flow, "anything", {}).status_code == 401
+
+
+def test_a_changed_credential_key_makes_the_secret_unreadable(hooked, settings):
+    flow, secret = hooked
+    settings.FRIDAY_CREDENTIAL_KEY = Fernet.generate_key().decode()
+    assert post_hook(flow, secret, {"a": 1}).status_code == 401
+    assert not FlowRun.objects.exists()
+
+
+def test_malformed_headers_are_refused_not_500(hooked):
+    flow, secret = hooked
+    raw = b"{}"
+    client = APIClient()
+    url = f"/api/v1/flows/hooks/{flow.pk}"
+    ts = str(int(time.time()))
+    bad_sig = client.post(
+        url,
+        data=raw,
+        content_type="application/json",
+        HTTP_X_FRIDAY_TIMESTAMP=ts,
+        HTTP_X_FRIDAY_SIGNATURE="\u00e9" * 64,
+    )
+    assert bad_sig.status_code == 401
+    bad_length = client.post(
+        url,
+        data=raw,
+        content_type="application/json",
+        HTTP_X_FRIDAY_TIMESTAMP=ts,
+        CONTENT_LENGTH="abc",
+    )
+    assert bad_length.status_code in (400, 401)
 
 
 def test_a_secret_for_a_non_webhook_flow_starts_nothing(
@@ -216,7 +281,7 @@ def test_a_secret_for_a_non_webhook_flow_starts_nothing(
 ):
     flow = approved(owner, workspace, {"kind": "schedule", "every_minutes": 30})
     secret = web_client(owner).post(f"/api/v1/flows/{flow.pk}/webhook-secret").json()["secret"]
-    assert post_hook(flow, secret, {}).status_code == 404
+    assert post_hook(flow, secret, {}).status_code == 404  # signed, but not a webhook flow
     assert not FlowRun.objects.exists()
 
 

@@ -16,6 +16,7 @@ Webhooks: `sign(secret, timestamp, body)` = hex HMAC-SHA256 over
 
 import hashlib
 import hmac
+import logging
 import re
 import secrets
 from datetime import datetime, timedelta
@@ -24,6 +25,7 @@ from cryptography.fernet import Fernet, InvalidToken
 from django.conf import settings
 from django.utils import timezone
 
+logger = logging.getLogger(__name__)
 AT_RE = re.compile(r"\A([01][0-9]|2[0-3]):([0-5][0-9])\Z")
 MIN_EVERY = 5
 MAX_EVERY = 24 * 60
@@ -110,6 +112,9 @@ def decrypt_secret(encrypted: str) -> str | None:
     try:
         return _fernet().decrypt(encrypted.encode()).decode()
     except (InvalidToken, CredentialKeyMissing):
+        # A changed or missing FRIDAY_CREDENTIAL_KEY: the owner re-issues the
+        # secret. Logged without the value.
+        logger.warning("flows: a stored webhook secret is unreadable (credential key changed?)")
         return None
 
 
@@ -119,4 +124,7 @@ def sign(secret: str, timestamp: str, body: bytes) -> str:
 
 
 def verify(secret: str, timestamp: str, body: bytes, signature: str) -> bool:
-    return hmac.compare_digest(sign(secret, timestamp, body), signature or "")
+    """Constant-time, on bytes: a non-ASCII header (latin-1 from WSGI) is a
+    mismatch, never an exception."""
+    provided = (signature or "").encode("utf-8", "replace")
+    return hmac.compare_digest(sign(secret, timestamp, body).encode(), provided)

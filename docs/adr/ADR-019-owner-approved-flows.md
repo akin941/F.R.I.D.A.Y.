@@ -116,7 +116,10 @@ steps.
     secret stored encrypted (Fernet with `FRIDAY_CREDENTIAL_KEY`; until
     the Phase 15 vault lands the secret is shown once and stored
     encrypted the same way). Loopback still means any local process or
-    browser page can reach the endpoint; the HMAC is the control.
+    browser page can reach the endpoint; the HMAC is the control. The local
+    Caddy forwards no `/api/v1/flows/hooks/` path; exposing it (the VPS
+    plan) needs an explicit matcher and per-IP limits in front of the
+    per-flow rate.
 
 ## Consequences
 - The deny-by-default guard stays the mechanism; the allowlist is the

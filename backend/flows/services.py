@@ -21,6 +21,8 @@ from flows.models import Flow, FlowRun, FlowVersion
 from workspaces.models import Workspace
 
 MAX_INPUT_BYTES = 8 * 1024
+# A scheduled start later than this past its due time is skipped, not run.
+SCHEDULE_GRACE = timedelta(minutes=2)
 
 
 class FlowsError(Exception):
@@ -101,6 +103,11 @@ def update_flow(flow, *, actor, channel, fields):
     if "enabled" in fields:
         if not isinstance(fields["enabled"], bool):
             raise FlowsError("enabled must be true or false.")
+        if fields["enabled"] and not flow.enabled:
+            # Re-enabling starts from the next future occurrence: no stale
+            # run fires for the time it was off.
+            flow.next_run_at = _next_scheduled(flow, timezone.now())
+            changed.append("next_run_at")
         flow.enabled = fields["enabled"]
         changed.append("enabled")
     if changed:
@@ -229,6 +236,11 @@ def retire_version(version, *, actor, channel):
             pk=version.pk,
             status__in=[FlowVersion.Status.DRAFT, FlowVersion.Status.APPROVED],
         ).update(status=FlowVersion.Status.RETIRED)
+        if (
+            updated
+            and not version.flow.versions.filter(status=FlowVersion.Status.APPROVED).exists()
+        ):
+            Flow.objects.filter(pk=version.flow_id).update(next_run_at=None)
     if not updated:
         raise FlowsError("This version is already retired.")
     _audit(
@@ -415,6 +427,13 @@ def record_finished(run):
     )
 
 
+def _next_scheduled(flow, now):
+    from flows.schedule import next_occurrence
+
+    version = flow.versions.filter(status=FlowVersion.Status.APPROVED).order_by("-number").first()
+    return next_occurrence(version.definition.get("trigger", {}), now) if version else None
+
+
 def set_webhook_secret(flow, *, actor, channel):
     """Rotate the flow's webhook secret; returns the clear secret, shown to
     the owner once and never stored in clear (ADR-019 decision 10)."""
@@ -464,6 +483,9 @@ def run_due_schedules(now=None):
         following = next_occurrence(trigger, now) if trigger.get("kind") == "schedule" else None
         claimed = Flow.objects.filter(pk=flow_id, next_run_at=due_at).update(next_run_at=following)
         if not claimed or following is None:
+            continue
+        if now - due_at > SCHEDULE_GRACE:
+            # Missed (the beat was down): advance only, never catch up.
             continue
         try:
             start_unattended_run(flow, trigger_kind=FlowRun.TriggerKind.SCHEDULE)
