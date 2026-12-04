@@ -1,0 +1,131 @@
+"""Version approval (Phase 14 branch 2a, ADR-019 decisions 1-3).
+
+- `effect_allowlist(definition, workspace)`: the version's computed
+  allowlist -- one entry per read tool its `read` steps name, each with a
+  fingerprint of the tool's spec, plus `notify` when it has notify steps.
+- `pinning_problems(definition)`: the `read` arguments a flow fills from
+  derived data (a template over `input`, `steps.*` or a loop variable)
+  while the tool counts them as scope fields. Such a version cannot be
+  approved (an attended draft run is unaffected).
+- `allowlist_hash(allowlist)`: what the approve call must echo.
+"""
+
+import hashlib
+import json
+
+from flows import templates
+from flows.schema import read_tools_used
+from tools import registry
+
+TRUSTED_ROOTS = frozenset({"now"})
+
+
+def spec_fingerprint(spec) -> str:
+    serializer = spec.argument_serializer
+    try:
+        fields = sorted(serializer().fields) if serializer is not None else []
+    except Exception:  # noqa: BLE001 -- an unusual serializer still fingerprints by name
+        fields = [getattr(serializer, "__name__", "unknown")]
+    material = {
+        "name": spec.name,
+        "fields": fields,
+        "data_class": spec.data_class,
+        "channels": sorted(spec.channels),
+        "mode": spec.mode,
+        "scope_fields": sorted(spec.scope_fields) if spec.scope_fields is not None else None,
+    }
+    return hashlib.sha256(
+        json.dumps(material, sort_keys=True, separators=(",", ":")).encode()
+    ).hexdigest()
+
+
+def _has_notify(steps) -> bool:
+    for step in steps or []:
+        if step.get("kind") == "notify":
+            return True
+        if step.get("kind") == "foreach" and _has_notify(step.get("steps")):
+            return True
+    return False
+
+
+def effect_allowlist(definition: dict) -> list[dict]:
+    allowlist = []
+    for name in read_tools_used(definition):
+        spec = registry.get_read_tool(name)
+        allowlist.append(
+            {
+                "effect": "read_tool",
+                "subject": name,
+                "fingerprint": spec_fingerprint(spec) if spec is not None else "",
+            }
+        )
+    if _has_notify(definition.get("steps")):
+        allowlist.append({"effect": "flow_notify", "subject": "run", "fingerprint": ""})
+    return allowlist
+
+
+def allowlist_hash(allowlist: list[dict]) -> str:
+    return hashlib.sha256(
+        json.dumps(allowlist, sort_keys=True, separators=(",", ":")).encode()
+    ).hexdigest()
+
+
+def _derived(value) -> bool:
+    """Whether any template inside `value` reads something other than the
+    trusted roots."""
+    if isinstance(value, dict):
+        return any(_derived(item) for item in value.values())
+    if isinstance(value, list):
+        return any(_derived(item) for item in value)
+    if not isinstance(value, str):
+        return False
+    for match in templates.TEMPLATE_RE.finditer(value):
+        root = match.group(1).split("|", 1)[0].strip().split(".", 1)[0]
+        if root not in TRUSTED_ROOTS:
+            return True
+    return False
+
+
+def pinning_problems(definition: dict) -> list[tuple[str, str]]:
+    problems = []
+
+    def walk(steps, prefix):
+        for index, step in enumerate(steps or []):
+            path = f"{prefix}[{index}]"
+            if step.get("kind") == "read":
+                spec = registry.get_read_tool(step.get("tool"))
+                scope = None if spec is None else spec.scope_fields
+                for key, value in (step.get("args") or {}).items():
+                    if (scope is None or key in scope) and _derived(value):
+                        problems.append((f"{path}.args.{key}", "unpinned_scope"))
+            if step.get("kind") == "foreach":
+                walk(step.get("steps"), f"{path}.steps")
+
+    walk(definition.get("steps"), "steps")
+    return problems
+
+
+def unavailable_tools(definition: dict, readable: list[str]) -> list[tuple[str, str]]:
+    allowed = set(readable)
+    return [
+        (f"tool:{name}", "unknown_tool")
+        for name in read_tools_used(definition)
+        if name not in allowed
+    ]
+
+
+def allowlist_effects(allowlist: list[dict]) -> frozenset:
+    """The (effect, subject) pairs for `core.unattended.unattended_run`."""
+    return frozenset((entry["effect"], entry["subject"]) for entry in allowlist)
+
+
+def drifted(stored: list[dict]) -> bool:
+    """Whether a stored allowlist no longer matches the live tool specs
+    (a tool changed or disappeared since approval)."""
+    for entry in stored:
+        if entry["effect"] != "read_tool":
+            continue
+        spec = registry.get_read_tool(entry["subject"])
+        if spec is None or spec_fingerprint(spec) != entry["fingerprint"]:
+            return True
+    return False

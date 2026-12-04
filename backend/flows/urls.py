@@ -6,7 +6,10 @@ from flows.views import (
     FlowRunCancelView,
     FlowRunDetailView,
     FlowRunListView,
+    FlowVersionApproveView,
     FlowVersionListView,
+    FlowVersionRetireView,
+    FlowVersionReviewView,
 )
 
 urlpatterns = [
@@ -16,4 +19,19 @@ urlpatterns = [
     path("flows/<uuid:flow_id>", FlowDetailView.as_view(), name="flow-detail"),
     path("flows/<uuid:flow_id>/versions", FlowVersionListView.as_view(), name="flow-versions"),
     path("flows/<uuid:flow_id>/runs", FlowRunListView.as_view(), name="flow-runs"),
+    path(
+        "flows/<uuid:flow_id>/versions/<uuid:version_id>/review",
+        FlowVersionReviewView.as_view(),
+        name="flow-version-review",
+    ),
+    path(
+        "flows/<uuid:flow_id>/versions/<uuid:version_id>/approve",
+        FlowVersionApproveView.as_view(),
+        name="flow-version-approve",
+    ),
+    path(
+        "flows/<uuid:flow_id>/versions/<uuid:version_id>/retire",
+        FlowVersionRetireView.as_view(),
+        name="flow-version-retire",
+    ),
 ]

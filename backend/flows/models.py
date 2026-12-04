@@ -30,7 +30,11 @@ class Flow(WorkspaceScopedModel, TimestampedModel):
 
 class FlowVersionQuerySet(models.QuerySet):
     def update(self, **kwargs):
-        if set(kwargs) - FlowVersion.MUTABLE_FIELDS - {"updated_at"}:
+        allowed = set(FlowVersion.MUTABLE_FIELDS) | {"updated_at"}
+        # The allowlist is set only together with the approval transition.
+        if kwargs.get("status") == FlowVersion.Status.APPROVED:
+            allowed.add("effect_allowlist")
+        if set(kwargs) - allowed:
             raise ValueError("A flow version's definition is immutable.")
         return super().update(**kwargs)
 

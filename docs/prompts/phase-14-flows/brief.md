@@ -135,9 +135,14 @@ ADR-019's per-version allowlist.
 ## Branches
 1. `feat/p14-flows-core` — D1–D8, tests (schema, templates, engine,
    permissions role × endpoint, workspace isolation, audit).
-2. `feat/p14-flows-approval` — ADR-019: per-version approval, the
-   allowlist, `deny_if_unattended(effect, subject=)`, `approval` and
-   `llm` steps, budgets.
+2. Split in two (2026-12-04): `feat/p14-flows-approval` (2a) — version
+   review/approve/retire with the echoed sha256 + allowlist hash, the
+   computed allowlist with spec fingerprints and drift check,
+   `ReadToolSpec.scope_fields` (fail-closed) and argument pinning,
+   `deny_if_unattended(effect, subject=)` with `allowed_effects`;
+   `feat/p14-flows-steps` (2b) — the `flow` channel and unattended
+   execution from an approved version, `approval` and `llm` steps, the
+   decision listener and resume, card caps, budgets.
 3. `feat/p14-flows-triggers` — schedule, loopback webhook (HMAC), internal
    events, retries/backoff, error flow, retention, notices bridge.
 4. `feat/p14-flows-ui` — `/flows` pages and HUD line.

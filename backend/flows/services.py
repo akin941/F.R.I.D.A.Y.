@@ -147,6 +147,86 @@ def create_version(flow, *, actor, channel, definition):
         return _create_version(flow, actor=actor, definition=definition)
 
 
+def preview_version(version):
+    """What the owner sees before approving (ADR-019 decisions 1-3)."""
+    from flows import approval
+
+    allowlist = approval.effect_allowlist(version.definition)
+    problems = approval.pinning_problems(version.definition) + approval.unavailable_tools(
+        version.definition, readable_tools(version.flow.workspace)
+    )
+    return {
+        "sha256": version.sha256,
+        "allowlist": allowlist,
+        "allowlist_hash": approval.allowlist_hash(allowlist),
+        "problems": [{"path": path, "code": code} for path, code in problems],
+        "approvable": version.status == FlowVersion.Status.DRAFT and not problems,
+    }
+
+
+def approve_version(version, *, actor, channel, sha256, allowlist_hash):
+    """Approve one draft: the owner over the web, echoing the sha256 and
+    the allowlist hash they were shown. Any other approved version of the
+    flow is retired in the same transaction."""
+
+    flow = version.flow
+    _require_owner(actor=actor, workspace=flow.workspace, channel=channel)
+    with transaction.atomic():
+        Flow.objects.select_for_update().filter(pk=flow.pk).first()
+        version = FlowVersion.objects.get(pk=version.pk)
+        if version.status != FlowVersion.Status.DRAFT:
+            raise FlowsError("Only a draft can be approved.")
+        if schema.definition_sha256(version.definition) != version.sha256:
+            raise FlowsError("The version does not match its hash.", code="invalid")
+        preview = preview_version(version)
+        if preview["problems"]:
+            raise FlowsError(
+                "This version cannot be approved.",
+                problems=[(p["path"], p["code"]) for p in preview["problems"]],
+            )
+        if sha256 != version.sha256 or allowlist_hash != preview["allowlist_hash"]:
+            raise FlowsError("The version changed since you reviewed it.", code="conflict")
+        now = timezone.now()
+        FlowVersion.objects.filter(flow=flow, status=FlowVersion.Status.APPROVED).update(
+            status=FlowVersion.Status.RETIRED
+        )
+        FlowVersion.objects.filter(pk=version.pk).update(
+            status=FlowVersion.Status.APPROVED,
+            approved_by=actor,
+            approved_at=now,
+            effect_allowlist=preview["allowlist"],
+        )
+        _audit(
+            "flow.version_approved",
+            actor=actor,
+            workspace=flow.workspace,
+            resource=version,
+            number=version.number,
+            effects=[f"{e['effect']}:{e['subject']}" for e in preview["allowlist"]],
+        )
+    version.refresh_from_db()
+    return version
+
+
+def retire_version(version, *, actor, channel):
+    _require_owner(actor=actor, workspace=version.flow.workspace, channel=channel)
+    updated = FlowVersion.objects.filter(
+        pk=version.pk,
+        status__in=[FlowVersion.Status.DRAFT, FlowVersion.Status.APPROVED],
+    ).update(status=FlowVersion.Status.RETIRED)
+    if not updated:
+        raise FlowsError("This version is already retired.")
+    _audit(
+        "flow.version_retired",
+        actor=actor,
+        workspace=version.flow.workspace,
+        resource=version,
+        number=version.number,
+    )
+    version.refresh_from_db()
+    return version
+
+
 def _reap_stuck(workspace):
     """Runs left `running` by a dead worker past twice the timeout."""
     cutoff = timezone.now() - timedelta(seconds=2 * settings.FLOWS_RUN_TIMEOUT_S + 60)
