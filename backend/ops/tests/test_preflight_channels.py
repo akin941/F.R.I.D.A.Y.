@@ -44,6 +44,8 @@ def test_an_enabled_account_needs_its_vault_credentials(owner_ws, settings):
 
     settings.FRIDAY_CREDENTIAL_KEY = Fernet.generate_key().decode()
     settings.TELEGRAM_BOT_TOKEN = ""
+    settings.SIGNAL_CLI_URL = "http://signal-cli:8080"  # Signal: daemon settings, no vault
+    settings.SIGNAL_ACCOUNT = "+15550001111"
     owner, workspace = owner_ws
     ChannelAccount.objects.create(
         workspace=workspace, kind="slack", enabled=True, pairing_mode="silent"

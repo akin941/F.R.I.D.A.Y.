@@ -4480,16 +4480,27 @@ def _channel_label(account):
 def _check_channels_accounts():
     """Each enabled channel account has every vault credential its kind's
     adapter reads (`channel_<kind>` stub, Phase 16 N2); Telegram may fall
-    back to TELEGRAM_BOT_TOKEN. Names only, never a value. WARN."""
+    back to TELEGRAM_BOT_TOKEN; Signal (no credential, D5) needs an allowed
+    SIGNAL_CLI_URL and a SIGNAL_ACCOUNT. Names and codes only, never a
+    value. WARN."""
     from channels.kinds import CREDENTIAL_NAMES, ENV_FALLBACK, VAULT_CONNECTOR
     from channels.models import ChannelAccount
     from connectors.models import Credential
+    from core.channels import CHANNEL_SIGNAL
 
     enabled = list(ChannelAccount.objects.filter(enabled=True).order_by("kind"))
     if not enabled:
         return CheckResult("channels_accounts", PASS, "no channel account enabled")
     missing = []
+    misconfigured = []
     for account in enabled:
+        if account.kind == CHANNEL_SIGNAL:
+            # Signal stores no credential (D5): its daemon settings instead.
+            from channels.adapters.signal import config_problem
+
+            problem = config_problem()
+            if problem:
+                misconfigured.append(f"{_channel_label(account)}={problem}")
         have = set(
             Credential.objects.filter(
                 workspace_id=account.workspace_id, connector=VAULT_CONNECTOR[account.kind]
@@ -4500,12 +4511,18 @@ def _check_channels_accounts():
             if name in have or (env_name and getattr(settings, env_name, "")):
                 continue
             missing.append(f"{_channel_label(account)}:{name}")
+    problems = []
     if missing:
-        return CheckResult(
-            "channels_accounts",
-            WARN,
-            "enabled without its credential (store it on /connectors): " + ", ".join(missing),
+        problems.append(
+            "enabled without its credential (store it on /connectors): " + ", ".join(missing)
         )
+    if misconfigured:
+        problems.append(
+            "Signal daemon not configured (SIGNAL_CLI_URL / SIGNAL_ACCOUNT, "
+            "docs/runbooks/channels.md): " + ", ".join(misconfigured)
+        )
+    if problems:
+        return CheckResult("channels_accounts", WARN, "; ".join(problems))
     return CheckResult(
         "channels_accounts", PASS, f"{len(enabled)} enabled account(s) have their credentials"
     )
