@@ -126,6 +126,44 @@ describe("FlowsView", () => {
   });
 });
 
+describe("FlowsView drafts", () => {
+  it("fills the editor with Friday's draft and saves nothing by itself", async () => {
+    const calls = stub({
+      "GET /api/flows?workspace=w1": json({ flows: [] }),
+      "POST /api/flows/draft?workspace=w1": json({
+        name: "Sabah selamı",
+        definition: { schema: 1, trigger: { kind: "manual" }, steps: [{ id: "r", kind: "read", tool: "x" }] },
+        problems: [{ path: "steps[0].tool", code: "unknown_tool" }],
+      }),
+    });
+    render(<FlowsView />);
+    await screen.findByTestId("flows-empty");
+    await userEvent.type(screen.getByLabelText("Akış tarifi"), "Her sabah selam ver");
+    await userEvent.click(screen.getByRole("button", { name: "Taslak yaz" }));
+    await screen.findByTestId("flow-draft-notice");
+    expect(screen.getByLabelText("Ad")).toHaveValue("Sabah selamı");
+    expect((screen.getByLabelText("Tanım") as HTMLTextAreaElement).value).toContain('"tool": "x"');
+    expect(within(screen.getByTestId("flow-problems")).getByText(/Bilinmeyen araç/)).toBeInTheDocument();
+    expect(calls.map((c) => `${c.method} ${c.url}`)).toEqual([
+      "GET /api/flows?workspace=w1",
+      "POST /api/flows/draft?workspace=w1",
+    ]);
+    expect(calls[1]!.body).toEqual({ request: "Her sabah selam ver" });
+  });
+
+  it("shows the flow code for an unusable draft", async () => {
+    stub({
+      "GET /api/flows?workspace=w1": json({ flows: [] }),
+      "POST /api/flows/draft?workspace=w1": json({ code: "draft_unusable", detail: "x" }, 400),
+    });
+    render(<FlowsView />);
+    await screen.findByTestId("flows-empty");
+    await userEvent.type(screen.getByLabelText("Akış tarifi"), "?");
+    await userEvent.click(screen.getByRole("button", { name: "Taslak yaz" }));
+    expect(await screen.findByText(/kullanılabilir bir taslak üretemedi/)).toBeInTheDocument();
+  });
+});
+
 describe("FlowDetailView", () => {
   function routes(extra: Record<string, Handler | Handler[]> = {}) {
     return {

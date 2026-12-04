@@ -93,6 +93,7 @@ describe("flows BFF routes", () => {
 
   const mutations: [string, string, string, Record<string, string>, unknown, string, number][] = [
     ["@/app/api/flows/route", "POST", `/api/flows?workspace=${WS}`, {}, { name: "a" }, `/flows?workspace=${WS}`, 201],
+    ["@/app/api/flows/draft/route", "POST", `/api/flows/draft?workspace=${WS}`, {}, { request: "a" }, `/flows/draft?workspace=${WS}`, 200],
     ["@/app/api/flows/[flowId]/route", "PATCH", `/api/flows/${ID}`, { flowId: ID }, { enabled: false }, `/flows/${ID}`, 200],
     ["@/app/api/flows/[flowId]/versions/route", "POST", `/api/flows/${ID}/versions`, { flowId: ID }, { definition: {} }, `/flows/${ID}/versions`, 201],
     ["@/app/api/flows/[flowId]/runs/route", "POST", `/api/flows/${ID}/runs`, { flowId: ID }, {}, `/flows/${ID}/runs`, 202],

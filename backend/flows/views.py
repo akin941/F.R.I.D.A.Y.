@@ -58,6 +58,8 @@ def _error(exc):
         return Response(body, status=status.HTTP_409_CONFLICT)
     if isinstance(exc, services.FlowsThrottled):
         return Response(body, status=status.HTTP_429_TOO_MANY_REQUESTS)
+    if exc.code == "draft_unavailable":
+        return Response(body, status=status.HTTP_503_SERVICE_UNAVAILABLE)
     return Response(body, status=status.HTTP_400_BAD_REQUEST)
 
 
@@ -122,6 +124,28 @@ class FlowListView(APIView):
         except services.FlowsError as exc:
             return _error(exc)
         return Response(FlowSerializer(flow).data, status=status.HTTP_201_CREATED)
+
+
+class FlowDraftView(APIView):
+    """`POST /api/v1/flows/draft?workspace=` `{"request": "..."}` -> a draft
+    `{name, definition, problems}` (branch 5). Nothing is stored."""
+
+    permission_classes = _PERMISSIONS
+
+    def post(self, request):
+        workspace = _workspace(request)
+        if workspace is None:
+            return _not_found()
+        try:
+            result = services.draft_flow(
+                actor=request.user,
+                workspace=workspace,
+                channel=request_channel(request),
+                request_text=_body(request).get("request"),
+            )
+        except services.FlowsError as exc:
+            return _error(exc)
+        return Response(result)
 
 
 class FlowDetailView(APIView):

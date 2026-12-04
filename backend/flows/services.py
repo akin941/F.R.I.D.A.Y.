@@ -88,6 +88,35 @@ def create_flow(*, actor, workspace, channel, name, description="", definition=N
     return flow
 
 
+def draft_flow(*, actor, workspace, channel, request_text):
+    """Branch 5 (ADR-019 decision 6): the assistant drafts a definition from
+    the owner's words. Owner over the web only; nothing is saved -- the
+    owner saves the draft (a new draft version) and approves it on review.
+    Audited without the request or the draft."""
+    from flows import drafting
+
+    _require_owner(actor=actor, workspace=workspace, channel=channel)
+    if not isinstance(request_text, str) or not request_text.strip():
+        raise FlowsError("Describe the flow.", code="invalid")
+    if len(request_text) > drafting.MAX_REQUEST_CHARS:
+        raise FlowsError("The description is too long.", code="invalid")
+    try:
+        result = drafting.draft(actor=actor, workspace=workspace, request_text=request_text.strip())
+    except drafting.DraftThrottled:
+        raise FlowsThrottled("Daily draft limit reached.") from None
+    except drafting.DraftError as exc:
+        _audit("flow.draft_requested", actor=actor, workspace=workspace, outcome=exc.code)
+        raise FlowsError("No usable draft.", code=exc.code) from None
+    _audit(
+        "flow.draft_requested",
+        actor=actor,
+        workspace=workspace,
+        outcome="ok",
+        problems=len(result["problems"]),
+    )
+    return result
+
+
 def update_flow(flow, *, actor, channel, fields):
     _require_owner(actor=actor, workspace=flow.workspace, channel=channel)
     unknown = set(fields) - {"name", "description", "enabled"}

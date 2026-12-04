@@ -278,7 +278,7 @@ def test_the_purpose_is_tiered_bypasses_compression_and_seeds_one_prompt(setting
     migration = import_module("ai_core.migrations.0014_flows_llm_prompt_and_budget")
     assert settings.AI_PURPOSE_TIERS["flows.llm"] == "cheap"
     assert "flows.llm" in compression.COMPRESSION_BYPASS
-    assert settings.AI_FLOWS_PURPOSES == ("flows.llm",)
+    assert settings.AI_FLOWS_PURPOSES == ("flows.llm", "flows.draft")
     assert seed_ai_defaults.FRIDAY_FLOWS_LLM_V1 == migration.PROMPT_V1
 
 
