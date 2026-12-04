@@ -74,3 +74,24 @@ def test_without_a_key(settings, owner, personal):
     assert _row().status == PASS  # nothing stored
     with pytest.raises(CommandError):
         call_command("rotate_credential_key", stdout=StringIO())
+
+
+def test_rotation_refuses_a_bad_previous_key_and_reports_unreadable_rows(settings, owner, personal):
+    settings.FRIDAY_CREDENTIAL_KEY = Fernet.generate_key().decode()
+    settings.FRIDAY_CREDENTIAL_KEY_PREVIOUS = "not-a-key"
+    with pytest.raises(CommandError):
+        call_command("rotate_credential_key", stdout=StringIO())
+    settings.FRIDAY_CREDENTIAL_KEY_PREVIOUS = ""
+    credentials.create_credential(
+        actor=owner,
+        workspace=personal,
+        channel=CHANNEL_WEB,
+        connector="github",
+        name="token",
+        kind="bearer",
+        value=SECRET,
+    )
+    settings.FRIDAY_CREDENTIAL_KEY = Fernet.generate_key().decode()
+    with pytest.raises(CommandError) as exc:
+        call_command("rotate_credential_key", stdout=StringIO())
+    assert "unreadable" in str(exc.value) and SECRET not in str(exc.value)

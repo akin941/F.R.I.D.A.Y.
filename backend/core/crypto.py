@@ -42,6 +42,12 @@ def _fernet() -> MultiFernet:
     return MultiFernet([current, previous] if previous is not None else [current])
 
 
+def previous_key_invalid() -> bool:
+    """FRIDAY_CREDENTIAL_KEY_PREVIOUS is set but not a usable key."""
+    raw = getattr(settings, "FRIDAY_CREDENTIAL_KEY_PREVIOUS", "") or ""
+    return bool(raw) and _key(raw) is None
+
+
 def key_configured() -> bool:
     try:
         _fernet()

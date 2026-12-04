@@ -180,13 +180,14 @@ function Trash({ workspaceId }: { workspaceId: string }) {
     void queryClient.invalidateQueries({ queryKey: queryKeys.activitySummary() });
   }
 
-  const loading =
-    tasks.isPending || documents.isPending || flows.isPending || (personal && credentials.isPending);
+  // Credentials are optional here: only the installation owner may list
+  // them, so a refusal (another member's personal workspace) or a failure
+  // never hides the other rows -- the section simply does not show.
+  const loading = tasks.isPending || documents.isPending || flows.isPending;
   const failed =
     (tasks.isError && !tasks.data) ||
     (documents.isError && !documents.data) ||
-    (flows.isError && !flows.data) ||
-    (credentials.isError && !credentials.data);
+    (flows.isError && !flows.data);
   const tooMany = selectedItems.length > PURGE_MAX_ITEMS;
 
   return (
@@ -206,7 +207,7 @@ function Trash({ workspaceId }: { workspaceId: string }) {
 
       {failed ? (
         <ErrorState
-          error={tasks.error ?? documents.error ?? flows.error ?? credentials.error}
+          error={tasks.error ?? documents.error ?? flows.error}
           title={copy.loadFailed}
           onRetry={() => {
             void tasks.refetch();

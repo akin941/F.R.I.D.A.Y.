@@ -22,6 +22,8 @@ class Command(BaseCommand):
     def handle(self, *args, **options):
         if not crypto.key_configured():
             raise CommandError("FRIDAY_CREDENTIAL_KEY is not set or not a valid Fernet key.")
+        if crypto.previous_key_invalid():
+            raise CommandError("FRIDAY_CREDENTIAL_KEY_PREVIOUS is set but not a valid Fernet key.")
         done, unreadable = 0, []
         with transaction.atomic():
             for row in Credential.all_objects.select_for_update().only("pk", "ciphertext"):
@@ -46,8 +48,7 @@ class Command(BaseCommand):
                 done += 1
         self.stdout.write(f"re-encrypted {done} secret(s) under the current key")
         if unreadable:
-            self.stdout.write(
-                self.style.WARNING(
-                    "unreadable with every configured key (re-issue them): " + ", ".join(unreadable)
-                )
+            raise CommandError(
+                f"{len(unreadable)} secret(s) unreadable with every configured key "
+                "(the others were re-encrypted; re-issue these): " + ", ".join(unreadable)
             )

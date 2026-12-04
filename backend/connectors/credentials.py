@@ -84,8 +84,8 @@ def known_connectors() -> list[str]:
     return sorted(m.name for m in list_manifests() if not m.blocked)
 
 
-def require_vault_owner_web(*, actor, workspace, channel):
-    deny_if_unattended("credential_write")
+def require_vault_owner_web(*, actor, workspace, channel, effect="credential_write"):
+    deny_if_unattended(effect)
     try:
         require_owner_web(actor=actor, workspace=workspace, channel=channel)
     except OwnerWebRequired as exc:
@@ -137,7 +137,9 @@ def _encrypt(value):
 
 
 def list_credentials(*, actor, workspace, channel, trashed=False):
-    require_vault_owner_web(actor=actor, workspace=workspace, channel=channel)
+    require_vault_owner_web(
+        actor=actor, workspace=workspace, channel=channel, effect="credential_read"
+    )
     rows = Credential.all_objects.for_actor(actor, workspace=workspace)
     return rows.filter(deleted_at__isnull=not trashed).order_by("connector", "name")
 
@@ -188,9 +190,11 @@ def rotate_credential(*, actor, channel, credential_id, value):
     value = _clean_value(value)
     _check_kind_value(credential.kind, value)
     now = timezone.now()
-    Credential.objects.filter(pk=credential.pk).update(
+    updated = Credential.objects.filter(pk=credential.pk, deleted_at__isnull=True).update(
         ciphertext=_encrypt(value), hint=_hint(value), rotated_at=now, updated_at=now
     )
+    if not updated:
+        return None  # trashed meanwhile
     credential.refresh_from_db()
     _audit(
         "connector.credential_rotated",

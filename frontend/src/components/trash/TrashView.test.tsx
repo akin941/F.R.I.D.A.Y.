@@ -246,4 +246,15 @@ describe("TrashView", () => {
     await waitFor(() => expect(screen.queryByTestId(`trash-credential-${CRED_ID}`)).not.toBeInTheDocument());
     expect(fetchMock).toHaveBeenCalledWith(`/api/connectors/credentials/${CRED_ID}/restore`, expect.objectContaining({ method: "POST" }));
   });
+
+  it("a refused credentials list never hides the other rows", async () => {
+    stub([task()], [], (url) =>
+      url === "/api/connectors/credentials?workspace=w1&trashed=1"
+        ? jsonResponse({ detail: "no", code: "connector.permission_denied" }, 403)
+        : undefined,
+    );
+    renderWithClient(<TrashView />);
+    expect(await screen.findByText("Süt al")).toBeInTheDocument();
+    expect(screen.queryByText("Kimlik bilgileri")).not.toBeInTheDocument();
+  });
 });

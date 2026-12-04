@@ -4330,7 +4330,8 @@ def _check_connectors_credentials():
     from connectors.models import Credential
     from core import crypto
 
-    live = list(Credential.objects.only("pk", "ciphertext"))
+    # Trashed rows too: a restore must never bring back a dead value.
+    live = list(Credential.all_objects.only("pk", "ciphertext"))
     if not crypto.key_configured():
         if live:
             return CheckResult(
