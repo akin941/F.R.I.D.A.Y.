@@ -1100,6 +1100,9 @@ export interface ApiConnectorTool {
   // Friday-authored (manifest) -- never the server's own description.
   description: string;
   pin_status: string;
+  /** Phase 15 D1: an approved flow may run this read unattended. Optional:
+   * absent from a backend predating Phase 15. */
+  flow_read?: boolean;
 }
 
 export interface ApiConnectorBinding {

@@ -145,8 +145,17 @@ def unavailable_tools(definition: dict, readable: list[str]) -> list[tuple[str, 
 
 
 def allowlist_effects(allowlist: list[dict]) -> frozenset:
-    """The (effect, subject) pairs for `core.unattended.unattended_run`."""
-    return frozenset((entry["effect"], entry["subject"]) for entry in allowlist)
+    """The (effect, subject) pairs for `core.unattended.unattended_run`.
+    Every `read_tool` entry also allows `("connector_read", name)` -- the
+    connector read pipeline's own guard (Phase 15 D1). Derived, never
+    stored: the allowlist and its hash are unchanged."""
+    pairs = {(entry["effect"], entry["subject"]) for entry in allowlist}
+    pairs |= {
+        ("connector_read", entry["subject"])
+        for entry in allowlist
+        if entry["effect"] == "read_tool"
+    }
+    return frozenset(pairs)
 
 
 def drifted(stored: list[dict]) -> bool:

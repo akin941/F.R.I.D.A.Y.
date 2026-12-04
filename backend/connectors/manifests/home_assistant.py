@@ -81,6 +81,8 @@ MANIFEST = ConnectorManifest(
             argument_serializer=bridge.StatesArguments,
             schema_sha256=STATES_PIN,
             annotate=bridge.annotate_states,
+            # Phase 15 D1: approved flows may read states unattended.
+            flow_read=True,
         ),
         ToolPolicy(
             name="ha_call_service",

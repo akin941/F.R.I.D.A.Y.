@@ -120,6 +120,8 @@ def serialize_binding(manifest, binding, workspace):
                 "kind": policy.kind,
                 "description": policy.description,
                 "pin_status": (health.get("tools") or {}).get(policy.name, "unchecked"),
+                # Phase 15 D1: whether an approved flow may run it unattended.
+                "flow_read": policy.flow_read,
             }
             for policy in manifest.tools
         ],

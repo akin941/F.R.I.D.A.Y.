@@ -42,6 +42,7 @@ from typing import Any
 
 from rest_framework import serializers
 
+from core.channels import CHANNEL_FLOW
 from tools.registry import DATA_CLASSES, READ_CHANNELS, READ_MODE_ASYNC, READ_MODE_SYNC, READ_MODES
 
 KIND_MCP = "mcp"
@@ -132,6 +133,12 @@ class ToolPolicy:
     # annotation of the reduced result before it is composed (a Home
     # Assistant entity's owner-set room and label). Never widens the scope.
     annotate: Callable[[Any, Any], Any] | None = None
+    # Phase 15 D1 (ADR-019 decision 3): a sync read an approved flow
+    # version may run unattended (the `flow` channel, added to this read's
+    # registry spec only). Every argument then counts as a scope field
+    # (`scope_fields` None: fail closed), so an approvable flow writes them
+    # literally. Widening is a reviewed commit (governance rule 1).
+    flow_read: bool = False
 
     @property
     def display_label(self):
@@ -260,6 +267,15 @@ def _validate_tool(manifest, policy):
         raise ValueError(f"{where}: unknown mode {policy.mode!r}.")
     if policy.mode == READ_MODE_ASYNC and policy.kind != TOOL_READ:
         raise ValueError(f"{where}: only a read may be async.")
+    if policy.flow_read:
+        if policy.kind != TOOL_READ or policy.mode != READ_MODE_SYNC:
+            raise ValueError(f"{where}: only a sync read may be a flow read.")
+        if CHANNEL_FLOW in manifest.read_channels:
+            raise ValueError(
+                f"{where}: the flow channel is opted in per read, never manifest-wide."
+            )
+        if CHANNEL_FLOW not in READ_CHANNELS[manifest.data_class]:
+            raise ValueError(f"{where}: the {manifest.data_class} class has no flow channel.")
     if policy.draft_arguments and policy.kind != TOOL_WRITE:
         raise ValueError(f"{where}: draft arguments apply to writes only.")
     if policy.annotate is not None and (

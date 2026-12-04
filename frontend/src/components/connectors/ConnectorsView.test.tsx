@@ -90,7 +90,7 @@ describe("ConnectorsView", () => {
         binding({
           enabled: true,
           tools: [
-            { name: "github_pr_status", kind: "read", description: "", pin_status: "ok" },
+            { name: "github_pr_status", kind: "read", description: "", pin_status: "ok", flow_read: true },
             { name: "github_open_pr", kind: "write", description: "", pin_status: "mismatch" },
           ],
           health: {
@@ -115,6 +115,8 @@ describe("ConnectorsView", () => {
     expect(within(github).getByText("Açık")).toBeInTheDocument();
     expect(within(screen.getByTestId("tool-github_pr_status")).getByText("Doğrulandı")).toBeInTheDocument();
     expect(within(screen.getByTestId("tool-github_open_pr")).getByText("Şema değişti — kapalı")).toBeInTheDocument();
+    expect(screen.getByTestId("tool-github_pr_status-flow")).toHaveTextContent("akışlar kullanabilir");
+    expect(screen.queryByTestId("tool-github_open_pr-flow")).not.toBeInTheDocument();
     expect(within(github).getByText(/yeni bir manifest commit'i/)).toBeInTheDocument();
     expect(within(github).getByText("Sunucu: github-mcp-server 1.12.2")).toBeInTheDocument();
     const google = screen.getByTestId("connector-google");

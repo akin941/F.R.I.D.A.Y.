@@ -33,6 +33,10 @@ GitHub powers; treat every installation as a security decision.
 
 ## Runtime connectors: code manifests (Phase 5, ADR-010)
 
+Phase 15 D1: a sync read may be opted into unattended flow runs with
+`ToolPolicy.flow_read` (never manifest-wide, never a write or an async
+read). The opt-in is a widening: one reviewed commit with its twin.
+
 A connector Friday *calls at runtime* (an MCP server or a native bridge) is
 governed by code, not by configuration:
 

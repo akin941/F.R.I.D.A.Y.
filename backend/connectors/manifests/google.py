@@ -253,6 +253,9 @@ MANIFEST = ConnectorManifest(
             ),
             argument_serializer=MailSearchArgs,
             schema_sha256=google.TOOL_PINS["gmail.messages.search"],
+            # Phase 15 D1: approved flows may search unattended (the query
+            # written literally in the flow). `mail_read` is not opted in.
+            flow_read=True,
         ),
         ToolPolicy(
             name="mail_read",
@@ -275,6 +278,7 @@ MANIFEST = ConnectorManifest(
             ),
             argument_serializer=CalendarAgendaArgs,
             schema_sha256=google.TOOL_PINS["calendar.events.agenda"],
+            flow_read=True,
         ),
         ToolPolicy(
             name="mail_send",
