@@ -7,9 +7,11 @@ code once (only its sha256 is stored), and the owner mails it from that
 address within the hour -- in the subject or the first line of the body.
 The adapter only stores mail from such an address when it passes the N4
 authentication check; `pair_by_mail` then compares the code in constant
-time. A mail from the pending address without the right code counts as a
-wrong code: `MAX_WRONG_CODES` on one account lock pairing for an hour, like
-the web approvals (D2). While locked, pairing mail is ignored. Matching
+time. A mail from the pending address carrying a code-shaped token that
+is not the code counts as a wrong code on that request; the
+`MAX_WRONG_CODES`th expires the request (the owner starts a new one). A
+mail with no code-shaped token counts for nothing. While the account is
+locked by wrong web codes (D2), pairing mail is ignored. Matching
 mail pairs the address; nothing is sent back (branch 5 sends replies to
 paired turns only) -- the owner sees the peer on the web.
 """
@@ -76,20 +78,26 @@ def pair_by_mail(account, row):
             pair_request(locked, request, actor=owner, now=now)
             trail.record("channel.pairing.mail_matched", account=locked, peer=peer_hash)
             return InboundMessage.Outcome.PAIRING
-        locked.pairing_failed_attempts += 1
-        now_locked = locked.pairing_failed_attempts >= pairing.MAX_WRONG_CODES
-        if now_locked:
-            locked.pairing_locked_until = now + pairing.LOCK_DURATION
-            locked.pairing_failed_attempts = 0
-        locked.save(update_fields=["pairing_failed_attempts", "pairing_locked_until", "updated_at"])
+        if not candidates:
+            # Review fix 4: an ordinary mail without a code-shaped token is
+            # no attempt; it changes nothing.
+            return InboundMessage.Outcome.PAIRING
+        request.failed_attempts += 1
+        expired = request.failed_attempts >= pairing.MAX_WRONG_CODES
+        update = ["failed_attempts", "updated_at"]
+        if expired:
+            # This request is spent (the owner starts a new one); the
+            # account's other requests and web approvals are untouched.
+            request.status = PairingRequest.Status.EXPIRED
+            request.decided_at = now
+            update += ["status", "decided_at"]
+        request.save(update_fields=update)
         trail.record(
             "channel.pairing.code_rejected",
             account=locked,
             resource=request,
             peer=peer_hash,
-            locked=now_locked,
+            expired=expired,
             via="mail",
         )
-        if now_locked:
-            trail.record("channel.pairing.locked", account=locked, via="mail")
     return InboundMessage.Outcome.PAIRING

@@ -27,6 +27,28 @@ def ai_settings(settings):
     return settings
 
 
+PUBLIC_IP = "93.184.216.34"
+
+
+@pytest.fixture(autouse=True)
+def fake_dns(monkeypatch):
+    """Phase 16 D6: every name resolves to one public address unless a test
+    maps it elsewhere (`fake_dns[name] = ip`). No test reaches DNS."""
+    import socket
+
+    from channels import hosts
+
+    answers = {}
+
+    def resolve(host, port, type=0, **kwargs):
+        ip = answers.get(host, PUBLIC_IP)
+        family = socket.AF_INET6 if ":" in ip else socket.AF_INET
+        return [(family, socket.SOCK_STREAM, 6, "", (ip, port))]
+
+    monkeypatch.setattr(hosts, "resolver", resolve)
+    return answers
+
+
 @pytest.fixture
 def owner(db):
     user = register_user(email="owner@test.dev", password=PASSWORD, name="Owner")

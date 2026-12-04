@@ -49,6 +49,7 @@ import imaplib
 import logging
 import re
 import smtplib
+import socket
 import ssl
 import unicodedata
 from email import policy
@@ -57,7 +58,7 @@ from email.parser import BytesParser
 from email.utils import formatdate, getaddresses, make_msgid
 from html.parser import HTMLParser
 
-from django.db import transaction
+from django.db import DatabaseError, transaction
 from django.utils import timezone
 
 from channels.adapters.base import ChannelAdapter, ChannelError, SendFailed
@@ -79,6 +80,10 @@ from core.channels import CHANNEL_EMAIL
 logger = logging.getLogger(__name__)
 
 POLL_INTERVAL_SECONDS = 120
+# A mail that failed to store this many polls in a row is skipped.
+MAX_STORE_FAILURES = 5
+STATE_FAIL_UID = "email_fail_uid"
+STATE_FAIL_COUNT = "email_fail_count"
 IO_TIMEOUT_SECONDS = 30
 # At most this many new messages per poll (the rest wait for the next one).
 MAX_MESSAGES_PER_POLL = 20
@@ -167,9 +172,8 @@ def auth_verdict(message, sender_domain, authserv_id=""):
     if not headers:
         return "absent"
     if authserv_id:
-        headers = [
-            h for h in headers if h.split(";", 1)[0].strip().split()[:1] == [authserv_id.lower()]
-        ]
+        wanted = authserv_id.strip().lower()
+        headers = [h for h in headers if h.split(";", 1)[0].strip().lower().split()[:1] == [wanted]]
         if not headers:
             return "fail"  # the provider always stamps; a missing stamp is suspicious
     else:
@@ -277,18 +281,60 @@ def reply_subject(subject):
 # --- network seams ---
 
 
+class _PinnedIMAP4SSL(imaplib.IMAP4_SSL):
+    """IMAP over TLS to a pinned public address; SNI and certificate checks
+    stay on the host name (review fix 1: no DNS rebinding)."""
+
+    def __init__(self, host, port, *, address, ssl_context, timeout):
+        self._pinned_address = address
+        super().__init__(host, port, ssl_context=ssl_context, timeout=timeout)
+
+    def _create_socket(self, timeout):
+        sock = socket.create_connection((self._pinned_address, self.port), timeout)
+        return self.ssl_context.wrap_socket(sock, server_hostname=self.host)
+
+
+class _PinnedSMTP(smtplib.SMTP):
+    """SMTP (then STARTTLS, verified against `_host`) to a pinned address."""
+
+    def __init__(self, host, port, *, address, timeout):
+        self._pinned_address = address
+        super().__init__(host, port, timeout=timeout)
+
+    def _get_socket(self, host, port, timeout):
+        return socket.create_connection((self._pinned_address, port), timeout, self.source_address)
+
+
+class _PinnedSMTPSSL(smtplib.SMTP_SSL):
+    """SMTP over implicit TLS to a pinned address; SNI on the host name."""
+
+    def __init__(self, host, port, *, address, context, timeout):
+        self._pinned_address = address
+        super().__init__(host, port, context=context, timeout=timeout)
+
+    def _get_socket(self, host, port, timeout):
+        sock = socket.create_connection((self._pinned_address, port), timeout, self.source_address)
+        return self.context.wrap_socket(sock, server_hostname=self._host)
+
+
 def _default_imap(host, port, *, ssl_context, timeout):
+    from channels.hosts import public_address
+
+    address = public_address(host)  # resolved now, every answer public
     if network_blocked():
         raise ConnectionRefusedError("network blocked")
-    return imaplib.IMAP4_SSL(host, port, ssl_context=ssl_context, timeout=timeout)
+    return _PinnedIMAP4SSL(host, port, address=address, ssl_context=ssl_context, timeout=timeout)
 
 
 def _default_smtp(host, port, *, security, ssl_context, timeout):
+    from channels.hosts import public_address
+
+    address = public_address(host)
     if network_blocked():
         raise ConnectionRefusedError("network blocked")
     if security == SECURITY_SSL:
-        return smtplib.SMTP_SSL(host, port, context=ssl_context, timeout=timeout)
-    return smtplib.SMTP(host, port, timeout=timeout)
+        return _PinnedSMTPSSL(host, port, address=address, context=ssl_context, timeout=timeout)
+    return _PinnedSMTP(host, port, address=address, timeout=timeout)
 
 
 def _io_code(exc):
@@ -331,6 +377,8 @@ class EmailAdapter(ChannelAdapter):
                 ssl_context=ssl.create_default_context(),
                 timeout=IO_TIMEOUT_SECONDS,
             )
+        except ChannelError:
+            raise
         except Exception as exc:  # noqa: BLE001 -- closed code only
             raise ChannelError(_io_code(exc)) from None
         try:
@@ -388,18 +436,48 @@ class EmailAdapter(ChannelAdapter):
         consumed = 0
         for uid in uids:
             raw = self._fetch(conn, uid)
+            cursor = {STATE_LAST_UID: uid, STATE_FAIL_UID: None, STATE_FAIL_COUNT: 0}
             if raw is not None:
-                self._ingest(account, settings_, raw, uidvalidity, uid)
-            # Moved only after the envelope committed (or was dropped).
-            if not self._save(account, settings_, {STATE_LAST_UID: uid}):
+                try:
+                    self._ingest(account, settings_, raw, uidvalidity, uid)
+                except Exception as exc:
+                    if not self._give_up(account, settings_, uid, exc):
+                        raise  # held: the next poll tries this mail again
+            # Moved only after the envelope committed (or was dropped, or
+            # given up on after MAX_STORE_FAILURES).
+            if not self._save(account, settings_, cursor):
                 break  # the owner changed the settings meanwhile
             consumed += 1
         return consumed
 
+    def _give_up(self, account, settings_, uid, exc):
+        """Review fix 2: one mail that keeps failing to store must not hold
+        the cursor forever. Counts consecutive failures on the same UID;
+        below `MAX_STORE_FAILURES` the failure holds the cursor (a transient
+        error retries), at the limit the mail is skipped -- the error class
+        logged, `channel.inbound.skipped` audited, never content."""
+        from channels import trail
+
+        state = account.state or {}
+        same = state.get(STATE_FAIL_UID) == uid
+        failures = (state.get(STATE_FAIL_COUNT, 0) if same else 0) + 1
+        if failures < MAX_STORE_FAILURES:
+            self._save(account, settings_, {STATE_FAIL_UID: uid, STATE_FAIL_COUNT: failures})
+            return False
+        logger.error(
+            "email message skipped after %d failures: error=%s", failures, type(exc).__name__
+        )
+        trail.record(
+            "channel.inbound.skipped", account=account, reason="store_failed", failures=failures
+        )
+        return True
+
     def _fetch(self, conn, uid):
         typ, data = conn.uid("FETCH", str(uid), f"(UID BODY.PEEK[]<0.{FETCH_BYTES}>)")
         if typ != "OK":
-            return None
+            # Review fix 3: a refused FETCH holds the cursor; only an OK
+            # answer without the message (expunged meanwhile) skips it.
+            raise ChannelError("bad_response")
         for item in data or []:
             if isinstance(item, tuple) and len(item) >= 2 and isinstance(item[1], bytes):
                 found = _UID_RE.search(item[0] if isinstance(item[0], bytes) else b"")
@@ -412,6 +490,8 @@ class EmailAdapter(ChannelAdapter):
 
         try:
             envelope, reason = self.screen(account, settings_, parse(raw), uidvalidity, uid)
+        except DatabaseError:
+            raise  # review fix 7: a database failure holds the cursor
         except Exception as exc:  # noqa: BLE001 -- an unreadable mail is skipped
             logger.warning("email message skipped: reason=unparseable error=%s", type(exc).__name__)
             return

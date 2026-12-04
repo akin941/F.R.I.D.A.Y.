@@ -252,16 +252,22 @@ def test_mailing_the_code_from_the_address_pairs_it(
     assert AuditLog.objects.filter(action="channel.pairing.mail_matched").exists()
 
 
-def test_wrong_codes_by_mail_lock_pairing(baselined, owner, mailbox, smtp, poll, llm, web_client):
-    request, code = _start(owner, baselined)
-    for n in range(5):
-        mailbox.add(build_mail(subject="AAAA-AAAA", message_id=f"<w{n}@example.com>"))
-    poll(baselined)
-    assert baselined.pairing_locked_until is not None
+def test_a_web_locked_account_ignores_pairing_mail(
+    baselined, owner, mailbox, smtp, poll, llm, web_client
+):
+    """While wrong web codes lock the account (D2), a pairing mail -- even
+    with the right code -- pairs nothing, and no new pairing can start."""
+    from datetime import timedelta
+
+    from django.utils import timezone
+
+    _request, code = _start(owner, baselined)
+    ChannelAccount.objects.filter(pk=baselined.pk).update(
+        pairing_locked_until=timezone.now() + timedelta(minutes=30)
+    )
     mailbox.add(build_mail(subject=code, message_id="<late@example.com>"))
     poll(baselined)
     assert not ChannelPeer.objects.exists()
-    assert AuditLog.objects.filter(action="channel.pairing.locked").count() == 1
     assert AuditLog.objects.filter(action="channel.pairing.mail_ignored").count() == 1
     response = web_client(owner).post(
         f"{BASE}/accounts/{baselined.pk}/email-pairing", {"address": PEER}, format="json"

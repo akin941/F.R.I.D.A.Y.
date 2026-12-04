@@ -13,7 +13,7 @@ from django.db import IntegrityError, transaction
 from django.utils import timezone
 
 from assistant.services import create_conversation
-from channels import email_config, pairing, trail
+from channels import email_config, hosts, pairing, trail
 from channels.kinds import KINDS, default_pairing_mode
 from channels.models import ChannelAccount, ChannelPeer, PairingRequest
 from core.channels import CHANNEL_EMAIL, CHANNEL_WEB
@@ -120,6 +120,13 @@ def _update_email_settings(account, raw, *, actor):
         cleaned = email_config.clean_settings(raw)
     except email_config.SettingsInvalid as exc:
         raise ChannelInvalid(str(exc)) from None
+    # Review fix 1: the passwords go to these hosts, so each must be a DNS
+    # name with only public addresses (resolved again at connect time).
+    for field in ("imap_host", "smtp_host"):
+        try:
+            hosts.check_public_host(cleaned[field])
+        except hosts.HostRefused as exc:
+            raise ChannelInvalid(f"{field} must be a public host name ({exc.code}).") from None
     with transaction.atomic():
         locked = ChannelAccount.objects.select_for_update().get(pk=account.pk)
         state = dict(locked.state or {})

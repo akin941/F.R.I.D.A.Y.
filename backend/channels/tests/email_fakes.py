@@ -71,6 +71,7 @@ class Mailbox:
         self.uidvalidity = uidvalidity
         self.login_ok = True
         self.folder_ok = True
+        self.fetch_ok = True
         self.connections = []
 
     def add(self, raw):
@@ -120,6 +121,8 @@ class FakeImap:
         if command == "FETCH":
             uid = int(args[0])
             self.fetches.append((uid, args[1]))
+            if not self.box.fetch_ok:
+                return "NO", [b"server busy"]
             raw = self.box.messages.get(uid)
             if raw is None:
                 return "OK", [None]

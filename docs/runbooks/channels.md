@@ -284,15 +284,20 @@ What Friday does with a mail:
 4. **Settings.** On `/integrations` → channels, add the E-posta account and
    fill in IMAP host/port (993), user name, Friday's address, folder, SMTP
    host/port and security (465 SSL/TLS or 587 STARTTLS); optionally
-   `authserv_id` via the API. Save, then turn **enabled** on. Choose
+   `authserv_id` via the API. Hosts must be DNS names with only public
+   addresses (no IP literal, no LAN or loopback server): the passwords are
+   sent there, and each connection dials the address resolved at that
+   moment, with TLS checked against the name. Save, then turn **enabled**
+   on. Choose
    **personal** only if mail turns may see your memory.
 5. **Pair an address.** Under the account, enter the address you will
    write from and press **E-posta eşleşmesi başlat**. The code (e.g.
    `ABCD-EFGH`) is shown **once**. Within an hour, mail it **from that
    address** to Friday's address, in the subject or the first line. The
    next poll pairs it (nothing is mailed back; the address appears under
-   paired senders). Five mails from that address without the right code
-   lock pairing on the account for an hour. An email request cannot be
+   paired senders). Five mails from that address carrying a wrong code
+   expire that request (start a new one); a mail with no code in it counts
+   for nothing. An email request cannot be
    approved by typing its code on the web; "İptal et" cancels it.
 6. **Check.** `manage.py preflight` → `channels_accounts` PASS (passwords
    and settings present; `email@…:settings` means the form is incomplete),

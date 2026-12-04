@@ -138,7 +138,21 @@ def _send(account, external_id, text, *, kind_of_send, reply_context=None):
     """Deliver `text` to `external_id` through the kind's adapter and audit
     it (`channel.reply`: kind, peer hash, length, outcome). `reply_context`
     (email: the inbound Message-ID and subject) goes to an adapter that
-    offers `send_reply`."""
+    offers `send_reply`.
+
+    Email (review fix 8): the daily-cap check, the send and its audit row
+    run under a row lock on the peer, so two workers replying to the same
+    peer at once cannot both pass a cap that only one of them fits under."""
+    if account.kind != CHANNEL_EMAIL:
+        return _deliver(account, external_id, text, kind_of_send, reply_context)
+    with transaction.atomic():
+        ChannelPeer.objects.select_for_update().filter(
+            account=account, external_id=external_id
+        ).first()
+        return _deliver(account, external_id, text, kind_of_send, reply_context)
+
+
+def _deliver(account, external_id, text, kind_of_send, reply_context):
     adapter = get_adapter(account.kind)
     if adapter is None:
         outcome = "no_adapter"
