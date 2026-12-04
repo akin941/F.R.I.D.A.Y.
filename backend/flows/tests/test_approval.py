@@ -272,11 +272,11 @@ def test_an_allowed_subject_passes_and_everything_else_is_denied(owner, workspac
         allowed_effects=frozenset({("read_tool", "fake_allowed")}),
     ):
         registry.run_read_tool(
-            allowed.spec, workspace=workspace, actor=owner, args={}, channel="web"
+            allowed.spec, workspace=workspace, actor=owner, args={}, channel="flow"
         )
         with pytest.raises(UnattendedDenied):
             registry.run_read_tool(
-                other.spec, workspace=workspace, actor=owner, args={}, channel="web"
+                other.spec, workspace=workspace, actor=owner, args={}, channel="flow"
             )
         with pytest.raises(UnattendedDenied):
             deny_if_unattended("read_tool")

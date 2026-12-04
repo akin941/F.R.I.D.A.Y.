@@ -13,6 +13,7 @@ Errors never store exception text: each failure is a closed code.
 """
 
 import json
+import re
 import time
 from dataclasses import dataclass, field
 
@@ -44,9 +45,14 @@ def _llm_prompt():
     return template.active_version if template is not None else None
 
 
+_TAG_RE = re.compile(r"<(\s*/?\s*)(flow_data|owner_instruction)", re.IGNORECASE)
+
+
 def _fence(text: str) -> str:
-    """Data cannot close its own fence."""
-    return text.replace("</flow_data>", "</ flow_data>").replace("<flow_data>", "< flow_data>")
+    """Data can neither close its fence nor forge an instruction block:
+    every `<flow_data`, `</FLOW_DATA`, `< owner_instruction` ... in it
+    loses its `<`."""
+    return _TAG_RE.sub(lambda m: "‹" + m.group(1) + m.group(2), text)
 
 
 class StepFailed(Exception):
@@ -358,7 +364,11 @@ def _unattended_allowlist(run):
     from flows import approval, schema
     from flows.models import FlowVersion
 
-    version = FlowVersion.objects.get(pk=run.version_id)
+    version = FlowVersion.objects.select_related("flow").filter(pk=run.version_id).first()
+    if version is None:
+        raise _VersionRefused("not_approved")
+    if not version.flow.enabled:
+        raise _VersionRefused("flow_disabled")
     if version.status != FlowVersion.Status.APPROVED:
         raise _VersionRefused("not_approved")
     if schema.definition_sha256(version.definition) != version.sha256:

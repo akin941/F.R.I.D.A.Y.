@@ -492,12 +492,15 @@ def run_read_tool(
     own); outside one, the call is exactly `spec.execute(...)` -- plus
     `context=` for a spec with `accepts_context` (Phase 13 D6)."""
     deny_if_unattended("read_tool", subject=spec.name)
+    run_context = unattended_current()
+    if run_context is not None and run_context.allowed_effects and channel != CHANNEL_FLOW:
+        # Inside an allowlisted flow run every read goes over `flow`.
+        raise ReadToolError("channel_forbidden")
     if channel == CHANNEL_FLOW:
         # The flow channel exists only inside an unattended flow run whose
         # allowlist names this tool -- the guard above has just let it
         # through; outside any run it is refused here.
-        context = unattended_current()
-        if context is None or ("read_tool", spec.name) not in context.allowed_effects:
+        if run_context is None or ("read_tool", spec.name) not in run_context.allowed_effects:
             raise ReadToolError("channel_forbidden")
         if channel not in spec.channels:
             raise ReadToolError("channel_forbidden")
