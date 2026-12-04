@@ -80,13 +80,20 @@ export function FlowsView() {
 
   async function askDraft() {
     if (!workspaceId) return;
+    const edited = definition.trim() !== NEW_FLOW_TEMPLATE.trim() && definition.trim() !== "";
+    if (edited && !window.confirm("Editördeki tanımın yerine Friday'in taslağı konacak. Devam edilsin mi?")) {
+      return;
+    }
+    const asked = workspaceId;
     setError(null);
     setProblems([]);
     setNotice(null);
     setBusy(true);
     setDrafting(true);
     try {
-      const draft = await draftFlow(workspaceId, describe.trim());
+      const draft = await draftFlow(asked, describe.trim());
+      // The owner switched workspace meanwhile: this draft is not for it.
+      if (current.current !== asked) return;
       setName(draft.name);
       setDefinition(`${JSON.stringify(draft.definition, null, 2)}\n`);
       setProblems(draft.problems);
@@ -96,7 +103,7 @@ export function FlowsView() {
           : "Friday bir taslak yazdı. Aşağıdaki editörde gözden geçir; kaydedip onaylayana kadar hiçbir şey çalışmaz.",
       );
     } catch (err) {
-      setError(flowErrorMessage(err, "Taslak yazılamadı."));
+      if (current.current === asked) setError(flowErrorMessage(err, "Taslak yazılamadı."));
     } finally {
       setBusy(false);
       setDrafting(false);

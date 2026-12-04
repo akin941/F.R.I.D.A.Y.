@@ -192,3 +192,21 @@ def test_the_catalog_names_only_friday_text_and_literal_arguments(workspace, fak
     # A tool that declares no scope fields fails closed: every argument is literal.
     assert closed["literal_arguments"] == closed["arguments"]
     assert closed["unattended"] is True
+
+
+def test_a_refused_call_gives_its_slot_back(owner, workspace, web_client, monkeypatch, settings):
+    from ai_core.exceptions import GatewayError
+
+    settings.FLOWS_DRAFTS_PER_DAY = 1
+
+    def refuse(self, purpose, messages, **kwargs):
+        raise GatewayError("no provider")
+
+    monkeypatch.setattr("ai_core.gateway.InferenceGateway.complete", refuse)
+    client = web_client(owner)
+    assert [post(client, workspace, "a").status_code for _ in range(3)] == [503, 503, 503]
+    monkeypatch.setattr(
+        "ai_core.gateway.InferenceGateway.complete",
+        lambda self, purpose, messages, **kw: FakeResult(json.dumps(GOOD)),
+    )
+    assert [post(client, workspace, "a").status_code for _ in range(2)] == [200, 429]

@@ -141,15 +141,31 @@ def parse_draft(raw: str) -> tuple[str, dict]:
     return name.strip()[:MAX_NAME_CHARS], definition
 
 
+def _slot_key(workspace) -> str:
+    return f"flows:drafts:{workspace.pk}:{timezone.localdate().isoformat()}"
+
+
 def _take_daily_slot(workspace) -> bool:
-    key = f"flows:drafts:{workspace.pk}:{timezone.localdate().isoformat()}"
-    cache.add(key, 0, 2 * 24 * 3600)
+    key = _slot_key(workspace)
     try:
-        used = cache.incr(key)
-    except ValueError:
-        cache.set(key, 1, 2 * 24 * 3600)
-        used = 1
+        cache.add(key, 0, 2 * 24 * 3600)
+        try:
+            used = cache.incr(key)
+        except ValueError:
+            cache.set(key, 1, 2 * 24 * 3600)
+            used = 1
+    except Exception:  # noqa: BLE001 -- a cache outage is "unavailable", never a 500
+        raise DraftUnavailable() from None
     return used <= settings.FLOWS_DRAFTS_PER_DAY
+
+
+def _give_back_slot(workspace) -> None:
+    """A call that produced nothing (no prompt, provider or budget) does
+    not count against the day."""
+    try:
+        cache.decr(_slot_key(workspace))
+    except Exception:  # noqa: BLE001 -- best effort
+        pass
 
 
 def draft(*, actor, workspace, request_text: str) -> dict:
@@ -158,11 +174,11 @@ def draft(*, actor, workspace, request_text: str) -> dict:
     raises `DraftUnusable`, `DraftThrottled` or `DraftUnavailable`."""
     from flows import approval
 
-    if not _take_daily_slot(workspace):
-        raise DraftThrottled()
     prompt = _prompt()
     if prompt is None:
         raise DraftUnavailable()
+    if not _take_daily_slot(workspace):
+        raise DraftThrottled()
     catalog = tool_catalog(workspace)
     messages = [
         {"role": "system", "content": prompt.content},
@@ -185,9 +201,8 @@ def draft(*, actor, workspace, request_text: str) -> dict:
             params={"max_tokens": MAX_OUTPUT_TOKENS},
             context_report={"flows": {"draft": True, "tools": len(catalog["read_tools"])}},
         )
-    except BudgetExceeded:
-        raise DraftUnavailable() from None
-    except GatewayError:
+    except (BudgetExceeded, GatewayError):
+        _give_back_slot(workspace)
         raise DraftUnavailable() from None
     name, definition = parse_draft(result.text)
     definition = _scrubbed(definition)

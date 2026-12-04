@@ -179,6 +179,7 @@ export const CODE_LABELS: Record<string, string> = {
   bad_weekdays: "Günler 0 (Pazartesi) ile 6 arasında olmalı",
   conflict: "Sürüm sen incelediğinden beri değişti; yeniden incele",
   credential_key_missing: "Sunucuda FRIDAY_CREDENTIAL_KEY tanımlı değil",
+  throttled: "Günlük sınıra ulaşıldı; yarın yeniden dene",
   draft_unusable: "Friday kullanılabilir bir taslak üretemedi; tarifi biraz daha açık yazmayı dene",
   draft_unavailable: "Taslak için uygun bir yerel model ya da bütçe yok",
   not_an_object: "Bir nesne olmalı",
