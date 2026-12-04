@@ -14,6 +14,10 @@ Progress: branch 1 `feat/p16-channels-core` merged into `integ/phase-13`
 awaiting its independent review: Telegram long-polls from `run_channels`
 (compose `channels` service), `/link` pairs through `pair_linked_peer`,
 links migrated to peers, webhook only with `TELEGRAM_MODE=webhook`.
+Branch 3 `feat/p16-discord-slack` (D4) implemented 2026-12-05, awaiting its
+independent review: Discord gateway and Slack Socket Mode adapters as
+streaming sessions in `run_channels` (one thread per account holding the
+advisory lock), over the already-pinned `wsproto` instead of `websockets`.
 
 ## Goal
 Reach Friday from the chat apps the owner already uses, the way
