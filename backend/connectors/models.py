@@ -4,8 +4,10 @@ Only two things live here: whether a workspace has a connector switched on
 (`ConnectorBinding`) and the at-most-once execution record of each approved
 write (`ConnectorWriteExecution`). What a connector *is* -- its tools, pins,
 channels, data class -- is code (`connectors/manifests/`), never a row.
-Neither model holds a credential, a server URL or connector output: no
-column exists that could.
+Neither model holds a credential in clear, a server URL or connector
+output. Phase 15 D2 adds `Credential`: a secret the owner typed, stored
+only as ciphertext (`core.crypto`, FRIDAY_CREDENTIAL_KEY) and decrypted
+only inside a connector call.
 
 String FK label for `approvals.ApprovalRequest`: `connectors` must not import
 `approvals` (ADR-010 contract) -- the same shape as `tools.VaultExportRun`.
@@ -18,7 +20,7 @@ the follow-up that consumes it has been written.
 from django.conf import settings
 from django.db import models
 
-from core.db import WorkspaceScopedModel
+from core.db import LiveWorkspaceScopedManager, WorkspaceScopedManager, WorkspaceScopedModel
 from core.models import TimestampedModel
 
 
@@ -380,3 +382,59 @@ class HomeDirectCall(WorkspaceScopedModel, TimestampedModel):
 
     def __str__(self):
         return f"direct {self.service} on {self.entity_id} ({self.status})"
+
+
+CREDENTIAL_NAME_MAX_CHARS = 64
+CREDENTIAL_VALUE_MAX_CHARS = 4096
+CREDENTIAL_HINT_MIN_VALUE_CHARS = 16
+
+
+class Credential(WorkspaceScopedModel, TimestampedModel):
+    """A secret the owner stored for one connector (Phase 15 D2).
+
+    Personal workspaces only in v1; created, rotated, trashed and restored
+    only by the installation owner over the web (`connectors.credentials`,
+    audited `connector.credential_*` without values). `connector` names the
+    one manifest the value may be sent to. `ciphertext` is Fernet
+    (`core.crypto`); no API, serializer, audit row or log ever carries the
+    value or the ciphertext. `hint` is the value's last four characters,
+    only for values of at least 16 characters. Deleting is the ADR-009
+    trash move (`deleted_at`: unusable at once, restorable, purged
+    TRASH_RETENTION_DAYS later)."""
+
+    class Kind(models.TextChoices):
+        API_KEY = "api_key"
+        BEARER = "bearer"
+        BASIC = "basic"  # "user:password"
+
+    connector = models.CharField(max_length=64)
+    name = models.CharField(max_length=CREDENTIAL_NAME_MAX_CHARS)
+    kind = models.CharField(max_length=16, choices=Kind.choices)
+    ciphertext = models.TextField()
+    hint = models.CharField(max_length=4, blank=True, default="")
+    created_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL, on_delete=models.PROTECT, related_name="+"
+    )
+    rotated_at = models.DateTimeField(null=True, blank=True)
+    last_used_at = models.DateTimeField(null=True, blank=True)
+    deleted_at = models.DateTimeField(null=True, blank=True, db_index=True)
+
+    objects = LiveWorkspaceScopedManager()
+    all_objects = WorkspaceScopedManager()
+
+    class Meta:
+        ordering = ["connector", "name"]
+        constraints = [
+            # Unique among all rows, trashed ones included: a restore never
+            # collides with a newer credential of the same name.
+            models.UniqueConstraint(
+                fields=["workspace", "connector", "name"],
+                name="connectors_credential_unique",
+            ),
+        ]
+
+    def __repr__(self):
+        return f"<Credential {self.connector}.{self.name}>"
+
+    def __str__(self):
+        return f"{self.connector}.{self.name}"

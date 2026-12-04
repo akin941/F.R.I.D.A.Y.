@@ -3,14 +3,21 @@ owner, over a trusted device's web session only, lists the connectors a
 workspace may bind and switches them on or off. Default authentication only
 (no PAT allowlist): a CLI or facade token never reaches these views."""
 
+import uuid
+
 from rest_framework import status
 from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
-from connectors import home_direct, home_entities
+from connectors import credentials, home_direct, home_entities
 from connectors.manifest import get_manifest
-from connectors.models import HOME_ENTITY_LABEL_MAX_CHARS, ConnectorBinding, HomeEntity
+from connectors.models import (
+    HOME_ENTITY_LABEL_MAX_CHARS,
+    ConnectorBinding,
+    Credential,
+    HomeEntity,
+)
 from connectors.serializers import (
     BindingQuerySerializer,
     BindingUpdateSerializer,
@@ -27,10 +34,12 @@ from connectors.serializers import (
 from connectors.services import (
     ConnectorInvalidTransition,
     ConnectorPermissionDenied,
+    ConnectorServiceError,
     list_bindings,
     list_recent_reads,
     set_binding_enabled,
 )
+from core import crypto
 from core.api_errors import service_error_response
 from core.channels import request_channel
 from core.permissions import IsOwner, IsWebChannel
@@ -357,3 +366,141 @@ class HomeDirectCallsView(APIView):
                 "results": HomeDirectCallSerializer(rows, many=True).data,
             }
         )
+
+
+# --- Phase 15 D2: the credential vault (owner, web, personal workspace) ---
+
+
+def _credential_body(credential):
+    """Never the value, the ciphertext or a hash of either."""
+    return {
+        "id": str(credential.pk),
+        "workspace": str(credential.workspace_id),
+        "connector": credential.connector,
+        "name": credential.name,
+        "kind": credential.kind,
+        "hint": credential.hint,
+        "created_at": credential.created_at.isoformat(),
+        "rotated_at": credential.rotated_at.isoformat() if credential.rotated_at else None,
+        "last_used_at": credential.last_used_at.isoformat() if credential.last_used_at else None,
+        "deleted_at": credential.deleted_at.isoformat() if credential.deleted_at else None,
+    }
+
+
+def _credential_refusal(exc):
+    if isinstance(exc, ConnectorPermissionDenied):
+        return service_error_response(exc, status.HTTP_403_FORBIDDEN)
+    return service_error_response(exc, getattr(exc, "http_status", 400))
+
+
+def _credential_workspace(request):
+    raw = request.query_params.get("workspace")
+    try:
+        workspace_id = uuid.UUID(str(raw))
+    except ValueError:
+        return None
+    return _personal_workspace(request, workspace_id)
+
+
+class CredentialListView(APIView):
+    """`GET /api/v1/connectors/credentials?workspace=<id>[&trashed=1]` lists
+    the vault (no values); `POST` stores one (`connector`, `name`, `kind`,
+    `value` -- write-only)."""
+
+    permission_classes = [IsAuthenticated, IsWebChannel]
+
+    def get(self, request):
+        workspace = _credential_workspace(request)
+        if workspace is None:
+            return Response(status=status.HTTP_404_NOT_FOUND)
+        try:
+            rows = credentials.list_credentials(
+                actor=request.user,
+                workspace=workspace,
+                channel=request_channel(request),
+                trashed=request.query_params.get("trashed") == "1",
+            )
+        except ConnectorServiceError as exc:
+            return _credential_refusal(exc)
+        return Response(
+            {
+                "connectors": credentials.known_connectors(),
+                "kinds": list(Credential.Kind.values),
+                "key_configured": crypto.key_configured(),
+                "results": [_credential_body(row) for row in rows],
+            }
+        )
+
+    def post(self, request):
+        workspace = _credential_workspace(request)
+        if workspace is None:
+            return Response(status=status.HTTP_404_NOT_FOUND)
+        body = request.data if isinstance(request.data, dict) else {}
+        try:
+            credential = credentials.create_credential(
+                actor=request.user,
+                workspace=workspace,
+                channel=request_channel(request),
+                connector=body.get("connector"),
+                name=body.get("name"),
+                kind=body.get("kind"),
+                value=body.get("value"),
+            )
+        except ConnectorServiceError as exc:
+            return _credential_refusal(exc)
+        return Response(_credential_body(credential), status=status.HTTP_201_CREATED)
+
+
+class CredentialDetailView(APIView):
+    """`DELETE /api/v1/connectors/credentials/<id>` moves it to the trash."""
+
+    permission_classes = [IsAuthenticated, IsWebChannel]
+
+    def delete(self, request, credential_id):
+        try:
+            credential = credentials.trash_credential(
+                actor=request.user, channel=request_channel(request), credential_id=credential_id
+            )
+        except ConnectorServiceError as exc:
+            return _credential_refusal(exc)
+        if credential is None:
+            return Response(status=status.HTTP_404_NOT_FOUND)
+        return Response(status=status.HTTP_204_NO_CONTENT)
+
+
+class CredentialRotateView(APIView):
+    """`POST /api/v1/connectors/credentials/<id>/rotate` `{"value": ...}`."""
+
+    permission_classes = [IsAuthenticated, IsWebChannel]
+
+    def post(self, request, credential_id):
+        body = request.data if isinstance(request.data, dict) else {}
+        try:
+            credential = credentials.rotate_credential(
+                actor=request.user,
+                channel=request_channel(request),
+                credential_id=credential_id,
+                value=body.get("value"),
+            )
+        except ConnectorServiceError as exc:
+            return _credential_refusal(exc)
+        if credential is None:
+            return Response(status=status.HTTP_404_NOT_FOUND)
+        return Response(_credential_body(credential))
+
+
+class CredentialRestoreView(APIView):
+    """`POST /api/v1/connectors/credentials/<id>/restore` (ADR-009)."""
+
+    permission_classes = [IsAuthenticated, IsWebChannel]
+
+    def post(self, request, credential_id):
+        try:
+            credential = credentials.restore_credential(
+                actor=request.user, channel=request_channel(request), credential_id=credential_id
+            )
+        except ConnectorServiceError as exc:
+            return _credential_refusal(exc)
+        if credential is None:
+            return Response(status=status.HTTP_404_NOT_FOUND)
+        return Response(_credential_body(credential))

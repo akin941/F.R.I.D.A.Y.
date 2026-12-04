@@ -875,6 +875,10 @@ export const tr = {
     noDocuments: "Çöp kutusunda belge yok.",
     flows: "Akışlar",
     noFlows: "Çöp kutusunda akış yok.",
+    credentials: "Kimlik bilgileri",
+    noCredentials: "Çöp kutusunda kimlik bilgisi yok.",
+    credentialsNote:
+      "Silinen kimlik bilgileri kullanılamaz; geri yükleyebilirsin. Süre dolunca şifreli değerleriyle birlikte kalıcı olarak silinirler.",
     flowsNote:
       "Silinen akışlar kapalı olarak geri yüklenir. Kalıcı silme isteğine dahil edilemezler; süre dolunca kendiliğinden silinirler.",
     loadFailed: "Çöp kutusu yüklenemedi.",

@@ -134,3 +134,11 @@ def check_connector_pins():
             logger.exception("Pin check for binding %s failed unexpectedly", binding.id)
         checked += 1
     return checked
+
+
+@shared_task
+def purge_expired_trashed_credentials_task():
+    """Daily (ADR-009): delete credentials trashed TRASH_RETENTION_DAYS ago."""
+    from connectors.credentials import purge_expired_trashed_credentials
+
+    return purge_expired_trashed_credentials()

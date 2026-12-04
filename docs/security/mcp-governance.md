@@ -33,6 +33,14 @@ GitHub powers; treat every installation as a security decision.
 
 ## Runtime connectors: code manifests (Phase 5, ADR-010)
 
+Phase 15 D2: secrets a connector needs beyond its sidecar env live in the
+credential vault (`connectors.Credential`): owner-web only, personal
+workspace, encrypted with `FRIDAY_CREDENTIAL_KEY` (rotation:
+`FRIDAY_CREDENTIAL_KEY_PREVIOUS` + `manage.py rotate_credential_key`),
+bound to one manifest name, never returned, logged or prompted; delete is
+the ADR-009 trash move. Preflight `connectors_credentials` checks every
+live value decrypts.
+
 Phase 15 D1: a sync read may be opted into unattended flow runs with
 `ToolPolicy.flow_read` (never manifest-wide, never a write or an async
 read). The opt-in is a widening: one reviewed commit with its twin.
