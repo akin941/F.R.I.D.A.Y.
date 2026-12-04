@@ -10,7 +10,7 @@ from django.db import DatabaseError
 
 from audit.models import AuditLog
 from channels import services
-from channels.adapters.base import ChannelError
+from channels.adapters.base import ChannelError, SendFailed
 from channels.adapters.mail import MAX_STORE_FAILURES, EmailAdapter, auth_verdict, parse
 from channels.email_config import STATE_LAST_UID
 from channels.models import ChannelAccount, ChannelPeer, InboundMessage, PairingRequest
@@ -84,6 +84,16 @@ def test_connect_time_resolution_refuses_a_rebound_name(email_account, settings,
     with pytest.raises(ChannelError) as raised:
         EmailAdapter().poll_once(email_account)
     assert raised.value.code == "private_address"
+
+
+def test_a_rebound_smtp_host_surfaces_the_guard_code(email_account, settings, fake_dns):
+    """Closeout: the SMTP factory's host-guard refusal keeps its own code
+    instead of the generic `refused`."""
+    settings.CHANNELS_BLOCK_NETWORK = False
+    fake_dns["smtp.mine.dev"] = "10.0.0.7"
+    with pytest.raises(SendFailed) as failed:
+        EmailAdapter().send_reply(email_account, PEER, "hi", in_reply_to="", subject="x")
+    assert failed.value.code == "private_address"
 
 
 def test_the_default_factories_dial_the_pinned_address(email_account, settings, monkeypatch):

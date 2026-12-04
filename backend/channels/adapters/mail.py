@@ -609,6 +609,9 @@ class EmailAdapter(ChannelAdapter):
                 ssl_context=context,
                 timeout=IO_TIMEOUT_SECONDS,
             )
+        except ChannelError as exc:
+            # The host guard's own closed code (e.g. `private_address`).
+            raise SendFailed(exc.code) from None
         except Exception as exc:  # noqa: BLE001 -- closed code only
             raise SendFailed(_io_code(exc)) from None
         try:

@@ -145,6 +145,10 @@ def _send(account, external_id, text, *, kind_of_send, reply_context=None):
     peer at once cannot both pass a cap that only one of them fits under."""
     if account.kind != CHANNEL_EMAIL:
         return _deliver(account, external_id, text, kind_of_send, reply_context)
+    # The peer row lock is held across the SMTP I/O on purpose: it is one
+    # peer's row, for at most the adapter's I/O timeout (<=30 s), and only
+    # holding it through the send keeps the cap check and the `sent` audit
+    # row atomic.
     with transaction.atomic():
         ChannelPeer.objects.select_for_update().filter(
             account=account, external_id=external_id

@@ -540,24 +540,43 @@ def normalize_name(value):
     return " ".join(cleaned.casefold().split())
 
 
+def _name_spans(name, said):
+    """Where `name` appears in `said` as whole words: a word start and a
+    word end (so "Ali" never matches inside "Alice")."""
+    pattern = r"(?<!\w)" + re.escape(name) + r"(?!\w)"
+    return [match.span() for match in re.finditer(pattern, said)]
+
+
 def draft_check(*, workspace, actor, arguments, source_text):
     """`tools.home_ports` draft check: the drafted peer must be one the
     owner **named** in their own message -- its display appears in
-    `source_text` (normalised, case-insensitive, at a word start). A peer
-    the model picked otherwise (e.g. from a hostile display name in the
-    vocabulary) refuses with an ask-which-contact text, no card."""
-    peer = (
-        _sendable_peers(workspace, actor)
-        .filter(pk=_uuid_or_none((arguments or {}).get("peer")))
-        .first()
-    )
+    `source_text` (normalised, case-insensitive, as whole words). When a
+    longer sendable contact's name covers every place the drafted one
+    matched ("Ali" inside "Ali Veli"), the longer contact is the one the
+    owner meant, so the shorter one refuses. A peer the model picked
+    otherwise (e.g. from a hostile display name in the vocabulary) refuses
+    with an ask-which-contact text, no card."""
+    peers = list(_sendable_peers(workspace, actor))
+    wanted = _uuid_or_none((arguments or {}).get("peer"))
+    peer = next((row for row in peers if row.pk == wanted), None)
     if peer is None:
         return ASK_WHICH_CONTACT
     name = normalize_name(peer.display)
     if len(name) < 2:
         return ASK_WHICH_CONTACT
     said = " ".join(normalize_name(source_text).split())
-    if not re.search(r"(?<!\w)" + re.escape(name), said):
+    spans = _name_spans(name, said)
+    longer = set()
+    for other in peers:
+        other_name = normalize_name(other.display)
+        if len(other_name) > len(name):
+            longer.update(_name_spans(other_name, said))
+    # Prefer the longest-matching contact: a match of the drafted name that
+    # sits inside a longer contact's match does not count.
+    if not any(
+        not any(start >= o_start and end <= o_end for o_start, o_end in longer)
+        for start, end in spans
+    ):
         return ASK_WHICH_CONTACT
     return None
 

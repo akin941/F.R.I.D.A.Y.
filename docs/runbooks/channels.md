@@ -1,10 +1,54 @@
 # Runbook — Channels (Phase 16, ADR-020)
 
+Phase 16 is complete (2026-12-05): Telegram, Discord, Slack, Signal and
+email reach Friday, and `channel_send` lets Friday start a message on a
+chat channel behind an approval card. This runbook covers all of it.
+
 Friday reaches the owner's chat apps by **dialing out** only: nothing listens
 beyond 127.0.0.1. Each channel kind is low trust (chat only, no connector
 read, never a card). The `channels` compose service runs
 `manage.py run_channels`, which polls every enabled account and only stores
 and enqueues each message; the worker runs the turn and sends the reply.
+
+The rules every channel shares:
+
+- **Pairing.** A sender nobody paired is never answered beyond one pairing
+  notice (`reply` mode) or nothing at all (`silent` mode; email always
+  silent). The owner approves a pending request on `/integrations` by
+  typing its code; 5 wrong codes lock the account's pairing for an hour.
+- **No cards from a channel.** A tool- or task-shaped message is answered
+  as text ("send this from the web chat…"); approving or rejecting a card
+  is refused on every channel kind. Only the web decides.
+- **Personal flag.** Off (the default for new accounts) means empty-context
+  turns (no memory, knowledge, facts or profile) in private conversations;
+  on means the turn sees the personal workspace like the web chat.
+- **Audit.** `channel.turn`, `channel.reply`, `channel.pairing.*`,
+  `channel.account.*`, `channel.send` — kind, a peer hash, lengths and
+  outcomes; never message text, a secret or a raw provider id.
+
+## Owner steps at a glance
+
+| Channel | Secret (vault, `/connectors` → credentials) | Process | Pairing default | Details |
+|---|---|---|---|---|
+| Telegram | `channel_telegram/bot_token` (env `TELEGRAM_BOT_TOKEN` fallback) | `channels` long poll | `reply` | [Telegram](#telegram-phase-16-branch-2-d3) |
+| Discord | `channel_discord/bot_token` (Message Content Intent on) | `channels` gateway session | `silent` | [Discord](#discord--owner-steps) |
+| Slack | `channel_slack/app_token` + `bot_token` (Socket Mode) | `channels` Socket Mode session | `silent` | [Slack](#slack--owner-steps) |
+| Signal | none (Friday's own number, `signal-cli` linked device; `SIGNAL_CLI_IMAGE`, `SIGNAL_CLI_URL`, `SIGNAL_ACCOUNT`) | `signal-cli` sidecar (profile `signal`) + `channels` | `silent` | [Signal](#signal-phase-16-branch-4-d5) |
+| Email | `channel_email/imap_password` + `smtp_password` (app password) | `channels` IMAP poll every 2 min | owner-initiated only | [Email](#email-phase-16-branch-5-d6) |
+
+For every channel: store the secret, create and **enable** the account on
+`/integrations` → channels (choose **personal** deliberately), make sure
+the `channels` service runs, pair your own sender, then run
+`manage.py preflight` and expect the four rows below to PASS.
+
+## Preflight rows
+
+| Row | PASS | WARN means |
+|---|---|---|
+| `channels_accounts` | every enabled account has its credentials (Telegram may use the env fallback; Signal's daemon settings are set and allowed; email's settings form is complete) | `<kind>:<name>` missing — store it on `/connectors`; `signal=not_configured`/`daemon_url_refused`/`account_missing`; `email:settings` |
+| `channels_poll` | every enabled account reported success (`last_ok_at`) within 10 minutes | `<kind>=<last_error>` — a closed code (see each channel's WARN codes and the streaming codes below), or `never`/`stale` |
+| `channels_pairing` | no account locked, no request pending | pairing locked after 5 wrong codes (an hour), or requests waiting on `/integrations` |
+| `channels_email_auth` | no enabled email account accepted mail without `Authentication-Results` | the provider stamped no header on accepted mail: the sender could not be checked (N4) |
 
 ## Telegram (Phase 16 branch 2, D3)
 
@@ -135,6 +179,19 @@ the code on `/integrations` and checks the sender out of band.
   session (READY / hello seen) is immediate; one before that is backed off
   like an error, so a disconnect storm never hot-loops. On shutdown the
   poller waits at most 5 s in total for all sessions.
+- **Session codes** (`last_error`, shown by `channels_poll`) for a
+  Discord or Slack session that ended: `reconnect` (the provider asked for
+  a reconnect before the session became healthy — backed off like an
+  error), `stopped` (the session ended without the runner asking),
+  `session_expired` / `invalid_session` (Discord dropped the session; the
+  next one starts fresh), `intents_invalid` / `intents_disallowed`,
+  `heartbeat_timeout`, `closed` (the server closed the socket),
+  `handshake_refused`, `protocol_error`, `too_large` (a frame over 1 MiB),
+  `tls_failed`, `bad_url`, `bad_response`, `rate_limited`, `refused`,
+  `timeout`, `network`, `credential_missing` / `auth_failed`, and
+  `internal_error` (the session crashed; the log line names only the
+  exception class). Each backs off 2 s … 5 min; a session that served
+  (READY / hello) clears the backoff.
 - **Rate limits:** a reply answered 429 waits the provider's
   `Retry-After` once (at most 5 s) and retries once; a second 429 is
   `rate_limited` (audited on `channel.reply`).
