@@ -13,6 +13,7 @@ import pytest
 from audit.models import AuditLog
 from channels.adapters import SendFailed, get_adapter
 from channels.adapters.signal import (
+    RECEIVE_MAX_MESSAGES,
     RECEIVE_TIMEOUT_SECONDS,
     SIGNAL_MESSAGE_LIMIT,
     SignalAdapter,
@@ -63,7 +64,12 @@ class FakeDaemon:
     """Records each JSON-RPC call as (url, method, params); `receive`
     answers from `queue` (once), `send` with a timestamp."""
 
-    def __init__(self, queue=None, *, status=200, body=None, error=None, rpc_error=None):
+    def __init__(
+        self, queue=None, *, status=200, body=None, error=None, rpc_error=None, send_results=None
+    ):
+        # `send_results`: the `results` list per send call, in turn (the
+        # last one repeats); default one SUCCESS for the recipient.
+        self.send_results = list(send_results or [])
         self.calls = []
         self.queue = list(queue or [])
         self.status = status
@@ -93,7 +99,16 @@ class FakeDaemon:
         if payload["method"] == "receive":
             result, self.queue = self.queue, []
         else:
-            result = {"timestamp": 1}
+            results = [
+                {
+                    "recipientAddress": {"uuid": SENDER_UUID, "number": SENDER_NUMBER},
+                    "type": "SUCCESS",
+                }
+            ]
+            if self.send_results:
+                many = len(self.send_results) > 1
+                results = self.send_results.pop(0) if many else self.send_results[0]
+            result = {"timestamp": 1, "results": results}
         return httpx.Response(200, json={"jsonrpc": "2.0", "id": payload["id"], "result": result})
 
     def methods(self):
@@ -267,6 +282,7 @@ def test_a_poll_receives_with_a_timeout_and_stores_only_direct_text(make_account
     assert method == "receive"
     assert params["account"] == OWN_NUMBER
     assert params["timeout"] == RECEIVE_TIMEOUT_SECONDS
+    assert params["maxMessages"] == RECEIVE_MAX_MESSAGES == 10
     rows = list(InboundMessage.objects.order_by("message_id"))
     assert [(r.external_id, r.text) for r in rows] == [
         (OTHER_UUID, "two"),
@@ -438,3 +454,85 @@ def test_one_runner_iteration_polls_the_signal_account(make_account, registered)
     account.refresh_from_db()
     assert account.last_ok_at is not None and account.last_error == ""
     assert InboundMessage.objects.filter(account=account).count() == 1
+
+
+# --- reviewer minors (Phase 16 branch 4) ---
+
+
+def test_one_envelope_failing_to_store_never_costs_the_rest_of_the_batch(
+    make_account, monkeypatch, caplog
+):
+    """The daemon already acknowledged the whole batch to Signal: an
+    unexpected error on one envelope is logged as a closed code (no text,
+    no number) and the others are still stored."""
+    from channels import ingest
+
+    caplog.set_level(logging.DEBUG)
+    real = ingest.accept_envelope
+
+    def flaky(account, envelope):
+        if envelope.text == "boom":
+            raise RuntimeError("secret text boom " + SENDER_NUMBER)
+        return real(account, envelope)
+
+    monkeypatch.setattr(ingest, "accept_envelope", flaky)
+    account = signal_account(make_account)
+    daemon = FakeDaemon([item("one", ts=1), item("boom", ts=2), item("three", ts=3)])
+    assert adapter_for(daemon).poll_once(account) == 3
+    assert sorted(InboundMessage.objects.values_list("text", flat=True)) == ["one", "three"]
+    assert "internal_error" in caplog.text and "RuntimeError" in caplog.text
+    assert "boom" not in caplog.text and SENDER_NUMBER not in caplog.text
+
+
+def test_a_failing_later_chunk_stops_the_send_and_never_repeats_earlier_ones(make_account):
+    daemon = FakeDaemon(
+        send_results=[[{"type": "SUCCESS"}], [{"type": "NETWORK_FAILURE"}], [{"type": "SUCCESS"}]]
+    )
+    text = "a" * SIGNAL_MESSAGE_LIMIT + "b" * SIGNAL_MESSAGE_LIMIT + "c"
+    with pytest.raises(SendFailed) as caught:
+        adapter_for(daemon).send(signal_account(make_account), SENDER_UUID, text)
+    assert caught.value.code == "refused"
+    pieces = [params["message"] for _, method, params in daemon.calls if method == "send"]
+    assert pieces == ["a" * SIGNAL_MESSAGE_LIMIT, "b" * SIGNAL_MESSAGE_LIMIT]
+
+
+def test_the_pipeline_audits_a_partial_reply_once_and_never_retries(make_account, monkeypatch):
+    """Like every channel: the reply path sends once; a failure is a
+    `channel.reply` audit row with the code, not a retry that would resend
+    the chunks already delivered."""
+    from channels.pipeline import _send
+
+    daemon = FakeDaemon(send_results=[[{"type": "SUCCESS"}], [{"type": "UNREGISTERED_FAILURE"}]])
+    monkeypatch.setattr(get_adapter("signal"), "_transport", httpx.MockTransport(daemon))
+    account = signal_account(make_account)
+    outcome = _send(account, SENDER_UUID, "x" * (SIGNAL_MESSAGE_LIMIT + 1), kind_of_send="turn")
+    assert outcome == "refused"
+    assert daemon.methods() == ["send", "send"]
+    (row,) = AuditLog.objects.filter(action="channel.reply")
+    assert row.metadata["outcome"] == "refused"
+
+
+@pytest.mark.parametrize(
+    "results",
+    [
+        [{"recipientAddress": {"uuid": SENDER_UUID}, "type": "UNREGISTERED_FAILURE"}],
+        [{"type": "IDENTITY_FAILURE"}],
+        [{"type": "SUCCESS"}, {"type": "RATE_LIMIT_FAILURE"}],
+        [{"type": None}],
+        ["SUCCESS"],
+        [],
+        "SUCCESS",
+    ],
+)
+def test_any_recipient_result_but_success_is_refused(make_account, results):
+    daemon = FakeDaemon(send_results=[results])
+    with pytest.raises(SendFailed) as caught:
+        adapter_for(daemon).send(signal_account(make_account), SENDER_UUID, "hi")
+    assert caught.value.code == "refused"
+    assert SENDER_NUMBER not in str(caught.value)
+
+
+def test_a_send_result_without_per_recipient_results_counts_as_sent(make_account):
+    daemon = FakeDaemon(body=b'{"jsonrpc": "2.0", "id": 1, "result": {"timestamp": 5}}')
+    adapter_for(daemon).send(signal_account(make_account), SENDER_UUID, "hi")
+    assert daemon.methods() == ["send"]

@@ -223,6 +223,10 @@ reaches a peer row, an audit row or a log line. Pairing defaults to
 - **Unlink:** remove "Friday" under Linked devices in the Signal app; to
   wipe the local keys too, `docker volume rm friday_signal-cli-data` with
   the sidecar stopped (only after unlinking).
-- **Residual:** signal-cli acknowledges a message to Signal when `receive`
-  returns it, so a crash in the instant between that response and the
-  dedupe row's commit loses that one message; it is never processed twice.
+- **Residual:** signal-cli acknowledges messages to Signal when `receive`
+  returns them, so a crash right after that response loses the
+  not-yet-stored messages of that batch (at most 10); a message that fails
+  to store is logged (`internal_error`) and the rest are kept. Nothing is
+  processed twice. A long reply whose later piece fails stops there (the
+  `channel.reply` audit row shows the code) and is not retried, so earlier
+  pieces are never repeated.
