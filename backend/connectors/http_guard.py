@@ -13,6 +13,8 @@ used. Pure: standard library only.
 import ipaddress
 import re
 import socket
+from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import TimeoutError as FutureTimeout
 
 _HOST_RE = re.compile(r"\A(?=.{1,253}\Z)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}\Z")
 _NAT64 = ipaddress.ip_network("64:ff9b::/96")
@@ -64,12 +66,20 @@ def check_host(host: str) -> str:
     return host
 
 
-def resolve_public(host: str, *, resolver=socket.getaddrinfo) -> str:
+DNS_TIMEOUT_SECONDS = 5.0
+
+
+def resolve_public(host: str, *, resolver=socket.getaddrinfo, timeout=DNS_TIMEOUT_SECONDS) -> str:
+    """`getaddrinfo` has no timeout of its own: it runs in a worker thread
+    bounded by `timeout` (a stalled resolver fails `dns_failed`)."""
     host = check_host(host)
+    pool = ThreadPoolExecutor(max_workers=1)
     try:
-        infos = resolver(host, 443, type=socket.SOCK_STREAM)
-    except OSError:
+        infos = pool.submit(resolver, host, 443, type=socket.SOCK_STREAM).result(timeout=timeout)
+    except (OSError, FutureTimeout):
         raise GuardRefused("dns_failed") from None
+    finally:
+        pool.shutdown(wait=False)
     addresses = []
     for info in infos:
         raw = info[4][0].split("%", 1)[0]

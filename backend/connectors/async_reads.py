@@ -238,6 +238,7 @@ def execute_claimed_read(row):
             arguments=row.arguments,
             schema_sha256=policy.schema_sha256,
             timeout=read_timeout(policy),
+            workspace=row.workspace,
         )
     except mcp_client.ConnectorError as exc:
         if exc.listing is not None and binding is not None:

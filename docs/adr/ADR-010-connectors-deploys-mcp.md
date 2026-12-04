@@ -319,7 +319,9 @@ audit, the governance twin and allowlist row.
 - **Pins** are the sha256 of each operation's declared shape (host,
   host-parameter enums, path template, query mapping, projection, caps,
   credential binding); `check_health` compares them without any network
-  call. Widening an operation is a reviewed manifest change.
+  call. Widening an operation is a reviewed manifest change. The cache
+  TTL is deliberately not part of the pin (it never widens what is read
+  or sent).
 - **The executor is untrusting by construction**: DNS names only, every
   resolved address public (IPv4-mapped, NAT64, 6to4 and Teredo unwrapped),
   the connection made to that validated IP with the hostname as `Host`

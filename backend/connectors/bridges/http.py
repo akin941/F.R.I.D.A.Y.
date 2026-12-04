@@ -41,7 +41,7 @@ import re
 import time
 from dataclasses import dataclass, field
 from typing import Any
-from urllib.parse import quote, urlsplit
+from urllib.parse import quote, urljoin, urlsplit
 
 import httpx
 from django.conf import settings
@@ -55,6 +55,20 @@ JSON_TYPES = ("application/json",)
 MAX_JSON_DEPTH = 32
 MAX_FANOUT = 30
 _PLACEHOLDER = re.compile(r"\{([a-z][a-z0-9_]{0,31})\}")
+_RESERVED_HEADERS = frozenset(
+    {
+        "host",
+        "user-agent",
+        "accept",
+        "accept-encoding",
+        "content-length",
+        "content-type",
+        "transfer-encoding",
+        "connection",
+        "cookie",
+        "referer",
+    }
+)
 _HOST_TEMPLATE = re.compile(r"\A[a-z0-9.\-{}_]+\Z")
 
 # Tests swap this for an `httpx.MockTransport`; production uses the default.
@@ -124,6 +138,8 @@ def validate_operation(op: HttpOperation) -> None:
         raise ValueError(f"{op.server_tool}: auth needs a credential name")
     if op.auth not in ("", "bearer") and not re.match(r"\Aheader:[A-Za-z0-9-]{1,40}\Z", op.auth):
         raise ValueError(f"{op.server_tool}: unknown auth {op.auth!r}")
+    if op.auth.startswith("header:") and op.auth[7:].lower() in _RESERVED_HEADERS:
+        raise ValueError(f"{op.server_tool}: {op.auth[7:]} cannot carry a credential")
     if not 0 <= op.same_host_redirects <= 2 or not 1 <= op.list_cap <= 100:
         raise ValueError(f"{op.server_tool}: bounds out of range")
 
@@ -181,6 +197,22 @@ def _check_depth(value, depth=0):
             _check_depth(item, depth + 1)
 
 
+def _redirect_target(host: str, path: str, location):
+    """A declared same-host https redirect: `(path, params)`, or refused.
+    Relative, absolute and scheme-relative forms resolve against the
+    current URL; the result must stay https on the same host and port."""
+    if not location or "\\" in location or any(ch in location for ch in "\r\n"):
+        raise ConnectorError("not_allowed")
+    target = urlsplit(urljoin(f"https://{host}{path}", location))
+    if target.scheme != "https" or (target.hostname or "") != host:
+        raise ConnectorError("not_allowed")
+    if target.port not in (None, 443) or target.username or target.password:
+        raise ConnectorError("not_allowed")
+    if not target.path.startswith("/"):
+        raise ConnectorError("not_allowed")
+    return target.path, httpx.QueryParams(target.query)
+
+
 def fetch(op: HttpOperation, host: str, path: str, params: dict, *, headers: dict, deadline):
     """One guarded GET (+ declared same-host redirects). Returns
     `(content_type, body_bytes)`; raises `ConnectorError` with a closed code."""
@@ -192,8 +224,14 @@ def fetch(op: HttpOperation, host: str, path: str, params: dict, *, headers: dic
             )
         except http_guard.GuardRefused as exc:
             raise ConnectorError("not_allowed") from exc
+        # httpx timeouts are per phase (connect, write, each read); the total
+        # deadline is re-checked between chunks, so one call may overshoot
+        # it by at most one phase timeout.
         timeout = min(_deadline_left(deadline), float(settings.CONNECTOR_READ_TIMEOUT_SECONDS))
-        url = httpx.URL(scheme="https", host=address, port=443, path=path, params=params)
+        try:
+            url = httpx.URL(scheme="https", host=address, port=443, path=path, params=params)
+        except (httpx.InvalidURL, ValueError):
+            raise ConnectorError("protocol_error") from None
         request_headers = {
             "Host": host,
             "User-Agent": settings.FRIDAY_HTTP_USER_AGENT,
@@ -215,15 +253,7 @@ def fetch(op: HttpOperation, host: str, path: str, params: dict, *, headers: dic
                 raise ConnectorError("transport_error") from None
             try:
                 if response.status_code in (301, 302, 303, 307, 308) and redirects_left > 0:
-                    target = urlsplit(response.headers.get("location", ""))
-                    if target.scheme not in ("https", "") or (
-                        target.netloc and target.hostname != host
-                    ):
-                        raise ConnectorError("not_allowed")
-                    if target.port not in (None, 443) or target.username or target.password:
-                        raise ConnectorError("not_allowed")
-                    path = target.path or "/"
-                    params = dict(httpx.QueryParams(target.query))
+                    path, params = _redirect_target(host, path, response.headers.get("location"))
                     redirects_left -= 1
                     continue
                 if response.status_code == 429:
@@ -257,9 +287,12 @@ def fetch(op: HttpOperation, host: str, path: str, params: dict, *, headers: dic
 
 
 def parse_json(body: bytes):
+    def refuse_constant(name):
+        raise ValueError(name)  # NaN / Infinity are not JSON
+
     try:
-        value = json.loads(body.decode("utf-8"))
-    except (UnicodeDecodeError, ValueError):
+        value = json.loads(body.decode("utf-8"), parse_constant=refuse_constant)
+    except (UnicodeDecodeError, ValueError, RecursionError, MemoryError):
         raise ConnectorError("protocol_error") from None
     _check_depth(value)
     return value

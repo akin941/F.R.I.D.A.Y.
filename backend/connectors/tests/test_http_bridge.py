@@ -279,3 +279,96 @@ def test_a_response_echoing_the_credential_never_leaves(net, monkeypatch):
         )
     assert exc.value.code == "protocol_error"
     assert net["requests"][0].headers["authorization"] == "Bearer tok-123"
+
+
+def test_hostile_json_and_redirects_fail_closed(net):
+    deep = b"[" * 100_000 + b"]" * 100_000
+    op = HttpOperation(**{**WEATHER.__dict__, "max_bytes": 300_000})
+    net["responder"] = lambda r: _raw(200, deep, {"content-type": "application/json"})
+    with pytest.raises(ConnectorError) as exc:
+        call(op, {"city": "a", "days": 1})
+    assert exc.value.code == "protocol_error"
+    net["responder"] = lambda r: _raw(
+        200, b'{"current": {"temp": NaN}}', {"content-type": "application/json"}
+    )
+    with pytest.raises(ConnectorError):
+        call(op, {"city": "b", "days": 1})
+    redirecting = HttpOperation(**{**WEATHER.__dict__, "same_host_redirects": 1})
+    for location in ("\\\\evil.example/x", "//evil.example/x", "", None):
+        headers = {} if location is None else {"location": location}
+        net["responder"] = lambda r, h=headers: _raw(302, b"", h)
+        with pytest.raises(ConnectorError) as exc:
+            call(redirecting, {"city": "c", "days": 1})
+        assert exc.value.code in ("not_allowed",), location
+
+
+def test_a_relative_same_host_redirect_resolves(net):
+    op = HttpOperation(**{**WEATHER.__dict__, "same_host_redirects": 1})
+    hops = iter(
+        [
+            _raw(302, b"", {"location": "Other?days=2&days=3"}),
+            _json({"current": {"temp": 2}, "daily": []}),
+        ]
+    )
+    net["responder"] = lambda r: next(hops)
+    call(op, {"city": "a", "days": 1})
+    second = net["requests"][1]
+    assert second.url.raw_path.startswith(b"/v1/forecast/Other")
+    assert second.url.params.get_list("days") == ["2", "3"]
+
+
+def test_reserved_headers_cannot_carry_a_credential():
+    with pytest.raises(ValueError):
+        HttpBridge(
+            (HttpOperation(**{**WEATHER.__dict__, "credential": "k", "auth": "header:Host"}),)
+        )
+
+
+def test_a_stalled_resolver_times_out():
+    import time as _time
+
+    def slow(*args, **kwargs):
+        _time.sleep(2)
+        return []
+
+    with pytest.raises(http_guard.GuardRefused) as exc:
+        http_guard.resolve_public("api.example.org", resolver=slow, timeout=0.1)
+    assert exc.value.code == "dns_failed"
+
+
+def test_workspace_reaches_only_bridges_that_ask_for_it(monkeypatch):
+    from connectors import bridges
+    from connectors.manifest import KIND_NATIVE
+
+    seen = {}
+
+    class Asks:
+        needs_workspace = True
+
+        def call_tool(self, manifest, **kwargs):
+            seen["asks"] = kwargs.get("workspace")
+
+    class Plain:
+        def call_tool(self, manifest, *, server_tool, arguments, schema_sha256, timeout):
+            seen["plain"] = True
+
+    manifest = SimpleNamespace(name="x", kind=KIND_NATIVE)
+    for bridge in (Asks(), Plain()):
+        monkeypatch.setattr(bridges, "get_bridge", lambda m, b=bridge: b)
+        bridges.call_tool(
+            manifest,
+            server_tool="t",
+            arguments={},
+            schema_sha256="0" * 64,
+            timeout=1,
+            workspace="ws",
+        )
+    assert seen == {"asks": "ws", "plain": True}
+
+
+def test_the_async_read_path_passes_the_workspace():
+    import inspect
+
+    from connectors import async_reads
+
+    assert "workspace=row.workspace" in inspect.getsource(async_reads)
