@@ -337,8 +337,15 @@ A reply to a contact's own message goes out directly. Anything Friday
   off after the card was made: approving ends it `failed`, nothing sent.
 - **Failures:** an adapter error ends `failed` with its code (`timeout`,
   `auth_failed`, …); an unexpected error or a lost worker ends
-  `unknown_outcome`. Nothing is ever re-sent — make a new card. A long
-  message whose later piece fails may arrive partly.
+  `unknown_outcome`. **`unknown_outcome` does not mean "not delivered"**:
+  the message may well have arrived — check the chat with that contact
+  before proposing it again. Nothing is ever re-sent automatically; a new
+  attempt is a new card. A long message whose later piece fails may arrive
+  partly.
+- **The router only drafts a contact you named:** the web chat drafts the
+  card only when the contact's name (as paired) appears in your own
+  message; otherwise Friday asks which contact and makes no draft. A
+  message sent to Friday over a channel drafts nothing.
 - **Audit:** `channel.send` rows (kind, peer hash, length, outcome, code);
   the text and the contact's provider id are never logged or audited.
 - **Recovery scan:** `channels.tasks.sweep_channel_sends` (every minute)

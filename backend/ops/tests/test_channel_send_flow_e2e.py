@@ -189,3 +189,37 @@ def test_a_bare_hex_peer_is_redacted_and_the_card_refused(
     run = _run_once(flow, committed)
     assert (run.status, run.error_code) == ("failed", "card_refused")
     assert telegram.sent == [] and not ApprovalRequest.objects.exists()
+
+
+@pytest.mark.parametrize("which", ["not-a-uuid", "foreign"])
+def test_a_non_uuid_or_foreign_peer_is_refused_at_runtime(
+    owner, workspace, peer, telegram, committed, which
+):
+    """Review fix 3: past the definition's own checks, `create_request`
+    refuses the card at run time -- `card_refused`, nothing sent."""
+    if which == "foreign":
+        stranger = register_user(
+            email="stranger@test.dev", password="Str0ngDevPass!42", name="Stranger"
+        )
+        theirs_ws = Workspace.objects.get(owner=stranger, type=Workspace.Type.PERSONAL)
+        account = ChannelAccount.objects.create(
+            workspace=theirs_ws, kind="telegram", enabled=True, pairing_mode="reply"
+        )
+        conversation = create_conversation(
+            workspace=theirs_ws, actor=stranger, private=True, channel="telegram"
+        )
+        theirs = pair_linked_peer(
+            account=account,
+            external_id="their-chat",
+            user=stranger,
+            conversation=conversation,
+            display="Theirs",
+        )
+        value = str(theirs.pk)
+    else:
+        value = "ayse"
+    flow = _approved_flow(owner, workspace, [_step(value)])
+    run = _run_once(flow, committed)
+    assert (run.status, run.error_code) == ("failed", "card_refused")
+    assert telegram.sent == [] and not ApprovalRequest.objects.exists()
+    assert not ChannelSend.objects.exists()

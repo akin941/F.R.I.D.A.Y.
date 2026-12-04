@@ -38,6 +38,7 @@ import hashlib
 import json
 import logging
 import re
+import unicodedata
 import uuid
 from datetime import timedelta
 
@@ -499,20 +500,66 @@ def recover_sends(now=None):
 # --- the chat router's vocabulary ---
 
 
-def draft_vocabulary(*, workspace, actor):
-    """The owner's sendable contacts, shown to `router.connector_args` as
-    data so a drafted card can name a real peer: id, kind, display. Never
-    an external id."""
-    peers = (
+def _sendable_peers(workspace, actor):
+    return (
         ChannelPeer.objects.for_actor(actor, workspace=workspace)
         .select_related("account", "user", "workspace")
-        .filter(revoked_at__isnull=True, account__enabled=True)
+        .filter(user=actor, revoked_at__isnull=True, account__enabled=True)
         .exclude(account__kind__in=UNSUPPORTED_KINDS)
-        .order_by("account__kind", "display")[:50]
     )
+
+
+def draft_vocabulary(*, workspace, actor):
+    """The owner's sendable contacts, shown to `router.connector_args` as
+    data so a drafted card can name a real peer: id, kind, display (control
+    and format characters stripped again). Never an external id. Only a web
+    turn ever reaches it: a channel turn drafts no arguments at all
+    (`assistant.services.classify_intent`)."""
+    peers = _sendable_peers(workspace, actor).order_by("account__kind", "display")[:50]
     return [
-        {"peer": str(peer.pk), "kind": peer.account.kind, "display": peer.display} for peer in peers
+        {
+            "peer": str(peer.pk),
+            "kind": peer.account.kind,
+            "display": trail.clean_display(peer.display),
+        }
+        for peer in peers
     ]
+
+
+ASK_WHICH_CONTACT = (
+    "Mesajı kime göndereyim? Kişinin adını, eşleştirdiğin hâliyle yazar mısın? Taslak oluşturmadım."
+)
+
+
+def normalize_name(value):
+    """Casefolded, NFKC, control/format characters dropped, whitespace
+    collapsed -- for comparing a contact's display with the owner's words."""
+    cleaned = trail.clean_display(unicodedata.normalize("NFKC", value or ""))
+    if cleaned.endswith("…"):
+        cleaned = cleaned[:-1]
+    return " ".join(cleaned.casefold().split())
+
+
+def draft_check(*, workspace, actor, arguments, source_text):
+    """`tools.home_ports` draft check: the drafted peer must be one the
+    owner **named** in their own message -- its display appears in
+    `source_text` (normalised, case-insensitive, at a word start). A peer
+    the model picked otherwise (e.g. from a hostile display name in the
+    vocabulary) refuses with an ask-which-contact text, no card."""
+    peer = (
+        _sendable_peers(workspace, actor)
+        .filter(pk=_uuid_or_none((arguments or {}).get("peer")))
+        .first()
+    )
+    if peer is None:
+        return ASK_WHICH_CONTACT
+    name = normalize_name(peer.display)
+    if len(name) < 2:
+        return ASK_WHICH_CONTACT
+    said = " ".join(normalize_name(source_text).split())
+    if not re.search(r"(?<!\w)" + re.escape(name), said):
+        return ASK_WHICH_CONTACT
+    return None
 
 
 # --- registration ---
@@ -543,16 +590,18 @@ def build_spec():
 
 
 def register():
-    from tools.home_ports import register_draft_vocabulary
+    from tools.home_ports import register_draft_check, register_draft_vocabulary
 
     if get_tool(TOOL_NAME) is None:
         register_tool(build_spec())
     register_draft_vocabulary(TOOL_NAME, draft_vocabulary)
+    register_draft_check(TOOL_NAME, draft_check)
 
 
 def unregister():
     """Test-only."""
-    from tools.home_ports import unregister_draft_vocabulary
+    from tools.home_ports import unregister_draft_check, unregister_draft_vocabulary
 
     unregister_tool(TOOL_NAME)
     unregister_draft_vocabulary(TOOL_NAME)
+    unregister_draft_check(TOOL_NAME)

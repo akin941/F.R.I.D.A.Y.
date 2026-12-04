@@ -76,8 +76,14 @@ scoping or the personal-data rules.
    card is refused unless the peer is reached through `for_actor()` in the
    card's workspace, belongs to the proposing owner, is paired, unrevoked
    and still eligible, on an enabled account of a supported kind and under
-   `CHANNEL_SEND_PER_PEER_PER_DAY` (default 20, counted again at send
-   time). The decision dialog shows kind, the peer's display, the account's
+   `CHANNEL_SEND_PER_PEER_PER_DAY` (default 20). The request-time count
+   covers only sends already claimed in the last 24 h — pending cards are
+   not counted, so more cards than the cap may wait; the send-time check
+   (under a lock on the peer) is authoritative and ends the excess
+   `rate_limited`. The router drafts the card only on a web turn, only for
+   a contact whose display name appears in the owner's own message (a
+   `tools.home_ports` draft check; otherwise it asks which contact); a
+   channel turn drafts no arguments and sees no contact list. The decision dialog shows kind, the peer's display, the account's
    personal flag and the whole text — never the external id. Only the
    peer's own user approves (another admin: 403). A peer revoked, an
    account disabled or a snapshot changed since the proposal ends the
