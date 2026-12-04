@@ -68,6 +68,7 @@ function stub(
     if (handled) return handled;
     if (url === "/api/tasks/trash?workspace=w1") return jsonResponse(tasks);
     if (url === "/api/knowledge/documents/trash?workspace=w1") return jsonResponse(documents);
+    if (url === "/api/flows/trash?workspace=w1") return jsonResponse({ flows: [] });
     throw new Error(`Unexpected fetch ${init?.method ?? "GET"} ${url}`);
   });
   vi.stubGlobal("fetch", fetchMock);

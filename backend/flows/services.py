@@ -160,7 +160,9 @@ def _create_version(flow, *, actor, definition):
         )
     except schema.DefinitionError as exc:
         raise FlowsError("Invalid flow definition.", problems=exc.problems) from None
-    locked = Flow.objects.select_for_update().get(pk=flow.pk)
+    locked = Flow.objects.select_for_update().filter(pk=flow.pk).first()
+    if locked is None:
+        raise FlowsError("This flow is in the trash.", code="conflict")
     last = locked.versions.order_by("-number").values_list("number", flat=True).first() or 0
     version = FlowVersion.objects.create(
         flow=locked,
@@ -338,6 +340,14 @@ def reap_stuck_runs():
         _reap_stuck(workspace)
 
 
+def _lock_live_enabled(flow):
+    """Inside the run-creating transaction: the flow row, locked, still live
+    and on. `trash_flow` takes the same row lock, so a run is either created
+    before the trash (and then cancelled by it) or refused after it."""
+    if Flow.objects.select_for_update().filter(pk=flow.pk, enabled=True).first() is None:
+        raise FlowsError("This flow is disabled.")
+
+
 def request_run(flow, *, actor, channel, run_input=None):
     """Queue a manual (attended) run of the flow's latest version."""
     _require_owner(actor=actor, workspace=flow.workspace, channel=channel)
@@ -358,6 +368,7 @@ def request_run(flow, *, actor, channel, run_input=None):
         # One lock per workspace, so concurrent requests cannot both pass
         # the daily cap.
         Workspace.objects.select_for_update().filter(pk=flow.workspace_id).first()
+        _lock_live_enabled(flow)
         since = timezone.now() - timedelta(days=1)
         if (
             FlowRun.objects.filter(workspace=flow.workspace, created_at__gte=since).count()
@@ -406,6 +417,7 @@ def start_unattended_run(flow, *, trigger_kind, run_input=None):
     _reap_stuck(flow.workspace)
     with transaction.atomic():
         Workspace.objects.select_for_update().filter(pk=flow.workspace_id).first()
+        _lock_live_enabled(flow)
         since = timezone.now() - timedelta(days=1)
         if (
             FlowRun.objects.filter(workspace=flow.workspace, created_at__gte=since).count()
@@ -601,8 +613,9 @@ def restore_flow(flow_id, *, actor, channel):
         return None
     _require_owner(actor=actor, workspace=flow.workspace, channel=channel)
     with transaction.atomic():
+        # Back turned off, whatever a stale write set meanwhile.
         updated = Flow.all_objects.filter(pk=flow.pk, deleted_at__isnull=False).update(
-            deleted_at=None, updated_at=timezone.now()
+            deleted_at=None, enabled=False, next_run_at=None, updated_at=timezone.now()
         )
     if not updated:
         raise FlowsError("This flow is not in the trash.", code="conflict")

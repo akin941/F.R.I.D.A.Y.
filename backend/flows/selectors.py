@@ -18,7 +18,10 @@ def hud_summary(actor, workspace) -> dict:
     the earliest next scheduled start, live and waiting runs, the last day's
     failures and the latest finished run's status and closed code."""
     flows = Flow.objects.for_actor(actor, workspace=workspace)
-    runs = FlowRun.objects.for_actor(actor, workspace=workspace)
+    # Runs of trashed flows do not count (they were cancelled with it).
+    runs = FlowRun.objects.for_actor(actor, workspace=workspace).filter(
+        flow__deleted_at__isnull=True
+    )
     enabled = flows.filter(enabled=True)
     since = timezone.now() - timedelta(hours=RECENT_HOURS)
     last = (

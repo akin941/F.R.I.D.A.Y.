@@ -367,3 +367,20 @@ def test_a_trashed_webhook_flow_answers_like_an_unknown_one(owner, flow):
     services.trash_flow(flow, actor=owner, channel=CHANNEL_WEB)
     response = APIClient().post(f"{BASE}/hooks/{flow.pk}", b"{}", content_type="application/json")
     assert response.status_code == 401
+
+
+def test_a_trashed_flow_refuses_a_run_and_a_new_version(owner, flow):
+    stale = Flow.objects.get(pk=flow.pk)
+    services.trash_flow(flow, actor=owner, channel=CHANNEL_WEB)
+    with pytest.raises(services.FlowsError):
+        services.request_run(stale, actor=owner, channel=CHANNEL_WEB)
+    with pytest.raises(services.FlowsError):
+        services.create_version(stale, actor=owner, channel=CHANNEL_WEB, definition=DEFINITION)
+    assert not FlowRun.objects.filter(flow=flow).exists()
+
+
+def test_restore_always_comes_back_off(owner, flow):
+    services.trash_flow(flow, actor=owner, channel=CHANNEL_WEB)
+    Flow.all_objects.filter(pk=flow.pk).update(enabled=True)  # a stale write
+    restored = services.restore_flow(flow.pk, actor=owner, channel=CHANNEL_WEB)
+    assert restored.enabled is False and restored.next_run_at is None

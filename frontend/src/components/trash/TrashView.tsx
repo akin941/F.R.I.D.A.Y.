@@ -19,7 +19,7 @@ import { tr } from "@/lib/i18n/tr";
 import { queryKeys } from "@/lib/query/keys";
 import { TRASH_RETENTION_DAYS_DEFAULT, purgeDate } from "@/lib/trash";
 import type { ApiApprovalRequest, ApiKnowledgeDocument, ApiTask } from "@/types/api";
-import { fetchTrashedFlows, type FlowSummary } from "@/lib/api/flows";
+import { fetchTrashedFlows, restoreFlow, type FlowSummary } from "@/lib/api/flows";
 import { VIEW_SCROLL_ROOT } from "@/components/shell/view-scroll";
 import { cn } from "@/lib/utils";
 
@@ -160,8 +160,11 @@ function Trash({ workspaceId }: { workspaceId: string }) {
     void queryClient.invalidateQueries({ queryKey: queryKeys.activitySummary() });
   }
 
-  const loading = tasks.isPending || documents.isPending;
-  const failed = (tasks.isError && !tasks.data) || (documents.isError && !documents.data);
+  const loading = tasks.isPending || documents.isPending || flows.isPending;
+  const failed =
+    (tasks.isError && !tasks.data) ||
+    (documents.isError && !documents.data) ||
+    (flows.isError && !flows.data);
   const tooMany = selectedItems.length > PURGE_MAX_ITEMS;
 
   return (
@@ -181,13 +184,14 @@ function Trash({ workspaceId }: { workspaceId: string }) {
 
       {failed ? (
         <ErrorState
-          error={tasks.error ?? documents.error}
+          error={tasks.error ?? documents.error ?? flows.error}
           title={copy.loadFailed}
           onRetry={() => {
             void tasks.refetch();
             void documents.refetch();
+            void flows.refetch();
           }}
-          retrying={tasks.isFetching || documents.isFetching}
+          retrying={tasks.isFetching || documents.isFetching || flows.isFetching}
         />
       ) : loading ? (
         <div className="flex flex-col gap-3">
@@ -200,50 +204,50 @@ function Trash({ workspaceId }: { workspaceId: string }) {
         <>
           {allItems.length > 0 ? (
             <div className="flex flex-wrap items-center gap-2">
-            <Button
-              variant="outline"
-              size="sm"
-              onClick={() =>
-                setSelected(
-                  selectedItems.length === allItems.length
-                    ? new Set()
-                    : new Set(allItems.map(selectionKey)),
-                )
-              }
-            >
-              {selectedItems.length === allItems.length ? copy.clearSelection : copy.selectAll}
-            </Button>
-            <span className="text-sm text-muted-foreground">
-              {copy.selected(selectedItems.length)}
-            </span>
-            <ConfirmDialog
-              trigger={
-                <Button
-                  variant="destructive"
-                  size="sm"
-                  disabled={selectedItems.length === 0 || tooMany}
-                >
-                  {copy.purge}
-                </Button>
-              }
-              title={copy.purgeTitle}
-              description={copy.purgeDescription(selectedItems.length)}
-              confirmLabel={copy.purgeConfirm}
-              busyLabel={copy.purging}
-              errorFallback={copy.purgeFailed}
-              onConfirm={requestPurge}
-            >
-              <ul className="max-h-40 list-inside list-disc overflow-auto text-sm">
-                {selectedItems.map((item) => (
-                  <li key={selectionKey(item)} className="break-words">
-                    {item.title}
-                  </li>
-                ))}
-              </ul>
-            </ConfirmDialog>
-            {tooMany ? (
-              <span className="text-sm text-destructive">{copy.purgeLimit(PURGE_MAX_ITEMS)}</span>
-            ) : null}
+              <Button
+                variant="outline"
+                size="sm"
+                onClick={() =>
+                  setSelected(
+                    selectedItems.length === allItems.length
+                      ? new Set()
+                      : new Set(allItems.map(selectionKey)),
+                  )
+                }
+              >
+                {selectedItems.length === allItems.length ? copy.clearSelection : copy.selectAll}
+              </Button>
+              <span className="text-sm text-muted-foreground">
+                {copy.selected(selectedItems.length)}
+              </span>
+              <ConfirmDialog
+                trigger={
+                  <Button
+                    variant="destructive"
+                    size="sm"
+                    disabled={selectedItems.length === 0 || tooMany}
+                  >
+                    {copy.purge}
+                  </Button>
+                }
+                title={copy.purgeTitle}
+                description={copy.purgeDescription(selectedItems.length)}
+                confirmLabel={copy.purgeConfirm}
+                busyLabel={copy.purging}
+                errorFallback={copy.purgeFailed}
+                onConfirm={requestPurge}
+              >
+                <ul className="max-h-40 list-inside list-disc overflow-auto text-sm">
+                  {selectedItems.map((item) => (
+                    <li key={selectionKey(item)} className="break-words">
+                      {item.title}
+                    </li>
+                  ))}
+                </ul>
+              </ConfirmDialog>
+              {tooMany ? (
+                <span className="text-sm text-destructive">{copy.purgeLimit(PURGE_MAX_ITEMS)}</span>
+              ) : null}
             </div>
           ) : null}
 
@@ -357,13 +361,15 @@ function TrashRow({
     setBusy(true);
     setError(null);
     try {
-      await apiPostJson(
-        item.kind === "task"
-          ? `/api/tasks/${item.id}/restore`
-          : item.kind === "flow"
-            ? `/api/flows/${item.id}/restore`
+      if (item.kind === "flow") {
+        await restoreFlow(item.id);
+      } else {
+        await apiPostJson(
+          item.kind === "task"
+            ? `/api/tasks/${item.id}/restore`
             : `/api/knowledge/documents/${item.id}/restore`,
-      );
+        );
+      }
       onRestored();
     } catch (err) {
       setError(errorMessage(err, copy.restoreFailed));
