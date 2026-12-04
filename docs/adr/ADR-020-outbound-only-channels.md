@@ -1,0 +1,110 @@
+# ADR-020: Outbound-Only Channels and Sender Pairing
+
+## Status
+Proposed 2026-12-04 — drafted with Phase 16 branch 1
+(`feat/p16-channels-core`) from the approved brief
+(`docs/prompts/phase-16-channels/brief.md`, owner decisions v2-d3
+"outbound-only channels while Friday is local" and v2-d4 "no WhatsApp").
+Becomes Accepted on the owner's review after the Phase 16 closeout.
+**Amends ADR-004** (decision 4 below) and **extends ADR-010 decision 4**
+(decision 2 below). Builds on ADR-001, ADR-003, ADR-009, ADR-015, ADR-016
+and ADR-019.
+
+## Context
+The owner wants to reach Friday from the chat apps already in use
+(Telegram, Discord, Slack, Signal, email), the way OpenClaw and Hermes
+do. Today only Telegram exists (MVP 9), over a **public webhook**, with a
+web-minted `/link` code, relaying the owner's turns through the web chat's
+pipeline and sending replies directly. Friday runs on the owner's Mac: no
+port may be opened beyond 127.0.0.1, and a chat app is an
+attacker-reachable surface (anyone can message a bot). Every channel must
+therefore stay low trust without weakening the approval gate, workspace
+scoping or the personal-data rules.
+
+## Decision
+1. **Channel kinds are low trust.** `telegram`, `discord`, `slack`,
+   `signal` and `email` are low-trust constants in `core.channels`,
+   `Message.Channel` and `ApprovalRequest.RequestedChannel`. A channel turn
+   may chat and propose **as text**; it never creates or decides an
+   `ApprovalRequest` (drafting stays limited to `web` / `node_voice`;
+   `approvals.services` refuses every non-web channel for a decision).
+   The kinds are in `ApprovalRequest.RequestedChannel` for completeness
+   only.
+2. **No connector reads on a channel** (ADR-010 decision 4 extended). Every
+   kind is in `tools.registry.NO_READ_CHANNELS`, refused at read-tool
+   registration, at listing and at execution. This is a deliberate
+   narrowing of the plan's "a channel may read" to "a channel may chat".
+3. **Senders are paired by an owner-approved code.** An unknown direct
+   sender on a chat kind creates a `PairingRequest` with an 8-character
+   code from an unambiguous alphabet (only its sha256 is stored, except
+   on a `silent` account where the web shows it to the owner). In `reply`
+   mode Friday answers once with the code; in `silent` mode nothing. The
+   owner approves on `/integrations` (web, JWT device session, owner only,
+   denied inside unattended runs) by typing the code; the compare is
+   constant time; five wrong codes lock approvals on that account for an
+   hour. One pending request per sender, at most ten per account (the
+   eleventh replaces the oldest). **Email pairing is owner-initiated only**:
+   the owner starts it on the web and mails the shown code from that
+   address; every other unknown email sender gets silence. Telegram's
+   web-minted `/link` code stays as a second path. A revoked peer is
+   silenced; its conversation stays (ADR-009).
+4. **Amendment to ADR-004 — replies are not gated sends.** A reply to a
+   paired peer's own turn, on that peer's channel, to that peer's
+   immutable provider id only (never a `Reply-To`, `From` or `Cc`), is not
+   an external send that needs a card — the MVP 9 Telegram precedent. Any
+   message Friday **starts itself** on a channel is a `channel_send` write
+   behind the approval gate, decided over the web; an unattended flow may
+   only propose it (ADR-019), never execute it.
+5. **Non-personal accounts get empty-context turns.** A `ChannelAccount`
+   carries the owner's `personal` flag (default off, flipped only over the
+   web, audited). Off: the turn's context scope is `none` — no memory, fact,
+   overlay, core block, knowledge chunk, firm profile, skill or connector
+   block reaches the prompt, only the conversation's own history — and the
+   conversation is `private`, so no memory extraction runs on it.
+   `Conversation.personal_data` is never cleared by a channel.
+6. **No inbound listener while Friday is local.** Every adapter dials out
+   (Telegram long polling, the Discord gateway, Slack Socket Mode, a local
+   `signal-cli` daemon on 127.0.0.1, IMAP). Adapters only normalise to an
+   envelope, store a DB-unique dedupe row and enqueue the turn after
+   commit; a sweep re-enqueues rows left pending. Telegram's webhook mode
+   remains only for a future VPS deployment.
+7. **Audit without content.** `channel.turn`, `channel.reply`,
+   `channel.pairing.*`, `channel.account.*` and `channel.peer.*` rows carry
+   the kind, a salted sha256 prefix of the peer id, lengths, flags and
+   outcomes — never message text, secrets or raw external ids; log lines
+   follow the same rule. Channel secrets live in the credential vault
+   under vault-only `channel_<kind>` stub manifests (no tools, never
+   bindable, hidden from `/connectors`).
+8. **Out of scope.** WhatsApp (v2-d4); group chats; attachments and voice
+   notes; Matrix/IRC (a later wave). **ntfy stays the Phase 15 gated
+   `ntfy_publish` write** rather than a channel — a deliberate change from
+   the plan's adapter list: ntfy is notice-only and has no inbound.
+
+## Residual risks
+- **Email spoofing.** A forged `From` of a paired address could start a
+  turn. When the provider adds `Authentication-Results`, mail without
+  `dkim=pass` or `spf=pass` for the paired address is dropped; when the
+  header is absent the mail is accepted and preflight WARNs. The damage
+  is bounded: a reply goes only to the paired address (never to the
+  forger), email turns are chat-only with the message body in a fenced
+  untrusted-data block, a non-personal account sees no workspace data, and
+  replies are capped per peer per day.
+- **A compromised chat account of the owner** can chat as the owner: on a
+  `personal` account it sees what a Telegram turn sees today. It can never
+  read a connector, decide a card or reach another workspace; the owner
+  revokes the peer on the web.
+- **Provider metadata.** Message text transits the chat provider; the
+  owner chooses which providers to enable.
+
+## Consequences
+- A new kernel app `channels` (models, pipeline, pairing, owner endpoints,
+  preflight rows `channels_accounts`, `channels_poll`, `channels_pairing`).
+  It may import `core`, `workspaces`, `accounts`, `audit`, `assistant`,
+  `tools` and `connectors.credentials`; never `approvals`, `agents` or
+  `flows`. `assistant`, `approvals`, `agents`, `tools`, `connectors` and
+  `flows` never import it (import-linter).
+- Telegram moves from the public webhook to long polling under `channels`
+  (Phase 16 branch 2); existing links become peers.
+- Go/no-go: two weeks of daily use on two channels with zero answered
+  turns from an unpaired sender, zero cards decided from a channel, and no
+  listener beyond 127.0.0.1.
