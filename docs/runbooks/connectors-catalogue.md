@@ -1,12 +1,14 @@
 # Runbook — connector catalogue, flow reads and the credential vault (Phase 15)
 
-What Phase 15 added so far (branches 1–4b, `docs/prompts/phase-15-connectors/brief.md`):
-reads approved flows may run unattended, an encrypted credential vault, a
-declarative HTTP bridge with an SSRF guard, and four keyless connectors
-(weather, Hacker News, Wikipedia, the owner's RSS/Atom feeds). Nothing
+What Phase 15 added (`docs/prompts/phase-15-connectors/brief.md`): reads
+approved flows may run unattended, an encrypted credential vault, a
+declarative HTTP bridge with an SSRF guard and gated writes, four keyless
+connectors (weather, Hacker News, Wikipedia, the owner's RSS/Atom feeds),
+ntfy push notifications, and two keyed ones (Todoist, Notion). Nothing
 listens anywhere new: the backend makes outbound HTTPS calls to the listed
 public hosts only. Governance: `docs/security/mcp-governance.md`, ADR-010
-amendments (D3 HTTP bridges, D4 feeds), each connector's twin in
+amendments (D3 HTTP bridges, D4 feeds, branch 5 writes, branch 6b keyed
+catalogue), each connector's twin in
 `docs/mcp/`.
 
 ## What runs where
@@ -18,6 +20,9 @@ amendments (D3 HTTP bridges, D4 feeds), each connector's twin in
 | `hn_front_page`, `hn_search` | read (firm data class, public source) | HN Search by Algolia |
 | `wikipedia_summary` | read (firm data class, public source) | `tr/en/de/fr/es.wikipedia.org` page summary |
 | `feed_items` | read (personal) | one of the owner's feeds, by name |
+| `ntfy_publish` | gated write (personal) | one push notification to an ntfy.sh topic, after the owner approves the card |
+| `todoist_tasks`, `todoist_projects` / `todoist_add_task` | reads / gated write (personal, vault token) | the owner's Todoist tasks and projects; add one task after approval |
+| `notion_page`, `notion_page_text` / `notion_create_page` | reads / gated write (personal, vault secret) | pages shared with the owner's Notion integration; create a child page after approval |
 | flow reads | approved flow versions | the reads above plus GitHub reads, `calendar_agenda`, `mail_search`, `ha_states` — unattended, every argument written literally in the flow |
 | `connectors.tasks.purge_expired_trashed_credentials_task`, `..._feeds_task` | worker beat, daily | delete credentials/feeds trashed `TRASH_RETENTION_DAYS` ago |
 
@@ -63,7 +68,7 @@ unattended:
 `steps.<id>.text` is the same as text. A templated argument
 (`{{ input.x }}` or `{{ steps.… }}`; only `{{ now }}` is allowed) blocks approval (`unpinned_scope`) for connector reads.
 
-## 4. Credentials (owner step; used by keyed connectors in later branches)
+## 4. Credentials (owner step; used by Todoist and Notion)
 
 Set `FRIDAY_CREDENTIAL_KEY` first (see `docs/runbooks/flows.md` §2).
 `/connectors` → **Kimlik bilgileri**: connector, name, kind (API key,
@@ -81,6 +86,33 @@ docker compose -f deploy/docker/compose.yml exec web uv run python manage.py rot
 It re-encrypts every credential and flow webhook secret and fails (listing
 id prefixes only) if any value is unreadable with both keys. Then remove
 the previous key.
+
+## 4a. ntfy, Todoist and Notion (owner steps)
+
+Every write below is a card on `/approvals`: nothing is sent before you
+approve it over the web. Chat ("Todoist'e yarın 9'da süt al ekle") and a
+flow's `approval` step can only propose the card.
+
+- **ntfy:** install the ntfy app, subscribe to a long random topic
+  (on ntfy.sh a topic name works like a password), switch **ntfy** on.
+  Ask "telefonuma bildirim at: …" and give the topic.
+- **Todoist:** Todoist → Settings → Integrations → Developer → copy the
+  API token. `/connectors` → **Kimlik bilgileri**: connector `todoist`,
+  name `api_token`, kind bearer, the token. Switch **Todoist** on. Ask
+  "Todoist'te bugün ne var?" (filter `today | overdue`; any Todoist
+  filter works, e.g. `tomorrow`, `#İş`, `p1`).
+- **Notion:** Notion → Settings → Connections → *Develop or manage
+  integrations* → a new **internal** integration (give it only the
+  capabilities you want: read content; insert content for page creation)
+  → copy its secret. In Notion, open each page Friday may see → ••• →
+  *Connections* → add the integration (Notion confines the secret to those
+  pages and their children). `/connectors` → **Kimlik bilgileri**:
+  connector `notion`, name `api_token`, the secret. Switch **Notion** on.
+  Reads and writes take a page id (the 32 hex characters at the end of
+  the page's URL).
+
+A missing credential fails `not_configured`. Rotating a token: **Yenile**
+on the credential row.
 
 ## 5. Limits and settings
 
@@ -106,8 +138,12 @@ over the byte cap, bad JSON/XML), `pin_mismatch`, `not_configured`
 
 ## 8. Known limits
 
-- HTTP connectors are read-only (gated writes are Phase 15 branch 5) and
-  bound to the personal workspace (D6).
+- HTTP connectors are bound to the personal workspace (D6); keyed ones
+  use static tokens only (no OAuth2 helper yet, D6).
+- Notion: first-level blocks only, the first 100; no database queries
+  (data-source queries are `POST` reads, not supported by the bridge);
+  page creation writes plain paragraphs only.
+- Todoist: the first 50 matching tasks; no completion or edit tools.
 - Wikipedia titles containing `/` are refused; IDN feed hosts must be
   written in punycode.
 - App-event (polling) triggers for flows are not built yet (D6).
