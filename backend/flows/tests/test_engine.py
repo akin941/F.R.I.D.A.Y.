@@ -270,9 +270,9 @@ def test_a_cancelled_run_stops_between_steps(owner, workspace, fake_reads):
     )
     original = engine.Engine.__init__
 
-    def capture(self, run):
+    def capture(self, run, **kwargs):
         holder["run"] = run.pk
-        original(self, run)
+        original(self, run, **kwargs)
 
     from unittest import mock
 

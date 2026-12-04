@@ -11,6 +11,7 @@ from django.conf import settings
 from django.db import transaction
 from django.utils import timezone
 
+from audit.models import AuditLog
 from audit.services import record_audit
 from core.owner_web import OwnerWebRequired, require_owner_web
 from core.unattended import deny_if_unattended
@@ -290,6 +291,53 @@ def request_run(flow, *, actor, channel, run_input=None):
             workspace=flow.workspace,
             resource=run,
             version=version.number,
+        )
+        transaction.on_commit(lambda: _dispatch(run.pk))
+    return run
+
+
+def start_unattended_run(flow, *, trigger_kind, run_input=None):
+    """Queue an unattended run of the flow's approved version (ADR-019).
+    Called by triggers (branch 3), never by a view: there is no owner in
+    the loop, so the version must be approved; the run task re-verifies it
+    and opens the allowlisted context itself. A flow run cannot start
+    another run ("cron cannot create cron")."""
+    deny_if_unattended("flow_run_start")
+    if trigger_kind in FlowRun.ATTENDED_TRIGGERS:
+        raise FlowsError("An attended trigger needs the owner.")
+    if trigger_kind not in FlowRun.TriggerKind.values:
+        raise FlowsError("Unknown trigger.")
+    if not flow.enabled:
+        raise FlowsError("This flow is disabled.")
+    version = flow.versions.filter(status=FlowVersion.Status.APPROVED).order_by("-number").first()
+    if version is None:
+        raise FlowsError("This flow has no approved version.")
+    run_input = _scrubbed(run_input if isinstance(run_input, dict) else {})
+    owner = flow.workspace.owner
+    _reap_stuck(flow.workspace)
+    with transaction.atomic():
+        Workspace.objects.select_for_update().filter(pk=flow.workspace_id).first()
+        since = timezone.now() - timedelta(days=1)
+        if (
+            FlowRun.objects.filter(workspace=flow.workspace, created_at__gte=since).count()
+            >= settings.FLOWS_RUNS_PER_DAY
+        ):
+            raise FlowsThrottled("The daily run limit is reached.")
+        run = FlowRun.objects.create(
+            workspace=flow.workspace,
+            flow=flow,
+            version=version,
+            trigger_kind=trigger_kind,
+            requested_by=owner,
+            input=run_input,
+        )
+        record_audit(
+            action="flow.run_requested",
+            actor=None,
+            actor_type=AuditLog.ActorType.SYSTEM,
+            workspace=flow.workspace,
+            resource=run,
+            metadata={"version": version.number, "trigger": trigger_kind},
         )
         transaction.on_commit(lambda: _dispatch(run.pk))
     return run

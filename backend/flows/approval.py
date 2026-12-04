@@ -13,9 +13,12 @@
 import hashlib
 import json
 
+from core.channels import CHANNEL_FLOW
 from flows import templates
-from flows.schema import read_tools_used
+from flows.schema import read_tools_used, uses_kind
 from tools import registry
+
+LLM_PURPOSE = "flows.llm"
 
 TRUSTED_ROOTS = frozenset({"now"})
 
@@ -67,9 +70,15 @@ def effect_allowlist(definition: dict) -> list[dict]:
                 "fingerprint": spec_fingerprint(spec) if spec is not None else "",
             }
         )
+    if uses_kind(definition, "llm"):
+        allowlist.append({"effect": "gateway", "subject": LLM_PURPOSE, "fingerprint": ""})
     if _has_notify(definition.get("steps")):
         allowlist.append({"effect": "flow_notify", "subject": "run", "fingerprint": ""})
     return allowlist
+
+
+def allowed_purposes(allowlist: list[dict]) -> frozenset:
+    return frozenset(e["subject"] for e in allowlist if e["effect"] == "gateway")
 
 
 def allowlist_hash(allowlist: list[dict]) -> str:
@@ -114,12 +123,17 @@ def pinning_problems(definition: dict) -> list[tuple[str, str]]:
 
 
 def unavailable_tools(definition: dict, readable: list[str]) -> list[tuple[str, str]]:
+    """Tools that cannot run unattended: unknown/unbound here, or not opted
+    into the `flow` channel by their own spec (fail closed)."""
     allowed = set(readable)
-    return [
-        (f"tool:{name}", "unknown_tool")
-        for name in read_tools_used(definition)
-        if name not in allowed
-    ]
+    problems = []
+    for name in read_tools_used(definition):
+        spec = registry.get_read_tool(name)
+        if name not in allowed or spec is None:
+            problems.append((f"tool:{name}", "unknown_tool"))
+        elif CHANNEL_FLOW not in spec.channels:
+            problems.append((f"tool:{name}", "not_unattended"))
+    return problems
 
 
 def allowlist_effects(allowlist: list[dict]) -> frozenset:

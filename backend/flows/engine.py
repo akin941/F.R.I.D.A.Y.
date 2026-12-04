@@ -19,15 +19,34 @@ from dataclasses import dataclass, field
 from django.conf import settings
 from django.utils import timezone
 
-from core.channels import CHANNEL_WEB
+from ai_core.exceptions import BudgetExceeded, GatewayError
+from ai_core.gateway import InferenceGateway
+from ai_core.models import PromptTemplate
+from audit.unattended import DenialRecorder
+from core.channels import CHANNEL_FLOW, CHANNEL_WEB
 from core.context import request_id_var
-from core.unattended import UnattendedDenied
+from core.unattended import UnattendedDenied, unattended_run
 from flows import templates
 from flows.models import FlowRun, FlowStepRun
 from memory.ingestion.scrubber import scrub_text, scrub_value, truncate_scrubbed
 from tools import registry
 
 READ_CHANNEL = CHANNEL_WEB
+LLM_PURPOSE = "flows.llm"
+LLM_PROMPT_NAME = "friday_flows_llm"
+LLM_OUTPUT_MAX_CHARS = 4000
+
+
+def _llm_prompt():
+    template = (
+        PromptTemplate.objects.select_related("active_version").filter(name=LLM_PROMPT_NAME).first()
+    )
+    return template.active_version if template is not None else None
+
+
+def _fence(text: str) -> str:
+    """Data cannot close its own fence."""
+    return text.replace("</flow_data>", "</ flow_data>").replace("<flow_data>", "< flow_data>")
 
 
 class StepFailed(Exception):
@@ -121,11 +140,20 @@ class _State:
 
 
 class Engine:
-    def __init__(self, run: FlowRun):
+    """`unattended=False`: the owner pressed Run (reads over the web
+    channel, any readable tool). `unattended=True`: an approved version
+    runs inside its allowlist (reads over the `flow` channel, only the
+    allowlisted tools; `run_read_tool` re-checks both)."""
+
+    def __init__(self, run: FlowRun, *, unattended=False, allowed_tools=None):
         self.run = run
         self.workspace = run.workspace
         self.actor = run.requested_by
-        self.allowed_tools = frozenset(readable_tools(self.workspace))
+        self.unattended = unattended
+        self.channel = CHANNEL_FLOW if unattended else READ_CHANNEL
+        self.allowed_tools = (
+            frozenset(allowed_tools) if unattended else frozenset(readable_tools(self.workspace))
+        )
         self.state = _State(run=run, deadline=time.monotonic() + settings.FLOWS_RUN_TIMEOUT_S)
 
     # --- context -----------------------------------------------------
@@ -229,7 +257,7 @@ class Engine:
         args = templates.render(step.get("args", {}), context, extra_roots=extra)
         try:
             result = registry.run_read_tool(
-                spec, workspace=self.workspace, actor=self.actor, args=args, channel=READ_CHANNEL
+                spec, workspace=self.workspace, actor=self.actor, args=args, channel=self.channel
             )
         except registry.ReadToolError:
             raise StepFailed("read_refused") from None
@@ -257,6 +285,45 @@ class Engine:
             raise StepFailed("limit_exceeded")
         return output, False
 
+    def step_llm(self, step, context, path, extra):
+        """One gateway call (purpose `flows.llm`): the Friday system prompt,
+        then the owner's literal instruction and the rendered data, fenced
+        as data. Always `personal_data=True` -- a flow mixes sources, so
+        only personal-data (local) providers are eligible (ADR-019
+        decision 8)."""
+        data = templates.render(step.get("data"), context, extra_roots=extra)
+        data_text = templates._to_text(data)
+        prompt = _llm_prompt()
+        if prompt is None:
+            raise StepFailed("llm_unavailable")
+        messages = [
+            {"role": "system", "content": prompt.content},
+            {
+                "role": "user",
+                "content": (
+                    f"<owner_instruction>\n{step['instruction']}\n</owner_instruction>\n"
+                    f"<flow_data>\n{_fence(data_text)}\n</flow_data>"
+                ),
+            },
+        ]
+        try:
+            result = InferenceGateway().complete(
+                LLM_PURPOSE,
+                messages,
+                actor=self.actor,
+                workspace=self.workspace,
+                prompt_version=prompt,
+                personal_data=True,
+                params={"max_tokens": step.get("max_tokens", 400)},
+                context_report={"flows": {"run": str(self.run.pk), "step": path}},
+            )
+        except BudgetExceeded:
+            raise StepFailed("budget_exceeded") from None
+        except GatewayError:
+            raise StepFailed("llm_unavailable") from None
+        text = _scrubbed((result.text or "").strip())[:LLM_OUTPUT_MAX_CHARS]
+        return {"text": text}, False
+
     def step_notify(self, step, context, path, extra):
         rendered = templates.render(step["text"], context, extra_roots=extra)
         text = _scrubbed(templates._to_text(rendered).strip())[:500]
@@ -279,7 +346,72 @@ class Engine:
         return {"count": len(items), "results": results}, False
 
 
+class _VersionRefused(Exception):
+    def __init__(self, code):
+        self.code = code
+        super().__init__(code)
+
+
+def _unattended_allowlist(run):
+    """ADR-019 decision 5: re-read the version, re-verify its sha256 and
+    that the allowlist computed now equals the stored one (no tool drift)."""
+    from flows import approval, schema
+    from flows.models import FlowVersion
+
+    version = FlowVersion.objects.get(pk=run.version_id)
+    if version.status != FlowVersion.Status.APPROVED:
+        raise _VersionRefused("not_approved")
+    if schema.definition_sha256(version.definition) != version.sha256:
+        raise _VersionRefused("allowlist_drift")
+    stored = version.effect_allowlist or []
+    if approval.effect_allowlist(version.definition) != stored or approval.drifted(stored):
+        raise _VersionRefused("allowlist_drift")
+    return stored
+
+
 def execute(run: FlowRun) -> FlowRun:
+    """Run one queued flow run to a terminal status. Idempotent on a run
+    that is no longer queued (a duplicate task delivery is a no-op).
+    Manual runs are attended; every other trigger runs unattended inside
+    the approved version's allowlist (ADR-019)."""
+    unattended = run.trigger_kind not in FlowRun.ATTENDED_TRIGGERS
+    if not unattended:
+        return _execute(run, unattended=False)
+    recorder = DenialRecorder(workspace=run.workspace, source="flows.run")
+    try:
+        try:
+            stored = _unattended_allowlist(run)
+        except _VersionRefused as exc:
+            return _fail_before_start(run, exc.code)
+        from flows import approval
+
+        with unattended_run(
+            f"flowrun:{run.pk}",
+            allowed_purposes=approval.allowed_purposes(stored),
+            on_denied=recorder,
+            allowed_effects=approval.allowlist_effects(stored),
+        ):
+            return _execute(
+                run,
+                unattended=True,
+                allowed_tools=[e["subject"] for e in stored if e["effect"] == "read_tool"],
+            )
+    finally:
+        recorder.flush()
+
+
+def _fail_before_start(run, code):
+    FlowRun.objects.filter(pk=run.pk, status=FlowRun.Status.QUEUED).update(
+        status=FlowRun.Status.FAILED,
+        error_code=code,
+        started_at=timezone.now(),
+        finished_at=timezone.now(),
+    )
+    run.refresh_from_db()
+    return run
+
+
+def _execute(run: FlowRun, *, unattended, allowed_tools=None) -> FlowRun:
     """Run one queued flow run to a terminal status. Idempotent on a run
     that is no longer queued (a duplicate task delivery is a no-op)."""
     claimed = FlowRun.objects.filter(pk=run.pk, status=FlowRun.Status.QUEUED).update(
@@ -292,7 +424,7 @@ def execute(run: FlowRun) -> FlowRun:
     engine = None
     token = request_id_var.set(f"flowrun:{run.pk}")
     try:
-        engine = Engine(run)
+        engine = Engine(run, unattended=unattended, allowed_tools=allowed_tools)
         context = {
             "input": run.input or {},
             "steps": {},

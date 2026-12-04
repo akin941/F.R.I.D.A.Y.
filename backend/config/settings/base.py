@@ -562,6 +562,9 @@ AI_PURPOSE_TIERS = {
     # Phase 12 D6/D18: the morning digest's one spoken summary per run
     # (personal data, local provider, the `proactive` budget).
     "proactive.digest": "cheap",
+    # Phase 14 branch 2b (ADR-019): a flow's `llm` step (fenced data,
+    # personal-data providers only, the `flows` budget).
+    "flows.llm": "cheap",
     # Phase 12 D15/D18: the per-turn instruction-skill matcher (the `skills`
     # budget; a timeout or refusal means "no skill").
     "skills.match": "cheap",
@@ -679,6 +682,13 @@ AI_BUDGET_CONTROL_MONTHLY_USD = env("AI_BUDGET_CONTROL_MONTHLY_USD", default="5"
 AI_PROACTIVE_PURPOSES = ("proactive.digest",)
 AI_BUDGET_PROACTIVE_MONTHLY_USD = env("AI_BUDGET_PROACTIVE_MONTHLY_USD", default="3")
 AI_BUDGET_PROACTIVE_DAILY_USD = env("AI_BUDGET_PROACTIVE_DAILY_USD", default="0.25")
+# Phase 14 branch 2b (ADR-019 decision 7): the `flows` cap over flow `llm`
+# steps, created once by the ai_core data migration 0014 (and
+# `seed_ai_defaults`), owner-editable afterwards. A refused call fails the
+# step (`budget_exceeded`).
+AI_FLOWS_PURPOSES = ("flows.llm",)
+AI_BUDGET_FLOWS_MONTHLY_USD = env("AI_BUDGET_FLOWS_MONTHLY_USD", default="3")
+AI_BUDGET_FLOWS_DAILY_USD = env("AI_BUDGET_FLOWS_DAILY_USD", default="0.25")
 # Phase 12 D18: the `skills` cap over the instruction-skill purposes (5 USD
 # a month), created once by the ai_core data migration 0010 (and
 # `seed_ai_defaults`), owner-editable afterwards. Branches 6/7 add the

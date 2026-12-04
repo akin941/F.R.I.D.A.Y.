@@ -140,9 +140,14 @@ ADR-019's per-version allowlist.
    computed allowlist with spec fingerprints and drift check,
    `ReadToolSpec.scope_fields` (fail-closed) and argument pinning,
    `deny_if_unattended(effect, subject=)` with `allowed_effects`;
-   `feat/p14-flows-steps` (2b) — the `flow` channel and unattended
-   execution from an approved version, `approval` and `llm` steps, the
-   decision listener and resume, card caps, budgets.
+   `feat/p14-flows-steps` (2b) — the `flow` channel (a read tool opts in
+   by listing it; `run_read_tool` admits it only inside an allowlisted
+   run), unattended execution from an approved version (sha + allowlist
+   re-verified in the task, denials audited with source `flows.run`), the
+   `llm` step (owner instruction literal, data fenced, personal-data
+   providers only, purpose `flows.llm` with its own budget);
+   `feat/p14-flows-cards` (2c) — the `approval` step, the decision
+   listener and resume, card caps.
 3. `feat/p14-flows-triggers` — schedule, loopback webhook (HMAC), internal
    events, retries/backoff, error flow, retention, notices bridge.
 4. `feat/p14-flows-ui` — `/flows` pages and HUD line.

@@ -600,6 +600,8 @@ def test_seed_local_speech_rows_with_voice_key_and_idempotent(monkeypatch):
         "learning_eval",
         "control",
         "proactive",
+        # Phase 14 branch 2b: the flow `llm` step cap.
+        "flows",
         "skills",
         "skills_curate_weekly",
         # Phase 12 D17 (ai_core 0013): the playbook distiller's daily cap.
