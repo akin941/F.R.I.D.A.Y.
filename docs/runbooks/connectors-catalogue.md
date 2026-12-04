@@ -127,7 +127,7 @@ byte caps and cache TTLs (in each twin), `TRASH_RETENTION_DAYS`.
 
 ## 6. Health — `manage.py preflight`
 
-| Row | Fail means | Fix |
+| Row | Fail / warn means | Fix |
 |---|---|---|
 | `connectors_credentials` | credentials stored but no usable key, or a value (trashed ones too) unreadable with the configured keys | set the key; run the rotation with the old key as previous |
 | `connectors_keyed` (WARN) | a keyed connector (Todoist, Notion) is switched on but its `api_token` credential is missing or trashed | store it on `/connectors` → **Kimlik bilgileri** |

@@ -199,5 +199,7 @@ def test_a_keyed_read_without_its_credential_fails_the_run_closed(net, owner, wo
     with committed():
         flow_services.run_due_schedules(now=flow.next_run_at)
     run = FlowRun.objects.get(flow=flow)
-    assert run.status == "failed"
+    assert (run.status, run.error_code) == ("failed", "read_refused")
+    (read,) = AuditLog.objects.filter(action="connector.read")
+    assert read.metadata["outcome"] == "not_configured"
     assert net["requests"] == []
