@@ -4410,12 +4410,56 @@ def _check_connectors_http(resolver=None):
     )
 
 
+def _check_connectors_keyed():
+    """Phase 15 closeout: every switched-on keyed HTTP connector (Todoist,
+    Notion, ...) has each vault credential its operations name, live in
+    that workspace. A missing one is a WARN (its reads and writes fail
+    `not_configured` until the owner stores it). Names only: connector and
+    credential name, never a value; workspaces by id prefix."""
+    from connectors.models import ConnectorBinding, Credential
+
+    needed = {}
+    for manifest, bridge in _http_bridges():
+        names = {op.credential for op in bridge.operations if op.credential}
+        if names:
+            needed[manifest.name] = names
+    if not needed:
+        return CheckResult("connectors_keyed", PASS, "no keyed HTTP connector")
+    bindings = ConnectorBinding.objects.filter(connector__in=needed, enabled=True).only(
+        "connector", "workspace_id"
+    )
+    missing = []
+    checked = 0
+    for binding in bindings:
+        checked += 1
+        have = set(
+            Credential.objects.filter(
+                workspace_id=binding.workspace_id, connector=binding.connector
+            ).values_list("name", flat=True)
+        )
+        for name in sorted(needed[binding.connector] - have):
+            missing.append(f"{binding.connector}/{name}@{str(binding.workspace_id)[:8]}")
+    if missing:
+        return CheckResult(
+            "connectors_keyed",
+            WARN,
+            "switched on without its credential (store it on /connectors): " + ", ".join(missing),
+        )
+    if not checked:
+        return CheckResult("connectors_keyed", PASS, "no keyed connector switched on")
+    return CheckResult(
+        "connectors_keyed", PASS, f"{checked} keyed connector binding(s) have their credentials"
+    )
+
+
 def check_connectors():
-    """Phase 15, read-only: `connectors_credentials` (no outside contact)
-    and `connectors_http` (DNS lookups only)."""
+    """Phase 15, read-only: `connectors_credentials` (no outside contact),
+    `connectors_http` (DNS lookups only) and `connectors_keyed` (database
+    only)."""
     return [
         _guarded("connectors_credentials", _check_connectors_credentials),
         _guarded("connectors_http", _check_connectors_http),
+        _guarded("connectors_keyed", _check_connectors_keyed),
     ]
 
 

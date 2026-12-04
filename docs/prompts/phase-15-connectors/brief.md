@@ -174,10 +174,15 @@ Five catalogue reads used by real flows for two weeks, counted from
 decision 9); zero SSRF or credential findings in the review and audit.
 
 ## Status (2026-12-04)
-Branches 1 (flow reads), 2 (vault), 3 (HTTP bridge), 4 (weather, Hacker
-News, Wikipedia) and 4b (`feat/p15-feeds`) are merged on `integ/phase-13`
-after independent review; runbook `docs/runbooks/connectors-catalogue.md`.
-Next: branch 5 (HTTP writes), 6 (keyed catalogue), 7 (closeout).
+**Complete.** Branches 1 (flow reads), 2 (vault), 3 (HTTP bridge), 4
+(weather, Hacker News, Wikipedia), 4b (`feat/p15-feeds`), 5 (HTTP
+writes), 6 (`feat/p15-ntfy`), 6b (`feat/p15-catalogue-keyed`: Todoist,
+Notion) and 7 (`chore/p15-closeout`: keyed-flow e2e, `connectors_keyed`
+preflight row, runbook) are merged on `integ/phase-13` after independent
+review; runbook `docs/runbooks/connectors-catalogue.md`. ntfy's topic is
+an approved card argument, not a vault secret (the owner sees it on every
+card). GitHub notifications stay with the existing `github` connector.
+D7 (two weeks of real flow reads) is the owner's go/no-go.
 
 ## Branches
 1. `feat/p15-flow-reads` — D1.
