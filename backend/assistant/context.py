@@ -65,6 +65,15 @@ from memory.context import (
 from memory.core_blocks import select_core_blocks
 from memory.retrieval.hybrid import retrieve as hybrid_retrieve
 
+# Context scopes (Phase 16 D1 + N1). `full` is every turn's context as
+# before. `none` is a non-personal channel account's empty-context turn: no
+# memory (curated, hybrid facts, overlay, core blocks), no knowledge chunks,
+# no firm profile, no skill block and no connector block -- only the system
+# prompt, this conversation's own history and the new message.
+CONTEXT_SCOPE_FULL = "full"
+CONTEXT_SCOPE_NONE = "none"
+CONTEXT_SCOPES = frozenset({CONTEXT_SCOPE_FULL, CONTEXT_SCOPE_NONE})
+
 # Widened window for a `knowledge_query` turn only (MVP 6 §2) — same
 # selection/ranking logic as the default, just a bigger budget; see
 # `knowledge.context.select_context_chunks`'s own module constants for the
@@ -303,6 +312,7 @@ def build_context(
     connector_reads=None,
     skill_block="",
     skill_entries=None,
+    context_scope=CONTEXT_SCOPE_FULL,
 ):
     """Build (messages, context_report, prompt_version, memory_ids,
     chunk_ids, overlay_source_workspaces) for a gateway call.
@@ -353,7 +363,20 @@ def build_context(
     in the context report as `skills` (name, version, sha256 -- never the
     body). It follows the intent framing and precedes the retrieved data
     blocks; it never changes what is retrieved.
+
+    `context_scope` (Phase 16 D1, N1): `full` (default) or `none`. A `none`
+    turn -- a channel account the owner has not flagged personal -- selects
+    no memory, fact, overlay, core block, knowledge chunk or firm profile,
+    and drops any skill or connector block, so `memory_ids`/`chunk_ids` are
+    empty and nothing of the workspace reaches the prompt but this
+    conversation's own history.
     """
+    if context_scope not in CONTEXT_SCOPES:
+        raise ValueError(f"unknown context scope {context_scope!r}")
+    empty_context = context_scope == CONTEXT_SCOPE_NONE
+    if empty_context:
+        connector_block, connector_reads = "", None
+        skill_block, skill_entries = "", None
     try:
         template = PromptTemplate.objects.get(name="friday_system")
     except PromptTemplate.DoesNotExist as exc:
@@ -375,7 +398,9 @@ def build_context(
     hybrid = settings.MEMORY_RETRIEVAL_MODE == "hybrid"
     facts = []
     retrieval_report = {}
-    if hybrid:
+    if empty_context:
+        memories = []
+    elif hybrid:
         retrieved = hybrid_retrieve(
             actor=actor,
             workspace=conversation.workspace,
@@ -394,7 +419,7 @@ def build_context(
         )
 
     overlay_entries = []
-    if channel == CHANNEL_WEB:
+    if channel == CHANNEL_WEB and not empty_context:
         overlay_entries = select_overlay_memories(actor=actor, workspace=conversation.workspace)
     overlay_memories = [memory for memory, _source_workspace in overlay_entries]
     overlay_source_workspaces = {
@@ -410,7 +435,9 @@ def build_context(
     )
     memory_ids = [str(m.id) for m in all_memories]
 
-    if intent == Message.Intent.KNOWLEDGE_QUERY:
+    if empty_context:
+        chunks = []
+    elif intent == Message.Intent.KNOWLEDGE_QUERY:
         chunks = select_context_chunks(
             actor=actor,
             workspace=conversation.workspace,
@@ -431,7 +458,9 @@ def build_context(
     knowledge_block = render_knowledge_block(chunks)
     chunk_ids = [str(c.id) for c in chunks]
 
-    firm_profile_block = render_firm_profile_block(conversation.workspace.profile)
+    firm_profile_block = (
+        "" if empty_context else render_firm_profile_block(conversation.workspace.profile)
+    )
 
     if intent == Message.Intent.KNOWLEDGE_QUERY:
         intent_instruction = KNOWLEDGE_QUERY_INSTRUCTION
@@ -441,7 +470,11 @@ def build_context(
         intent_instruction = ""
 
     # Phase 8A D7: core blocks go first after the system prompt.
-    core_blocks = select_core_blocks(actor=actor, workspace=conversation.workspace, channel=channel)
+    core_blocks = (
+        []
+        if empty_context
+        else select_core_blocks(actor=actor, workspace=conversation.workspace, channel=channel)
+    )
     core_block_text = render_core_blocks(core_blocks, channel=channel)
 
     messages = [
@@ -486,6 +519,8 @@ def build_context(
         # The request channel this turn arrived over (Phase 4 branch 6):
         # lets usage be split by channel (web / cli / telegram / openai).
         "channel": channel,
+        # Phase 16 D1: `none` for a non-personal channel account's turn.
+        "context_scope": context_scope,
         # No profile content here (brief §3) — bool + bounded char count
         # only, mirroring the ids-only discipline everywhere else in this
         # report, just without ids since there's nothing to identify (one

@@ -136,6 +136,13 @@ DOMAIN_ERROR_CODES = frozenset(
         "ha_entity.direct_not_allowed",
         "ha_direct.invalid",
         "workspace.permission_denied",
+        # Channels (Phase 16 D1/D2/D8).
+        "channel.invalid",
+        "channel.permission_denied",
+        "channel.conflict",
+        "channel.pairing_not_pending",
+        "channel.pairing_code_mismatch",
+        "channel.pairing_locked",
     }
 )
 

@@ -12,6 +12,12 @@ from importlib import import_module
 from connectors.manifest import get_manifest, register_manifest
 
 BUILTIN = (
+    # Phase 16 N2: vault-only stubs for the channel secrets (status `stub`).
+    "channel_discord",
+    "channel_email",
+    "channel_signal",
+    "channel_slack",
+    "channel_telegram",
     "external_installation",
     "feeds",
     "github",

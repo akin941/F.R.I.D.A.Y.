@@ -52,6 +52,12 @@ STATUS_ACTIVE = "active"
 # can never bind: no binding row can be created for it and none of its tools
 # is ever registered.
 STATUS_BLOCKED = "blocked"
+# A vault-only stub (Phase 16 N2): the `channel_*` manifests exist only so
+# the credential vault accepts a channel's secrets (`known_connectors`). A
+# stub has no tools and no read channels, can never bind (it counts as
+# `blocked` everywhere a binding or a tool is decided) and is left out of
+# the `/connectors` listing.
+STATUS_STUB = "stub"
 TOOL_READ = "read"
 TOOL_WRITE = "write"
 # Workspace types a manifest may bind to (`workspaces.Workspace.Type` values;
@@ -174,7 +180,13 @@ class ConnectorManifest:
 
     @property
     def blocked(self):
-        return self.status == STATUS_BLOCKED
+        """Can never bind and registers no tool: a blocked placeholder or a
+        vault-only stub."""
+        return self.status in (STATUS_BLOCKED, STATUS_STUB)
+
+    @property
+    def stub(self):
+        return self.status == STATUS_STUB
 
     def get_tool(self, name):
         return next((t for t in self.tools if t.name == name), None)
@@ -198,8 +210,14 @@ def validate_manifest(manifest):
         raise ValueError(f"{m.name}: display_name is required.")
     if m.kind not in (KIND_MCP, KIND_NATIVE):
         raise ValueError(f"{m.name}: unknown kind {m.kind!r}.")
-    if m.status not in (STATUS_ACTIVE, STATUS_BLOCKED):
+    if m.status not in (STATUS_ACTIVE, STATUS_BLOCKED, STATUS_STUB):
         raise ValueError(f"{m.name}: unknown status {m.status!r}.")
+    if m.status == STATUS_STUB and (
+        m.tools or m.read_channels or m.kind != KIND_NATIVE or m.url_env or m.sidecar_image
+    ):
+        raise ValueError(
+            f"{m.name}: a stub is native, with no tools, read channels, URL or sidecar."
+        )
     if m.data_class not in DATA_CLASSES:
         raise ValueError(f"{m.name}: unknown data class {m.data_class!r}.")
     types = frozenset(m.workspace_types)
