@@ -23,9 +23,19 @@ class Flow(WorkspaceScopedModel, TimestampedModel):
     created_by = models.ForeignKey(
         settings.AUTH_USER_MODEL, on_delete=models.PROTECT, related_name="+"
     )
+    # Branch 3: the next scheduled start of the approved version (None when
+    # its trigger is not a schedule), advanced by the beat before each run.
+    next_run_at = models.DateTimeField(null=True, blank=True)
+    # Branch 3 (ADR-019 decision 10): the webhook secret, Fernet-encrypted
+    # with FRIDAY_CREDENTIAL_KEY; shown to the owner once, never returned.
+    webhook_secret = models.TextField(blank=True, default="")
+    webhook_secret_set_at = models.DateTimeField(null=True, blank=True)
 
     class Meta:
-        indexes = [models.Index(fields=["workspace", "-created_at"])]
+        indexes = [
+            models.Index(fields=["workspace", "-created_at"]),
+            models.Index(fields=["enabled", "next_run_at"]),
+        ]
 
 
 class FlowVersionQuerySet(models.QuerySet):

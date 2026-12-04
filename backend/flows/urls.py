@@ -10,11 +10,19 @@ from flows.views import (
     FlowVersionListView,
     FlowVersionRetireView,
     FlowVersionReviewView,
+    FlowWebhookSecretView,
+    FlowWebhookView,
 )
 
 urlpatterns = [
     path("flows", FlowListView.as_view(), name="flows"),
     path("flows/runs/<uuid:run_id>", FlowRunDetailView.as_view(), name="flow-run-detail"),
+    path("flows/hooks/<uuid:flow_id>", FlowWebhookView.as_view(), name="flow-webhook"),
+    path(
+        "flows/<uuid:flow_id>/webhook-secret",
+        FlowWebhookSecretView.as_view(),
+        name="flow-webhook-secret",
+    ),
     path("flows/runs/<uuid:run_id>/cancel", FlowRunCancelView.as_view(), name="flow-run-cancel"),
     path("flows/<uuid:flow_id>", FlowDetailView.as_view(), name="flow-detail"),
     path("flows/<uuid:flow_id>/versions", FlowVersionListView.as_view(), name="flow-versions"),

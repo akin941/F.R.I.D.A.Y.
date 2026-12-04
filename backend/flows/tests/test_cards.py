@@ -37,8 +37,11 @@ def gated_tool():
         registry.unregister_tool(name)
 
 
-def definition(*steps):
-    return {"schema": 1, "trigger": {"kind": "manual"}, "steps": list(steps)}
+def definition(*steps, trigger=None):
+    return {"schema": 1, "trigger": trigger or {"kind": "manual"}, "steps": list(steps)}
+
+
+SCHEDULE = {"kind": "schedule", "every_minutes": 60}
 
 
 CARD_FLOW = (
@@ -208,7 +211,7 @@ def test_an_unattended_run_proposes_only_its_allowlisted_card_and_resumes(
         workspace=workspace,
         channel=CHANNEL_WEB,
         name="U",
-        definition=definition(*CARD_FLOW),
+        definition=definition(*CARD_FLOW, trigger=SCHEDULE),
     )
     version = flow.versions.get()
     preview = services.preview_version(version)
@@ -300,7 +303,7 @@ def test_a_version_retired_while_waiting_stops_the_unattended_resume(
         workspace=workspace,
         channel=CHANNEL_WEB,
         name="R",
-        definition=definition(*CARD_FLOW),
+        definition=definition(*CARD_FLOW, trigger=SCHEDULE),
     )
     version = flow.versions.get()
     preview = services.preview_version(version)

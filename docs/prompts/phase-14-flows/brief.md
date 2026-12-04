@@ -148,8 +148,16 @@ ADR-019's per-version allowlist.
    providers only, purpose `flows.llm` with its own budget);
    `feat/p14-flows-cards` (2c) — the `approval` step, the decision
    listener and resume, card caps.
-3. `feat/p14-flows-triggers` — schedule, loopback webhook (HMAC), internal
-   events, retries/backoff, error flow, retention, notices bridge.
+3. `feat/p14-flows-triggers` — schedule triggers (`every_minutes` 5–1440,
+   or `at` HH:MM + `weekdays`, local time; no cron dependency) run by a
+   `flows.tasks.tick` beat entry outside any proactive context, claimed by
+   advancing `next_run_at` first, never catching up; signed webhooks
+   (`POST /api/v1/flows/hooks/<id>`, HMAC-SHA256 over
+   `"<timestamp>.<body>"`, 5-minute window, replay cache, body cap,
+   per-flow rate, Fernet-encrypted secret under `FRIDAY_CREDENTIAL_KEY`,
+   shown once); the version's trigger must match the run's; daily run
+   retention. Deferred to a later branch: internal-event triggers,
+   step retries/backoff, the error flow and the notices bridge.
 4. `feat/p14-flows-ui` — `/flows` pages and HUD line.
 5. `feat/p14-flow-drafts` — the assistant drafts a definition as a
    proposal card.

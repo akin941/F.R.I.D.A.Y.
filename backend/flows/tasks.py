@@ -41,3 +41,15 @@ def resume_run(request_id: str, decision: str) -> None:
     finished = engine.execute(run, resume={"request_id": request_id, "decision": decision})
     if finished.status in FlowRun.TERMINAL:
         services.record_finished(finished)
+
+
+@shared_task(name="flows.tasks.tick")
+def tick() -> int:
+    """Every minute (beat): start due scheduled flows."""
+    return services.run_due_schedules()
+
+
+@shared_task(name="flows.tasks.prune")
+def prune() -> int:
+    """Daily (beat): drop old finished runs."""
+    return services.prune_runs()

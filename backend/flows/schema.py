@@ -16,7 +16,7 @@ from flows import templates
 
 SCHEMA_VERSION = 1
 STEP_ID_RE = re.compile(r"^[a-z][a-z0-9_]{0,31}$")
-TRIGGER_KINDS = frozenset({"manual"})
+TRIGGER_KINDS = frozenset({"manual", "schedule", "webhook"})
 STEP_KINDS = frozenset({"read", "transform", "foreach", "notify", "llm", "approval"})
 MAX_INSTRUCTION_CHARS = 2000
 LLM_MAX_TOKENS = 800
@@ -206,10 +206,13 @@ def validate_definition(definition, *, read_tools, gated_tools=()) -> dict:
     if definition.get("schema") != SCHEMA_VERSION:
         checker.problem("schema", "unsupported_schema")
     trigger = definition.get("trigger")
-    if not isinstance(trigger, dict) or trigger.get("kind") not in TRIGGER_KINDS:
+    if not isinstance(trigger, dict):
         checker.problem("trigger.kind", "unknown_trigger")
-    elif set(trigger) - {"kind"}:
-        checker.problem("trigger", "unknown_keys")
+    else:
+        from flows.schedule import trigger_problems
+
+        for path, code in trigger_problems(trigger):
+            checker.problem(path, code)
     checker.steps("steps", definition.get("steps"), frozenset(), 0)
     if checker.count > settings.FLOWS_MAX_STEPS:
         checker.problem("steps", "too_many_steps")
