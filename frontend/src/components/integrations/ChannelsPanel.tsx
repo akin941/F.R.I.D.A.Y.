@@ -17,12 +17,17 @@ import {
   fetchChannelPeers,
   fetchPairingRequests,
   revokeChannelPeer,
+  startEmailPairing,
   updateChannelAccount,
+  type AccountChanges,
   type ChannelAccount,
   type ChannelKind,
   type ChannelPeer,
+  type EmailPairingStart,
+  type EmailSettings,
   type PairingMode,
   type PairingRequest,
+  type SmtpSecurity,
 } from "@/lib/api/channels";
 import { formatDateTime } from "@/lib/format/relative-time";
 
@@ -46,6 +51,8 @@ export function ChannelsPanel({ workspaceId }: { workspaceId: string }) {
   const [busy, setBusy] = useState(false);
   const [newKind, setNewKind] = useState<ChannelKind | "">("");
   const [codes, setCodes] = useState<Record<string, string>>({});
+  // D6: the email pairing code, shown once after the owner starts it.
+  const [emailCode, setEmailCode] = useState<EmailPairingStart | null>(null);
 
   const load = useCallback(async () => {
     try {
@@ -128,6 +135,19 @@ export function ChannelsPanel({ workspaceId }: { workspaceId: string }) {
                 onChange={(changes) =>
                   void run(() => updateChannelAccount(account.id, changes), "Hesap güncellenemedi.")
                 }
+                onSaveEmail={(email) =>
+                  void run(
+                    () => updateChannelAccount(account.id, { email }),
+                    "E-posta ayarları kaydedilemedi.",
+                    "E-posta ayarları kaydedildi.",
+                  )
+                }
+                onStartEmailPairing={(address) =>
+                  void run(
+                    async () => setEmailCode(await startEmailPairing(account.id, address)),
+                    "E-posta eşleşmesi başlatılamadı.",
+                  )
+                }
               />
             ))}
           </ul>
@@ -170,6 +190,16 @@ export function ChannelsPanel({ workspaceId }: { workspaceId: string }) {
       <Card>
         <CardContent className="flex flex-col gap-3">
           <h3 className="text-sm font-medium">Bekleyen eşleşmeler</h3>
+          {emailCode ? (
+            <Alert role="status" data-testid="email-pairing-code">
+              <AlertDescription>
+                Bu kodu eşleştirdiğin adresten bir saat içinde e-postayla gönder (konu satırında ya
+                da ilk satırda):{" "}
+                <code className="rounded-md bg-muted px-1 py-0.5">{emailCode.code}</code>. Kod
+                yalnızca şimdi gösteriliyor.
+              </AlertDescription>
+            </Alert>
+          ) : null}
           {loaded && requests.length === 0 ? (
             <p className="text-sm text-muted-foreground">Bekleyen eşleşme isteği yok.</p>
           ) : null}
@@ -188,7 +218,20 @@ export function ChannelsPanel({ workspaceId }: { workspaceId: string }) {
                       {formatDateTime(request.expires_at)} tarihine kadar
                     </span>
                   </p>
-                  {request.code ? (
+                  {request.kind === "email" ? (
+                    <div className="flex flex-wrap items-center gap-2">
+                      <p className="text-sm text-muted-foreground">
+                        Kod bu adresten e-postayla gelince eşleşir; burada onaylanmaz.
+                      </p>
+                      <Button
+                        variant="outline"
+                        disabled={busy}
+                        onClick={() => void run(() => denyPairing(request.id), "Eşleşme iptal edilemedi.")}
+                      >
+                        İptal et
+                      </Button>
+                    </div>
+                  ) : request.code ? (
                     <p className="text-sm">
                       Sessiz mod: kodu gönderene sen ilet ve buraya yaz —{" "}
                       <code className="rounded-md bg-muted px-1 py-0.5">{request.code}</code>
@@ -196,6 +239,7 @@ export function ChannelsPanel({ workspaceId }: { workspaceId: string }) {
                   ) : (
                     <p className="text-sm text-muted-foreground">Gönderenin gördüğü kodu yaz.</p>
                   )}
+                  {request.kind === "email" ? null : (
                   <div className="flex flex-wrap items-end gap-2">
                     <div className="flex flex-col gap-1">
                       <label htmlFor={inputId} className="text-sm font-medium">
@@ -229,6 +273,7 @@ export function ChannelsPanel({ workspaceId }: { workspaceId: string }) {
                       Reddet
                     </Button>
                   </div>
+                  )}
                 </li>
               );
             })}
@@ -287,10 +332,14 @@ function AccountRow({
   account,
   busy,
   onChange,
+  onSaveEmail,
+  onStartEmailPairing,
 }: {
   account: ChannelAccount;
   busy: boolean;
-  onChange: (changes: Partial<Pick<ChannelAccount, "enabled" | "personal" | "pairing_mode">>) => void;
+  onChange: (changes: AccountChanges) => void;
+  onSaveEmail: (email: EmailSettings) => void;
+  onStartEmailPairing: (address: string) => void;
 }) {
   const prefix = `channel-${account.id}`;
   const locked = account.pairing_locked_until && new Date(account.pairing_locked_until) > new Date();
@@ -339,6 +388,14 @@ function AccountRow({
         {account.last_ok_at ? ` Son başarılı bağlantı: ${formatDateTime(account.last_ok_at)}.` : ""}
         {account.last_error ? ` Son hata: ${account.last_error}.` : ""}
       </p>
+      {account.kind === "email" ? (
+        <EmailSection
+          account={account}
+          busy={busy}
+          onSave={onSaveEmail}
+          onStartPairing={onStartEmailPairing}
+        />
+      ) : null}
       {locked ? (
         <Alert variant="destructive" role="alert">
           <AlertDescription>
@@ -347,5 +404,125 @@ function AccountRow({
         </Alert>
       ) : null}
     </li>
+  );
+}
+
+const EMPTY_EMAIL: EmailSettings = {
+  imap_host: "",
+  imap_port: 993,
+  username: "",
+  address: "",
+  folder: "INBOX",
+  smtp_host: "",
+  smtp_port: 465,
+  smtp_security: "ssl",
+};
+
+/**
+ * D6: an email account's connection settings (no password: those are
+ * `imap_password` / `smtp_password` under `channel_email` in the vault) and
+ * owner-initiated pairing (the owner mails the shown code from the address).
+ */
+function EmailSection({
+  account,
+  busy,
+  onSave,
+  onStartPairing,
+}: {
+  account: ChannelAccount;
+  busy: boolean;
+  onSave: (email: EmailSettings) => void;
+  onStartPairing: (address: string) => void;
+}) {
+  const [form, setForm] = useState<EmailSettings>(account.email ?? EMPTY_EMAIL);
+  const [address, setAddress] = useState("");
+  const prefix = `email-${account.id}`;
+  const text = (field: keyof EmailSettings, label: string) => (
+    <div className="flex flex-col gap-1">
+      <label htmlFor={`${prefix}-${field}`} className="text-xs font-medium">
+        {label}
+      </label>
+      <Input
+        id={`${prefix}-${field}`}
+        autoComplete="off"
+        value={String(form[field] ?? "")}
+        onChange={(event) => {
+          const value = event.target.value;
+          setForm((prev) => ({
+            ...prev,
+            [field]: field === "imap_port" || field === "smtp_port" ? Number(value) || 0 : value,
+          }));
+        }}
+      />
+    </div>
+  );
+  return (
+    <div className="flex flex-col gap-3 border-t pt-3">
+      <p className="text-xs text-muted-foreground">
+        IMAP ve SMTP yalnızca TLS ile bağlanır; klasör salt okunur açılır. Parolaları kimlik
+        bilgilerinde <code>channel_email</code> altında <code>imap_password</code> ve{" "}
+        <code>smtp_password</code> adıyla sakla.
+      </p>
+      {account.email_auth_unverified ? (
+        <Alert role="status">
+          <AlertDescription>
+            Son kabul edilen e-postada Authentication-Results başlığı yoktu: gönderen doğrulanamadı.
+          </AlertDescription>
+        </Alert>
+      ) : null}
+      <div className="grid gap-2 sm:grid-cols-2">
+        {text("imap_host", "IMAP sunucusu")}
+        {text("imap_port", "IMAP portu")}
+        {text("username", "Kullanıcı adı")}
+        {text("address", "Friday'nin adresi")}
+        {text("folder", "Klasör")}
+        {text("smtp_host", "SMTP sunucusu")}
+        {text("smtp_port", "SMTP portu")}
+        <div className="flex flex-col gap-1">
+          <label htmlFor={`${prefix}-smtp_security`} className="text-xs font-medium">
+            SMTP güvenliği
+          </label>
+          <select
+            id={`${prefix}-smtp_security`}
+            className={SELECT_CLASS}
+            value={form.smtp_security}
+            onChange={(event) =>
+              setForm((prev) => ({ ...prev, smtp_security: event.target.value as SmtpSecurity }))
+            }
+          >
+            <option value="ssl">SSL/TLS (465)</option>
+            <option value="starttls">STARTTLS (587)</option>
+          </select>
+        </div>
+      </div>
+      <div>
+        <Button variant="outline" disabled={busy} onClick={() => onSave(form)}>
+          E-posta ayarlarını kaydet
+        </Button>
+      </div>
+      <div className="flex flex-wrap items-end gap-2">
+        <div className="flex flex-col gap-1">
+          <label htmlFor={`${prefix}-pair-address`} className="text-sm font-medium">
+            Eşleştirilecek adres
+          </label>
+          <Input
+            id={`${prefix}-pair-address`}
+            type="email"
+            autoComplete="off"
+            value={address}
+            onChange={(event) => setAddress(event.target.value)}
+          />
+        </div>
+        <Button
+          disabled={busy || !address.includes("@")}
+          onClick={() => {
+            onStartPairing(address.trim());
+            setAddress("");
+          }}
+        >
+          E-posta eşleşmesi başlat
+        </Button>
+      </div>
+    </div>
   );
 }

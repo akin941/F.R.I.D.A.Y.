@@ -343,7 +343,7 @@ export const ERROR_MESSAGES = {
     message: "Kanalları yalnızca sahibi, web uygulamasından ve kişisel çalışma alanında yönetebilir.",
     specific: true,
   },
-  "channel.conflict": { message: "Bu türde bir kanal hesabı zaten var.", specific: true },
+  "channel.conflict": { message: "Bu kayıt zaten var: aynı türde bir kanal hesabı ya da eşleşmiş bir adres.", specific: true },
   "channel.pairing_not_pending": { message: "Bu eşleşme isteği artık beklemede değil (karar verildi ya da süresi doldu).", specific: true },
   "channel.pairing_code_mismatch": { message: "Eşleşme kodu tutmadı.", specific: true },
   "channel.pairing_locked": {

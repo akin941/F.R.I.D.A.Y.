@@ -54,6 +54,7 @@ describe("channel BFF routes", () => {
   const cases: [string, string, string, Record<string, string>, unknown, string, number][] = [
     ["@/app/api/channels/accounts/route", "POST", `/api/channels/accounts?workspace=${WS}`, {}, { kind: "slack" }, `/channels/accounts?workspace=${WS}`, 201],
     ["@/app/api/channels/accounts/[accountId]/route", "PATCH", `/api/channels/accounts/${ID}`, { accountId: ID }, { personal: true }, `/channels/accounts/${ID}`, 200],
+    ["@/app/api/channels/accounts/[accountId]/email-pairing/route", "POST", `/api/channels/accounts/${ID}/email-pairing`, { accountId: ID }, { address: "me@example.com" }, `/channels/accounts/${ID}/email-pairing`, 201],
     ["@/app/api/channels/peers/[peerId]/revoke/route", "POST", `/api/channels/peers/${ID}/revoke`, { peerId: ID }, {}, `/channels/peers/${ID}/revoke`, 200],
     ["@/app/api/channels/pairing/[requestId]/approve/route", "POST", `/api/channels/pairing/${ID}/approve`, { requestId: ID }, { code: "ABCD-EFGH" }, `/channels/pairing/${ID}/approve`, 201],
     ["@/app/api/channels/pairing/[requestId]/deny/route", "POST", `/api/channels/pairing/${ID}/deny`, { requestId: ID }, {}, `/channels/pairing/${ID}/deny`, 204],
