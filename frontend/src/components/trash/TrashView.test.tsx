@@ -69,6 +69,9 @@ function stub(
     if (url === "/api/tasks/trash?workspace=w1") return jsonResponse(tasks);
     if (url === "/api/knowledge/documents/trash?workspace=w1") return jsonResponse(documents);
     if (url === "/api/flows/trash?workspace=w1") return jsonResponse({ flows: [] });
+    if (url === "/api/connectors/credentials?workspace=w1&trashed=1") {
+      return jsonResponse({ connectors: [], kinds: [], key_configured: true, results: [] });
+    }
     throw new Error(`Unexpected fetch ${init?.method ?? "GET"} ${url}`);
   });
   vi.stubGlobal("fetch", fetchMock);
@@ -217,5 +220,30 @@ describe("TrashView", () => {
     await userEvent.click(within(row).getByRole("button", { name: "Geri yükle" }));
     await waitFor(() => expect(screen.queryByTestId(`trash-flow-${FLOW_ID}`)).not.toBeInTheDocument());
     expect(fetchMock).toHaveBeenCalledWith(`/api/flows/${FLOW_ID}/restore`, expect.objectContaining({ method: "POST" }));
+  });
+
+  it("lists trashed credentials for restore only", async () => {
+    const CRED_ID = "44444444-4444-4444-4444-444444444444";
+    const fetchMock = stub([], [], (url, init) => {
+      if (url === "/api/connectors/credentials?workspace=w1&trashed=1") {
+        return jsonResponse({
+          connectors: ["github"],
+          kinds: ["bearer"],
+          key_configured: true,
+          results: [{ id: CRED_ID, connector: "github", name: "token", kind: "bearer", hint: "", created_at: "2026-09-21T00:00:00Z", deleted_at: "2026-09-21T00:00:00Z" }],
+        });
+      }
+      if (url === `/api/connectors/credentials/${CRED_ID}/restore` && init?.method === "POST") {
+        return jsonResponse({ id: CRED_ID });
+      }
+      return undefined;
+    });
+    renderWithClient(<TrashView />);
+    const row = await screen.findByTestId(`trash-credential-${CRED_ID}`);
+    expect(within(row).getByText("github.token")).toBeInTheDocument();
+    expect(within(row).queryByRole("checkbox")).not.toBeInTheDocument();
+    await userEvent.click(within(row).getByRole("button", { name: "Geri yükle" }));
+    await waitFor(() => expect(screen.queryByTestId(`trash-credential-${CRED_ID}`)).not.toBeInTheDocument());
+    expect(fetchMock).toHaveBeenCalledWith(`/api/connectors/credentials/${CRED_ID}/restore`, expect.objectContaining({ method: "POST" }));
   });
 });

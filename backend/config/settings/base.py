@@ -1485,6 +1485,9 @@ FLOWS_WEBHOOK_PER_MINUTE = env.int("FLOWS_WEBHOOK_PER_MINUTE", default=30)
 # such as flow webhook secrets. Never in the database; back it up with the
 # age key. Empty = webhook secrets cannot be created.
 FRIDAY_CREDENTIAL_KEY = env("FRIDAY_CREDENTIAL_KEY", default="")
+# Phase 15 D2: the previous key during a rotation (values made with it still
+# decrypt until `manage.py rotate_credential_key` re-encrypts them).
+FRIDAY_CREDENTIAL_KEY_PREVIOUS = env("FRIDAY_CREDENTIAL_KEY_PREVIOUS", default="")
 # Branch 5: drafts the assistant may write per workspace per day (each is
 # one `flows.draft` gateway call); more is refused with 429.
 FLOWS_DRAFTS_PER_DAY = env.int("FLOWS_DRAFTS_PER_DAY", default=20)

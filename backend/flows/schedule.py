@@ -21,18 +21,15 @@ import re
 import secrets
 from datetime import datetime, timedelta
 
-from cryptography.fernet import Fernet, InvalidToken
-from django.conf import settings
 from django.utils import timezone
+
+from core import crypto
+from core.crypto import CredentialKeyMissing  # noqa: F401 -- re-exported
 
 logger = logging.getLogger(__name__)
 AT_RE = re.compile(r"\A([01][0-9]|2[0-3]):([0-5][0-9])\Z")
 MIN_EVERY = 5
 MAX_EVERY = 24 * 60
-
-
-class CredentialKeyMissing(Exception):
-    code = "credential_key_missing"
 
 
 def trigger_problems(trigger: dict) -> list[tuple[str, str]]:
@@ -90,28 +87,19 @@ def next_occurrence(trigger: dict, after: datetime) -> datetime | None:
 # --- webhook secrets ---
 
 
-def _fernet() -> Fernet:
-    key = getattr(settings, "FRIDAY_CREDENTIAL_KEY", "") or ""
-    if not key:
-        raise CredentialKeyMissing()
-    try:
-        return Fernet(key.encode() if isinstance(key, str) else key)
-    except (ValueError, TypeError):
-        raise CredentialKeyMissing() from None
-
-
 def new_secret() -> tuple[str, str]:
-    """(clear secret shown once, encrypted value stored)."""
+    """(clear secret shown once, encrypted value stored) -- `core.crypto`
+    (Phase 15 D2: one key, rotatable with FRIDAY_CREDENTIAL_KEY_PREVIOUS)."""
     secret = secrets.token_urlsafe(32)
-    return secret, _fernet().encrypt(secret.encode()).decode()
+    return secret, crypto.encrypt(secret)
 
 
 def decrypt_secret(encrypted: str) -> str | None:
     if not encrypted:
         return None
     try:
-        return _fernet().decrypt(encrypted.encode()).decode()
-    except (InvalidToken, CredentialKeyMissing):
+        return crypto.decrypt(encrypted)
+    except (crypto.Undecryptable, crypto.CredentialKeyMissing):
         # A changed or missing FRIDAY_CREDENTIAL_KEY: the owner re-issues the
         # secret. Logged without the value.
         logger.warning("flows: a stored webhook secret is unreadable (credential key changed?)")

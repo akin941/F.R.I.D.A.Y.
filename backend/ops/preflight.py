@@ -4150,8 +4150,9 @@ def _check_flows_credential_key():
     """The webhook secrets' Fernet key: unset is a `warn` (webhooks are
     unavailable, an owner step); malformed, or a stored secret it cannot
     read (the key changed), is a `fail`. Never prints the key."""
+    from core.crypto import key_configured
     from flows.models import Flow
-    from flows.schedule import CredentialKeyMissing, _fernet, decrypt_secret
+    from flows.schedule import decrypt_secret
 
     hooked = list(Flow.objects.exclude(webhook_secret="").only("pk", "webhook_secret"))
     key = getattr(settings, "FRIDAY_CREDENTIAL_KEY", "") or ""
@@ -4163,9 +4164,7 @@ def _check_flows_credential_key():
                 f"{len(hooked)} webhook secret(s) stored but no key ({FLOWS_CREDENTIAL_STEP})",
             )
         return CheckResult("flows_credential_key", WARN, FLOWS_CREDENTIAL_STEP)
-    try:
-        _fernet()
-    except CredentialKeyMissing:
+    if not key_configured():
         return CheckResult(
             "flows_credential_key", FAIL, "FRIDAY_CREDENTIAL_KEY is not a valid Fernet key"
         )
@@ -4324,6 +4323,42 @@ def check_flows():
     return rows
 
 
+def _check_connectors_credentials():
+    """Phase 15 D2: the vault's key and every live credential decrypts.
+    No credentials and no key is a pass (nothing stored). Never prints a
+    value, a key or a credential's name -- counts and id prefixes only."""
+    from connectors.models import Credential
+    from core import crypto
+
+    live = list(Credential.objects.only("pk", "ciphertext"))
+    if not crypto.key_configured():
+        if live:
+            return CheckResult(
+                "connectors_credentials",
+                FAIL,
+                f"{len(live)} credential(s) stored but no usable FRIDAY_CREDENTIAL_KEY",
+            )
+        return CheckResult("connectors_credentials", PASS, "no credential stored")
+    unreadable = []
+    for row in live:
+        try:
+            crypto.decrypt(row.ciphertext)
+        except crypto.Undecryptable:
+            unreadable.append(f"credential:{str(row.pk)[:8]}")
+    if unreadable:
+        return CheckResult(
+            "connectors_credentials",
+            FAIL,
+            "unreadable with the configured keys (rotate them again): " + ", ".join(unreadable),
+        )
+    return CheckResult("connectors_credentials", PASS, f"{len(live)} credential(s) readable")
+
+
+def check_connectors():
+    """Phase 15, read-only (no outside contact): `connectors_credentials`."""
+    return [_guarded("connectors_credentials", _check_connectors_credentials)]
+
+
 CHECKS = (
     ("web", check_web),
     ("bff", check_bff),
@@ -4346,6 +4381,7 @@ CHECKS = (
     ("n8n", check_n8n),
     ("skills", check_skills),
     ("flows", check_flows),
+    ("connectors", check_connectors),
     ("home", check_home),
     ("home_control", check_home_control),
     ("home_direct", check_home_direct),

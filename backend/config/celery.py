@@ -119,6 +119,11 @@ _BEAT_SCHEDULE = {
         "task": "knowledge.tasks.purge_expired_trashed_documents_task",
         "schedule": 24 * 60 * 60.0,
     },
+    # Phase 15 D2: trashed credentials (the ciphertext goes with the row).
+    "trash-retention-purge-credentials": {
+        "task": "connectors.tasks.purge_expired_trashed_credentials_task",
+        "schedule": 24 * 60 * 60.0,
+    },
     # Phase 8A D8: re-assemble the deterministic `self` core block (no
     # model call; a new version only when its sources changed).
     "assistant-self-block-assembly": {

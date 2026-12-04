@@ -20,6 +20,7 @@ import { queryKeys } from "@/lib/query/keys";
 import { TRASH_RETENTION_DAYS_DEFAULT, purgeDate } from "@/lib/trash";
 import type { ApiApprovalRequest, ApiKnowledgeDocument, ApiTask } from "@/types/api";
 import { fetchTrashedFlows, restoreFlow, type FlowSummary } from "@/lib/api/flows";
+import { fetchCredentials, restoreCredential, type Credential } from "@/lib/api/credentials";
 import { VIEW_SCROLL_ROOT } from "@/components/shell/view-scroll";
 import { cn } from "@/lib/utils";
 
@@ -28,7 +29,7 @@ const copy = tr.trash;
 /** `purge_trash`'s per-request cap (backend tools/purge.py MAX_ITEMS). */
 export const PURGE_MAX_ITEMS = 200;
 
-type Kind = "task" | "document" | "flow";
+type Kind = "task" | "document" | "flow" | "credential";
 
 interface TrashItem {
   kind: Kind;
@@ -88,6 +89,15 @@ function Trash({ workspaceId }: { workspaceId: string }) {
     queryFn: () => fetchTrashedFlows(workspaceId).then((data) => data.flows),
   });
 
+  // Phase 15 D2: trashed credentials (personal workspace only) -- restore
+  // only, like flows; they purge with their ciphertext after retention.
+  const personal = useWorkspace().activeWorkspace?.type === "personal";
+  const credentials = useQuery({
+    queryKey: queryKeys.trashCredentials(workspaceId),
+    queryFn: () => fetchCredentials(workspaceId, true).then((data) => data.results),
+    enabled: personal,
+  });
+
   const taskItems: TrashItem[] = (tasks.data ?? []).map((task) => ({
     kind: "task",
     id: task.id,
@@ -105,6 +115,12 @@ function Trash({ workspaceId }: { workspaceId: string }) {
     id: flow.id,
     title: flow.name,
     deletedAt: flow.deleted_at ?? flow.updated_at,
+  }));
+  const credentialItems: TrashItem[] = (credentials.data ?? []).map((row) => ({
+    kind: "credential",
+    id: row.id,
+    title: `${row.connector}.${row.name}`,
+    deletedAt: row.deleted_at ?? row.created_at,
   }));
   // Only tasks and documents can be selected for a permanent purge.
   const allItems = [...taskItems, ...documentItems];
@@ -125,6 +141,10 @@ function Trash({ workspaceId }: { workspaceId: string }) {
     if (item.kind === "task") {
       queryClient.setQueryData<ApiTask[]>(queryKeys.trashTasks(workspaceId), (prev = []) =>
         prev.filter((task) => task.id !== item.id),
+      );
+    } else if (item.kind === "credential") {
+      queryClient.setQueryData<Credential[]>(queryKeys.trashCredentials(workspaceId), (prev = []) =>
+        prev.filter((row) => row.id !== item.id),
       );
     } else if (item.kind === "flow") {
       queryClient.setQueryData<FlowSummary[]>(queryKeys.trashFlows(workspaceId), (prev = []) =>
@@ -160,11 +180,13 @@ function Trash({ workspaceId }: { workspaceId: string }) {
     void queryClient.invalidateQueries({ queryKey: queryKeys.activitySummary() });
   }
 
-  const loading = tasks.isPending || documents.isPending || flows.isPending;
+  const loading =
+    tasks.isPending || documents.isPending || flows.isPending || (personal && credentials.isPending);
   const failed =
     (tasks.isError && !tasks.data) ||
     (documents.isError && !documents.data) ||
-    (flows.isError && !flows.data);
+    (flows.isError && !flows.data) ||
+    (credentials.isError && !credentials.data);
   const tooMany = selectedItems.length > PURGE_MAX_ITEMS;
 
   return (
@@ -184,12 +206,13 @@ function Trash({ workspaceId }: { workspaceId: string }) {
 
       {failed ? (
         <ErrorState
-          error={tasks.error ?? documents.error ?? flows.error}
+          error={tasks.error ?? documents.error ?? flows.error ?? credentials.error}
           title={copy.loadFailed}
           onRetry={() => {
             void tasks.refetch();
             void documents.refetch();
             void flows.refetch();
+            if (personal) void credentials.refetch();
           }}
           retrying={tasks.isFetching || documents.isFetching || flows.isFetching}
         />
@@ -198,7 +221,7 @@ function Trash({ workspaceId }: { workspaceId: string }) {
           <Skeleton className="h-16 w-full" />
           <Skeleton className="h-16 w-full" />
         </div>
-      ) : allItems.length === 0 && flowItems.length === 0 ? (
+      ) : allItems.length === 0 && flowItems.length === 0 && credentialItems.length === 0 ? (
         <EmptyState icon={Trash2} title={copy.empty} description={copy.emptyHint} />
       ) : (
         <>
@@ -269,6 +292,19 @@ function Trash({ workspaceId }: { workspaceId: string }) {
             onToggle={toggle}
             onRestored={removeFromTrash}
           />
+          {credentialItems.length > 0 ? (
+            <TrashSection
+              title={copy.credentials}
+              empty={copy.noCredentials}
+              note={copy.credentialsNote}
+              items={credentialItems}
+              retentionDays={retentionDays}
+              selected={selected}
+              onToggle={toggle}
+              onRestored={removeFromTrash}
+              selectable={false}
+            />
+          ) : null}
           {flowItems.length > 0 ? (
             <TrashSection
               title={copy.flows}
@@ -363,6 +399,8 @@ function TrashRow({
     try {
       if (item.kind === "flow") {
         await restoreFlow(item.id);
+      } else if (item.kind === "credential") {
+        await restoreCredential(item.id);
       } else {
         await apiPostJson(
           item.kind === "task"

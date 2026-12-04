@@ -4,6 +4,10 @@ from connectors.views import (
     ConnectorBindingDetailView,
     ConnectorBindingListView,
     ConnectorRecentReadsView,
+    CredentialDetailView,
+    CredentialListView,
+    CredentialRestoreView,
+    CredentialRotateView,
     HomeDirectCallsView,
     HomeDirectSettingsView,
     HomeEntityCandidatesView,
@@ -14,6 +18,23 @@ from connectors.views import (
 urlpatterns = [
     path("connectors/bindings", ConnectorBindingListView.as_view(), name="connector-binding-list"),
     path("connectors/reads", ConnectorRecentReadsView.as_view(), name="connector-recent-reads"),
+    # Phase 15 D2: the credential vault.
+    path("connectors/credentials", CredentialListView.as_view(), name="connector-credentials"),
+    path(
+        "connectors/credentials/<uuid:credential_id>",
+        CredentialDetailView.as_view(),
+        name="connector-credential-detail",
+    ),
+    path(
+        "connectors/credentials/<uuid:credential_id>/rotate",
+        CredentialRotateView.as_view(),
+        name="connector-credential-rotate",
+    ),
+    path(
+        "connectors/credentials/<uuid:credential_id>/restore",
+        CredentialRestoreView.as_view(),
+        name="connector-credential-restore",
+    ),
     path(
         "connectors/bindings/<str:connector>",
         ConnectorBindingDetailView.as_view(),

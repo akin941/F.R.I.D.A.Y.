@@ -4,6 +4,7 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Plug } from "lucide-react";
 import { useState } from "react";
 import { HomeDirectSettings } from "@/components/connectors/HomeDirectSettings";
+import { CredentialsPanel } from "@/components/connectors/CredentialsPanel";
 import { HomeEntitiesEditor } from "@/components/connectors/HomeEntitiesEditor";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -234,7 +235,7 @@ function RecentReads({ workspaceId }: { workspaceId: string }) {
   );
 }
 
-function ConnectorsForWorkspace({ workspaceId }: { workspaceId: string }) {
+function ConnectorsForWorkspace({ workspaceId, personal = false }: { workspaceId: string; personal?: boolean }) {
   const query = useConnectorBindings(workspaceId);
   // Phase 13b: a "direct" flag change refreshes the direct panel's count.
   const [directVersion, setDirectVersion] = useState(0);
@@ -262,6 +263,7 @@ function ConnectorsForWorkspace({ workspaceId }: { workspaceId: string }) {
           <HomeDirectSettings workspaceId={workspaceId} refreshKey={directVersion} />
         </>
       ) : null}
+      {personal ? <CredentialsPanel workspaceId={workspaceId} /> : null}
       <RecentReads workspaceId={workspaceId} />
     </>
   );
@@ -280,7 +282,11 @@ export function ConnectorsView() {
     <div className={cn(VIEW_SCROLL_ROOT, "gap-6 p-4 md:p-6")}>
       <PageHeader title={copy.title} description={copy.description} />
       {activeWorkspace ? (
-        <ConnectorsForWorkspace key={activeWorkspace.id} workspaceId={activeWorkspace.id} />
+        <ConnectorsForWorkspace
+          key={activeWorkspace.id}
+          workspaceId={activeWorkspace.id}
+          personal={activeWorkspace.type === "personal"}
+        />
       ) : (
         <p className="text-sm text-muted-foreground">{tr.common.noWorkspace}</p>
       )}
