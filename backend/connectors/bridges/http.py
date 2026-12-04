@@ -104,6 +104,11 @@ class HttpOperation:
     body: dict = field(default_factory=dict)
     body_format: str = "json"
     request_headers: dict = field(default_factory=dict)
+    # Phase 15 branch 6b: a named response reducer registered on the bridge
+    # (`HttpBridge.reducers`), run on the parsed JSON before the projection
+    # -- for APIs whose useful text is spread over nested arrays (Notion's
+    # rich text). Part of the pin when set.
+    reducer: str = ""
 
     def shape(self) -> dict:
         shape = {
@@ -131,6 +136,12 @@ class HttpOperation:
                     "request_headers": dict(sorted(self.request_headers.items())),
                 }
             )
+        elif self.request_headers:
+            # A GET may carry literal headers only (e.g. an API version);
+            # only then part of the pin, so existing GET pins are unchanged.
+            shape["request_headers"] = dict(sorted(self.request_headers.items()))
+        if self.reducer:
+            shape["reducer"] = self.reducer
         return shape
 
     def pin(self) -> str:
@@ -159,8 +170,16 @@ def validate_operation(op: HttpOperation) -> None:
         raise ValueError(f"{op.server_tool}: path must be absolute without query")
     if op.method not in ("GET", "POST"):
         raise ValueError(f"{op.server_tool}: unknown method {op.method!r}")
-    if op.method == "GET" and (op.body or op.request_headers):
-        raise ValueError(f"{op.server_tool}: a GET has no body or extra headers")
+    if op.method == "GET" and op.body:
+        raise ValueError(f"{op.server_tool}: a GET has no body")
+    if op.method == "GET":
+        for value in op.request_headers.values():
+            if not isinstance(value, str) or value.startswith("arg:"):
+                raise ValueError(f"{op.server_tool}: a GET header is a literal")
+            if not value.isascii() or any(ch in value for ch in "\r\n\x00") or len(value) > 200:
+                raise ValueError(f"{op.server_tool}: a header value must be short ASCII")
+    if op.reducer and not re.match(r"\A[a-z][a-z0-9_]{0,40}\Z", op.reducer):
+        raise ValueError(f"{op.server_tool}: bad reducer name")
     if op.method == "POST" and op.same_host_redirects:
         raise ValueError(f"{op.server_tool}: a write never follows redirects")
     if op.body_format not in ("json", "text") or (
@@ -557,6 +576,8 @@ class HttpBridge:
     operations: tuple
     server_name: str = "http"
     needs_workspace: bool = True
+    # name -> callable(parsed JSON) -> JSON, for operations naming a reducer.
+    reducers: dict = field(default_factory=dict, hash=False, compare=False)
 
     def __post_init__(self):
         names = [op.server_tool for op in self.operations]
@@ -564,6 +585,8 @@ class HttpBridge:
             raise ValueError("duplicate operation")
         for op in self.operations:
             validate_operation(op)
+            if op.reducer and op.reducer not in self.reducers:
+                raise ValueError(f"{op.server_tool}: unknown reducer {op.reducer!r}")
 
     def operation(self, server_tool):
         return next((op for op in self.operations if op.server_tool == server_tool), None)
@@ -639,8 +662,15 @@ class HttpBridge:
                 dropped_blocks=0,
                 listing=None,
             )
-        _content_type, body = fetch(op, host, path, params, headers=headers, deadline=deadline)
+        _content_type, body = fetch(
+            op, host, path, params, headers={**op.request_headers, **headers}, deadline=deadline
+        )
         data = parse_json(body)
+        if op.reducer:
+            try:
+                data = self.reducers[op.reducer](data)
+            except Exception:  # noqa: BLE001 -- any reducer failure fails closed
+                raise ConnectorError("protocol_error") from None
         structured = project(data, op.projection, op.list_cap) if op.projection else None
         if structured is None:
             raise ConnectorError("protocol_error")

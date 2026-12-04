@@ -369,3 +369,25 @@ CR/LF refused), `sent` set once a connection exists (a connect failure is
 `ErrorType`). The write fields join an operation's pin only for writes, so
 every existing GET pin is unchanged. The executor reads the execution's
 workspace for a vault credential bound to the manifest.
+
+## Amendment — Phase 15 branch 6b keyed catalogue (2026-12-04)
+
+Two small additions to the declarative HTTP bridge, both part of an
+operation's pin only when used (every earlier pin is unchanged):
+
+- A `GET` may declare **literal** `request_headers` (an API version such
+  as `Notion-Version`); `arg:` values, reserved names, `Authorization` and
+  non-ASCII / CR / LF values are refused at boot. They are never treated
+  as credentials (the credential-echo check covers the vault value only).
+- A **named reducer** (`HttpOperation.reducer`, registered on
+  `HttpBridge(reducers=...)`) runs on the parsed JSON before the
+  projection, for APIs whose text is spread over nested arrays (Notion's
+  rich text). A reducer is reviewed Python in the manifest module; any
+  exception in it fails `protocol_error`, and the projection still keeps
+  only declared fields.
+
+First keyed connectors: `todoist` (Todoist API v1) and `notion` (Notion
+REST API, `Notion-Version: 2026-03-11`), personal workspaces only, the
+owner's token in the vault as `<connector>/api_token`, reads opted into
+flows, one gated write each (`todoist_add_task`, `notion_create_page`).
+GitHub notifications (brief D5) stay with the existing `github` connector.
