@@ -5,7 +5,7 @@ import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { StatusPill } from "@/components/ui/status-pill";
 import { ProblemList } from "@/components/flows/ProblemList";
-import { errorMessage } from "@/lib/api-client";
+import { ApiError, errorMessage } from "@/lib/api-client";
 import {
   EFFECT_LABELS,
   VERSION_STATUS_LABELS,
@@ -74,6 +74,9 @@ function VersionRow({
       setReview(null);
       await onChanged(success);
     } catch (err) {
+      // A conflict means the version or its allowlist changed since this
+      // review: drop the stale hashes so the owner reviews again.
+      if (err instanceof ApiError && err.status === 409) setReview(null);
       setError(errorMessage(err, failure));
     } finally {
       setWorking(false);

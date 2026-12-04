@@ -15,6 +15,8 @@ export type RunStatus = "queued" | "running" | "waiting" | "succeeded" | "failed
 export type TriggerKind = "manual" | "schedule" | "webhook" | "event";
 export type StepStatus = "succeeded" | "failed" | "skipped";
 
+/** A version's trigger. Runs also carry `event` (a later trigger kind), so
+ * `TriggerKind` is wider than `FlowTrigger["kind"]` on purpose. */
 export interface FlowTrigger {
   kind: "manual" | "schedule" | "webhook";
   every_minutes?: number;

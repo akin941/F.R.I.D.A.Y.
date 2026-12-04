@@ -98,7 +98,11 @@ class FlowListView(APIView):
         workspace = _workspace(request)
         if workspace is None:
             return _not_found()
-        flows = Flow.objects.for_actor(request.user, workspace=workspace).order_by("-created_at")
+        flows = (
+            Flow.objects.for_actor(request.user, workspace=workspace)
+            .prefetch_related("versions")
+            .order_by("-created_at")
+        )
         return Response({"flows": FlowSerializer(flows[:LIST_LIMIT], many=True).data})
 
     def post(self, request):

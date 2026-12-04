@@ -41,13 +41,16 @@ class FlowSerializer(serializers.ModelSerializer):
         ]
 
     def get_latest_version(self, flow):
-        version = flow.versions.order_by("-number").first()
+        # Over the prefetched versions (the list view prefetches them).
+        version = max(flow.versions.all(), key=lambda v: v.number, default=None)
         if version is None:
             return None
         return {"id": str(version.pk), "number": version.number, "status": version.status}
 
     def get_approved_version(self, flow):
-        version = flow.versions.filter(status=FlowVersion.Status.APPROVED).first()
+        version = next(
+            (v for v in flow.versions.all() if v.status == FlowVersion.Status.APPROVED), None
+        )
         if version is None:
             return None
         definition = version.definition if isinstance(version.definition, dict) else {}

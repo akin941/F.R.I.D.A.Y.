@@ -37,6 +37,7 @@ export function FlowRunDetailPage({ runId }: { runId: string }) {
   const load = useCallback(async () => {
     try {
       setRun(await fetchRun(runId));
+      setError(null);
     } catch (err) {
       setError(errorMessage(err, "Çalışma yüklenemedi."));
     }

@@ -164,6 +164,24 @@ describe("FlowDetailView", () => {
     expect(approve.body).toEqual({ sha256: "2".repeat(64), allowlist_hash: "h".repeat(64) });
   });
 
+  it("a conflict drops the stale review so the owner reviews again", async () => {
+    stub(
+      routes({
+        "GET /api/flows/f1/versions/v2/review": json({
+          ...version(2, "draft"),
+          review: { sha256: "2".repeat(64), allowlist: [], allowlist_hash: "h".repeat(64), problems: [], approvable: true },
+        }),
+        "POST /api/flows/f1/versions/v2/approve": json({ code: "conflict", detail: "x" }, 409),
+      }),
+    );
+    render(<FlowDetailView flowId="f1" />);
+    const draft = await screen.findByTestId("flow-version-2");
+    await userEvent.click(within(draft).getByRole("button", { name: "İncele ve onayla" }));
+    await userEvent.click(within(await screen.findByTestId("flow-review")).getByRole("button", { name: "Onayla" }));
+    await waitFor(() => expect(screen.queryByTestId("flow-review")).not.toBeInTheDocument());
+    expect(within(draft).getByRole("button", { name: "İncele ve onayla" })).toBeInTheDocument();
+  });
+
   it("a review with problems cannot be approved", async () => {
     stub(
       routes({

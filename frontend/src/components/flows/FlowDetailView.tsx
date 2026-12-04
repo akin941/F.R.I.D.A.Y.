@@ -126,6 +126,8 @@ export function FlowDetailView({ flowId }: { flowId: string }) {
   const editorText = draft ?? (latest ? `${JSON.stringify(latest.definition, null, 2)}\n` : "");
 
   function startRun() {
+    setNotice(null);
+    setProblems([]);
     let input: Record<string, unknown> | undefined;
     if (runInput.trim()) {
       const parsed = parseDefinition(runInput);
@@ -139,6 +141,8 @@ export function FlowDetailView({ flowId }: { flowId: string }) {
   }
 
   function saveDraft() {
+    setNotice(null);
+    setProblems([]);
     const parsed = parseDefinition(editorText);
     if ("error" in parsed) {
       setError(parsed.error);
