@@ -93,7 +93,13 @@ scoping or the personal-data rules.
    drops the copy. Sessions stamp `last_ok_at` (at most once a minute) for
    the `channels_poll` preflight row and reconnect with the polls' capped
    backoff. The websocket client is the already-pinned `wsproto`, not a new
-   library.
+   library. **Email** (Phase 16 branch 5) is a pollable kind checked every
+   2 minutes (IMAP over TLS, one read-only folder; no IDLE, which Python
+   3.12's `imaplib` lacks); its cursor is `(UIDVALIDITY, last UID)` and a
+   first poll or a renumbered folder starts at the folder's end, so old
+   mail is never answered. An email turn's user text is a fixed stub and
+   the mail's subject and body excerpt reach the model only as a fenced
+   `inbound_message` block of a chat-only turn.
 7. **Audit without content.** `channel.turn`, `channel.reply`,
    `channel.pairing.*`, `channel.account.*` and `channel.peer.*` rows carry
    the kind, a peer hash (the 12-hex prefix of an HMAC-SHA256 over the
