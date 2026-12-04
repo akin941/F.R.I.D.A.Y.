@@ -93,6 +93,8 @@ class HttpOperation:
     credential: str = ""  # a vault name bound to this manifest
     auth: str = ""  # "" | "bearer" | "header:<Name>"
     accept: tuple = JSON_TYPES
+    # A licence attribution every result carries (`attribution` key).
+    attribution: str = ""
 
     def shape(self) -> dict:
         return {
@@ -108,6 +110,7 @@ class HttpOperation:
             "credential": self.credential,
             "auth": self.auth,
             "accept": list(self.accept),
+            "attribution": self.attribution,
         }
 
     def pin(self) -> str:
@@ -435,6 +438,8 @@ class HttpBridge:
         structured = project(data, op.projection, op.list_cap) if op.projection else None
         if structured is None:
             raise ConnectorError("protocol_error")
+        if op.attribution:
+            structured = {**structured, "attribution": op.attribution}
         if headers:
             # A response that echoes the credential never leaves the bridge.
             dumped = json.dumps(structured, ensure_ascii=False)

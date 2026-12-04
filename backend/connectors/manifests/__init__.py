@@ -11,7 +11,16 @@ from importlib import import_module
 
 from connectors.manifest import get_manifest, register_manifest
 
-BUILTIN = ("external_installation", "github", "google", "home_assistant", "n8n")
+BUILTIN = (
+    "external_installation",
+    "github",
+    "google",
+    "hacker_news",
+    "home_assistant",
+    "n8n",
+    "weather",
+    "wikipedia",
+)
 
 
 def load_builtin():

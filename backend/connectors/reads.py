@@ -212,7 +212,17 @@ def perform_read(manifest, policy, *, workspace, actor, args, channel, as_data=F
             return ReadResult(text="", structured=data, data_class=data_class)
         text, size, truncated = compose_result_text(result.texts, result.structured)
         audit.update({"size": size, "truncated": truncated})
-        return ReadResult(text=text, size=size, truncated=truncated, data_class=data_class)
+        # Phase 15 D4: an approved flow's read also gets the reduced
+        # structure (`steps.<id>.data`) when it fit whole; the flow engine
+        # scrubs it and enforces its own step-output cap.
+        structured = (
+            result.structured
+            if channel == CHANNEL_FLOW and not truncated and result.structured is not None
+            else None
+        )
+        return ReadResult(
+            text=text, size=size, truncated=truncated, data_class=data_class, structured=structured
+        )
     except ReadToolError as exc:
         audit["outcome"] = exc.code
         raise
