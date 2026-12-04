@@ -258,3 +258,24 @@ beyond 127.0.0.1.
 WhatsApp; group chats; voice notes and attachments; read receipts and
 typing indicators; multi-user peers; Matrix/IRC (later wave); channel
 connector reads.
+
+## Review notes folded in (second round, APPROVE with 5 minor points)
+- **N1** `context_scope="none"` also skips the firm-profile block, skills
+  and connector blocks; memory extraction does not run on non-personal
+  channel conversations. The non-personal-turn test asserts all of it.
+- **N2** The `channel_*` manifest stubs must have zero tools, accept no
+  binding and show no row on `/connectors` or in read-tool listings; if
+  `active` would expose them, branch 1 adds a stub-only status instead.
+  A test pins this.
+- **N3** `InboundMessage` is inserted with `outcome=pending`; the task
+  is enqueued in `transaction.on_commit`; a sweep re-enqueues rows still
+  pending after 5 minutes, so a crash between commit and enqueue never
+  loses a message.
+- **N4** Email: when the provider adds `Authentication-Results`, mail
+  without `dkim=pass` or `spf=pass` for the paired address is dropped;
+  when the header is absent, mail is accepted and preflight WARNs.
+  ADR-020 records the residual spoofing risk (bounded by reply-only-to-
+  the-paired-address and the daily cap).
+- **N5** New kinds are added to `ApprovalRequest.RequestedChannel` for
+  completeness only (channels never create requests). An unattended flow
+  can only *propose* `channel_send` (ADR-019); it never executes it.
