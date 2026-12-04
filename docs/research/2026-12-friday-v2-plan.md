@@ -413,3 +413,12 @@ on the audit view.
   helper, HTTP connectors in company workspaces, the rest of catalogue
   wave 1 (Drive/Sheets/Docs, Linear, Spotify, Slack/Discord, Dropbox).
   Next: Phase 16 (channels).
+- 2026-12-05: **Phase 16 (Channels) complete** on `integ/phase-13`
+  (ADR-020): channels core (pairing, one inbound pipeline, empty-context
+  non-personal turns), Telegram long polling, Discord gateway and Slack
+  Socket Mode, Signal via a `signal-cli` sidecar, email (IMAP poll + SMTP
+  replies, owner-initiated pairing), the gated `channel_send`; closeout
+  (channels e2e, runbook with owner steps and preflight rows). Deferred:
+  WhatsApp, group chats, attachments, Matrix/IRC, channel reads, IMAP IDLE,
+  email `channel_send`, live checks against real Discord/Slack/Signal/mail.
+  Next: Phase 17 (agent tools).

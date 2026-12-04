@@ -9,24 +9,26 @@ Mac: every adapter **dials out** (long polling, a websocket gateway,
 Socket Mode, a local daemon, IMAP); nothing new listens anywhere, and no
 port is opened beyond 127.0.0.1.
 
-Progress: branch 1 `feat/p16-channels-core` merged into `integ/phase-13`
-(e779f37). Branch 2 `feat/p16-telegram-poll` (D3) implemented 2026-12-04,
-awaiting its independent review: Telegram long-polls from `run_channels`
-(compose `channels` service), `/link` pairs through `pair_linked_peer`,
-links migrated to peers, webhook only with `TELEGRAM_MODE=webhook`.
-Branch 3 `feat/p16-discord-slack` (D4) implemented 2026-12-05, awaiting its
-independent review: Discord gateway and Slack Socket Mode adapters as
-streaming sessions in `run_channels` (one thread per account holding the
-advisory lock), over the already-pinned `wsproto` instead of `websockets`.
-Branch 5 `feat/p16-email` (D6, N4) implemented 2026-12-05, awaiting its
-independent review: IMAP polled every 2 min from `run_channels` (no IDLE in
-Python 3.12's `imaplib`), SMTP replies over TLS, owner-initiated pairing by
-mailed code, the fenced `inbound_message` block, preflight
-`channels_email_auth`.
-Branch 6 `feat/p16-channel-send` (D7) implemented 2026-12-05, awaiting its
-independent review: `channels.send` registers the gated `channel_send`
-(`ChannelSend` outcome rows, `channel.send` audit, per-peer daily cap,
-email refused as `unsupported_kind`: email stays reply-only).
+Status (2026-12-05): **Complete.** All seven branches are merged on
+`integ/phase-13` after independent review: 1 `feat/p16-channels-core`
+(the `channels` kernel app, one inbound pipeline, pairing, empty-context
+non-personal turns, `/integrations` UI, preflight rows), 2
+`feat/p16-telegram-poll` (long polling from `run_channels`, `/link` pairs
+a peer, MVP 9 links migrated), 3 `feat/p16-discord-slack` (gateway and
+Socket Mode sessions over `wsproto`, one thread per account under the
+advisory lock), 4 `feat/p16-signal` (a `signal-cli` linked-device sidecar,
+profile `signal`, no image pinned by the repo), 5 `feat/p16-email` (IMAP
+polled every 2 min, SMTP replies over TLS, owner-initiated pairing by
+mailed code, `channels_email_auth`), 6 `feat/p16-channel-send` (the gated
+`channel_send` with per-peer daily cap; email refused as
+`unsupported_kind`) and 7 `chore/p16-closeout` (the channels e2e in
+`ops/tests/test_channels_e2e.py`, whole-word longest-match contact check,
+SMTP host-guard codes, runbook `docs/runbooks/channels.md` with the owner
+steps and preflight rows). Deferred: WhatsApp (v2-d4), group chats,
+attachments and voice notes, Matrix/IRC, channel connector reads, IMAP
+IDLE, `channel_send` over email, and live checks against real Discord,
+Slack, Signal and mail servers (every adapter is tested against fakes
+only). The go/no-go (two weeks on two channels) is the owner's.
 
 ## Goal
 Reach Friday from the chat apps the owner already uses, the way
