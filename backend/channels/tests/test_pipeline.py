@@ -333,8 +333,19 @@ def test_injected_text_cannot_decide_a_pending_card(make_account, owner, llm, ad
 
 
 def test_a_reply_without_an_adapter_is_audited_not_lost(make_account, owner, llm, deliver):
-    # Signal has no registered adapter yet (Telegram's is real since D3,
-    # Discord's and Slack's since D4).
+    # Every chat kind has a real adapter since D5; take Signal's away.
+    from channels.adapters import get_adapter, register_adapter, unregister_adapter
+
+    real = get_adapter("signal")
+    unregister_adapter("signal")
+    try:
+        _reply_without_an_adapter(make_account, owner, deliver)
+    finally:
+        if real is not None:
+            register_adapter(real)
+
+
+def _reply_without_an_adapter(make_account, owner, deliver):
     account = make_account("signal")
     pair(account, owner)
     row = deliver(account, envelope())
