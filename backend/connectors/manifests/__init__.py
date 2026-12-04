@@ -19,6 +19,7 @@ BUILTIN = (
     "hacker_news",
     "home_assistant",
     "n8n",
+    "ntfy",
     "weather",
     "wikipedia",
 )
