@@ -34,6 +34,8 @@ from audit.services import record_audit
 from connectors import bridges, mcp_client
 from connectors.manifest import ScopeError
 from connectors.services import enabled_binding, record_listing, tool_available
+from core.channels import CHANNEL_FLOW
+from core.unattended import current as unattended_current
 from core.unattended import deny_if_unattended
 from tools.registry import (
     DATA_CLASS_PERSONAL,
@@ -107,12 +109,25 @@ def parse_json_result(result):
     return None
 
 
+def policy_read_channels(manifest, policy) -> frozenset:
+    """The channels one read may run over: the manifest's, plus `flow` for
+    a read opted in with `flow_read` (Phase 15 D1)."""
+    channels = frozenset(manifest.read_channels)
+    return channels | {CHANNEL_FLOW} if policy.flow_read else channels
+
+
 def checked_arguments(manifest, policy, *, workspace, binding, args, channel, audit):
     """Steps 1-2 of every read, sync or async: channel, binding and pin,
     serializer and scope check, the per-call class. Returns `(clean,
     data_class)` or raises `ReadToolError`; fills `audit` as it goes."""
-    if channel not in manifest.read_channels:
+    if channel not in policy_read_channels(manifest, policy):
         raise ReadToolError("channel_forbidden")
+    if channel == CHANNEL_FLOW:
+        # Phase 15 D1, defence in depth: the flow channel only inside an
+        # unattended flow run whose approved allowlist names this read.
+        run_context = unattended_current()
+        if run_context is None or ("read_tool", policy.name) not in run_context.allowed_effects:
+            raise ReadToolError("channel_forbidden")
     if not tool_available(binding, policy):
         raise ReadToolError("not_available")
     clean = validate_arguments(manifest, policy, workspace, args)
@@ -140,7 +155,14 @@ def perform_read(manifest, policy, *, workspace, actor, args, channel, as_data=F
     harness PR panel, the deploy snapshot) returns the parsed JSON in
     `ReadResult.structured` instead of bounded text; the same refusals,
     pin check and audit row apply."""
-    deny_if_unattended("connector_read")
+    # ADR-019: allowed only for a read an approved flow version names
+    # (`flows.approval.allowlist_effects` derives this pair).
+    deny_if_unattended("connector_read", subject=policy.name)
+    run_context = unattended_current()
+    if run_context is not None and run_context.allowed_effects and channel != CHANNEL_FLOW:
+        # Inside an allowlisted flow run every connector read goes over
+        # `flow` (mirrors `tools.registry.run_read_tool`).
+        raise ReadToolError("channel_forbidden")
     started = time.monotonic()
     binding = enabled_binding(workspace, manifest.name)
     audit = {
@@ -251,7 +273,7 @@ def register_reads(manifest):
                 description=policy.description,
                 argument_serializer=policy.argument_serializer,
                 data_class=manifest.data_class,
-                channels=frozenset(manifest.read_channels),
+                channels=policy_read_channels(manifest, policy),
                 execute=_executor(manifest, policy),
                 is_available=_availability(manifest, policy),
                 source=manifest.name,

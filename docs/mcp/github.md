@@ -35,6 +35,13 @@
 | `github_branch_head` | `get_commit` (`include_diff` forced false) | read | `fd744e8ba4cd547352955d0f8c58ea1f136d4cd765516ad19a5c899440c11091` | same | — | — |
 | `github_open_pr` | `create_pull_request` | write | `b40cba45097ff0ed7171b16adfff2053e530a3652fbd8cd1664bd8f2c031ba6f` | same | `github_open_pr` / **no** (system-created by the harness from a `succeeded` job) | yes |
 
+**Flow reads (Phase 15 D1, ADR-019).** Every GitHub read above (`github_pr_status` and the other reads built by `_read`) carries `flow_read=True`:
+an owner-approved flow version may run it unattended over the `flow`
+channel, and only inside that version's allowlist. Every argument is a
+scope field there (fail closed), so the flow names each one literally;
+the read pipeline, scope check, per-call class and `connector.read` audit
+(channel `flow`) are unchanged. No write is ever a flow read.
+
 **Pin provenance.** The pinned `inputSchema`s (`SERVER_SCHEMAS` in the
 manifest) were written for v1.12.2 in branch 5 without a live server (no
 real GitHub in tests). The first pin check against the real sidecar is

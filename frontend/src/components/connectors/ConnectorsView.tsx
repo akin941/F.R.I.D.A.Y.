@@ -127,6 +127,15 @@ function BindingCard({ binding, workspaceId }: { binding: ApiConnectorBinding; w
                 <span className="text-xs text-muted-foreground">
                   {copy.toolKind[tool.kind] ?? tool.kind}
                 </span>
+                {tool.flow_read ? (
+                  <span
+                    className="text-xs text-muted-foreground"
+                    title="Onayladığın bir akış sürümü bu okumayı sen yokken çalıştırabilir; argümanlar akışta sabit yazılır."
+                    data-testid={`tool-${tool.name}-flow`}
+                  >
+                    · akışlar kullanabilir
+                  </span>
+                ) : null}
                 {binding.enabled ? (
                   <StatusPill
                     domain="pin"

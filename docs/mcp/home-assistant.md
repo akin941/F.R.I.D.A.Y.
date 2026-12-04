@@ -36,6 +36,13 @@ WebSocket (no subscriptions needed).
 | `ha_states` | `get_states` | read | `772b49f1813b8f1bbd3e9357a8a03d063ce5b3fb3924c28e317eade8bfdaf2d6` | allowed domains (serializer) | — | — |
 | `ha_call_service` | `call_service` | write | `968bd894bfcb584ca03bc5d05d74e3a6576c95d5d8d0a50b731db563bdf001cd` | code allowlist ∩ `HA_ALLOWED_DOMAINS`, exact entity of the service's domain, per-service data serializer; **the owner's entity allowlist** (`HomeEntity`: enabled row, service ticked — `check_allowlist`) | `ha_call_service` / yes | **no** (`records_work_log=False`, D13) |
 
+**Flow reads (Phase 15 D1, ADR-019).** `ha_states` carries `flow_read=True`:
+an owner-approved flow version may run it unattended over the `flow`
+channel, and only inside that version's allowlist. Every argument is a
+scope field there (fail closed), so the flow names each one literally;
+the read pipeline, scope check, per-call class and `connector.read` audit
+(channel `flow`) are unchanged. No write is ever a flow read.
+
 **Pins.** There is no remote `inputSchema`: each pin is the sha256 of the
 bridge's own request contract (`tool_schemas()`, derived from the
 serializers and allowlists). Changing the allowlist, a bound or an attribute
