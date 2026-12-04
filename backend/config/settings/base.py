@@ -1470,3 +1470,14 @@ FLOWS_RUNS_PER_DAY = env.int("FLOWS_RUNS_PER_DAY", default=200)
 # ADR-019 decision 4: pending approval cards proposed by flows, per
 # workspace; a run that would exceed it fails (`card_limit`).
 FLOWS_MAX_PENDING_CARDS = env.int("FLOWS_MAX_PENDING_CARDS", default=5)
+# Branch 3: finished runs are deleted after this many days.
+FLOWS_RUN_RETENTION_DAYS = env.int("FLOWS_RUN_RETENTION_DAYS", default=30)
+# Branch 3 (ADR-019 decision 10): webhook triggers -- body cap, the replay
+# window of the signed timestamp, and accepted calls per flow per minute.
+FLOWS_WEBHOOK_MAX_BYTES = env.int("FLOWS_WEBHOOK_MAX_BYTES", default=65536)
+FLOWS_WEBHOOK_REPLAY_SECONDS = env.int("FLOWS_WEBHOOK_REPLAY_SECONDS", default=300)
+FLOWS_WEBHOOK_PER_MINUTE = env.int("FLOWS_WEBHOOK_PER_MINUTE", default=30)
+# The Fernet key (urlsafe base64, 32 bytes) that encrypts stored credentials
+# such as flow webhook secrets. Never in the database; back it up with the
+# age key. Empty = webhook secrets cannot be created.
+FRIDAY_CREDENTIAL_KEY = env("FRIDAY_CREDENTIAL_KEY", default="")

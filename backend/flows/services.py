@@ -21,6 +21,8 @@ from flows.models import Flow, FlowRun, FlowVersion
 from workspaces.models import Workspace
 
 MAX_INPUT_BYTES = 8 * 1024
+# A scheduled start later than this past its due time is skipped, not run.
+SCHEDULE_GRACE = timedelta(minutes=2)
 
 
 class FlowsError(Exception):
@@ -101,6 +103,11 @@ def update_flow(flow, *, actor, channel, fields):
     if "enabled" in fields:
         if not isinstance(fields["enabled"], bool):
             raise FlowsError("enabled must be true or false.")
+        if fields["enabled"] and not flow.enabled:
+            # Re-enabling starts from the next future occurrence: no stale
+            # run fires for the time it was off.
+            flow.next_run_at = _next_scheduled(flow, timezone.now())
+            changed.append("next_run_at")
         flow.enabled = fields["enabled"]
         changed.append("enabled")
     if changed:
@@ -203,6 +210,11 @@ def approve_version(version, *, actor, channel, sha256, allowlist_hash):
         )
         if not approved:
             raise FlowsError("Only a draft can be approved.")
+        from flows.schedule import next_occurrence
+
+        Flow.objects.filter(pk=flow.pk).update(
+            next_run_at=next_occurrence(version.definition["trigger"], now)
+        )
         _audit(
             "flow.version_approved",
             actor=actor,
@@ -224,6 +236,11 @@ def retire_version(version, *, actor, channel):
             pk=version.pk,
             status__in=[FlowVersion.Status.DRAFT, FlowVersion.Status.APPROVED],
         ).update(status=FlowVersion.Status.RETIRED)
+        if (
+            updated
+            and not version.flow.versions.filter(status=FlowVersion.Status.APPROVED).exists()
+        ):
+            Flow.objects.filter(pk=version.flow_id).update(next_run_at=None)
     if not updated:
         raise FlowsError("This version is already retired.")
     _audit(
@@ -325,6 +342,8 @@ def start_unattended_run(flow, *, trigger_kind, run_input=None):
     version = flow.versions.filter(status=FlowVersion.Status.APPROVED).order_by("-number").first()
     if version is None:
         raise FlowsError("This flow has no approved version.")
+    if version.definition.get("trigger", {}).get("kind") != trigger_kind:
+        raise FlowsError("The approved version has another trigger.")
     run_input = _scrubbed(run_input if isinstance(run_input, dict) else {})
     owner = flow.workspace.owner
     _reap_stuck(flow.workspace)
@@ -406,3 +425,82 @@ def record_finished(run):
             "recorded_steps": run.steps.count(),
         },
     )
+
+
+def _next_scheduled(flow, now):
+    from flows.schedule import next_occurrence
+
+    version = flow.versions.filter(status=FlowVersion.Status.APPROVED).order_by("-number").first()
+    return next_occurrence(version.definition.get("trigger", {}), now) if version else None
+
+
+def set_webhook_secret(flow, *, actor, channel):
+    """Rotate the flow's webhook secret; returns the clear secret, shown to
+    the owner once and never stored in clear (ADR-019 decision 10)."""
+    from flows.schedule import CredentialKeyMissing, new_secret
+
+    _require_owner(actor=actor, workspace=flow.workspace, channel=channel)
+    try:
+        secret, encrypted = new_secret()
+    except CredentialKeyMissing:
+        raise FlowsError(
+            "FRIDAY_CREDENTIAL_KEY is not set on the server.", code="invalid"
+        ) from None
+    flow.webhook_secret = encrypted
+    flow.webhook_secret_set_at = timezone.now()
+    flow.save(update_fields=["webhook_secret", "webhook_secret_set_at", "updated_at"])
+    _audit("flow.webhook_secret_rotated", actor=actor, workspace=flow.workspace, resource=flow)
+    return secret
+
+
+def clear_webhook_secret(flow, *, actor, channel):
+    _require_owner(actor=actor, workspace=flow.workspace, channel=channel)
+    flow.webhook_secret = ""
+    flow.webhook_secret_set_at = None
+    flow.save(update_fields=["webhook_secret", "webhook_secret_set_at", "updated_at"])
+    _audit("flow.webhook_secret_cleared", actor=actor, workspace=flow.workspace, resource=flow)
+
+
+def run_due_schedules(now=None):
+    """The beat's one step: start every enabled flow whose approved
+    schedule is due. Each row is claimed by advancing `next_run_at` to the
+    next future occurrence first (a crash skips one run, never repeats
+    it; missed runs are not caught up). Runs outside any unattended
+    context (ADR-019 decision 5)."""
+    from flows.schedule import next_occurrence
+
+    now = now or timezone.now()
+    started = 0
+    due = Flow.objects.filter(enabled=True, next_run_at__lte=now).values_list("pk", "next_run_at")[
+        :200
+    ]
+    for flow_id, due_at in due:
+        flow = Flow.objects.select_related("workspace__owner").get(pk=flow_id)
+        version = (
+            flow.versions.filter(status=FlowVersion.Status.APPROVED).order_by("-number").first()
+        )
+        trigger = version.definition.get("trigger", {}) if version else {}
+        following = next_occurrence(trigger, now) if trigger.get("kind") == "schedule" else None
+        claimed = Flow.objects.filter(pk=flow_id, next_run_at=due_at).update(next_run_at=following)
+        if not claimed or following is None:
+            continue
+        if now - due_at > SCHEDULE_GRACE:
+            # Missed (the beat was down): advance only, never catch up.
+            continue
+        try:
+            start_unattended_run(flow, trigger_kind=FlowRun.TriggerKind.SCHEDULE)
+            started += 1
+        except FlowsError:
+            continue
+    return started
+
+
+def prune_runs(now=None):
+    """Finished runs older than FLOWS_RUN_RETENTION_DAYS (step runs go with
+    them by cascade)."""
+    now = now or timezone.now()
+    cutoff = now - timedelta(days=settings.FLOWS_RUN_RETENTION_DAYS)
+    _, per_model = FlowRun.objects.filter(
+        status__in=list(FlowRun.TERMINAL), finished_at__lt=cutoff
+    ).delete()
+    return per_model.get("flows.FlowRun", 0)

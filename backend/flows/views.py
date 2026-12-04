@@ -16,12 +16,18 @@ through `for_actor()`; anything outside the actor's workspaces is a 404.
 - `POST /api/v1/flows/<id>/versions/<version_id>/retire`
 - `GET /api/v1/flows/runs/<run_id>`
 - `POST /api/v1/flows/runs/<run_id>/cancel`
+- `POST | DELETE /api/v1/flows/<id>/webhook-secret` (branch 3)
+- `POST /api/v1/flows/hooks/<id>` (branch 3: signed webhook, no session)
 """
 
+import json
+import time
 import uuid
 
+from django.conf import settings
+from django.core.cache import cache
 from rest_framework import status
-from rest_framework.permissions import IsAuthenticated
+from rest_framework.permissions import AllowAny, IsAuthenticated
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
@@ -29,6 +35,7 @@ from core.channels import request_channel
 from core.permissions import IsOwner, IsWebChannel
 from flows import services
 from flows.models import Flow, FlowRun
+from flows.schedule import decrypt_secret, verify
 from flows.serializers import (
     FlowRunDetailSerializer,
     FlowRunSerializer,
@@ -266,3 +273,108 @@ class FlowVersionRetireView(APIView):
         except services.FlowsError as exc:
             return _error(exc)
         return Response(FlowVersionSerializer(version).data)
+
+
+class FlowWebhookSecretView(APIView):
+    """`POST` rotates the webhook secret and returns it once; `DELETE`
+    clears it (owner, web)."""
+
+    permission_classes = _PERMISSIONS
+
+    def post(self, request, flow_id):
+        flow = _flow(request, flow_id)
+        if flow is None:
+            return _not_found()
+        try:
+            secret = services.set_webhook_secret(
+                flow, actor=request.user, channel=request_channel(request)
+            )
+        except services.FlowsError as exc:
+            return _error(exc)
+        return Response(
+            {"secret": secret, "url": f"/api/v1/flows/hooks/{flow.pk}"},
+            status=status.HTTP_201_CREATED,
+        )
+
+    def delete(self, request, flow_id):
+        flow = _flow(request, flow_id)
+        if flow is None:
+            return _not_found()
+        try:
+            services.clear_webhook_secret(
+                flow, actor=request.user, channel=request_channel(request)
+            )
+        except services.FlowsError as exc:
+            return _error(exc)
+        return Response(status=status.HTTP_204_NO_CONTENT)
+
+
+class FlowWebhookView(APIView):
+    """`POST /api/v1/flows/hooks/<flow_id>` (ADR-019 decision 10).
+
+    No Friday credential: authenticity is the HMAC-SHA256 in
+    `X-Friday-Signature` over `"<X-Friday-Timestamp>.<raw body>"` with the
+    flow's secret. Checked in this order, before any run is created: the
+    per-flow rate (cache counter), the body size, the timestamp window,
+    the signature (constant time), the replay cache. An unknown flow, a
+    flow without a readable secret and a bad or replayed signature all get
+    the same 401 and store nothing. The rate counter is per flow and
+    counted before authentication (decision 10: no database work first),
+    so a caller who knows a flow's id can use up its minute -- accepted for
+    a loopback-only endpoint (Caddy exposes no `/api/v1/flows/hooks/`
+    path; exposing it needs an explicit matcher and per-IP limits). The
+    JSON body reaches the run only as its untrusted `input`."""
+
+    permission_classes = [AllowAny]
+    authentication_classes = []
+
+    def post(self, request, flow_id):
+        rate_key = f"flows:webhook:rate:{flow_id}:{int(time.time() // 60)}"
+        if cache.get_or_set(rate_key, 0, 120) >= settings.FLOWS_WEBHOOK_PER_MINUTE:
+            return Response({"code": "throttled"}, status=status.HTTP_429_TOO_MANY_REQUESTS)
+        cache.incr(rate_key)
+        try:
+            length = int(request.headers.get("Content-Length") or 0)
+        except ValueError:
+            return Response({"code": "invalid"}, status=status.HTTP_400_BAD_REQUEST)
+        if length > settings.FLOWS_WEBHOOK_MAX_BYTES:
+            return Response({"code": "invalid"}, status=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE)
+        body = request.body
+        if len(body) > settings.FLOWS_WEBHOOK_MAX_BYTES:
+            return Response({"code": "invalid"}, status=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE)
+        flow = Flow.objects.select_related("workspace__owner").filter(pk=flow_id).first()
+        secret = decrypt_secret(flow.webhook_secret) if flow is not None else None
+        if flow is None or not secret:
+            # The same answer as a bad signature: no flow-existence oracle.
+            return Response({"code": "not_authenticated"}, status=status.HTTP_401_UNAUTHORIZED)
+        timestamp = request.headers.get("X-Friday-Timestamp", "")
+        signature = request.headers.get("X-Friday-Signature", "")
+        try:
+            sent_at = int(timestamp)
+        except ValueError:
+            return Response({"code": "not_authenticated"}, status=status.HTTP_401_UNAUTHORIZED)
+        if abs(time.time() - sent_at) > settings.FLOWS_WEBHOOK_REPLAY_SECONDS:
+            return Response({"code": "not_authenticated"}, status=status.HTTP_401_UNAUTHORIZED)
+        if not verify(secret, timestamp, body, signature):
+            return Response({"code": "not_authenticated"}, status=status.HTTP_401_UNAUTHORIZED)
+        if not cache.add(
+            f"flows:webhook:seen:{flow.pk}:{signature}",
+            1,
+            settings.FLOWS_WEBHOOK_REPLAY_SECONDS * 2,
+        ):
+            return Response({"code": "not_authenticated"}, status=status.HTTP_401_UNAUTHORIZED)
+        try:
+            payload = json.loads(body or b"{}")
+        except ValueError:
+            return Response({"code": "invalid"}, status=status.HTTP_400_BAD_REQUEST)
+        if not isinstance(payload, dict):
+            return Response({"code": "invalid"}, status=status.HTTP_400_BAD_REQUEST)
+        try:
+            run = services.start_unattended_run(
+                flow, trigger_kind=FlowRun.TriggerKind.WEBHOOK, run_input=payload
+            )
+        except services.FlowsThrottled:
+            return Response({"code": "throttled"}, status=status.HTTP_429_TOO_MANY_REQUESTS)
+        except services.FlowsError:
+            return _not_found()
+        return Response({"run": str(run.pk)}, status=status.HTTP_202_ACCEPTED)

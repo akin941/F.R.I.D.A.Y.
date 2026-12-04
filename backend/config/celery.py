@@ -202,6 +202,16 @@ _BEAT_SCHEDULE = {
         "task": "skills.tasks.distill_playbooks",
         "schedule": crontab(minute=45, hour=4),
     },
+    # Phase 14 branch 3 (ADR-019 decision 5): the one runner of approved
+    # flow schedules, outside any proactive context; and the run prune.
+    "flows-tick": {
+        "task": "flows.tasks.tick",
+        "schedule": 60.0,
+    },
+    "flows-prune": {
+        "task": "flows.tasks.prune",
+        "schedule": 24 * 60 * 60.0,
+    },
     # Phase 12 D5: read/dismissed notices past PROACTIVE_NOTICE_RETENTION_DAYS.
     "proactive-notice-prune": {
         "task": "proactive.tasks.prune",

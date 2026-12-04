@@ -53,8 +53,11 @@ def scripted(monkeypatch):
     return state
 
 
-def definition(*steps):
-    return {"schema": 1, "trigger": {"kind": "manual"}, "steps": list(steps)}
+SCHEDULE = {"kind": "schedule", "every_minutes": 60}
+
+
+def definition(*steps, trigger=SCHEDULE):
+    return {"schema": 1, "trigger": dict(trigger), "steps": list(steps)}
 
 
 def approved_flow(owner, workspace, *steps):
