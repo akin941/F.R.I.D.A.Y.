@@ -354,3 +354,18 @@ references); items are reduced to title, link (http/https only),
 published and a plain-text summary. Deleting a feed is the ADR-009 trash
 move; audit rows `connector.feed_added` / `_trashed` / `_restored` /
 `_purged` carry the name and host, never the URL.
+
+## Amendment — Phase 15 branch 5 declarative HTTP writes (2026-12-04)
+
+An `HttpOperation` may be a `POST` (`method`, `body` / `body_format`,
+`request_headers`), registered like every connector write: gate-class,
+decided over the web, snapshot-backed, sent once through
+`connectors.writes`. The executor (`send_write`) adds to the D3 rules:
+never cached, never redirected (a 3xx is an unknown outcome), declared
+extra headers only (reserved and `Authorization` refused; values with
+CR/LF refused), `sent` set once a connection exists (a connect failure is
+`failed`, a timeout or 5xx after it `unknown_outcome`, never re-sent), a
+4xx a tool error (nothing happened), a 429 `rate_limited` (new
+`ErrorType`). The write fields join an operation's pin only for writes, so
+every existing GET pin is unchanged. The executor reads the execution's
+workspace for a vault credential bound to the manifest.

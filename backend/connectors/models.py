@@ -90,6 +90,9 @@ class ConnectorWriteExecution(WorkspaceScopedModel, TimestampedModel):
         # A write's precondition (Phase 5 branch 5): the PR's remote head
         # is no longer the SHA the owner approved -- nothing was sent.
         HEAD_MOVED = "head_moved"
+        # Phase 15 branch 5: a declarative HTTP write refused by the
+        # per-connector limit or an upstream 429 -- nothing was done.
+        RATE_LIMITED = "rate_limited"
         UNKNOWN = "unknown"
 
     TERMINAL = frozenset({Status.SUCCEEDED, Status.FAILED, Status.UNKNOWN_OUTCOME})
