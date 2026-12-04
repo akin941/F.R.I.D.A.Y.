@@ -90,6 +90,7 @@ testpaths = [
     "voice",
     "nodes",
     "proactive",
+    "flows",
 ]
 
 [tool.importlinter]
@@ -119,6 +120,8 @@ root_packages = [
     "nodes",
     # Phase 12 (ADR-016): owner schedules, proactive runs, notices.
     "proactive",
+    # Phase 14 (ADR-019 Proposed): owner-authored automation flows.
+    "flows",
     # The MCP SDK (Phase 5 branch 4, ADR-010 decision 3) is analysed as a
     # root package only so the contract below can name its `mcp.server`
     # subpackage -- import-linter cannot forbid a subpackage of an external
@@ -141,12 +144,12 @@ forbidden_modules = ["config"]
 name = "core must stay independent of kernel apps"
 type = "forbidden"
 source_modules = ["core"]
-forbidden_modules = ["accounts", "workspaces", "audit", "ai_core", "assistant", "memory", "knowledge", "tasks", "approvals", "tools", "agents", "skills", "integrations", "harness", "connectors", "deploys", "voice", "hud", "nodes", "proactive"]
+forbidden_modules = ["accounts", "workspaces", "audit", "ai_core", "assistant", "memory", "knowledge", "tasks", "approvals", "tools", "agents", "skills", "integrations", "harness", "connectors", "deploys", "voice", "hud", "nodes", "proactive", "flows"]
 
 [[tool.importlinter.contracts]]
 name = "kernel apps must not import the Django project config"
 type = "forbidden"
-source_modules = ["accounts", "workspaces", "audit", "ai_core", "assistant", "memory", "knowledge", "tasks", "approvals", "tools", "agents", "skills", "integrations", "harness", "connectors", "deploys", "ops", "voice", "hud", "nodes", "proactive"]
+source_modules = ["accounts", "workspaces", "audit", "ai_core", "assistant", "memory", "knowledge", "tasks", "approvals", "tools", "agents", "skills", "integrations", "harness", "connectors", "deploys", "ops", "voice", "hud", "nodes", "proactive", "flows"]
 forbidden_modules = ["config"]
 ignore_imports = [
     "proactive.tests.** -> config.**",
@@ -166,7 +169,7 @@ ignore_imports = [
 name = "ai_core must not import business apps"
 type = "forbidden"
 source_modules = ["ai_core"]
-forbidden_modules = ["accounts", "workspaces", "audit", "assistant", "memory", "knowledge", "tasks", "approvals", "tools", "agents", "skills", "integrations", "harness", "connectors", "deploys", "voice", "hud", "nodes", "proactive"]
+forbidden_modules = ["accounts", "workspaces", "audit", "assistant", "memory", "knowledge", "tasks", "approvals", "tools", "agents", "skills", "integrations", "harness", "connectors", "deploys", "voice", "hud", "nodes", "proactive", "flows"]
 ignore_imports = [
     "ai_core.tests.* -> accounts.*",
     # D5 (Phase 5 branch 2): flipping `personal_data_allowed` must be
@@ -183,7 +186,7 @@ ignore_imports = [
 name = "audit must not depend on business apps (one-way: apps call audit)"
 type = "forbidden"
 source_modules = ["audit"]
-forbidden_modules = ["accounts", "workspaces", "assistant", "memory", "knowledge", "tasks", "approvals", "tools", "agents", "harness", "connectors", "deploys", "voice", "hud", "nodes", "proactive"]
+forbidden_modules = ["accounts", "workspaces", "assistant", "memory", "knowledge", "tasks", "approvals", "tools", "agents", "harness", "connectors", "deploys", "voice", "hud", "nodes", "proactive", "flows"]
 # Tests exercise the wired flows end-to-end; the contract targets production code.
 ignore_imports = [
     "audit.tests.* -> accounts.*",
@@ -830,3 +833,19 @@ ignore_imports = [
     "assistant.tests.** -> proactive.**",
 ]
 
+
+# Phase 14 (ADR-019 Proposed): flows run owner-approved automations; only
+# the assistant (drafts), the HUD and ops may import it -- no tool,
+# connector, skill, agent, harness or proactive path can reach the flow
+# writers ("cron cannot create cron").
+[[tool.importlinter.contracts]]
+name = "only assistant, hud, ops may import flows (Phase 14 D1)"
+type = "forbidden"
+source_modules = ["core", "accounts", "workspaces", "audit", "ai_core", "memory", "knowledge", "tasks", "approvals", "tools", "agents", "skills", "integrations", "harness", "connectors", "deploys", "voice", "nodes", "proactive"]
+forbidden_modules = ["flows"]
+
+[[tool.importlinter.contracts]]
+name = "flows may import only core, workspaces, accounts, audit, tools, ai_core, the memory scrubber (Phase 14 D1)"
+type = "forbidden"
+source_modules = ["flows"]
+forbidden_modules = ["config", "assistant", "knowledge", "tasks", "approvals", "agents", "skills", "integrations", "harness", "connectors", "deploys", "voice", "hud", "nodes", "proactive", "memory.models", "memory.services", "memory.graph", "memory.retrieval"]

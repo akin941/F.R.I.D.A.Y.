@@ -1,0 +1,233 @@
+"""Owner-side services of `flows` (Phase 14 D5-D7): the only writers of
+flows, versions and runs. Every writer starts with
+`core.owner_web.require_owner_web` (the owner, a person, over the web, in a
+workspace they own) and refuses inside an unattended context.
+"""
+
+import json
+from datetime import timedelta
+
+from django.conf import settings
+from django.db import transaction
+from django.utils import timezone
+
+from audit.services import record_audit
+from core.owner_web import OwnerWebRequired, require_owner_web
+from core.unattended import deny_if_unattended
+from flows import schema
+from flows.engine import readable_tools
+from flows.models import Flow, FlowRun, FlowVersion
+
+MAX_INPUT_BYTES = 8 * 1024
+
+
+class FlowsError(Exception):
+    """Base of the service refusals; `code` is a closed token."""
+
+    code = "invalid"
+
+    def __init__(self, message="", *, code=None, problems=None):
+        if code:
+            self.code = code
+        self.problems = problems or []
+        super().__init__(message or self.code)
+
+
+class FlowsPermissionDenied(FlowsError):
+    code = "owner_required"
+
+
+class FlowsThrottled(FlowsError):
+    code = "throttled"
+
+
+def _require_owner(*, actor, workspace, channel):
+    deny_if_unattended("flow_write")
+    try:
+        require_owner_web(actor=actor, workspace=workspace, channel=channel)
+    except OwnerWebRequired as exc:
+        raise FlowsPermissionDenied(str(exc), code=exc.code) from None
+
+
+def _audit(action, *, actor, workspace, resource=None, **metadata):
+    record_audit(
+        action=action, actor=actor, workspace=workspace, resource=resource, metadata=metadata
+    )
+
+
+def _clean_text(value, *, limit, field, required=False):
+    if value is None:
+        if required:
+            raise FlowsError(f"{field} is required.")
+        return None
+    if not isinstance(value, str):
+        raise FlowsError(f"{field} must be text.")
+    value = value.strip()
+    if required and not value:
+        raise FlowsError(f"{field} is required.")
+    if len(value) > limit:
+        raise FlowsError(f"{field} is too long.")
+    return value
+
+
+def create_flow(*, actor, workspace, channel, name, description="", definition=None):
+    _require_owner(actor=actor, workspace=workspace, channel=channel)
+    name = _clean_text(name, limit=80, field="name", required=True)
+    description = _clean_text(description, limit=500, field="description") or ""
+    with transaction.atomic():
+        flow = Flow.objects.create(
+            workspace=workspace, name=name, description=description, created_by=actor
+        )
+        _audit("flow.created", actor=actor, workspace=workspace, resource=flow)
+        if definition is not None:
+            _create_version(flow, actor=actor, definition=definition)
+    return flow
+
+
+def update_flow(flow, *, actor, channel, fields):
+    _require_owner(actor=actor, workspace=flow.workspace, channel=channel)
+    unknown = set(fields) - {"name", "description", "enabled"}
+    if unknown:
+        raise FlowsError("Unknown fields.")
+    changed = []
+    if "name" in fields:
+        flow.name = _clean_text(fields["name"], limit=80, field="name", required=True)
+        changed.append("name")
+    if "description" in fields:
+        flow.description = _clean_text(fields["description"], limit=500, field="description") or ""
+        changed.append("description")
+    if "enabled" in fields:
+        if not isinstance(fields["enabled"], bool):
+            raise FlowsError("enabled must be true or false.")
+        flow.enabled = fields["enabled"]
+        changed.append("enabled")
+    if changed:
+        flow.save(update_fields=[*changed, "updated_at"])
+        _audit(
+            "flow.updated",
+            actor=actor,
+            workspace=flow.workspace,
+            resource=flow,
+            fields=sorted(changed),
+        )
+    return flow
+
+
+def _create_version(flow, *, actor, definition):
+    try:
+        normalized = schema.validate_definition(
+            definition, read_tools=readable_tools(flow.workspace)
+        )
+    except schema.DefinitionError as exc:
+        raise FlowsError("Invalid flow definition.", problems=exc.problems) from None
+    locked = Flow.objects.select_for_update().get(pk=flow.pk)
+    last = locked.versions.order_by("-number").values_list("number", flat=True).first() or 0
+    version = FlowVersion.objects.create(
+        flow=locked,
+        number=last + 1,
+        definition=normalized,
+        sha256=schema.definition_sha256(normalized),
+        created_by=actor,
+    )
+    _audit(
+        "flow.version_created",
+        actor=actor,
+        workspace=flow.workspace,
+        resource=version,
+        number=version.number,
+        steps=len(normalized["steps"]),
+    )
+    return version
+
+
+def create_version(flow, *, actor, channel, definition):
+    _require_owner(actor=actor, workspace=flow.workspace, channel=channel)
+    with transaction.atomic():
+        return _create_version(flow, actor=actor, definition=definition)
+
+
+def _reap_stuck(workspace):
+    """Runs left `running` by a dead worker past twice the timeout."""
+    cutoff = timezone.now() - timedelta(seconds=2 * settings.FLOWS_RUN_TIMEOUT_S)
+    FlowRun.objects.filter(
+        workspace=workspace, status=FlowRun.Status.RUNNING, started_at__lt=cutoff
+    ).update(status=FlowRun.Status.FAILED, error_code="timeout", finished_at=timezone.now())
+
+
+def request_run(flow, *, actor, channel, run_input=None):
+    """Queue a manual (attended) run of the flow's latest version."""
+    _require_owner(actor=actor, workspace=flow.workspace, channel=channel)
+    if not flow.enabled:
+        raise FlowsError("This flow is disabled.")
+    run_input = {} if run_input is None else run_input
+    if not isinstance(run_input, dict):
+        raise FlowsError("input must be an object.")
+    if len(json.dumps(run_input, ensure_ascii=False).encode()) > MAX_INPUT_BYTES:
+        raise FlowsError("input is too large.")
+    version = flow.versions.order_by("-number").first()
+    if version is None or version.status == FlowVersion.Status.RETIRED:
+        raise FlowsError("This flow has no runnable version.")
+    _reap_stuck(flow.workspace)
+    since = timezone.now() - timedelta(days=1)
+    if (
+        FlowRun.objects.filter(workspace=flow.workspace, created_at__gte=since).count()
+        >= settings.FLOWS_RUNS_PER_DAY
+    ):
+        raise FlowsThrottled("The daily run limit is reached.")
+    with transaction.atomic():
+        run = FlowRun.objects.create(
+            workspace=flow.workspace,
+            flow=flow,
+            version=version,
+            trigger_kind=FlowRun.TriggerKind.MANUAL,
+            requested_by=actor,
+            input=run_input,
+        )
+        _audit(
+            "flow.run_requested",
+            actor=actor,
+            workspace=flow.workspace,
+            resource=run,
+            version=version.number,
+        )
+        transaction.on_commit(lambda: _dispatch(run.pk))
+    return run
+
+
+def _dispatch(run_id):
+    from flows.tasks import execute_run
+
+    try:
+        execute_run.delay(str(run_id))
+    except Exception:  # noqa: BLE001 -- a lost publish leaves the run queued
+        FlowRun.objects.filter(pk=run_id, status=FlowRun.Status.QUEUED).update(
+            status=FlowRun.Status.FAILED, error_code="internal", finished_at=timezone.now()
+        )
+
+
+def cancel_run(run, *, actor, channel):
+    _require_owner(actor=actor, workspace=run.workspace, channel=channel)
+    updated = FlowRun.objects.filter(
+        pk=run.pk, status__in=[FlowRun.Status.QUEUED, FlowRun.Status.RUNNING]
+    ).update(status=FlowRun.Status.CANCELLED)
+    if not updated:
+        raise FlowsError("This run has already finished.")
+    FlowRun.objects.filter(pk=run.pk, started_at__isnull=True).update(finished_at=timezone.now())
+    _audit("flow.run_cancelled", actor=actor, workspace=run.workspace, resource=run)
+    run.refresh_from_db()
+    return run
+
+
+def record_finished(run):
+    record_audit(
+        action="flow.run_finished",
+        actor=run.requested_by,
+        workspace=run.workspace,
+        resource=run,
+        metadata={
+            "status": run.status,
+            "error_code": run.error_code,
+            "executed_steps": run.step_count,
+            "recorded_steps": run.steps.count(),
+        },
+    )

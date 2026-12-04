@@ -112,6 +112,8 @@ INSTALLED_APPS = [
     # Phase 12 (ADR-016, brief D1-D5): owner schedules, proactive runs and
     # notices. Only assistant, hud and ops may import it (import-linter).
     "proactive",
+    # Phase 14 (ADR-019 Proposed): owner-authored automation flows.
+    "flows",
 ]
 
 AUTH_USER_MODEL = "accounts.User"
@@ -1444,3 +1446,14 @@ LOGGING = {
         "httpcore": {"level": "WARNING"},
     },
 }
+
+# --- Flows (Phase 14 D8, ADR-019 Proposed) ---
+# Static and runtime bounds of one flow definition / run.
+FLOWS_MAX_STEPS = env.int("FLOWS_MAX_STEPS", default=50)
+FLOWS_FOREACH_MAX_ITEMS = env.int("FLOWS_FOREACH_MAX_ITEMS", default=100)
+FLOWS_MAX_EXECUTED_STEPS = env.int("FLOWS_MAX_EXECUTED_STEPS", default=500)
+FLOWS_STEP_OUTPUT_MAX_BYTES = env.int("FLOWS_STEP_OUTPUT_MAX_BYTES", default=16384)
+FLOWS_RUN_OUTPUT_MAX_BYTES = env.int("FLOWS_RUN_OUTPUT_MAX_BYTES", default=262144)
+FLOWS_RUN_TIMEOUT_S = env.int("FLOWS_RUN_TIMEOUT_S", default=300)
+# Runs per workspace per rolling day; more is refused with 429.
+FLOWS_RUNS_PER_DAY = env.int("FLOWS_RUNS_PER_DAY", default=200)
