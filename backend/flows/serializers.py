@@ -20,6 +20,8 @@ class FlowVersionSerializer(serializers.ModelSerializer):
 
 class FlowSerializer(serializers.ModelSerializer):
     latest_version = serializers.SerializerMethodField()
+    approved_version = serializers.SerializerMethodField()
+    webhook_configured = serializers.SerializerMethodField()
 
     class Meta:
         model = Flow
@@ -31,7 +33,11 @@ class FlowSerializer(serializers.ModelSerializer):
             "enabled",
             "created_at",
             "updated_at",
+            "next_run_at",
+            "webhook_configured",
+            "webhook_secret_set_at",
             "latest_version",
+            "approved_version",
         ]
 
     def get_latest_version(self, flow):
@@ -39,6 +45,22 @@ class FlowSerializer(serializers.ModelSerializer):
         if version is None:
             return None
         return {"id": str(version.pk), "number": version.number, "status": version.status}
+
+    def get_approved_version(self, flow):
+        version = flow.versions.filter(status=FlowVersion.Status.APPROVED).first()
+        if version is None:
+            return None
+        definition = version.definition if isinstance(version.definition, dict) else {}
+        trigger = definition.get("trigger")
+        return {
+            "id": str(version.pk),
+            "number": version.number,
+            "trigger": trigger if isinstance(trigger, dict) else {"kind": "manual"},
+        }
+
+    def get_webhook_configured(self, flow):
+        # Whether a secret is stored -- never the secret or its ciphertext.
+        return bool(flow.webhook_secret)
 
 
 class FlowStepRunSerializer(serializers.ModelSerializer):

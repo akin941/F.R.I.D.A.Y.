@@ -1,0 +1,275 @@
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { render, screen, waitFor, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { FlowDetailView } from "@/components/flows/FlowDetailView";
+import { FlowRunDetailPage } from "@/components/flows/FlowRunDetail";
+import { FlowsView } from "@/components/flows/FlowsView";
+import { describeTrigger } from "@/lib/api/flows";
+
+const push = vi.fn();
+vi.mock("next/navigation", () => ({ useRouter: () => ({ push }) }));
+vi.mock("@/contexts/workspace-context", () => ({
+  useWorkspace: () => ({ activeWorkspace: { id: "w1", name: "Kişisel", type: "personal", role: "owner" } }),
+}));
+
+type Handler = (init?: RequestInit) => Response;
+
+function stub(routes: Record<string, Handler | Handler[]>) {
+  const calls: { url: string; method: string; body: unknown }[] = [];
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async (url: string, init?: RequestInit) => {
+      const raw = init?.body;
+      calls.push({ url, method: init?.method ?? "GET", body: typeof raw === "string" ? JSON.parse(raw) : null });
+      const key = `${init?.method ?? "GET"} ${url}`;
+      const entry = routes[key];
+      if (!entry) throw new Error(`unexpected ${key}`);
+      const handler: Handler = Array.isArray(entry) ? (entry.length > 1 ? entry.shift()! : entry[0]!) : entry;
+      return handler(init);
+    }),
+  );
+  return calls;
+}
+
+const json = (body: unknown, status = 200) => () => new Response(JSON.stringify(body), { status });
+const empty = (status: number) => () => new Response(null, { status });
+
+function flow(overrides: Record<string, unknown> = {}) {
+  return {
+    id: "f1",
+    workspace: "w1",
+    name: "Sabah özeti",
+    description: "",
+    enabled: true,
+    created_at: "2026-12-01T07:00:00Z",
+    updated_at: "2026-12-01T07:00:00Z",
+    next_run_at: null,
+    webhook_configured: false,
+    webhook_secret_set_at: null,
+    latest_version: { id: "v2", number: 2, status: "draft" },
+    approved_version: { id: "v1", number: 1, trigger: { kind: "schedule", at: "09:00", weekdays: [0, 2] } },
+    ...overrides,
+  };
+}
+
+function version(n: number, status: string) {
+  return {
+    id: `v${n}`,
+    number: n,
+    status,
+    sha256: String(n).repeat(64),
+    definition: { schema: 1, trigger: { kind: "manual" }, steps: [] },
+    effect_allowlist: null,
+    created_at: "2026-12-01T07:00:00Z",
+    approved_at: null,
+  };
+}
+
+afterEach(() => {
+  vi.unstubAllGlobals();
+  push.mockReset();
+});
+
+describe("describeTrigger", () => {
+  it("renders each trigger shape in Turkish", () => {
+    expect(describeTrigger({ kind: "manual" })).toBe("Elle");
+    expect(describeTrigger({ kind: "webhook" })).toBe("Webhook");
+    expect(describeTrigger({ kind: "schedule", every_minutes: 15 })).toBe("Her 15 dakikada");
+    expect(describeTrigger({ kind: "schedule", at: "09:00" })).toBe("Her gün 09:00");
+    expect(describeTrigger({ kind: "schedule", at: "09:00", weekdays: [0, 2] })).toBe("Pzt, Çar 09:00");
+  });
+});
+
+describe("FlowsView", () => {
+  it("lists flows and creates a draft, then opens it", async () => {
+    const calls = stub({
+      "GET /api/flows?workspace=w1": json({ flows: [flow()] }),
+      "POST /api/flows?workspace=w1": json(flow({ id: "f9" }), 201),
+    });
+    render(<FlowsView />);
+    const row = await screen.findByTestId("flow-f1");
+    expect(within(row).getByText("Sabah özeti")).toBeInTheDocument();
+    expect(within(row).getByText("Pzt, Çar 09:00")).toBeInTheDocument();
+    expect(within(row).getByText("v2 · Taslak")).toBeInTheDocument();
+
+    await userEvent.type(screen.getByLabelText("Ad"), "Yeni");
+    await userEvent.click(screen.getByRole("button", { name: "Taslak olarak kaydet" }));
+    await waitFor(() => expect(push).toHaveBeenCalledWith("/flows/f9"));
+    const post = calls.find((c) => c.method === "POST")!;
+    expect(post.body).toMatchObject({ name: "Yeni", definition: { schema: 1 } });
+  });
+
+  it("shows a JSON error without a request and the server's problems", async () => {
+    const calls = stub({
+      "GET /api/flows?workspace=w1": json({ flows: [] }),
+      "POST /api/flows?workspace=w1": json(
+        { code: "invalid_definition", detail: "x", problems: [{ path: "steps[0].tool", code: "unknown_tool" }] },
+        400,
+      ),
+    });
+    render(<FlowsView />);
+    await screen.findByTestId("flows-empty");
+    await userEvent.type(screen.getByLabelText("Ad"), "Bozuk");
+    const editor = screen.getByLabelText("Tanım");
+    await userEvent.clear(editor);
+    await userEvent.type(editor, "nope");
+    await userEvent.click(screen.getByRole("button", { name: "Taslak olarak kaydet" }));
+    expect(await screen.findByText("Tanım geçerli bir JSON değil.")).toBeInTheDocument();
+    expect(calls.filter((c) => c.method === "POST")).toHaveLength(0);
+
+    await userEvent.clear(editor);
+    await userEvent.type(editor, "{{}");
+    await userEvent.click(screen.getByRole("button", { name: "Taslak olarak kaydet" }));
+    const problems = await screen.findByTestId("flow-problems");
+    expect(within(problems).getByText("steps[0].tool")).toBeInTheDocument();
+    expect(within(problems).getByText(/Bilinmeyen araç/)).toBeInTheDocument();
+  });
+});
+
+describe("FlowDetailView", () => {
+  function routes(extra: Record<string, Handler | Handler[]> = {}) {
+    return {
+      "GET /api/flows/f1": json(flow()),
+      "GET /api/flows/f1/versions": json({ versions: [version(2, "draft"), version(1, "approved")] }),
+      "GET /api/flows/f1/runs": json({ runs: [] }),
+      ...extra,
+    };
+  }
+
+  it("approves a draft with the hashes its review showed", async () => {
+    const calls = stub(
+      routes({
+        "GET /api/flows/f1/versions/v2/review": json({
+          ...version(2, "draft"),
+          review: {
+            sha256: "2".repeat(64),
+            allowlist: [{ effect: "read_tool", subject: "calendar_today", fingerprint: "abc" }],
+            allowlist_hash: "h".repeat(64),
+            problems: [],
+            approvable: true,
+          },
+        }),
+        "POST /api/flows/f1/versions/v2/approve": json(version(2, "approved")),
+      }),
+    );
+    render(<FlowDetailView flowId="f1" />);
+    const draft = await screen.findByTestId("flow-version-2");
+    await userEvent.click(within(draft).getByRole("button", { name: "İncele ve onayla" }));
+    const review = await screen.findByTestId("flow-review");
+    expect(within(review).getByText("calendar_today")).toBeInTheDocument();
+    expect(within(review).getByText("Okuma aracı")).toBeInTheDocument();
+    await userEvent.click(within(review).getByRole("button", { name: "Onayla" }));
+    await screen.findByText(/v2 onaylandı/);
+    const approve = calls.find((c) => c.url.endsWith("/approve"))!;
+    expect(approve.body).toEqual({ sha256: "2".repeat(64), allowlist_hash: "h".repeat(64) });
+  });
+
+  it("a review with problems cannot be approved", async () => {
+    stub(
+      routes({
+        "GET /api/flows/f1/versions/v2/review": json({
+          ...version(2, "draft"),
+          review: {
+            sha256: "2".repeat(64),
+            allowlist: [],
+            allowlist_hash: "h".repeat(64),
+            problems: [{ path: "steps[0].args.repo", code: "unpinned_scope" }],
+            approvable: false,
+          },
+        }),
+      }),
+    );
+    render(<FlowDetailView flowId="f1" />);
+    const draft = await screen.findByTestId("flow-version-2");
+    await userEvent.click(within(draft).getByRole("button", { name: "İncele ve onayla" }));
+    const review = await screen.findByTestId("flow-review");
+    expect(within(review).getByText(/Kapsam alanı sabit değil/)).toBeInTheDocument();
+    expect(within(review).getByRole("button", { name: "Onayla" })).toBeDisabled();
+  });
+
+  it("starts a run with an input object and refuses a non-object", async () => {
+    const calls = stub(routes({ "POST /api/flows/f1/runs": empty(202) }));
+    render(<FlowDetailView flowId="f1" />);
+    const input = await screen.findByLabelText("Girdi (isteğe bağlı JSON nesnesi)");
+    await userEvent.type(input, "[[1]");
+    await userEvent.click(screen.getByRole("button", { name: "Çalıştır" }));
+    expect(await screen.findByText("Girdi bir JSON nesnesi olmalı.")).toBeInTheDocument();
+    await userEvent.clear(input);
+    await userEvent.type(input, '{{"name": "Ada"}');
+    await userEvent.click(screen.getByRole("button", { name: "Çalıştır" }));
+    await screen.findByText("Çalışma başlatıldı.");
+    expect(calls.find((c) => c.method === "POST")!.body).toEqual({ input: { name: "Ada" } });
+  });
+
+  it("shows a new webhook secret once", async () => {
+    stub(
+      routes({
+        "POST /api/flows/f1/webhook-secret": json({ secret: "s3cr3t", url: "/api/v1/flows/hooks/f1" }, 201),
+      }),
+    );
+    render(<FlowDetailView flowId="f1" />);
+    await screen.findByTestId("flow-detail");
+    await userEvent.click(screen.getByText("Webhook"));
+    await userEvent.click(screen.getByRole("button", { name: "Sır oluştur" }));
+    const shown = await screen.findByTestId("flow-webhook-secret");
+    expect(within(shown).getByText("s3cr3t")).toBeInTheDocument();
+    await userEvent.click(within(shown).getByRole("button", { name: "Kaydettim, gizle" }));
+    expect(screen.queryByText("s3cr3t")).not.toBeInTheDocument();
+  });
+
+  it("toggles the flow off", async () => {
+    const calls = stub(routes({ "PATCH /api/flows/f1": json(flow({ enabled: false })) }));
+    render(<FlowDetailView flowId="f1" />);
+    await userEvent.click(await screen.findByRole("button", { name: "Kapat" }));
+    await screen.findByText(/Akış kapatıldı/);
+    expect(calls.find((c) => c.method === "PATCH")!.body).toEqual({ enabled: false });
+  });
+});
+
+describe("FlowRunDetailPage", () => {
+  it("shows the error, messages and steps, and cancels a waiting run", async () => {
+    const run = {
+      id: "r1",
+      flow: "f1",
+      version: 1,
+      trigger_kind: "schedule",
+      status: "waiting",
+      error_code: "",
+      created_at: "2026-12-01T07:00:00Z",
+      started_at: null,
+      finished_at: null,
+      messages: ["Merhaba Ada"],
+      step_count: 1,
+      input: {},
+      steps: [
+        {
+          step_id: "hello",
+          path: "hello",
+          kind: "notify",
+          position: 0,
+          status: "succeeded",
+          output: { text: "Merhaba Ada" },
+          output_truncated: false,
+          error_code: "",
+          duration_ms: 4,
+        },
+      ],
+    };
+    const calls = stub({
+      "GET /api/flows/runs/r1": [
+        json(run),
+        json({ ...run, status: "cancelled", error_code: "card_rejected" }),
+      ],
+      "POST /api/flows/runs/r1/cancel": json({ ...run, status: "cancelled" }),
+    });
+    render(<FlowRunDetailPage runId="r1" />);
+    await screen.findByTestId("flow-run-detail");
+    expect(screen.getAllByText("Merhaba Ada").length).toBeGreaterThan(0);
+    expect(screen.getByText("Onay bekliyor")).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "Onaylar" })).toHaveAttribute("href", "/approvals");
+    await userEvent.click(screen.getByRole("button", { name: "İptal et" }));
+    expect(await screen.findByTestId("flow-run-error")).toHaveTextContent("Onay kartı reddedildi");
+    expect(calls.some((c) => c.url.endsWith("/cancel"))).toBe(true);
+    expect(screen.queryByRole("button", { name: "İptal et" })).not.toBeInTheDocument();
+  });
+});
