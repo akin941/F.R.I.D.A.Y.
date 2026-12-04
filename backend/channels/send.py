@@ -86,11 +86,11 @@ WORKER_LOST = "worker_lost"
 UNKNOWN = "unknown"
 SEND_FAILED = "send_failed"
 
-# Kinds `channel_send` cannot deliver yet. Email (D6, branch 5) is not on
-# this branch's base: its adapter, once merged, sends replies (with
-# `Auto-Submitted: auto-replied` / `In-Reply-To`) -- a message Friday
-# starts itself needs its own SMTP path, so email stays refused here (a
-# closed `unsupported_kind`) until that path exists.
+# Kinds `channel_send` never delivers. Email (D6) is reply-only per
+# ADR-020: its adapter answers a peer's own mail (`Auto-Submitted:
+# auto-replied`, `In-Reply-To`, capped per day); a message Friday starts
+# itself would need its own SMTP path, so email is refused here with a
+# closed `unsupported_kind` (at request and again at execution).
 UNSUPPORTED_KINDS = frozenset({CHANNEL_EMAIL})
 
 _UUID_RE = r"\A[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}\Z"

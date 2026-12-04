@@ -93,9 +93,10 @@ scoping or the personal-data rules.
    (`SendFailed` → `failed` with the adapter's code; anything else or a
    lost worker → `unknown_outcome`); the send itself is denied inside any
    unattended run. Audited `channel.send` (kind, peer hash, length,
-   outcome, code). Email is refused (`unsupported_kind`) until D6 adds an
-   SMTP path for messages Friday starts itself (its reply path marks mail
-   `Auto-Submitted: auto-replied`). Non-personal accounts are allowed: it
+   outcome, code). Email is refused (`unsupported_kind`): it stays
+   reply-only (D6's SMTP path answers a peer's own mail, marked
+   `Auto-Submitted: auto-replied`); a started email would need its own
+   path and decision. Non-personal accounts are allowed: it
    is an owner-approved send.
 5. **Non-personal accounts get empty-context turns.** A `ChannelAccount`
    carries the owner's `personal` flag (default off, flipped only over the

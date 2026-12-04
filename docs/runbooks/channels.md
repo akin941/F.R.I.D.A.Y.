@@ -331,7 +331,7 @@ A reply to a contact's own message goes out directly. Anything Friday
   the account is personal and the whole message. Approving sends it once.
 - **Refusals (closed codes on the card):** `peer_unavailable` (unknown,
   revoked or no longer eligible), `account_disabled`, `unsupported_kind`
-  (email — not yet), `rate_limited` (more than
+  (email is reply-only), `rate_limited` (more than
   `CHANNEL_SEND_PER_PEER_PER_DAY`, default 20, per contact per 24 h),
   `snapshot_changed`, `no_adapter`. A contact revoked or an account turned
   off after the card was made: approving ends it `failed`, nothing sent.
