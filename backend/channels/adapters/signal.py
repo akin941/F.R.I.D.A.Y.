@@ -16,10 +16,12 @@ exactly like Telegram's `getUpdates`, so Signal fits the existing
 socket. The `/api/v1/events` SSE stream would need a streaming session and
 pushes messages whether or not Friday is listening (lost while the poller
 is down); `receive` leaves them queued at Signal until Friday asks.
-Residual: signal-cli acknowledges a message to Signal when `receive`
-returns it, so a crash between that response and `accept_envelope` loses
-that one message (there is no cursor to rewind); each envelope is stored
-the moment it is parsed to keep that window small.
+Residual: signal-cli acknowledges messages to Signal when `receive`
+returns them and there is no cursor to rewind, so a process crash between
+that response and the last `accept_envelope` loses the not-yet-stored
+messages of that one batch -- at most `RECEIVE_MAX_MESSAGES` (10). Each
+envelope is stored the moment it is parsed, and a failure storing one
+envelope (logged as a closed code) never costs the rest of the batch.
 
 - **The daemon host is fixed (SSRF guard).** `SIGNAL_CLI_URL` must be
   `http://` on loopback (`127.0.0.1`, `::1`, `localhost`) or the compose
@@ -37,7 +39,13 @@ the moment it is parsed to keep that window small.
   Friday's own number (`SIGNAL_ACCOUNT`) goes only into the JSON-RPC
   params, never into an exception, audit row or log line.
 - Replies go through `send` (JSON-RPC `send`, recipient = the peer's UUID
-  only), chunked at `SIGNAL_MESSAGE_LIMIT`.
+  only), chunked at `SIGNAL_MESSAGE_LIMIT`. A chunk counts as sent only
+  when the daemon's per-recipient `results` all say `SUCCESS`
+  (`UNREGISTERED_FAILURE`, an identity failure, ... -> `refused`). As with
+  Telegram, Discord and Slack, the first failing chunk ends the send
+  (`SendFailed`); the pipeline audits it and never retries the reply, so
+  chunks already delivered are never sent twice -- the peer may see a
+  truncated reply, and the `channel.reply` audit row says it failed.
 
 Failures are closed codes (`SignalError.code` / `SendFailed.code`), never
 daemon text. Tests pass an `httpx.MockTransport` (a fake daemon); under the
@@ -73,7 +81,8 @@ SIGNAL_MESSAGE_LIMIT = 2000
 # empty; the HTTP read timeout leaves room for it. Short, because the
 # runner polls accounts one after another.
 RECEIVE_TIMEOUT_SECONDS = 10
-RECEIVE_MAX_MESSAGES = 50
+# Small, because a crash after `receive` loses the unstored rest of a batch.
+RECEIVE_MAX_MESSAGES = 10
 _RECEIVE_HTTP_TIMEOUT = httpx.Timeout(10.0, read=RECEIVE_TIMEOUT_SECONDS + 10.0)
 _CALL_HTTP_TIMEOUT = httpx.Timeout(10.0)
 EMPTY_REPLY = "(empty reply)"
@@ -214,6 +223,21 @@ def chunks(text):
     ]
 
 
+def _check_send_result(result):
+    """signal-cli's `send` result carries one entry per recipient in
+    `results`; anything but `SUCCESS` (e.g. `UNREGISTERED_FAILURE`,
+    `IDENTITY_FAILURE`, `NETWORK_FAILURE`) is `refused`. Only the `type`
+    is read -- never the recipient address (it may hold a number)."""
+    if not isinstance(result, dict) or "results" not in result:
+        return
+    results = result["results"]
+    if not isinstance(results, list) or not results:
+        raise SignalError("refused")
+    for entry in results:
+        if not isinstance(entry, dict) or entry.get("type") != "SUCCESS":
+            raise SignalError("refused")
+
+
 class SignalAdapter(ChannelAdapter):
     kind = CHANNEL_SIGNAL
     pollable = True
@@ -260,7 +284,10 @@ class SignalAdapter(ChannelAdapter):
         try:
             number = signal_account()
             for piece in chunks(text):
-                self._rpc("send", {"account": number, "recipient": [recipient], "message": piece})
+                result = self._rpc(
+                    "send", {"account": number, "recipient": [recipient], "message": piece}
+                )
+                _check_send_result(result)
         except SignalError as exc:
             raise SendFailed(exc.code) from None
 
@@ -287,11 +314,21 @@ class SignalAdapter(ChannelAdapter):
 
         items = self.receive()
         for item in items:
-            envelope = normalize_envelope(item)
-            if envelope is None:
-                continue
+            # One bad envelope never costs the rest of the batch: the daemon
+            # already acknowledged all of them to Signal.
             try:
+                envelope = normalize_envelope(item)
+                if envelope is None:
+                    continue
                 accept_envelope(account, envelope)
             except EnvelopeRefused:
                 logger.warning("signal message refused: kind=%s", self.kind)
+            except Exception as exc:  # noqa: BLE001 -- keep the batch going
+                # The class name only: an exception's text could carry
+                # message text or a number.
+                logger.error(
+                    "signal message not stored: kind=%s error=internal_error class=%s",
+                    self.kind,
+                    type(exc).__name__,
+                )
         return len(items)

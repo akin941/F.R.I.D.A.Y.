@@ -124,8 +124,13 @@ scoping or the personal-data rules.
   (Phase 16 D5; reached on loopback or as the compose-internal service
   `signal-cli`, never a public host) acknowledges a message to Signal when
   Friday's `receive` call returns it; there is no cursor to rewind, so a
-  crash between that response and the dedupe row's commit loses that one
-  message. It is never processed twice.
+  process crash between that response and the last dedupe row's commit
+  loses the not-yet-stored messages of that one batch — at most 10
+  (`RECEIVE_MAX_MESSAGES`). An error storing one envelope is logged as a
+  closed code and the rest of the batch is still stored. Nothing is
+  processed twice. A multi-chunk reply stops at the first failing chunk
+  and is never retried (as on every channel), so a peer may see a
+  truncated reply but never a repeated one.
 - **Provider metadata.** Message text transits the chat provider; the
   owner chooses which providers to enable.
 

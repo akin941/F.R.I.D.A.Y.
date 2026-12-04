@@ -26,9 +26,11 @@ class FakeServer:
     """One connection: runs `script(send, events)` after the handshake.
     `reject` answers the upgrade with that HTTP status instead."""
 
-    def __init__(self, script=None, reject=None):
+    def __init__(self, script=None, reject=None, with_accept=None):
         self.script = script
         self.reject = reject
+        # An event sent in the same `sendall` as the 101 (coalesced).
+        self.with_accept = with_accept
         self.received = []
         self.requests = []
         self.sock = socket.socket()
@@ -63,7 +65,10 @@ class FakeServer:
                     if self.reject:
                         send(RejectConnection(status_code=self.reject))
                         return
-                    send(AcceptConnection())
+                    data = ws.send(AcceptConnection())
+                    if self.with_accept is not None:
+                        data += ws.send(self.with_accept)
+                    conn.sendall(data)
             if self.script:
                 self.script(send, events, self)
         except OSError:
@@ -146,6 +151,29 @@ def test_an_oversized_message_closes_the_connection(monkeypatch):
     with pytest.raises(WsClosed) as caught:
         conn.recv(5)
     assert caught.value.code == "too_large"
+    server.thread.join(5)
+
+
+def test_an_oversized_frame_coalesced_with_the_101_fails_recv_not_connect(monkeypatch):
+    """The 101 and the first frame in one segment: connect() still returns
+    and the first recv() refuses the frame (deterministic, no timing)."""
+    monkeypatch.setattr(wsclient, "MAX_MESSAGE_BYTES", 100)
+    server = FakeServer(lambda send, events, server: events(), with_accept=TextMessage("x" * 500))
+    conn = connect(server.url(), allow_plain=True)
+    with pytest.raises(WsClosed) as caught:
+        conn.recv(5)
+    assert caught.value.code == "too_large"
+    server.thread.join(5)
+
+
+def test_a_small_frame_coalesced_with_the_101_is_the_first_message():
+    def script(send, events, server):
+        events()
+
+    server = FakeServer(script, with_accept=TextMessage('{"op": 10}'))
+    conn = connect(server.url(), allow_plain=True)
+    assert conn.recv(5) == '{"op": 10}'
+    conn.close()
     server.thread.join(5)
 
 
