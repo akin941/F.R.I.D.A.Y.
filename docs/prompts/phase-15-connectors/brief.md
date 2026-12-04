@@ -173,6 +173,12 @@ Five catalogue reads used by real flows for two weeks, counted from
 `connector.read` audit rows carrying a `flowrun:` request id (ADR-019
 decision 9); zero SSRF or credential findings in the review and audit.
 
+## Status (2026-12-04)
+Branches 1 (flow reads), 2 (vault), 3 (HTTP bridge), 4 (weather, Hacker
+News, Wikipedia) and 4b (`feat/p15-feeds`) are merged on `integ/phase-13`
+after independent review; runbook `docs/runbooks/connectors-catalogue.md`.
+Next: branch 5 (HTTP writes), 6 (keyed catalogue), 7 (closeout).
+
 ## Branches
 1. `feat/p15-flow-reads` — D1.
 2. `feat/p15-credential-vault` — D2 (+ the `/connectors` credentials panel, preflight row).
