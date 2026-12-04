@@ -96,6 +96,7 @@ function Trash({ workspaceId }: { workspaceId: string }) {
     queryKey: queryKeys.trashCredentials(workspaceId),
     queryFn: () => fetchCredentials(workspaceId, true).then((data) => data.results),
     enabled: personal,
+    retry: false,
   });
 
   const taskItems: TrashItem[] = (tasks.data ?? []).map((task) => ({
