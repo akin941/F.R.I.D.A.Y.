@@ -438,3 +438,36 @@ class Credential(WorkspaceScopedModel, TimestampedModel):
 
     def __str__(self):
         return f"{self.connector}.{self.name}"
+
+
+FEED_NAME_MAX_CHARS = 64
+FEED_URL_MAX_CHARS = 2000
+
+
+class Feed(WorkspaceScopedModel, TimestampedModel):
+    """An RSS/Atom feed the owner listed by name (Phase 15 D4).
+
+    The `feeds` connector's read names a feed, never a URL: the URL is set
+    only by the installation owner over the web (`connectors.feeds`,
+    audited `connector.feed_*`), personal workspace only, https on port
+    443 with a public DNS name (checked on save and again on every fetch
+    by the SSRF guard). Deleting is the ADR-009 trash move."""
+
+    name = models.CharField(max_length=FEED_NAME_MAX_CHARS)
+    url = models.URLField(max_length=FEED_URL_MAX_CHARS)
+    created_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL, on_delete=models.PROTECT, related_name="+"
+    )
+    deleted_at = models.DateTimeField(null=True, blank=True, db_index=True)
+
+    objects = LiveWorkspaceScopedManager()
+    all_objects = WorkspaceScopedManager()
+
+    class Meta:
+        ordering = ["name"]
+        constraints = [
+            models.UniqueConstraint(fields=["workspace", "name"], name="connectors_feed_unique"),
+        ]
+
+    def __str__(self):
+        return self.name

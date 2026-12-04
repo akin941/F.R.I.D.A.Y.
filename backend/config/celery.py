@@ -124,6 +124,11 @@ _BEAT_SCHEDULE = {
         "task": "connectors.tasks.purge_expired_trashed_credentials_task",
         "schedule": 24 * 60 * 60.0,
     },
+    # Phase 15 D4: trashed feeds.
+    "trash-retention-purge-feeds": {
+        "task": "connectors.tasks.purge_expired_trashed_feeds_task",
+        "schedule": 24 * 60 * 60.0,
+    },
     # Phase 8A D8: re-assemble the deterministic `self` core block (no
     # model call; a new version only when its sources changed).
     "assistant-self-block-assembly": {

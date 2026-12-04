@@ -72,6 +72,7 @@ function stub(
     if (url === "/api/connectors/credentials?workspace=w1&trashed=1") {
       return jsonResponse({ connectors: [], kinds: [], key_configured: true, results: [] });
     }
+    if (url === "/api/connectors/feeds?workspace=w1&trashed=1") return jsonResponse({ results: [] });
     throw new Error(`Unexpected fetch ${init?.method ?? "GET"} ${url}`);
   });
   vi.stubGlobal("fetch", fetchMock);

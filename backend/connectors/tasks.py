@@ -142,3 +142,11 @@ def purge_expired_trashed_credentials_task():
     from connectors.credentials import purge_expired_trashed_credentials
 
     return purge_expired_trashed_credentials()
+
+
+@shared_task
+def purge_expired_trashed_feeds_task():
+    """Daily (ADR-009): delete feeds trashed TRASH_RETENTION_DAYS ago."""
+    from connectors.feeds import purge_expired_trashed_feeds
+
+    return purge_expired_trashed_feeds()

@@ -35,6 +35,7 @@ dependencies = [
     # from transitive (MCP SDK) to direct, exact pin. Serves the node
     # gateway process (`uvicorn config.asgi_nodes:application --ws wsproto`).
     "uvicorn==0.54.0",
+    "defusedxml==0.7.1",
 ]
 
 [dependency-groups]

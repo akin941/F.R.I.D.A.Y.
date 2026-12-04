@@ -50,6 +50,9 @@ describe("credential BFF routes", () => {
     ["@/app/api/connectors/credentials/route", "POST", `/api/connectors/credentials?workspace=${WS}`, {}, { name: "a" }, `/connectors/credentials?workspace=${WS}`, 201],
     ["@/app/api/connectors/credentials/[credentialId]/route", "DELETE", `/api/connectors/credentials/${ID}`, { credentialId: ID }, undefined, `/connectors/credentials/${ID}`, 204],
     ["@/app/api/connectors/credentials/[credentialId]/rotate/route", "POST", `/api/connectors/credentials/${ID}/rotate`, { credentialId: ID }, { value: "v" }, `/connectors/credentials/${ID}/rotate`, 200],
+    ["@/app/api/connectors/feeds/route", "POST", `/api/connectors/feeds?workspace=${WS}`, {}, { name: "a", url: "https://x.example/" }, `/connectors/feeds?workspace=${WS}`, 201],
+    ["@/app/api/connectors/feeds/[feedId]/route", "DELETE", `/api/connectors/feeds/${ID}`, { feedId: ID }, undefined, `/connectors/feeds/${ID}`, 204],
+    ["@/app/api/connectors/feeds/[feedId]/restore/route", "POST", `/api/connectors/feeds/${ID}/restore`, { feedId: ID }, undefined, `/connectors/feeds/${ID}/restore`, 200],
     ["@/app/api/connectors/credentials/[credentialId]/restore/route", "POST", `/api/connectors/credentials/${ID}/restore`, { credentialId: ID }, undefined, `/connectors/credentials/${ID}/restore`, 200],
   ];
 

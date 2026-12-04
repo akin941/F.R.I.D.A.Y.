@@ -21,6 +21,7 @@ import { TRASH_RETENTION_DAYS_DEFAULT, purgeDate } from "@/lib/trash";
 import type { ApiApprovalRequest, ApiKnowledgeDocument, ApiTask } from "@/types/api";
 import { fetchTrashedFlows, restoreFlow, type FlowSummary } from "@/lib/api/flows";
 import { fetchCredentials, restoreCredential, type Credential } from "@/lib/api/credentials";
+import { fetchFeeds, restoreFeed, type Feed } from "@/lib/api/feeds";
 import { VIEW_SCROLL_ROOT } from "@/components/shell/view-scroll";
 import { cn } from "@/lib/utils";
 
@@ -29,7 +30,7 @@ const copy = tr.trash;
 /** `purge_trash`'s per-request cap (backend tools/purge.py MAX_ITEMS). */
 export const PURGE_MAX_ITEMS = 200;
 
-type Kind = "task" | "document" | "flow" | "credential";
+type Kind = "task" | "document" | "flow" | "credential" | "feed";
 
 interface TrashItem {
   kind: Kind;
@@ -99,6 +100,14 @@ function Trash({ workspaceId }: { workspaceId: string }) {
     retry: false,
   });
 
+  // Phase 15 D4: trashed feeds -- restore only, optional like credentials.
+  const feedsQuery = useQuery({
+    queryKey: queryKeys.trashFeeds(workspaceId),
+    queryFn: () => fetchFeeds(workspaceId, true).then((data) => data.results),
+    enabled: personal,
+    retry: false,
+  });
+
   const taskItems: TrashItem[] = (tasks.data ?? []).map((task) => ({
     kind: "task",
     id: task.id,
@@ -123,6 +132,12 @@ function Trash({ workspaceId }: { workspaceId: string }) {
     title: `${row.connector}.${row.name}`,
     deletedAt: row.deleted_at ?? row.created_at,
   }));
+  const feedItems: TrashItem[] = (feedsQuery.data ?? []).map((row) => ({
+    kind: "feed",
+    id: row.id,
+    title: row.name,
+    deletedAt: row.deleted_at ?? row.created_at,
+  }));
   // Only tasks and documents can be selected for a permanent purge.
   const allItems = [...taskItems, ...documentItems];
   // Only rows still in the trash count (a restored/purged row drops out).
@@ -142,6 +157,10 @@ function Trash({ workspaceId }: { workspaceId: string }) {
     if (item.kind === "task") {
       queryClient.setQueryData<ApiTask[]>(queryKeys.trashTasks(workspaceId), (prev = []) =>
         prev.filter((task) => task.id !== item.id),
+      );
+    } else if (item.kind === "feed") {
+      queryClient.setQueryData<Feed[]>(queryKeys.trashFeeds(workspaceId), (prev = []) =>
+        prev.filter((row) => row.id !== item.id),
       );
     } else if (item.kind === "credential") {
       queryClient.setQueryData<Credential[]>(queryKeys.trashCredentials(workspaceId), (prev = []) =>
@@ -223,7 +242,10 @@ function Trash({ workspaceId }: { workspaceId: string }) {
           <Skeleton className="h-16 w-full" />
           <Skeleton className="h-16 w-full" />
         </div>
-      ) : allItems.length === 0 && flowItems.length === 0 && credentialItems.length === 0 ? (
+      ) : allItems.length === 0 &&
+        flowItems.length === 0 &&
+        credentialItems.length === 0 &&
+        feedItems.length === 0 ? (
         <EmptyState icon={Trash2} title={copy.empty} description={copy.emptyHint} />
       ) : (
         <>
@@ -294,6 +316,19 @@ function Trash({ workspaceId }: { workspaceId: string }) {
             onToggle={toggle}
             onRestored={removeFromTrash}
           />
+          {feedItems.length > 0 ? (
+            <TrashSection
+              title={copy.feeds}
+              empty={copy.noFeeds}
+              note={copy.feedsNote}
+              items={feedItems}
+              retentionDays={retentionDays}
+              selected={selected}
+              onToggle={toggle}
+              onRestored={removeFromTrash}
+              selectable={false}
+            />
+          ) : null}
           {credentialItems.length > 0 ? (
             <TrashSection
               title={copy.credentials}
@@ -403,6 +438,8 @@ function TrashRow({
         await restoreFlow(item.id);
       } else if (item.kind === "credential") {
         await restoreCredential(item.id);
+      } else if (item.kind === "feed") {
+        await restoreFeed(item.id);
       } else {
         await apiPostJson(
           item.kind === "task"

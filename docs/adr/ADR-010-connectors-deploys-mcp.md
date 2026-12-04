@@ -339,3 +339,18 @@ audit, the governance twin and allowlist row.
 - **Writes** are not part of this amendment (Phase 15 branch 5).
 - `manage.py preflight` `connectors_http`: every declared host resolves
   public and every pin matches (DNS lookups only, no request).
+
+## Amendment — Phase 15 D4 feeds (2026-12-04)
+
+The `feeds` connector (`connectors/bridges/feeds.py`) reads one of the
+owner's RSS/Atom feeds **by name**: the URL lives in `connectors.Feed`,
+written only by the installation owner over the web in the personal
+workspace (ASCII https URL, port 443, public DNS name — checked on save
+and by the guard on every fetch). It reuses the D3 executor with one
+extra mode, **cross-host redirects** (at most three, https only, the new
+host checked and resolved again, refused whenever a credential header is
+present). XML is parsed with `defusedxml` (no DTDs, entities or external
+references); items are reduced to title, link (http/https only),
+published and a plain-text summary. Deleting a feed is the ADR-009 trash
+move; audit rows `connector.feed_added` / `_trashed` / `_restored` /
+`_purged` carry the name and host, never the URL.
