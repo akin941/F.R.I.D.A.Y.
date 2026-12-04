@@ -19,10 +19,44 @@ nothing is skipped silently.
 Accounts are polled one after the other: Telegram's 25-second long poll is
 the only pollable kind so far. `Runner.run_once()` is one iteration (the
 tests' seam); `Runner.run()` loops until `stop()`.
+
+Streaming kinds (Phase 16 D4: the Discord gateway, Slack Socket Mode) do not
+fit a 25-second poll: a websocket stays open for hours. For each enabled
+account whose adapter is `streaming`, the loop keeps **one session thread**
+(`StreamSession`) alive:
+
+- The thread takes the account's advisory lock on its own database
+  connection (Django connections are per thread, so it is its own Postgres
+  session) and **holds it for the session's whole life**, then releases it
+  and closes the connection. A second `channels` process gets `locked` and
+  retries after `IDLE_SLEEP_SECONDS`: one connection per account, ever.
+- `adapter.run_session(account, session)` runs the websocket until it ends
+  or `session.stop` is set. It stores each message with `accept_envelope`
+  (its own committed transaction) *before* it advances its cursor -- the
+  Discord resume sequence, the Slack ack -- so the D3 guarantee holds: a
+  crash redelivers, the `InboundMessage` dedupe row drops the copy.
+- `session.mark_ok()` (a heartbeat ACK, Slack's hello, an acked envelope)
+  stamps `last_ok_at` at most once a minute, so `channels_poll` stays
+  meaningful for streaming kinds.
+- When the thread ends, the loop books the outcome: a `reconnect` the
+  provider asked for after the session became healthy, and a `stopped`
+  the runner itself asked for, restart at once; anything else -- a
+  `reconnect` before READY/hello included, so a disconnect storm cannot
+  hot-loop -- is a failure with the same capped backoff as a poll. A session that
+  had been healthy restarts the count, so a drop after hours of service
+  waits `BACKOFF_BASE_SECONDS`, not the cap.
+- An account that is disabled (or whose adapter is gone) has its session
+  stopped on the next iteration; `stop()` stops them all and `run()` joins
+  them before it returns, so the locks are released.
+
+Memory: one thread, one socket and one database connection per streaming
+account inside the single `channels` process (256 MB); no event loop, no
+extra process. Tests pass `spawn=` to run a session inline.
 """
 
 import hashlib
 import logging
+import threading
 import time
 from contextlib import contextmanager
 
@@ -31,7 +65,7 @@ from django.db import DatabaseError, close_old_connections, connection
 from django.utils import timezone
 
 from channels.adapters import get_adapter
-from channels.adapters.telegram import TelegramError
+from channels.adapters.base import ChannelError
 from channels.models import ChannelAccount
 from core.channels import CHANNEL_TELEGRAM
 
@@ -43,6 +77,10 @@ BACKOFF_CAP_SECONDS = 300
 # wait this long before looking again.
 IDLE_SLEEP_SECONDS = 15
 _LOCK_NAMESPACE = b"friday.channels.poll:"
+# A streaming session stamps `last_ok_at` at most this often.
+OK_STAMP_SECONDS = 60
+# `shutdown()` waits at most this long in total for the session threads.
+SESSION_JOIN_SECONDS = 5
 
 
 def advisory_key(account_id):
@@ -86,6 +124,63 @@ def pollable(kind):
     return adapter
 
 
+def streaming(kind):
+    """The registered adapter for `kind` when it keeps a websocket session
+    (`streaming = True`: Discord, Slack)."""
+    adapter = get_adapter(kind)
+    if adapter is None or not getattr(adapter, "streaming", False):
+        return None
+    return adapter
+
+
+class StreamSession:
+    """One streaming connection of one account, run by a session thread.
+    The adapter reads `stop` and calls `mark_ok()`; the runner reads
+    `done`, `outcome` and `healthy`."""
+
+    def __init__(self, account_id, *, monotonic=time.monotonic, on_done=None):
+        self.account_id = account_id
+        self.stop = threading.Event()
+        self.done = threading.Event()
+        self.outcome = None
+        self.healthy = False
+        self.thread = None
+        self._monotonic = monotonic
+        self._on_done = on_done
+        self._last_stamp = None
+
+    def mark_ok(self):
+        self.healthy = True
+        now = self._monotonic()
+        if self._last_stamp is not None and now - self._last_stamp < OK_STAMP_SECONDS:
+            return
+        self._last_stamp = now
+        ChannelAccount.objects.filter(pk=self.account_id).update(
+            last_ok_at=timezone.now(), last_error="", updated_at=timezone.now()
+        )
+
+    def finish(self, outcome):
+        self.outcome = outcome
+        self.done.set()
+        if self._on_done is not None:
+            self._on_done()
+
+
+def _spawn_thread(target):
+    """Run `target` in a daemon thread that closes its own database
+    connection (and with it any advisory lock) when it ends."""
+
+    def body():
+        try:
+            target()
+        finally:
+            connection.close()
+
+    thread = threading.Thread(target=body, daemon=True, name="channels-session")
+    thread.start()
+    return thread
+
+
 def backoff_seconds(failures):
     if failures <= 0:
         return 0
@@ -93,15 +188,39 @@ def backoff_seconds(failures):
 
 
 class Runner:
-    def __init__(self, *, sleep=time.sleep, monotonic=time.monotonic):
-        self._sleep = sleep
+    def __init__(self, *, sleep=None, monotonic=time.monotonic, spawn=_spawn_thread):
+        # A session ending wakes the loop at once (the default sleep waits
+        # on this event), so a reconnect does not wait for the idle timer.
+        self._wake = threading.Event()
+        self._sleep = sleep or self._wait
         self._monotonic = monotonic
+        self._spawn = spawn
         self._failures = {}  # account id -> consecutive failures
         self._not_before = {}  # account id -> monotonic time
+        self._sessions = {}  # account id -> StreamSession
         self._stopped = False
+
+    def _wait(self, seconds):
+        self._wake.wait(seconds)
+        self._wake.clear()
 
     def stop(self):
         self._stopped = True
+        for session in self._sessions.values():
+            session.stop.set()
+        self._wake.set()
+
+    def shutdown(self, timeout=SESSION_JOIN_SECONDS):
+        """Stop every session and wait for the threads (locks released),
+        all within one shared `timeout` -- inside compose's 10 s stop grace
+        however many accounts there are. A thread still running after it
+        is a daemon: the process exit closes its socket and connection."""
+        for session in self._sessions.values():
+            session.stop.set()
+        deadline = time.monotonic() + timeout
+        for session in list(self._sessions.values()):
+            if session.thread is not None:
+                session.thread.join(max(0.0, deadline - time.monotonic()))
 
     def _accounts(self):
         return list(
@@ -111,23 +230,111 @@ class Runner:
         )
 
     def run_once(self):
-        """Poll every due, enabled, pollable account once. Returns
-        `{account id: outcome}` with outcome `ok`, `locked`, `backoff` or
-        the closed error code."""
+        """Poll every due, enabled, pollable account once and supervise the
+        streaming accounts' sessions. Returns `{account id: outcome}` with
+        outcome `ok`, `locked`, `backoff`, `started`, `streaming`,
+        `disabled` or the closed error code."""
         if not connection.in_atomic_block:
             # A long-running loop drops a broken or expired connection.
             close_old_connections()
         outcomes = {}
+        live = set()
         now = self._monotonic()
         for account in self._accounts():
             adapter = pollable(account.kind)
             if adapter is None:
+                adapter = streaming(account.kind)
+                if adapter is None:
+                    continue
+                live.add(account.pk)
+                outcomes[account.pk] = self._supervise(adapter, account)
                 continue
             if self._not_before.get(account.pk, 0) > now:
                 outcomes[account.pk] = "backoff"
                 continue
             outcomes[account.pk] = self._poll(adapter, account)
+        for account_id, session in list(self._sessions.items()):
+            if account_id not in live:
+                # Disabled, deleted or its adapter gone: end the session.
+                session.stop.set()
+                if session.done.is_set():
+                    del self._sessions[account_id]
         return outcomes
+
+    # --- streaming sessions (Phase 16 D4) ---
+
+    def _supervise(self, adapter, account):
+        """Keep one session thread for a streaming account. Returns
+        `streaming` (running), `started`, `backoff`, `locked` or the closed
+        code the last session ended with."""
+        session = self._sessions.get(account.pk)
+        if session is not None and not session.done.is_set():
+            return "streaming"
+        result = None
+        if session is not None:
+            del self._sessions[account.pk]
+            result = self._book(account, session)
+        if self._not_before.get(account.pk, 0) > self._monotonic():
+            return result or "backoff"
+        session = StreamSession(account.pk, monotonic=self._monotonic, on_done=self._wake.set)
+        self._sessions[account.pk] = session
+        session.thread = self._spawn(lambda: self._run_session(adapter, account.pk, session))
+        return result or "started"
+
+    def _book(self, account, session):
+        """Record how a finished session ended; returns the outcome when it
+        was a failure, None when it restarts at once."""
+        outcome = session.outcome or "internal_error"
+        if session.healthy:
+            self._failures.pop(account.pk, None)
+            self._not_before.pop(account.pk, None)
+        # At once only for a provider-asked reconnect of a session that
+        # served (READY/hello seen), or a stop the runner itself asked for.
+        # A session that never became healthy is a failure, so a disconnect
+        # storm backs off instead of hot-looping.
+        if outcome == "reconnect" and session.healthy:
+            return None
+        if outcome == "stopped" and session.stop.is_set():
+            return None
+        if outcome == "locked":
+            self._not_before[account.pk] = self._monotonic() + IDLE_SLEEP_SECONDS
+            return "locked"
+        if outcome == "disabled":
+            return "disabled"
+        return self._failed(account, outcome)
+
+    def _run_session(self, adapter, account_id, session):
+        """The session thread's body: the advisory lock for the whole
+        connection, then the adapter's `run_session`."""
+        outcome = "internal_error"
+        try:
+            with account_lock(account_id) as acquired:
+                if not acquired:
+                    outcome = "locked"
+                    return
+                account = (
+                    ChannelAccount.objects.select_related("workspace").filter(pk=account_id).first()
+                )
+                if account is None or not account.enabled:
+                    outcome = "disabled"
+                    return
+                try:
+                    outcome = adapter.run_session(account, session) or "stopped"
+                except ChannelError as exc:
+                    outcome = exc.code if isinstance(exc.code, str) and exc.code else "failed"
+                except Exception as exc:  # noqa: BLE001 -- the thread must end cleanly
+                    # The class name only: the text could carry a URL or text.
+                    logger.error(
+                        "channel session crashed: kind=%s error=%s",
+                        account.kind,
+                        type(exc).__name__,
+                    )
+                    outcome = "internal_error"
+        except Exception as exc:  # noqa: BLE001 -- e.g. the database is down
+            logger.error("channel session failed to start: error=%s", type(exc).__name__)
+            outcome = "internal_error"
+        finally:
+            session.finish(outcome)
 
     def _poll(self, adapter, account):
         with account_lock(account.pk) as acquired:
@@ -139,7 +346,7 @@ class Runner:
                 return "disabled"
             try:
                 adapter.poll_once(account)
-            except TelegramError as exc:
+            except ChannelError as exc:
                 return self._failed(account, exc.code)
             except Exception as exc:  # noqa: BLE001 -- the loop must survive
                 # The class name only: an exception's text could carry a URL
@@ -170,14 +377,18 @@ class Runner:
 
     def run(self, *, max_iterations=None):
         iterations = 0
-        while not self._stopped:
-            outcomes = self.run_once()
-            iterations += 1
-            if max_iterations is not None and iterations >= max_iterations:
-                break
-            if not any(outcome == "ok" for outcome in outcomes.values()):
-                # Nothing long-polled this round: do not spin.
-                self._sleep(self._idle_wait())
+        try:
+            while not self._stopped:
+                outcomes = self.run_once()
+                iterations += 1
+                if max_iterations is not None and iterations >= max_iterations:
+                    break
+                if not any(outcome == "ok" for outcome in outcomes.values()):
+                    # Nothing long-polled this round (streaming sessions run
+                    # in their threads): do not spin.
+                    self._sleep(self._idle_wait())
+        finally:
+            self.shutdown()
         return iterations
 
     def _idle_wait(self):

@@ -56,6 +56,14 @@ The gateway's full dependency surface is in this table.
   `CloseConnection` events. No compression extension is negotiated.
 - **Network:** localhost only in this branch (tests and the conformance
   command bind `127.0.0.1`).
+- **Phase 16 branch 3 (`feat/p16-discord-slack`, 2026-12-05), same pin:**
+  `channels.adapters.wsclient` drives the client side over `socket` + `ssl`
+  (system trust store, hostname checked) for the Discord gateway
+  (`gateway.discord.gg`) and Slack Socket Mode (`wss-primary.slack.com`),
+  outbound only (`docs/mcp/channel_discord.md`, `docs/mcp/channel_slack.md`).
+  The brief named `websockets`; reusing this reviewed pin keeps a second
+  WebSocket library (and its supply-chain review) out of the backend. Also
+  uses the `BytesMessage` and `Pong` events; messages over 1 MiB are refused.
 
 ## `srt` (Anthropic sandbox-runtime) — node-side tool, never a backend dependency
 

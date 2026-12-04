@@ -17,10 +17,14 @@ class ChannelsConfig(AppConfig):
 
     def ready(self):
         # The real adapters (Phase 16 D3+). Registering one opens nothing:
-        # Telegram only dials out, from `manage.py run_channels` (polls)
-        # and from a worker sending a reply.
+        # each only dials out, from `manage.py run_channels` (Telegram
+        # polls; Discord and Slack hold a websocket session, D4) and from a
+        # worker sending a reply.
         from channels.adapters import get_adapter, register_adapter
+        from channels.adapters.discord import DiscordAdapter
+        from channels.adapters.slack import SlackAdapter
         from channels.adapters.telegram import TelegramAdapter
 
-        if get_adapter(TelegramAdapter.kind) is None:
-            register_adapter(TelegramAdapter())
+        for adapter_class in (TelegramAdapter, DiscordAdapter, SlackAdapter):
+            if get_adapter(adapter_class.kind) is None:
+                register_adapter(adapter_class())

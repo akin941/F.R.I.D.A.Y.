@@ -80,7 +80,20 @@ scoping or the personal-data rules.
    `signal-cli` daemon on 127.0.0.1, IMAP). Adapters only normalise to an
    envelope, store a DB-unique dedupe row and enqueue the turn after
    commit; a sweep re-enqueues rows left pending. Telegram's webhook mode
-   remains only for a future VPS deployment.
+   remains only for a future VPS deployment. One `manage.py run_channels`
+   process runs every receive side: a pollable kind (Telegram) is polled
+   under a per-account Postgres advisory lock taken for each poll; a
+   **streaming** kind (the Discord gateway, Slack Socket Mode — Phase 16
+   branch 3) gets one session thread per account that takes the same lock
+   on its own database connection and **holds it for the websocket's whole
+   life**, so there is still exactly one connection per account. The
+   cursor rule is the same for both: a provider cursor (Telegram's offset,
+   the Discord resume sequence, the Slack envelope ack) moves only after
+   the dedupe row committed, so a crash redelivers and the dedupe row
+   drops the copy. Sessions stamp `last_ok_at` (at most once a minute) for
+   the `channels_poll` preflight row and reconnect with the polls' capped
+   backoff. The websocket client is the already-pinned `wsproto`, not a new
+   library.
 7. **Audit without content.** `channel.turn`, `channel.reply`,
    `channel.pairing.*`, `channel.account.*` and `channel.peer.*` rows carry
    the kind, a peer hash (the 12-hex prefix of an HMAC-SHA256 over the
