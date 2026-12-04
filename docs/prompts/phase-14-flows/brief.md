@@ -114,6 +114,19 @@ ADR-019's per-version allowlist.
   (16384), `FLOWS_RUN_OUTPUT_MAX_BYTES` (262144), `FLOWS_RUN_TIMEOUT_S`
   (300), `FLOWS_RUNS_PER_DAY` (200 per workspace); documented in
   `.env.example`.
+- **D10 Notes from the plan review (round 2) for branch 2.**
+  (1) `scope_fields`/`destination_fields` are new spec attributes; a tool
+  that declares none fails closed — every argument counts as a scope
+  field, so an untrusted derived value is refused — with a test.
+  (2) Pinning blocks *approval* (and so unattended runs); it does not
+  block creating a draft or an attended manual test run.
+  (3) The audit-correlation scope lives in `core` (a ContextVar; branch 1
+  reuses `core.context.request_id_var` with `flowrun:<id>`).
+  (4) The `flow` channel is checked per run against the version's stored
+  allowlist (a per-run check passed to the read path), never by mutating
+  the module-level `READ_CHANNELS`.
+  (5) After a `foreach` ends, `steps.<inner_id>` reads as `null`; use the
+  foreach's own `results`.
 - **D9 Later branches carry ADR-019 decisions 2–10** (allowlist with spec
   fingerprints, scope/destination pinning, card caps and the decision
   listener, the `flow` channel, context opened inside the task, subflow
