@@ -1,10 +1,12 @@
 "use client";
 
 import Link from "next/link";
+import { useRouter } from "next/navigation";
 import { useCallback, useEffect, useState } from "react";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+import { ConfirmDialog } from "@/components/ui/confirm-dialog";
 import { Label } from "@/components/ui/label";
 import { PageHeader } from "@/components/ui/page-header";
 import { StatusPill } from "@/components/ui/status-pill";
@@ -26,6 +28,7 @@ import {
   fetchVersions,
   problemsOf,
   requestRun,
+  trashFlow,
   updateFlow,
   type FlowRun,
   type FlowSummary,
@@ -44,6 +47,7 @@ const POLL_MS = 3000;
  * approval, a new draft editor and the recent runs.
  */
 export function FlowDetailView({ flowId }: { flowId: string }) {
+  const router = useRouter();
   const [flow, setFlow] = useState<FlowSummary | null>(null);
   const [versions, setVersions] = useState<FlowVersion[]>([]);
   const [runs, setRuns] = useState<FlowRun[]>([]);
@@ -179,6 +183,25 @@ export function FlowDetailView({ flowId }: { flowId: string }) {
             >
               {flow.enabled ? "Kapat" : "Aç"}
             </Button>
+            <ConfirmDialog
+              trigger={
+                <Button type="button" variant="ghost" disabled={busy}>
+                  Sil
+                </Button>
+              }
+              title="Akış çöp kutusuna taşınsın mı?"
+              description={
+                "Akış hemen durur: tetikleyicileri çalışmaz, süren çalışmaları iptal edilir ve " +
+                "bekleyen onay kartı geri çekilir. Çöp kutusundan geri yükleyebilirsin; süre " +
+                "dolunca kalıcı olarak silinir."
+              }
+              confirmLabel="Çöp kutusuna taşı"
+              errorFallback="Akış silinemedi."
+              onConfirm={async () => {
+                await trashFlow(flow.id);
+                router.push("/flows");
+              }}
+            />
           </>
         }
       />

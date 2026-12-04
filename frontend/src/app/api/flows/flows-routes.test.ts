@@ -78,6 +78,18 @@ describe("flows BFF routes", () => {
     ["@/app/api/flows/runs/[runId]/route", `/api/flows/runs/${ID}`, { runId: ID }, `/flows/runs/${ID}`],
   ];
 
+  it("GET trash: workspace required and a UUID, forwarded", async () => {
+    const { GET } = (await import("@/app/api/flows/trash/route")) as { GET: Handler };
+    cookiesMock.mockResolvedValue(cookieStore("token"));
+    let fetchMock = stubBackend();
+    expect((await GET(get("/api/flows/trash"), p({}))).status).toBe(400);
+    expect((await GET(get("/api/flows/trash?workspace=x"), p({}))).status).toBe(400);
+    expect(fetchMock).not.toHaveBeenCalled();
+    fetchMock = stubBackend(200, { flows: [] });
+    expect((await GET(get(`/api/flows/trash?workspace=${WS}`), p({}))).status).toBe(200);
+    expect(fetchMock.mock.calls[0]![0].endsWith(`/flows/trash?workspace=${WS}`)).toBe(true);
+  });
+
   it.each(gets)("%s GET: non-UUID ids 404, then forwarded", async (mod, path, params, backend) => {
     const { GET } = (await import(mod)) as { GET: Handler };
     cookiesMock.mockResolvedValue(cookieStore("token"));
@@ -117,6 +129,8 @@ describe("flows BFF routes", () => {
     ],
     ["@/app/api/flows/runs/[runId]/cancel/route", "POST", `/api/flows/runs/${ID}/cancel`, { runId: ID }, undefined, `/flows/runs/${ID}/cancel`, 200],
     ["@/app/api/flows/[flowId]/webhook-secret/route", "POST", `/api/flows/${ID}/webhook-secret`, { flowId: ID }, undefined, `/flows/${ID}/webhook-secret`, 201],
+    ["@/app/api/flows/[flowId]/route", "DELETE", `/api/flows/${ID}`, { flowId: ID }, undefined, `/flows/${ID}`, 204],
+    ["@/app/api/flows/[flowId]/restore/route", "POST", `/api/flows/${ID}/restore`, { flowId: ID }, undefined, `/flows/${ID}/restore`, 200],
     ["@/app/api/flows/[flowId]/webhook-secret/route", "DELETE", `/api/flows/${ID}/webhook-secret`, { flowId: ID }, undefined, `/flows/${ID}/webhook-secret`, 204],
   ];
 

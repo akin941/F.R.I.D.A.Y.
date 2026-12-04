@@ -169,6 +169,52 @@ class FlowDetailView(APIView):
             return _error(exc)
         return Response(FlowSerializer(flow).data)
 
+    def delete(self, request, flow_id):
+        """Move the flow to the trash (ADR-009): reversible."""
+        flow = _flow(request, flow_id)
+        if flow is None:
+            return _not_found()
+        try:
+            services.trash_flow(flow, actor=request.user, channel=request_channel(request))
+        except services.FlowsError as exc:
+            return _error(exc)
+        return Response(status=status.HTTP_204_NO_CONTENT)
+
+
+class FlowTrashListView(APIView):
+    """`GET /api/v1/flows/trash?workspace=` -- the workspace's trashed flows."""
+
+    permission_classes = _PERMISSIONS
+
+    def get(self, request):
+        workspace = _workspace(request)
+        if workspace is None:
+            return _not_found()
+        flows = (
+            Flow.all_objects.for_actor(request.user, workspace=workspace)
+            .filter(deleted_at__isnull=False)
+            .prefetch_related("versions")
+            .order_by("-deleted_at")
+        )
+        return Response({"flows": FlowSerializer(flows[:LIST_LIMIT], many=True).data})
+
+
+class FlowRestoreView(APIView):
+    """`POST /api/v1/flows/<id>/restore` -- bring a trashed flow back (off)."""
+
+    permission_classes = _PERMISSIONS
+
+    def post(self, request, flow_id):
+        try:
+            flow = services.restore_flow(
+                flow_id, actor=request.user, channel=request_channel(request)
+            )
+        except services.FlowsError as exc:
+            return _error(exc)
+        if flow is None:
+            return _not_found()
+        return Response(FlowSerializer(flow).data)
+
 
 class FlowVersionListView(APIView):
     permission_classes = _PERMISSIONS

@@ -44,6 +44,10 @@ invocable read/action counts and the mic state; never a path, capability
 name, argument or output. `health.node` (the single "most relevant node"
 line) is kept unchanged for the compact HUD and older clients.
 
+Phase 14 adds `flows`: counts of enabled flows, live, waiting and
+recently failed runs, the earliest next scheduled start and the latest
+run's status and closed code (`flows.selectors.hud_summary`, `for_actor()`).
+
 Phase 13b branch 1d (brief D11, ADR-018) adds `health.home_direct`: the
 direct media class's `{state, flagged, calls_last_hour}` -- `state` one of
 `on` / `off_owner` / `off_env` / `not_configured`, the number of enabled
@@ -66,6 +70,7 @@ from django.utils import timezone
 from ai_core import budgets
 from ai_core.models import AIBudget, ModelProvider, ModelUsage
 from approvals.models import ApprovalRequest
+from flows.selectors import hud_summary as flows_hud_summary
 from nodes.action_rules import repo_path_of
 from nodes.capabilities import get_action_contract
 from nodes.models import EXECUTION_TERMINAL_STATUSES, NodeActionExecution
@@ -93,6 +98,7 @@ SECTIONS = (
     "notices",
     "digest",
     "nodes",
+    "flows",
 )
 # Phase 10 D12: the terminal section lists the actor's last five executions.
 TERMINAL_SECTION_LIMIT = 5
@@ -443,6 +449,14 @@ def digest_section(actor, workspace):
     return proactive_api.digest_section(actor=actor, workspace=workspace)
 
 
+def flows_section(actor, workspace):
+    """Phase 14: the workspace's flows line (`flows.selectors.hud_summary`,
+    `for_actor()`): counts, the next scheduled start and the latest run's
+    status and closed code -- never a flow name, definition or output.
+    Nothing here starts, cancels or approves anything."""
+    return flows_hud_summary(actor, workspace)
+
+
 def build_sections(actor, workspace, *, today=None):
     return {
         "approvals": approvals_section(actor, workspace),
@@ -453,6 +467,7 @@ def build_sections(actor, workspace, *, today=None):
         "notices": notices_section(actor, workspace),
         "digest": digest_section(actor, workspace),
         "nodes": nodes_section(actor),
+        "flows": flows_section(actor, workspace),
     }
 
 

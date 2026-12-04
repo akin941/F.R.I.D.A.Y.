@@ -68,6 +68,7 @@ function stub(
     if (handled) return handled;
     if (url === "/api/tasks/trash?workspace=w1") return jsonResponse(tasks);
     if (url === "/api/knowledge/documents/trash?workspace=w1") return jsonResponse(documents);
+    if (url === "/api/flows/trash?workspace=w1") return jsonResponse({ flows: [] });
     throw new Error(`Unexpected fetch ${init?.method ?? "GET"} ${url}`);
   });
   vi.stubGlobal("fetch", fetchMock);
@@ -193,5 +194,28 @@ describe("TrashView", () => {
     renderWithClient(<TrashView />);
     expect(await screen.findByText("Çöp kutusu yüklenemedi.")).toBeInTheDocument();
     expect(screen.queryByText("Çöp kutusu boş.")).not.toBeInTheDocument();
+  });
+
+  it("lists trashed flows for restore only, never for a purge", async () => {
+    const FLOW_ID = "33333333-3333-3333-3333-333333333333";
+    const fetchMock = stub([], [], (url, init) => {
+      if (url === "/api/flows/trash?workspace=w1") {
+        return jsonResponse({
+          flows: [{ id: FLOW_ID, name: "Sabah akışı", deleted_at: "2026-09-21T00:00:00Z", updated_at: "2026-09-21T00:00:00Z" }],
+        });
+      }
+      if (url === `/api/flows/${FLOW_ID}/restore` && init?.method === "POST") {
+        return jsonResponse({ id: FLOW_ID, enabled: false });
+      }
+      return undefined;
+    });
+    renderWithClient(<TrashView />);
+    const row = await screen.findByTestId(`trash-flow-${FLOW_ID}`);
+    expect(within(row).getByText("Sabah akışı")).toBeInTheDocument();
+    expect(within(row).queryByRole("checkbox")).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Seçilenleri kalıcı olarak sil" })).not.toBeInTheDocument();
+    await userEvent.click(within(row).getByRole("button", { name: "Geri yükle" }));
+    await waitFor(() => expect(screen.queryByTestId(`trash-flow-${FLOW_ID}`)).not.toBeInTheDocument());
+    expect(fetchMock).toHaveBeenCalledWith(`/api/flows/${FLOW_ID}/restore`, expect.objectContaining({ method: "POST" }));
   });
 });

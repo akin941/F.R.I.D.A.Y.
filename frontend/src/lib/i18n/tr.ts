@@ -873,6 +873,10 @@ export const tr = {
     emptyHint: "Sildiğin görevler ve belgeler geri yüklenebilmeleri için burada bekler.",
     noTasks: "Çöp kutusunda görev yok.",
     noDocuments: "Çöp kutusunda belge yok.",
+    flows: "Akışlar",
+    noFlows: "Çöp kutusunda akış yok.",
+    flowsNote:
+      "Silinen akışlar kapalı olarak geri yüklenir. Kalıcı silme isteğine dahil edilemezler; süre dolunca kendiliğinden silinirler.",
     loadFailed: "Çöp kutusu yüklenemedi.",
     deleted: (when: string) => `Silindi ${when}`,
     purgesAt: (date: string) => `Kalıcı silinme: ${date}`,

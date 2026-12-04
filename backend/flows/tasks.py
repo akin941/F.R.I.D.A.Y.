@@ -53,5 +53,7 @@ def tick() -> int:
 
 @shared_task(name="flows.tasks.prune")
 def prune() -> int:
-    """Daily (beat): drop old finished runs."""
+    """Daily (beat): drop old finished runs and purge flows trashed more
+    than TRASH_RETENTION_DAYS ago (ADR-009)."""
+    services.purge_expired_trashed_flows()
     return services.prune_runs()

@@ -77,8 +77,10 @@ ENDPOINTS = {
     ),
     "runs:get": lambda c, q, f: c.get(f"{BASE}/{f.pk}/runs"),
     "runs:post": lambda c, q, f: c.post(f"{BASE}/{f.pk}/runs", {}, format="json"),
+    "delete": lambda c, q, f: c.delete(f"{BASE}/{f.pk}"),
+    "trash": lambda c, q, f: c.get(f"{BASE}/trash{q}"),
 }
-OK = {"create": 201, "versions:post": 201, "runs:post": 202}
+OK = {"create": 201, "versions:post": 201, "runs:post": 202, "delete": 204}
 
 MATRIX = [
     ("owner-web", 200),
@@ -280,3 +282,105 @@ def test_the_tick_reaps_stuck_runs_without_a_new_run(owner, flow):
     assert (running.status, running.error_code) == ("failed", "timeout")
     assert (queued.status, queued.error_code) == ("failed", "timeout")
     assert fresh.status == "queued"
+
+
+# --- trash (ADR-009) ---
+
+
+def test_delete_moves_to_the_trash_and_restore_brings_it_back_off(
+    owner, workspace, web_client, settings
+):
+    client = web_client(owner)
+    flow = services.create_flow(
+        actor=owner,
+        workspace=workspace,
+        channel=CHANNEL_WEB,
+        name="Saatlik",
+        definition={**DEFINITION, "trigger": {"kind": "schedule", "every_minutes": 60}},
+    )
+    version = flow.versions.get()
+    preview = services.preview_version(version)
+    services.approve_version(
+        version,
+        actor=owner,
+        channel=CHANNEL_WEB,
+        sha256=preview["sha256"],
+        allowlist_hash=preview["allowlist_hash"],
+    )
+    queued = FlowRun.objects.create(
+        workspace=workspace, flow=flow, version=version, trigger_kind="manual", requested_by=owner
+    )
+    assert client.delete(f"{BASE}/{flow.pk}").status_code == 204
+    queued.refresh_from_db()
+    assert queued.status == "cancelled"
+    # Gone from every list, detail, trigger and second delete.
+    assert client.get(f"{BASE}?workspace={workspace.pk}").json()["flows"] == []
+    assert client.get(f"{BASE}/{flow.pk}").status_code == 404
+    assert client.delete(f"{BASE}/{flow.pk}").status_code == 404
+    assert services.run_due_schedules(now=timezone.now() + timedelta(days=2)) == 0
+    trashed = client.get(f"{BASE}/trash?workspace={workspace.pk}").json()["flows"]
+    assert [row["id"] for row in trashed] == [str(flow.pk)]
+    assert trashed[0]["deleted_at"]
+
+    restored = client.post(f"{BASE}/{flow.pk}/restore")
+    assert restored.status_code == 200, restored.content
+    assert restored.json()["enabled"] is False and restored.json()["deleted_at"] is None
+    assert client.post(f"{BASE}/{flow.pk}/restore").status_code == 404
+    assert client.get(f"{BASE}/trash?workspace={workspace.pk}").json()["flows"] == []
+    actions = set(AuditLog.objects.values_list("action", flat=True))
+    assert {"flow.trashed", "flow.restored"} <= actions
+
+
+def test_restore_is_owner_web_only(owner, member, flow, web_client):
+    services.trash_flow(flow, actor=owner, channel=CHANNEL_WEB)
+    assert web_client(member).post(f"{BASE}/{flow.pk}/restore").status_code == 403
+    assert APIClient().post(f"{BASE}/{flow.pk}/restore").status_code == 401
+    assert Flow.all_objects.get(pk=flow.pk).deleted_at is not None
+
+
+def test_the_prune_purges_expired_trash_with_runs_and_versions(owner, flow, settings):
+    from flows.tasks import prune
+
+    FlowRun.objects.create(
+        workspace=flow.workspace,
+        flow=flow,
+        version=flow.versions.get(),
+        trigger_kind="manual",
+        requested_by=owner,
+        status=FlowRun.Status.SUCCEEDED,
+        finished_at=timezone.now(),
+    )
+    services.trash_flow(flow, actor=owner, channel=CHANNEL_WEB)
+    prune()
+    assert Flow.all_objects.filter(pk=flow.pk).exists()
+    Flow.all_objects.filter(pk=flow.pk).update(
+        deleted_at=timezone.now() - timedelta(days=settings.TRASH_RETENTION_DAYS + 1)
+    )
+    prune()
+    assert not Flow.all_objects.filter(pk=flow.pk).exists()
+    assert not FlowVersion.objects.filter(flow_id=flow.pk).exists()
+    assert not FlowRun.objects.filter(flow_id=flow.pk).exists()
+    assert AuditLog.objects.filter(action="flow.purged").exists()
+
+
+def test_a_trashed_webhook_flow_answers_like_an_unknown_one(owner, flow):
+    services.trash_flow(flow, actor=owner, channel=CHANNEL_WEB)
+    response = APIClient().post(f"{BASE}/hooks/{flow.pk}", b"{}", content_type="application/json")
+    assert response.status_code == 401
+
+
+def test_a_trashed_flow_refuses_a_run_and_a_new_version(owner, flow):
+    stale = Flow.objects.get(pk=flow.pk)
+    services.trash_flow(flow, actor=owner, channel=CHANNEL_WEB)
+    with pytest.raises(services.FlowsError):
+        services.request_run(stale, actor=owner, channel=CHANNEL_WEB)
+    with pytest.raises(services.FlowsError):
+        services.create_version(stale, actor=owner, channel=CHANNEL_WEB, definition=DEFINITION)
+    assert not FlowRun.objects.filter(flow=flow).exists()
+
+
+def test_restore_always_comes_back_off(owner, flow):
+    services.trash_flow(flow, actor=owner, channel=CHANNEL_WEB)
+    Flow.all_objects.filter(pk=flow.pk).update(enabled=True)  # a stale write
+    restored = services.restore_flow(flow.pk, actor=owner, channel=CHANNEL_WEB)
+    assert restored.enabled is False and restored.next_run_at is None
