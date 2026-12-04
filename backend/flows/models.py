@@ -28,7 +28,23 @@ class Flow(WorkspaceScopedModel, TimestampedModel):
         indexes = [models.Index(fields=["workspace", "-created_at"])]
 
 
+class FlowVersionQuerySet(models.QuerySet):
+    def update(self, **kwargs):
+        if set(kwargs) - FlowVersion.MUTABLE_FIELDS - {"updated_at"}:
+            raise ValueError("A flow version's definition is immutable.")
+        return super().update(**kwargs)
+
+    def bulk_update(self, objs, fields, *args, **kwargs):
+        if set(fields) - FlowVersion.MUTABLE_FIELDS - {"updated_at"}:
+            raise ValueError("A flow version's definition is immutable.")
+        return super().bulk_update(objs, fields, *args, **kwargs)
+
+
 class FlowVersion(TimestampedModel):
+    """No `workspace_id` of its own: a version is reached only through its
+    flow (`Flow.objects.for_actor()`), and the views never query versions
+    or step runs directly."""
+
     class Status(models.TextChoices):
         DRAFT = "draft"
         APPROVED = "approved"
@@ -54,7 +70,12 @@ class FlowVersion(TimestampedModel):
     )
     approved_at = models.DateTimeField(null=True, blank=True)
 
-    MUTABLE_FIELDS = frozenset({"status", "approved_by", "approved_at", "effect_allowlist"})
+    objects = FlowVersionQuerySet.as_manager()
+
+    # `effect_allowlist` is not editable after creation; branch 2's
+    # approval transition is the one place allowed to set it, together
+    # with `status`.
+    MUTABLE_FIELDS = frozenset({"status", "approved_by", "approved_at"})
 
     class Meta:
         constraints = [
@@ -109,6 +130,8 @@ class FlowRun(WorkspaceScopedModel, TimestampedModel):
 
 
 class FlowStepRun(TimestampedModel):
+    """Reached only through its run (`FlowRun.objects.for_actor()`)."""
+
     class Status(models.TextChoices):
         SUCCEEDED = "succeeded"
         SKIPPED = "skipped"

@@ -244,3 +244,12 @@ def test_writers_refuse_inside_an_unattended_run(owner, workspace):
     with unattended_run("r", allowed_purposes=frozenset(), on_denied=lambda d: None):
         with pytest.raises(UnattendedDenied):
             services.create_flow(actor=owner, workspace=workspace, channel=CHANNEL_WEB, name="x")
+
+
+def test_queryset_writes_cannot_rewrite_a_definition(flow):
+    versions = FlowVersion.objects.filter(flow=flow)
+    with pytest.raises(ValueError):
+        versions.update(definition={})
+    with pytest.raises(ValueError):
+        FlowVersion.objects.bulk_update(list(versions), ["sha256"])
+    versions.update(status=FlowVersion.Status.RETIRED)

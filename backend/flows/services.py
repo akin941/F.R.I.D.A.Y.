@@ -15,8 +15,9 @@ from audit.services import record_audit
 from core.owner_web import OwnerWebRequired, require_owner_web
 from core.unattended import deny_if_unattended
 from flows import schema
-from flows.engine import readable_tools
+from flows.engine import _scrubbed, readable_tools
 from flows.models import Flow, FlowRun, FlowVersion
+from workspaces.models import Workspace
 
 MAX_INPUT_BYTES = 8 * 1024
 
@@ -148,10 +149,18 @@ def create_version(flow, *, actor, channel, definition):
 
 def _reap_stuck(workspace):
     """Runs left `running` by a dead worker past twice the timeout."""
-    cutoff = timezone.now() - timedelta(seconds=2 * settings.FLOWS_RUN_TIMEOUT_S)
-    FlowRun.objects.filter(
-        workspace=workspace, status=FlowRun.Status.RUNNING, started_at__lt=cutoff
-    ).update(status=FlowRun.Status.FAILED, error_code="timeout", finished_at=timezone.now())
+    cutoff = timezone.now() - timedelta(seconds=2 * settings.FLOWS_RUN_TIMEOUT_S + 60)
+    stuck = list(
+        FlowRun.objects.filter(
+            workspace=workspace, status=FlowRun.Status.RUNNING, started_at__lt=cutoff
+        ).values_list("pk", flat=True)
+    )
+    for run_id in stuck:
+        reaped = FlowRun.objects.filter(pk=run_id, status=FlowRun.Status.RUNNING).update(
+            status=FlowRun.Status.FAILED, error_code="timeout", finished_at=timezone.now()
+        )
+        if reaped:
+            record_finished(FlowRun.objects.get(pk=run_id))
 
 
 def request_run(flow, *, actor, channel, run_input=None):
@@ -168,13 +177,18 @@ def request_run(flow, *, actor, channel, run_input=None):
     if version is None or version.status == FlowVersion.Status.RETIRED:
         raise FlowsError("This flow has no runnable version.")
     _reap_stuck(flow.workspace)
-    since = timezone.now() - timedelta(days=1)
-    if (
-        FlowRun.objects.filter(workspace=flow.workspace, created_at__gte=since).count()
-        >= settings.FLOWS_RUNS_PER_DAY
-    ):
-        raise FlowsThrottled("The daily run limit is reached.")
+    # The run input is owner-typed, but it is stored and shown back: scrub it.
+    run_input = _scrubbed(run_input)
     with transaction.atomic():
+        # One lock per workspace, so concurrent requests cannot both pass
+        # the daily cap.
+        Workspace.objects.select_for_update().filter(pk=flow.workspace_id).first()
+        since = timezone.now() - timedelta(days=1)
+        if (
+            FlowRun.objects.filter(workspace=flow.workspace, created_at__gte=since).count()
+            >= settings.FLOWS_RUNS_PER_DAY
+        ):
+            raise FlowsThrottled("The daily run limit is reached.")
         run = FlowRun.objects.create(
             workspace=flow.workspace,
             flow=flow,
@@ -199,10 +213,12 @@ def _dispatch(run_id):
 
     try:
         execute_run.delay(str(run_id))
-    except Exception:  # noqa: BLE001 -- a lost publish leaves the run queued
-        FlowRun.objects.filter(pk=run_id, status=FlowRun.Status.QUEUED).update(
+    except Exception:  # noqa: BLE001 -- a lost publish fails the run, audited
+        failed = FlowRun.objects.filter(pk=run_id, status=FlowRun.Status.QUEUED).update(
             status=FlowRun.Status.FAILED, error_code="internal", finished_at=timezone.now()
         )
+        if failed:
+            record_finished(FlowRun.objects.get(pk=run_id))
 
 
 def cancel_run(run, *, actor, channel):

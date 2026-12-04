@@ -289,3 +289,69 @@ def test_execute_is_idempotent(owner, workspace):
     engine.execute(run)
     run.refresh_from_db()
     assert run.steps.count() == before and run.messages == ["once"]
+
+
+def test_skipped_steps_count_toward_the_step_limit(owner, workspace, settings):
+    settings.FLOWS_MAX_EXECUTED_STEPS = 5
+    never = {"left": 1, "op": "eq", "right": 2}
+    loop = {
+        "id": "a",
+        "kind": "foreach",
+        "items": "{{ input.xs }}",
+        "steps": [{"id": f"s{i}", "kind": "notify", "text": "x", "when": never} for i in range(4)],
+    }
+    run = run_flow(owner, workspace, loop, run_input={"xs": list(range(50))})
+    assert run.error_code == "limit_exceeded"
+    assert run.steps.count() <= 6
+
+
+def test_join_and_json_cannot_amplify(owner, workspace):
+    run = run_flow(
+        owner,
+        workspace,
+        {"id": "a", "kind": "transform", "set": {"x": '{{ input.xs | join:"' + "y" * 400 + '" }}'}},
+        run_input={"xs": list(range(500))},
+    )
+    assert run.error_code == "template_error"
+
+
+def test_secret_keys_and_deep_values_are_scrubbed_and_bounded(owner, workspace, fake_reads):
+    fake = fake_reads("fake_keys")
+    leaked = "AKIA" + "IOSFODNN7EXAMPLE"
+    deep = current = {}
+    for _ in range(20):
+        current["n"] = {}
+        current = current["n"]
+    fake.result = registry.ReadResult(text="", structured={leaked: 1, "deep": deep})
+    run = run_flow(owner, workspace, {"id": "a", "kind": "read", "tool": "fake_keys"})
+    assert run.status == FlowRun.Status.SUCCEEDED, run.error_code
+    data = outputs(run)["a"].output["data"]
+    assert leaked not in str(data)
+    assert "None" in str(data)
+
+
+def test_the_run_output_cap(owner, workspace, settings):
+    settings.FLOWS_RUN_OUTPUT_MAX_BYTES = 300
+    steps = [{"id": f"s{i}", "kind": "transform", "set": {"x": "y" * 100}} for i in range(5)]
+    run = run_flow(owner, workspace, *steps)
+    assert run.error_code == "limit_exceeded"
+
+
+def test_a_lost_dispatch_fails_the_run_and_is_audited(owner, workspace, monkeypatch):
+    from flows import tasks
+
+    def boom(*args, **kwargs):
+        raise ConnectionError("broker down")
+
+    monkeypatch.setattr(tasks.execute_run, "delay", boom)
+    run = run_flow(owner, workspace, {"id": "a", "kind": "notify", "text": "x"})
+    assert (run.status, run.error_code) == (FlowRun.Status.FAILED, "internal")
+    assert AuditLog.objects.filter(action="flow.run_finished").exists()
+
+
+def test_the_run_input_is_scrubbed(owner, workspace):
+    leaked = "AKIA" + "IOSFODNN7EXAMPLE"
+    run = run_flow(
+        owner, workspace, {"id": "a", "kind": "notify", "text": "x"}, run_input={"key": leaked}
+    )
+    assert leaked not in str(run.input)

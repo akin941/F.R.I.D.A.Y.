@@ -24,7 +24,7 @@ from core.context import request_id_var
 from core.unattended import UnattendedDenied
 from flows import templates
 from flows.models import FlowRun, FlowStepRun
-from memory.ingestion.scrubber import scrub_value
+from memory.ingestion.scrubber import scrub_text, scrub_value, truncate_scrubbed
 from tools import registry
 
 READ_CHANNEL = CHANNEL_WEB
@@ -54,24 +54,31 @@ def _size(value) -> int:
     return len(json.dumps(value, ensure_ascii=False, default=str).encode())
 
 
-def _scrubbed(value):
-    """Scrub a JSON value. `scrub_value` bounds depth and items for
-    metadata; flows keep structure, so strings are scrubbed one by one."""
-    if isinstance(value, dict):
-        return {str(key): _scrubbed(item) for key, item in value.items()}
-    if isinstance(value, list):
-        return [_scrubbed(item) for item in value]
-    if isinstance(value, str):
-        return scrub_value(value)[0] if len(value) <= 500 else _scrub_long(value)
-    if value is None or isinstance(value, (bool, int, float)):
+MAX_DEPTH = 8
+MAX_KEY_CHARS = 64
+
+
+def _scrubbed(value, _depth=0):
+    """Scrub a JSON value, keeping its structure: every string and every
+    dict key goes through `scrub_text`; keys are cut to 64 characters;
+    containers deeper than `MAX_DEPTH` become `None`. Non-finite floats
+    and non-JSON scalars are normalised like `scrub_value` does."""
+    if value is None or isinstance(value, (bool, int)):
         return value
-    return scrub_value(str(value))[0]
-
-
-def _scrub_long(text: str) -> str:
-    from memory.ingestion.scrubber import scrub_text
-
-    return scrub_text(text).text
+    if isinstance(value, float):
+        return scrub_value(value)[0]
+    if isinstance(value, str):
+        return scrub_text(value).text
+    if _depth >= MAX_DEPTH:
+        return None
+    if isinstance(value, dict):
+        return {
+            truncate_scrubbed(scrub_text(str(key)).text, MAX_KEY_CHARS): _scrubbed(item, _depth + 1)
+            for key, item in value.items()
+        }
+    if isinstance(value, (list, tuple)):
+        return [_scrubbed(item, _depth + 1) for item in value]
+    return scrub_text(str(value)).text
 
 
 def compare(left, op, right) -> bool:
@@ -164,7 +171,10 @@ class Engine:
         return last
 
     def run_step(self, step, context, path):
+        # Every step counts -- skipped ones too -- so `when: false` inside
+        # nested loops cannot create rows without bound.
         self._check_budget()
+        self.state.executed += 1
         started = time.monotonic()
         extra = frozenset(context) - templates.ROOTS
         try:
@@ -176,7 +186,6 @@ class Engine:
                     context["steps"][step["id"]] = None
                     self._record(step, path, FlowStepRun.Status.SKIPPED, started=started)
                     return None
-            self.state.executed += 1
             output, truncated = getattr(self, f"step_{step['kind']}")(step, context, path, extra)
         except templates.TemplateError:
             self._record(
@@ -279,17 +288,20 @@ def execute(run: FlowRun) -> FlowRun:
     run.refresh_from_db()
     if not claimed:
         return run
-    engine = Engine(run)
-    definition = run.version.definition
-    context = {
-        "input": run.input or {},
-        "steps": {},
-        "now": timezone.localtime(run.started_at).isoformat(),
-    }
     status, error = FlowRun.Status.SUCCEEDED, ""
+    engine = None
     token = request_id_var.set(f"flowrun:{run.pk}")
     try:
-        engine.run_steps(definition["steps"], context)
+        engine = Engine(run)
+        context = {
+            "input": run.input or {},
+            "steps": {},
+            "now": timezone.localtime(run.started_at).isoformat(),
+        }
+        # Timeout and cancel are checked between steps; a step that never
+        # returns is ended by the task's hard time limit and the run is
+        # then reaped (`services._reap_stuck`).
+        engine.run_steps(run.version.definition["steps"], context)
     except StepFailed as exc:
         status, error = FlowRun.Status.FAILED, exc.code
     except RunCancelled:
@@ -304,11 +316,11 @@ def execute(run: FlowRun) -> FlowRun:
         status=status,
         error_code=error,
         finished_at=timezone.now(),
-        messages=engine.state.messages,
-        step_count=engine.state.executed,
+        messages=engine.state.messages if engine else [],
+        step_count=engine.state.executed if engine else 0,
     )
     FlowRun.objects.filter(pk=run.pk, status=FlowRun.Status.CANCELLED, finished_at=None).update(
-        finished_at=timezone.now(), step_count=engine.state.executed
+        finished_at=timezone.now(), step_count=engine.state.executed if engine else 0
     )
     run.refresh_from_db()
     return run

@@ -16,9 +16,9 @@ Pure: imports only the standard library.
 import json
 import re
 
-TEMPLATE_RE = re.compile(r"\{\{\s*(.*?)\s*\}\}")
-_WHOLE_RE = re.compile(r"^\{\{\s*(.*?)\s*\}\}$", re.S)
-_SEGMENT_RE = re.compile(r"^[A-Za-z][A-Za-z0-9_]{0,63}$|^\d{1,6}$")
+TEMPLATE_RE = re.compile(r"\{\{\s*(.*?)\s*\}\}", re.S | re.ASCII)
+_WHOLE_RE = re.compile(r"\A\{\{\s*(.*?)\s*\}\}\Z", re.S | re.ASCII)
+_SEGMENT_RE = re.compile(r"\A(?:[A-Za-z][A-Za-z0-9_]{0,63}|[0-9]{1,6})\Z", re.ASCII)
 ROOTS = frozenset({"input", "steps", "now", "item"})
 MAX_RENDERED_CHARS = 20_000
 MAX_TRUNCATE = 10_000
@@ -32,14 +32,24 @@ class TemplateError(ValueError):
     code = "template_error"
 
 
+def _bounded(text: str) -> str:
+    if len(text) > MAX_RENDERED_CHARS:
+        raise TemplateError("rendered text too long")
+    return text
+
+
+def _json(value) -> str:
+    return _bounded(json.dumps(value, ensure_ascii=False, sort_keys=True))
+
+
 def _to_text(value) -> str:
     if value is None:
         return ""
     if isinstance(value, bool):
         return "true" if value else "false"
     if isinstance(value, (dict, list)):
-        return json.dumps(value, ensure_ascii=False, sort_keys=True)
-    return str(value)
+        return _json(value)
+    return _bounded(str(value))
 
 
 def _length(value, _arg):
@@ -67,7 +77,15 @@ def _join(value, arg):
         return ""
     if not isinstance(value, list):
         raise TemplateError("join needs a list")
-    return (arg if arg is not None else ", ").join(_to_text(item) for item in value)
+    separator = arg if arg is not None else ", "
+    parts, total = [], 0
+    for item in value:
+        text = _to_text(item)
+        total += len(text) + len(separator)
+        if total > MAX_RENDERED_CHARS + len(separator):
+            raise TemplateError("rendered text too long")
+        parts.append(text)
+    return separator.join(parts)
 
 
 def _default(value, arg):
@@ -101,7 +119,7 @@ FILTERS = {
     "join": _join,
     "default": _default,
     "truncate": _truncate,
-    "json": lambda value, _arg: json.dumps(value, ensure_ascii=False, sort_keys=True),
+    "json": lambda value, _arg: _json(value),
     "keys": _keys,
 }
 
@@ -149,11 +167,11 @@ def parse_expression(expression: str, *, extra_roots=frozenset()):
     segments = parse_path(parts[0], extra_roots=extra_roots)
     filters = []
     for part in parts[1:]:
-        name, _, arg = part.partition(":")
+        name, has_arg, arg = part.partition(":")
         name = name.strip()
         if name not in FILTERS:
             raise TemplateError("unknown filter")
-        filters.append((name, _parse_arg(arg) if _ else None))
+        filters.append((name, _parse_arg(arg) if has_arg else None))
     return segments, filters
 
 
@@ -191,7 +209,10 @@ def render(value, context: dict, *, extra_roots=frozenset()):
         return value
     whole = _WHOLE_RE.match(value)
     if whole and "{{" not in whole.group(1):
-        return evaluate(whole.group(1), context, extra_roots=extra_roots)
+        result = evaluate(whole.group(1), context, extra_roots=extra_roots)
+        if isinstance(result, str):
+            _bounded(result)
+        return result
     rendered = TEMPLATE_RE.sub(
         lambda match: _to_text(evaluate(match.group(1), context, extra_roots=extra_roots)), value
     )
