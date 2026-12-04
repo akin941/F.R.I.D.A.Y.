@@ -33,6 +33,12 @@ GitHub powers; treat every installation as a security decision.
 
 ## Runtime connectors: code manifests (Phase 5, ADR-010)
 
+Phase 15 D3: a public REST API may be a connector through a declarative
+HTTP bridge (ADR-010 amendment 2026-12-04): a `native` manifest whose
+module exports `HttpBridge(OPERATIONS)`; the twin fills the template's
+"Declarative HTTP bridge" section (hosts, projected fields, User-Agent,
+terms, rate limit, credentials).
+
 Phase 15 D2: secrets a connector needs beyond its sidecar env live in the
 credential vault (`connectors.Credential`): owner-web only, personal
 workspace, encrypted with `FRIDAY_CREDENTIAL_KEY` (rotation:

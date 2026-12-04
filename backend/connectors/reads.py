@@ -192,6 +192,7 @@ def perform_read(manifest, policy, *, workspace, actor, args, channel, as_data=F
                 arguments=clean,
                 schema_sha256=policy.schema_sha256,
                 timeout=read_timeout(policy),
+                workspace=workspace,
             )
         except mcp_client.ConnectorError as exc:
             if exc.listing is not None:

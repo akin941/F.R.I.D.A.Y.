@@ -4355,9 +4355,68 @@ def _check_connectors_credentials():
     return CheckResult("connectors_credentials", PASS, f"{len(live)} credential(s) readable")
 
 
+def _http_bridges():
+    from connectors import bridges
+    from connectors.bridges.http import HttpBridge
+    from connectors.manifest import list_manifests
+
+    found = []
+    for manifest in list_manifests():
+        if manifest.blocked:
+            continue
+        bridge = bridges.get_bridge(manifest)
+        if isinstance(bridge, HttpBridge):
+            found.append((manifest, bridge))
+    return found
+
+
+def _http_hosts(bridge):
+    hosts = set()
+    for op in bridge.operations:
+        if op.host_params:
+            for name, values in op.host_params.items():
+                hosts |= {op.host.replace("{" + name + "}", value) for value in values}
+        else:
+            hosts.add(op.host)
+    return hosts
+
+
+def _check_connectors_http(resolver=None):
+    """Phase 15 D3: every declarative HTTP connector's hosts resolve to
+    public addresses (a DNS lookup only; no request is made) and every
+    operation's manifest pin matches its declared shape."""
+    from connectors import http_guard
+
+    found = _http_bridges()
+    if not found:
+        return CheckResult("connectors_http", PASS, "no HTTP connector")
+    problems = []
+    hosts = 0
+    for manifest, bridge in found:
+        pins = bridge.pins()
+        for policy in manifest.tools:
+            if pins.get(policy.server_tool) != policy.schema_sha256:
+                problems.append(f"{manifest.name}.{policy.name}=pin_mismatch")
+        for host in sorted(_http_hosts(bridge)):
+            hosts += 1
+            try:
+                http_guard.resolve_public(host, **({"resolver": resolver} if resolver else {}))
+            except http_guard.GuardRefused as exc:
+                problems.append(f"{manifest.name}:{host}={exc.code}")
+    if problems:
+        return CheckResult("connectors_http", FAIL, "; ".join(problems))
+    return CheckResult(
+        "connectors_http", PASS, f"{len(found)} HTTP connector(s), {hosts} host(s) public"
+    )
+
+
 def check_connectors():
-    """Phase 15, read-only (no outside contact): `connectors_credentials`."""
-    return [_guarded("connectors_credentials", _check_connectors_credentials)]
+    """Phase 15, read-only: `connectors_credentials` (no outside contact)
+    and `connectors_http` (DNS lookups only)."""
+    return [
+        _guarded("connectors_credentials", _check_connectors_credentials),
+        _guarded("connectors_http", _check_connectors_http),
+    ]
 
 
 CHECKS = (

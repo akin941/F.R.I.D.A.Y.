@@ -305,3 +305,35 @@ a voice write from a draft card through web approval to exactly one send
 and one status-word notice, through the in-process relay and the fake n8n
 trigger. No decision changes; nothing moves between gate-class and
 confirm-class.
+
+## Amendment — Phase 15 D3 declarative HTTP bridges (2026-12-04)
+
+A public REST API may become a connector through a **declarative HTTP
+bridge** (`backend/connectors/bridges/http.py`): the manifest module is an
+ordinary `native` manifest whose `BRIDGE = HttpBridge(OPERATIONS)` lists
+`HttpOperation`s instead of hand-written Python. Everything else in this
+ADR holds unchanged — manifest as tool ceiling, Friday-authored names and
+descriptions, strict serializers, scope checks, the read pipeline and
+audit, the governance twin and allowlist row.
+
+- **Pins** are the sha256 of each operation's declared shape (host,
+  host-parameter enums, path template, query mapping, projection, caps,
+  credential binding); `check_health` compares them without any network
+  call. Widening an operation is a reviewed manifest change.
+- **The executor is untrusting by construction**: DNS names only, every
+  resolved address public (IPv4-mapped, NAT64, 6to4 and Teredo unwrapped),
+  the connection made to that validated IP with the hostname as `Host`
+  and TLS SNI (no rebinding), `trust_env=False`, identity encoding, a
+  total deadline, streamed byte caps, a content-type allowlist, a JSON
+  depth cap, projection to declared fields only, no redirects except
+  declared same-host https ones, closed error codes only.
+- **Credentials** come only from the vault (Phase 15 D2), bound to the
+  manifest's own name, sent only as a header (never in a URL), never on a
+  redirect to another host; a response echoing the value is refused.
+- **Rate limit and cache** per manifest (shared across workspaces): a
+  fixed-window limit (`CONNECTOR_HTTP_PER_MINUTE`, `rate_limited`), an
+  upstream 429 mapped the same way, and a short cache of credential-less
+  results keyed on the operation pin and the argument hash.
+- **Writes** are not part of this amendment (Phase 15 branch 5).
+- `manage.py preflight` `connectors_http`: every declared host resolves
+  public and every pin matches (DNS lookups only, no request).
