@@ -1,13 +1,15 @@
 """Audit and log hygiene for channels (Phase 16 D1).
 
 No message text, no secret and no raw external id ever reaches an audit
-row or a log line: a peer is named by `peer_hash` -- a sha256 prefix over
-the account id and the external id (salted per account, so a short,
-guessable id such as a chat number is not a lookup key across accounts).
+row or a log line: a peer is named by `peer_hash` -- the 12-hex prefix of
+an HMAC-SHA256 over the account id and the external id, keyed from
+SECRET_KEY (so a short, guessable id such as a chat number cannot be
+recovered from an audit row by hashing candidates).
 """
 
-import hashlib
 import unicodedata
+
+from django.utils.crypto import salted_hmac
 
 from audit.services import record_audit
 
@@ -15,8 +17,15 @@ PEER_HASH_CHARS = 12
 DISPLAY_MAX_CHARS = 64
 
 
+# Fixed salt: the HMAC key is derived from SECRET_KEY, so a short, guessable
+# id (a chat number) cannot be brute-forced from an audit row alone.
+_PEER_HASH_SALT = "friday.channels.peer_hash"
+
+
 def peer_hash(account, external_id):
-    digest = hashlib.sha256(f"{account.pk}:{external_id}".encode()).hexdigest()
+    digest = salted_hmac(
+        _PEER_HASH_SALT, f"{account.pk}:{external_id}", algorithm="sha256"
+    ).hexdigest()
     return digest[:PEER_HASH_CHARS]
 
 

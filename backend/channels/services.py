@@ -142,7 +142,31 @@ def update_account(*, actor, channel, account_id, changes):
             setattr(locked, field, value)
         locked.save(update_fields=[*changed, "updated_at"])
         trail.record("channel.account.updated", account=locked, actor=actor, **changed)
+        if changed.get("personal") is False:
+            _rotate_peer_conversations(locked, actor=actor)
     return locked
+
+
+def _rotate_peer_conversations(account, *, actor):
+    """Review fix 3: personal -> non-personal gives every peer a new,
+    private conversation, so no earlier full-context history reaches an
+    empty-context turn. The old conversation stays (ADR-009)."""
+    for peer in ChannelPeer.objects.select_for_update().filter(account=account):
+        peer.conversation = create_conversation(
+            workspace=account.workspace,
+            actor=actor,
+            title=f"{account.get_kind_display()}: {peer.display or 'peer'}",
+            private=True,
+            channel=account.kind,
+        )
+        peer.save(update_fields=["conversation", "updated_at"])
+        trail.record(
+            "channel.peer.conversation_rotated",
+            account=account,
+            actor=actor,
+            resource=peer,
+            peer=trail.peer_hash(account, peer.external_id),
+        )
 
 
 # --- peers ---

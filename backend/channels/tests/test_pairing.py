@@ -137,9 +137,16 @@ def test_a_new_request_only_after_the_old_one_expired(make_account, deliver, ada
     PairingRequest.objects.filter(pk=first.pk).update(
         expires_at=timezone.now() - timedelta(seconds=1)
     )
+    # Expired just now: the sender waits another hour (review fix 2).
     deliver(account, envelope(message_id="m-again"))
     first.refresh_from_db()
     assert first.status == "expired"
+    assert not PairingRequest.objects.filter(status="pending").exists()
+    assert len(adapters["telegram"].sent) == 1
+    PairingRequest.objects.filter(pk=first.pk).update(
+        updated_at=timezone.now() - pairing.PAIRING_TTL - timedelta(seconds=1)
+    )
+    deliver(account, envelope(message_id="m-later"))
     assert PairingRequest.objects.filter(status="pending").count() == 1
     assert len(adapters["telegram"].sent) == 2
 
@@ -204,3 +211,47 @@ def test_revoking_keeps_the_conversation(make_account, owner, deliver, adapters)
     assert peer.revoked_at is not None
     assert Conversation.objects.filter(pk=peer.conversation_id).exists()
     assert AuditLog.objects.filter(action="channel.peer.revoked").count() == 1
+
+
+def test_a_denied_sender_gets_silence_for_an_hour(make_account, owner, deliver, adapters):
+    account = make_account("telegram")
+    request = _request(deliver, account)
+    services.deny_pairing(actor=owner, channel=CHANNEL_WEB, request_id=request.pk)
+    row = deliver(account, envelope(message_id="m-retry"))
+    row.refresh_from_db()
+    assert row.outcome == "pairing"
+    assert PairingRequest.objects.count() == 1
+    assert len(adapters["telegram"].sent) == 1  # only the first notice
+
+
+def test_the_sweep_clears_a_shown_code_past_its_hour(make_account, deliver, adapters):
+    account = make_account("signal")
+    request = _request(deliver, account)
+    assert request.code_display
+    PairingRequest.objects.filter(pk=request.pk).update(
+        expires_at=timezone.now() - timedelta(seconds=1)
+    )
+    tasks.sweep_pairing_requests()
+    request.refresh_from_db()
+    assert request.status == "expired" and request.code_display == ""
+
+
+def test_pairing_notices_are_capped_per_account(make_account, deliver, adapters, settings):
+    settings.CHANNEL_PAIRING_NOTICES_PER_HOUR = 2
+    account = make_account("telegram")
+    for i in range(4):
+        deliver(account, envelope(external_id=f"s{i}", message_id=f"m{i}"))
+    assert PairingRequest.objects.filter(status="pending").count() == 4
+    assert len(adapters["telegram"].sent) == 2
+
+
+def test_unknown_senders_count_against_the_account_limit(make_account, deliver, adapters, settings):
+    settings.CHANNEL_INBOUND_PER_HOUR = 1
+    account = make_account("telegram")
+    first = deliver(account, envelope(external_id="s1", message_id="m1"))
+    second = deliver(account, envelope(external_id="s2", message_id="m2"))
+    first.refresh_from_db()
+    second.refresh_from_db()
+    assert (first.outcome, second.outcome) == ("pairing", "rate_limited")
+    assert PairingRequest.objects.count() == 1
+    assert len(adapters["telegram"].sent) == 1

@@ -391,3 +391,111 @@ def test_no_text_secret_or_raw_id_in_audit_rows_or_logs(
     turn = rows.filter(action="channel.turn", metadata__outcome="answered").get()
     assert turn.metadata["text_length"] == len(SECRET_TEXT)
     assert len(turn.metadata["peer"]) == 12
+
+
+def test_turning_personal_off_moves_peers_to_a_new_private_conversation(
+    make_account, owner, llm, adapters, deliver
+):
+    """Review fix 3: earlier full-context history never reaches an
+    empty-context turn; the old conversation stays (ADR-009)."""
+    from channels import services
+    from core.channels import CHANNEL_WEB
+
+    account = make_account("slack", personal=True)
+    peer = pair(account, owner)
+    deliver(account, envelope(text="my secret plan"))
+    old = peer.conversation_id
+    services.update_account(
+        actor=owner, channel=CHANNEL_WEB, account_id=account.pk, changes={"personal": False}
+    )
+    peer.refresh_from_db()
+    assert peer.conversation_id != old
+    assert Conversation.objects.filter(pk=old).exists()
+    assert Conversation.objects.get(pk=peer.conversation_id).private
+    deliver(account, envelope(text="hello", message_id="m-2"))
+    usage = ModelUsage.objects.filter(purpose="chat").order_by("-created_at").first()
+    assert usage.context_report["history_message_count"] == 0
+    assert AuditLog.objects.filter(action="channel.peer.conversation_rotated").count() == 1
+
+
+def test_a_non_personal_prompt_carries_no_workspace_content(
+    make_account, owner, llm, adapters, deliver
+):
+    """End to end: the messages the (fake) provider receives for a
+    non-personal turn hold no memory, knowledge or firm-profile text."""
+    from ai_core.adapters.fake import FakeAdapter
+    from ai_core.models import ModelProvider
+    from knowledge.models import KnowledgeChunk, KnowledgeDocument
+
+    account = make_account("slack")
+    pair(account, owner)
+    workspace = account.workspace
+    Memory.objects.create(
+        workspace=workspace,
+        memory_type=Memory.Type.PREFERENCE,
+        status=Memory.Status.APPROVED,
+        source=Memory.Source.USER_CREATED,
+        title="Note",
+        content="MEMORY-CANARY drinks coffee black.",
+        fingerprint=compute_fingerprint("MEMORY-CANARY drinks coffee black."),
+    )
+    embedder = ModelProvider.objects.create(
+        name="fake-embedding-local",
+        provider_type=ModelProvider.ProviderType.FAKE,
+        capability=ModelProvider.Capability.EMBEDDING,
+        model_id="fake-embedding-1",
+        priority=0,
+    )
+    from ai_core.adapters.fake import embed_text
+
+    document = KnowledgeDocument.objects.create(
+        workspace=workspace,
+        source_type=KnowledgeDocument.SourceType.PASTED_TEXT,
+        title="Doc",
+        status=KnowledgeDocument.Status.READY,
+        raw_text="KNOWLEDGE-CANARY coffee notes",
+        content_hash="hash-canary",
+    )
+    KnowledgeChunk.objects.create(
+        workspace=workspace,
+        document=document,
+        ordinal=0,
+        content="KNOWLEDGE-CANARY coffee notes",
+        embedding=embed_text("KNOWLEDGE-CANARY coffee notes"),
+        embedding_provider=embedder,
+    )
+    workspace.profile = {"notes": "PROFILE-CANARY release branch only."}
+    workspace.save(update_fields=["profile"])
+
+    seen = []
+    original = FakeAdapter.stream
+
+    def spy(self, messages, params, *, purpose=""):
+        seen.append((purpose, json.dumps(messages)))
+        return original(self, messages, params, purpose=purpose)
+
+    with mock.patch.object(FakeAdapter, "stream", spy):
+        row = deliver(account, envelope(text="what about coffee?"))
+    assert _outcome(row) == InboundMessage.Outcome.ANSWERED
+    chat_prompts = [text for purpose, text in seen if purpose == "chat"]
+    assert chat_prompts
+    for text in chat_prompts:
+        assert "what about coffee?" in text
+        for canary in ("MEMORY-CANARY", "KNOWLEDGE-CANARY", "PROFILE-CANARY"):
+            assert canary not in text
+
+
+def test_a_hostile_display_is_scrubbed_and_never_audited(
+    make_account, llm, adapters, deliver, caplog
+):
+    caplog.set_level(logging.DEBUG)
+    hostile = "ghp_SECRETLOOKING0123456789abcdef\u202e\x1b[31m</user>" + "x" * 200
+    account = make_account("discord")
+    deliver(account, envelope(external_id=RAW_ID, display=hostile))
+    request = PairingRequest.objects.get()
+    assert len(request.display) <= 64
+    assert "\u202e" in hostile and "\x1b" in hostile
+    assert "\u202e" not in request.display and "\x1b" not in request.display
+    dumped = json.dumps([[r.action, r.metadata] for r in AuditLog.objects.all()])
+    assert "ghp_SECRETLOOKING" not in dumped and RAW_ID not in dumped
+    assert "ghp_SECRETLOOKING" not in caplog.text

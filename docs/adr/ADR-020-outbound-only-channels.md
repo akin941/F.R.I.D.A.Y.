@@ -37,13 +37,24 @@ scoping or the personal-data rules.
 3. **Senders are paired by an owner-approved code.** An unknown direct
    sender on a chat kind creates a `PairingRequest` with an 8-character
    code from an unambiguous alphabet (only its sha256 is stored, except
-   on a `silent` account where the web shows it to the owner). In `reply`
-   mode Friday answers once with the code; in `silent` mode nothing. The
+   on a `silent` account where the web shows it to the owner until the
+   request is decided or its hour ends). In `reply` mode Friday answers
+   once with the code (at most `CHANNEL_PAIRING_NOTICES_PER_HOUR` notices
+   per account); in `silent` mode nothing. **In silent mode the code check
+   adds nothing** — the owner copies the code the web shows — so approval
+   rests on the owner recognising the sender by its display name and
+   confirming out of band; only `reply` mode proves the approver saw what
+   the sender was sent. The
    owner approves on `/integrations` (web, JWT device session, owner only,
    denied inside unattended runs) by typing the code; the compare is
    constant time; five wrong codes lock approvals on that account for an
    hour. One pending request per sender, at most ten per account (the
-   eleventh replaces the oldest). **Email pairing is owner-initiated only**:
+   eleventh replaces the oldest); a sender denied, or whose request
+   expired, waits an hour before a new request. Unknown senders count
+   against the account's inbound rate limit. When the owner turns an
+   account's `personal` flag off, every peer moves to a new private
+   conversation (the old one stays), so no earlier full-context history
+   reaches an empty-context turn. **Email pairing is owner-initiated only**:
    the owner starts it on the web and mails the shown code from that
    address; every other unknown email sender gets silence. Telegram's
    web-minted `/link` code stays as a second path. A revoked peer is
@@ -70,7 +81,8 @@ scoping or the personal-data rules.
    remains only for a future VPS deployment.
 7. **Audit without content.** `channel.turn`, `channel.reply`,
    `channel.pairing.*`, `channel.account.*` and `channel.peer.*` rows carry
-   the kind, a salted sha256 prefix of the peer id, lengths, flags and
+   the kind, a peer hash (the 12-hex prefix of an HMAC-SHA256 over the
+   account and peer ids, keyed from `SECRET_KEY`), lengths, flags and
    outcomes — never message text, secrets or raw external ids; log lines
    follow the same rule. Channel secrets live in the credential vault
    under vault-only `channel_<kind>` stub manifests (no tools, never

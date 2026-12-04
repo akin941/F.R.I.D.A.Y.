@@ -1445,6 +1445,9 @@ TELEGRAM_WEBHOOK_SECRET = env("TELEGRAM_WEBHOOK_SECRET", default="")
 # Phase 16 D1: inbound turns per channel account per hour (on top of the
 # per-peer `chat` throttle); beyond it a message is dropped silently.
 CHANNEL_INBOUND_PER_HOUR = env.int("CHANNEL_INBOUND_PER_HOUR", default=60)
+# Pairing-code notices sent per channel account per hour; beyond it an
+# unknown sender's request is still recorded but nothing is sent.
+CHANNEL_PAIRING_NOTICES_PER_HOUR = env.int("CHANNEL_PAIRING_NOTICES_PER_HOUR", default=10)
 
 # Error tracking — active only when a DSN is configured.
 SENTRY_DSN = env("SENTRY_DSN", default="")

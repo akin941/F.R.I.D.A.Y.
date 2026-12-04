@@ -61,6 +61,8 @@ def code_matches(raw, code_hash):
 def expire_stale(queryset, *, now=None):
     """Mark pending requests past `expires_at` as expired (audited per row)."""
     now = now or timezone.now()
+    # Review fix 5: no shown code outlives its request's hour.
+    queryset.filter(expires_at__lte=now).exclude(code_display="").update(code_display="")
     expired = 0
     for request in queryset.filter(
         status=PairingRequest.Status.PENDING, expires_at__lte=now
@@ -90,6 +92,14 @@ def request_pairing(account, *, external_id, display="", now=None):
     expire_stale(account.pairing_requests.all(), now=now)
     pending = account.pairing_requests.filter(status=PairingRequest.Status.PENDING)
     if pending.filter(external_id=external_id).exists():
+        return None
+    # A sender denied, or whose request expired or was replaced, within the
+    # last PAIRING_TTL waits it out: silence, no new request, no notice.
+    if account.pairing_requests.filter(
+        external_id=external_id,
+        status__in=(PairingRequest.Status.DENIED, PairingRequest.Status.EXPIRED),
+        updated_at__gt=now - PAIRING_TTL,
+    ).exists():
         return None
     open_requests = list(pending.order_by("created_at", "pk"))
     while len(open_requests) >= MAX_PENDING_PER_ACCOUNT:

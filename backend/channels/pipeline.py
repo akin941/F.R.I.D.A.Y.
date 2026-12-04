@@ -76,6 +76,15 @@ def account_rate_limited(account):
     )
 
 
+def pairing_notices_limited(account):
+    """Pairing notices per account per hour (review fix 1): strangers
+    cannot make Friday spam codes. Beyond the cap the request is still
+    recorded for the owner, but nothing is sent."""
+    return _over_limit(
+        f"channel-pairing-notices:{account.pk}", settings.CHANNEL_PAIRING_NOTICES_PER_HOUR, 3600
+    )
+
+
 def _send(account, external_id, text, *, kind_of_send):
     """Deliver `text` to `external_id` through the kind's adapter and audit
     it (`channel.reply`: kind, peer hash, length, outcome)."""
@@ -127,6 +136,9 @@ def process(row):
         .first()
     )
     if peer is None:
+        # The per-account limit covers strangers too (review fix 1).
+        if account_rate_limited(account):
+            return Outcome.RATE_LIMITED, None
         return _unknown_sender(account, row), None
     if peer.revoked_at is not None:
         return Outcome.REVOKED, peer
@@ -148,6 +160,8 @@ def _unknown_sender(account, row):
         code = pairing.request_pairing(locked, external_id=row.external_id, display=row.display)
     if code is None:
         return Outcome.PAIRING if account.kind in pairing.CHAT_KINDS else Outcome.UNKNOWN_SENDER
+    if pairing_notices_limited(account):
+        return Outcome.PAIRING
     _send(
         account,
         row.external_id,
