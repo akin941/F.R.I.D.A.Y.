@@ -253,3 +253,30 @@ def test_queryset_writes_cannot_rewrite_a_definition(flow):
     with pytest.raises(ValueError):
         FlowVersion.objects.bulk_update(list(versions), ["sha256"])
     versions.update(status=FlowVersion.Status.RETIRED)
+
+
+def test_the_tick_reaps_stuck_runs_without_a_new_run(owner, flow):
+    from flows.tasks import tick
+
+    def make(status, **fields):
+        return FlowRun.objects.create(
+            workspace=flow.workspace,
+            flow=flow,
+            version=flow.versions.get(),
+            trigger_kind="manual",
+            requested_by=owner,
+            status=status,
+            **fields,
+        )
+
+    old = timezone.now() - timedelta(hours=1)
+    running = make(FlowRun.Status.RUNNING, started_at=old)
+    queued = make(FlowRun.Status.QUEUED)
+    FlowRun.objects.filter(pk=queued.pk).update(created_at=old)
+    fresh = make(FlowRun.Status.QUEUED)
+    tick()
+    for run in (running, queued, fresh):
+        run.refresh_from_db()
+    assert (running.status, running.error_code) == ("failed", "timeout")
+    assert (queued.status, queued.error_code) == ("failed", "timeout")
+    assert fresh.status == "queued"

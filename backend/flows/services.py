@@ -8,7 +8,7 @@ import json
 from datetime import timedelta
 
 from django.conf import settings
-from django.db import transaction
+from django.db import models, transaction
 from django.utils import timezone
 
 from audit.models import AuditLog
@@ -293,21 +293,49 @@ def _resume_decided(workspace):
         redispatch_if_decided(run_id)
 
 
-def _reap_stuck(workspace):
-    """Runs left `running` by a dead worker past twice the timeout."""
-    cutoff = timezone.now() - timedelta(seconds=2 * settings.FLOWS_RUN_TIMEOUT_S + 60)
-    stuck = list(
-        FlowRun.objects.filter(
-            workspace=workspace, status=FlowRun.Status.RUNNING, started_at__lt=cutoff
-        ).values_list("pk", flat=True)
+def _stuck_filter(cutoff):
+    """Runs left `running` by a dead worker, or `queued` with a lost
+    dispatch, past twice the timeout."""
+    return models.Q(status=FlowRun.Status.RUNNING, started_at__lt=cutoff) | models.Q(
+        status=FlowRun.Status.QUEUED, created_at__lt=cutoff
     )
-    for run_id in stuck:
-        reaped = FlowRun.objects.filter(pk=run_id, status=FlowRun.Status.RUNNING).update(
+
+
+def _stuck_cutoff():
+    return timezone.now() - timedelta(seconds=2 * settings.FLOWS_RUN_TIMEOUT_S + 60)
+
+
+def _reap_stuck(workspace):
+    cutoff = _stuck_cutoff()
+    stuck = list(
+        FlowRun.objects.filter(_stuck_filter(cutoff), workspace=workspace).values_list(
+            "pk", "status"
+        )
+    )
+    for run_id, run_status in stuck:
+        reaped = FlowRun.objects.filter(pk=run_id, status=run_status).update(
             status=FlowRun.Status.FAILED, error_code="timeout", finished_at=timezone.now()
         )
         if reaped:
             record_finished(FlowRun.objects.get(pk=run_id))
     _resume_decided(workspace)
+
+
+def reap_stuck_runs():
+    """Every tick: reap stuck runs and resume runs whose card was decided
+    (a lost dispatch), in every workspace that has one -- not only when a
+    new run starts."""
+    from workspaces.models import Workspace
+
+    workspace_ids = set(
+        FlowRun.objects.filter(_stuck_filter(_stuck_cutoff())).values_list(
+            "workspace_id", flat=True
+        )
+    ) | set(
+        FlowRun.objects.filter(status=FlowRun.Status.WAITING).values_list("workspace_id", flat=True)
+    )
+    for workspace in Workspace.objects.filter(pk__in=workspace_ids):
+        _reap_stuck(workspace)
 
 
 def request_run(flow, *, actor, channel, run_input=None):
