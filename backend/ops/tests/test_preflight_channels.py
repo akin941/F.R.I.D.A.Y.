@@ -175,3 +175,99 @@ def test_one_run_channels_iteration_makes_a_healthy_telegram_account_pass(owner_
     finally:
         adapter._transport = saved
         adapter._webhook_cleared.discard(account.pk)
+
+
+@pytest.fixture
+def streaming_adapters():
+    """Swap the registered Discord/Slack adapters for ones on fakes."""
+    from channels.adapters import get_adapter, register_adapter, unregister_adapter
+
+    saved = {kind: get_adapter(kind) for kind in ("discord", "slack")}
+
+    def install(*adapters):
+        for adapter in adapters:
+            unregister_adapter(adapter.kind)
+            register_adapter(adapter)
+
+    yield install
+    for kind, adapter in saved.items():
+        unregister_adapter(kind)
+        if adapter is not None:
+            register_adapter(adapter)
+
+
+def test_discord_and_slack_sessions_make_channels_poll_pass_or_warn(
+    owner_ws, settings, streaming_adapters
+):
+    """Phase 16 D4 end to end: one runner iteration starts a session per
+    streaming account (inline here: a real session thread would not see the
+    test transaction); the gateway's READY and Slack's hello stamp
+    `last_ok_at`, so `channels_poll` goes PASS; a refused token is a WARN
+    with its closed code and never the token."""
+    import httpx
+
+    from channels.adapters.discord import DiscordAdapter
+    from channels.adapters.slack import SlackAdapter
+    from channels.models import ChannelAccount
+    from channels.runner import Runner
+    from channels.tests.fakes import Clock, Dialer, FakeWs
+    from connectors import credentials
+    from core.channels import CHANNEL_WEB
+
+    settings.FRIDAY_CREDENTIAL_KEY = Fernet.generate_key().decode()
+    owner, workspace = owner_ws
+    for connector, name, value in (
+        ("channel_discord", "bot_token", "DISCORD-TOKEN-CANARY"),
+        ("channel_slack", "app_token", "xapp-CANARY"),
+        ("channel_slack", "bot_token", "xoxb-CANARY"),
+    ):
+        credentials.create_credential(
+            actor=owner,
+            workspace=workspace,
+            channel=CHANNEL_WEB,
+            connector=connector,
+            name=name,
+            kind="bearer",
+            value=value,
+        )
+    discord = ChannelAccount.objects.create(
+        workspace=workspace, kind="discord", enabled=True, pairing_mode="silent"
+    )
+    slack = ChannelAccount.objects.create(
+        workspace=workspace, kind="slack", enabled=True, pairing_mode="silent"
+    )
+    clock = Clock()
+    hello = {"op": 10, "d": {"heartbeat_interval": 45000}}
+    ready = {"op": 0, "s": 1, "t": "READY", "d": {"session_id": "s", "user": {"id": "9"}}}
+    slack_auth = {"ok": True}
+
+    def slack_api(request):
+        if not slack_auth["ok"]:
+            return httpx.Response(200, json={"ok": False, "error": "invalid_auth"})
+        return httpx.Response(200, json={"ok": True, "url": "wss://wss-primary.slack.com/l/?t=1"})
+
+    streaming_adapters(
+        DiscordAdapter(
+            ws_connect=Dialer(FakeWs([hello, ready], clock=clock)),
+            monotonic=clock,
+            rng=lambda: 1.0,
+        ),
+        SlackAdapter(
+            transport=httpx.MockTransport(slack_api),
+            ws_connect=Dialer(FakeWs([{"type": "hello"}, {"type": "disconnect"}], clock=clock)),
+            monotonic=clock,
+        ),
+    )
+    loop = Runner(sleep=lambda s: None, monotonic=clock, spawn=lambda target: target())
+    assert preflight._check_channels_poll().status == WARN
+    assert loop.run_once() == {discord.pk: "started", slack.pk: "started"}
+    row = preflight._check_channels_poll()
+    assert row.status == PASS, row.detail
+
+    slack_auth["ok"] = False
+    ChannelAccount.objects.filter(pk=slack.pk).update(last_ok_at=None)
+    assert loop.run_once()[slack.pk] == "started"  # Slack asked for a reconnect
+    assert loop.run_once()[slack.pk] == "auth_failed"
+    row = preflight._check_channels_poll()
+    assert row.status == WARN and "slack@" in row.detail and "=auth_failed" in row.detail
+    assert "CANARY" not in row.detail
