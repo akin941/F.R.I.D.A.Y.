@@ -1,0 +1,26 @@
+from celery import shared_task
+from django.conf import settings
+
+from flows import engine, services
+from flows.models import FlowRun
+
+
+@shared_task(
+    name="flows.tasks.execute_run",
+    # The engine checks FLOWS_RUN_TIMEOUT_S between steps; this hard limit
+    # ends a step that never returns.
+    time_limit=settings.FLOWS_RUN_TIMEOUT_S + 60,
+)
+def execute_run(run_id: str) -> None:
+    """Execute one flow run (payload: the run id only). A missing or
+    already-claimed run is a no-op."""
+    run = (
+        FlowRun.objects.select_related("version", "workspace", "requested_by")
+        .filter(pk=run_id)
+        .first()
+    )
+    if run is None:
+        return
+    finished = engine.execute(run)
+    if finished.status in FlowRun.TERMINAL and finished.started_at is not None:
+        services.record_finished(finished)

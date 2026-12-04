@@ -1,0 +1,154 @@
+"""Flows (Phase 14 D2, ADR-019 Proposed).
+
+- `Flow`: an owner-authored automation in one workspace.
+- `FlowVersion`: an immutable definition (JSON + sha256). Only `status`,
+  `approved_by` and `approved_at` may change after creation (branch 2
+  approves versions; branch 1 runs drafts manually, attended).
+- `FlowRun`: one execution of one version.
+- `FlowStepRun`: one step (or one `foreach` iteration's step) of a run;
+  its output is scrubbed and bounded before it is stored.
+"""
+
+from django.conf import settings
+from django.db import models
+
+from core.db import WorkspaceScopedModel
+from core.models import TimestampedModel
+
+
+class Flow(WorkspaceScopedModel, TimestampedModel):
+    name = models.CharField(max_length=80)
+    description = models.CharField(max_length=500, blank=True, default="")
+    enabled = models.BooleanField(default=True)
+    created_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL, on_delete=models.PROTECT, related_name="+"
+    )
+
+    class Meta:
+        indexes = [models.Index(fields=["workspace", "-created_at"])]
+
+
+class FlowVersionQuerySet(models.QuerySet):
+    def update(self, **kwargs):
+        if set(kwargs) - FlowVersion.MUTABLE_FIELDS - {"updated_at"}:
+            raise ValueError("A flow version's definition is immutable.")
+        return super().update(**kwargs)
+
+    def bulk_update(self, objs, fields, *args, **kwargs):
+        if set(fields) - FlowVersion.MUTABLE_FIELDS - {"updated_at"}:
+            raise ValueError("A flow version's definition is immutable.")
+        return super().bulk_update(objs, fields, *args, **kwargs)
+
+
+class FlowVersion(TimestampedModel):
+    """No `workspace_id` of its own: a version is reached only through its
+    flow (`Flow.objects.for_actor()`), and the views never query versions
+    or step runs directly."""
+
+    class Status(models.TextChoices):
+        DRAFT = "draft"
+        APPROVED = "approved"
+        RETIRED = "retired"
+
+    flow = models.ForeignKey(Flow, on_delete=models.CASCADE, related_name="versions")
+    number = models.PositiveIntegerField()
+    definition = models.JSONField()
+    sha256 = models.CharField(max_length=64)
+    status = models.CharField(max_length=10, choices=Status.choices, default=Status.DRAFT)
+    # ADR-019 decision 2 (branch 2): the effect allowlist computed at
+    # approval. Empty for a draft.
+    effect_allowlist = models.JSONField(default=list, blank=True)
+    created_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL, on_delete=models.PROTECT, related_name="+"
+    )
+    approved_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        related_name="+",
+    )
+    approved_at = models.DateTimeField(null=True, blank=True)
+
+    objects = FlowVersionQuerySet.as_manager()
+
+    # `effect_allowlist` is not editable after creation; branch 2's
+    # approval transition is the one place allowed to set it, together
+    # with `status`.
+    MUTABLE_FIELDS = frozenset({"status", "approved_by", "approved_at"})
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(fields=["flow", "number"], name="flow_version_number_unique")
+        ]
+        ordering = ["-number"]
+
+    def save(self, *args, **kwargs):
+        update_fields = kwargs.get("update_fields")
+        if not self._state.adding and (
+            update_fields is None or set(update_fields) - self.MUTABLE_FIELDS
+        ):
+            raise ValueError("A flow version's definition is immutable.")
+        super().save(*args, **kwargs)
+
+
+class FlowRun(WorkspaceScopedModel, TimestampedModel):
+    class Status(models.TextChoices):
+        QUEUED = "queued"
+        RUNNING = "running"
+        WAITING = "waiting"
+        SUCCEEDED = "succeeded"
+        FAILED = "failed"
+        CANCELLED = "cancelled"
+
+    TERMINAL = frozenset({Status.SUCCEEDED, Status.FAILED, Status.CANCELLED})
+
+    class TriggerKind(models.TextChoices):
+        MANUAL = "manual"
+
+    flow = models.ForeignKey(Flow, on_delete=models.CASCADE, related_name="runs")
+    version = models.ForeignKey(FlowVersion, on_delete=models.PROTECT, related_name="runs")
+    trigger_kind = models.CharField(max_length=10, choices=TriggerKind.choices)
+    status = models.CharField(max_length=10, choices=Status.choices, default=Status.QUEUED)
+    error_code = models.CharField(max_length=32, blank=True, default="")
+    requested_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL, on_delete=models.PROTECT, related_name="+"
+    )
+    started_at = models.DateTimeField(null=True, blank=True)
+    finished_at = models.DateTimeField(null=True, blank=True)
+    # The run's input object (manual runs: the owner's JSON, <= 8 KB).
+    input = models.JSONField(default=dict, blank=True)
+    # The `notify` steps' rendered texts, in order (bounded, scrubbed).
+    messages = models.JSONField(default=list, blank=True)
+    step_count = models.PositiveIntegerField(default=0)
+
+    class Meta:
+        indexes = [
+            models.Index(fields=["workspace", "-created_at"]),
+            models.Index(fields=["flow", "-created_at"]),
+        ]
+
+
+class FlowStepRun(TimestampedModel):
+    """Reached only through its run (`FlowRun.objects.for_actor()`)."""
+
+    class Status(models.TextChoices):
+        SUCCEEDED = "succeeded"
+        SKIPPED = "skipped"
+        FAILED = "failed"
+
+    run = models.ForeignKey(FlowRun, on_delete=models.CASCADE, related_name="steps")
+    step_id = models.CharField(max_length=32)
+    # Where the step ran: its id, or `loop[2].inner` inside a foreach.
+    path = models.CharField(max_length=200)
+    kind = models.CharField(max_length=12)
+    position = models.PositiveIntegerField()
+    status = models.CharField(max_length=10, choices=Status.choices)
+    attempt = models.PositiveSmallIntegerField(default=1)
+    output = models.JSONField(null=True, blank=True)
+    output_truncated = models.BooleanField(default=False)
+    error_code = models.CharField(max_length=32, blank=True, default="")
+    duration_ms = models.PositiveIntegerField(default=0)
+
+    class Meta:
+        ordering = ["position"]

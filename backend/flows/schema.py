@@ -1,0 +1,204 @@
+"""The flow definition schema v1 (Phase 14 D3).
+
+`validate_definition(definition, *, read_tools)` returns a normalized copy
+or raises `DefinitionError` with a list of `(path, code)` problems. Strict:
+unknown keys, kinds, operators, roots and filters are refused. The read
+tool names are passed in (the caller lists the registry) so this module
+stays pure.
+"""
+
+import json
+import re
+
+from django.conf import settings
+
+from flows import templates
+
+SCHEMA_VERSION = 1
+STEP_ID_RE = re.compile(r"^[a-z][a-z0-9_]{0,31}$")
+TRIGGER_KINDS = frozenset({"manual"})
+STEP_KINDS = frozenset({"read", "transform", "foreach", "notify"})
+CONDITION_OPS = frozenset({"eq", "ne", "gt", "ge", "lt", "le", "contains", "empty", "not_empty"})
+UNARY_OPS = frozenset({"empty", "not_empty"})
+MAX_DEFINITION_BYTES = 32 * 1024
+MAX_NOTIFY_CHARS = 500
+MAX_FOREACH_DEPTH = 2
+RESERVED_NAMES = templates.ROOTS
+
+_STEP_KEYS = {
+    "read": {"id", "kind", "when", "tool", "args"},
+    "transform": {"id", "kind", "when", "set"},
+    "foreach": {"id", "kind", "when", "items", "as", "steps"},
+    "notify": {"id", "kind", "when", "text"},
+}
+
+
+class DefinitionError(ValueError):
+    code = "invalid_definition"
+
+    def __init__(self, problems):
+        self.problems = list(problems)
+        super().__init__("invalid flow definition")
+
+
+class _Checker:
+    def __init__(self, read_tools):
+        self.read_tools = frozenset(read_tools)
+        self.problems: list[tuple[str, str]] = []
+        self.ids: set[str] = set()
+        self.count = 0
+
+    def problem(self, path, code):
+        self.problems.append((path, code))
+
+    def template(self, path, value, roots):
+        try:
+            templates.check(value, extra_roots=roots)
+        except templates.TemplateError:
+            self.problem(path, "template_error")
+
+    def condition(self, path, when, roots):
+        if not isinstance(when, dict):
+            self.problem(path, "not_an_object")
+            return
+        unknown = set(when) - {"left", "op", "right"}
+        if unknown:
+            self.problem(path, "unknown_keys")
+        op = when.get("op")
+        if op not in CONDITION_OPS:
+            self.problem(f"{path}.op", "unknown_operator")
+        if "left" not in when:
+            self.problem(f"{path}.left", "required")
+        if op not in UNARY_OPS and op in CONDITION_OPS and "right" not in when:
+            self.problem(f"{path}.right", "required")
+        self.template(path, {k: v for k, v in when.items() if k != "op"}, roots)
+
+    def steps(self, path, steps, roots, depth):
+        if not isinstance(steps, list) or not steps:
+            self.problem(path, "required")
+            return
+        for index, step in enumerate(steps):
+            self.step(f"{path}[{index}]", step, roots, depth)
+
+    def step(self, path, step, roots, depth):
+        self.count += 1
+        if not isinstance(step, dict):
+            self.problem(path, "not_an_object")
+            return
+        kind = step.get("kind")
+        if kind not in STEP_KINDS:
+            self.problem(f"{path}.kind", "unknown_kind")
+            return
+        unknown = set(step) - _STEP_KEYS[kind]
+        if unknown:
+            self.problem(path, "unknown_keys")
+        step_id = step.get("id")
+        if not isinstance(step_id, str) or not STEP_ID_RE.match(step_id):
+            self.problem(f"{path}.id", "bad_id")
+        elif step_id in self.ids or step_id in RESERVED_NAMES:
+            self.problem(f"{path}.id", "duplicate_id")
+        else:
+            self.ids.add(step_id)
+        if "when" in step:
+            self.condition(f"{path}.when", step["when"], roots)
+        getattr(self, f"kind_{kind}")(path, step, roots, depth)
+
+    def kind_read(self, path, step, roots, depth):
+        if step.get("tool") not in self.read_tools:
+            self.problem(f"{path}.tool", "unknown_tool")
+        args = step.get("args", {})
+        if not isinstance(args, dict):
+            self.problem(f"{path}.args", "not_an_object")
+        else:
+            self.template(f"{path}.args", args, roots)
+
+    def kind_transform(self, path, step, roots, depth):
+        fields = step.get("set")
+        if not isinstance(fields, dict) or not fields:
+            self.problem(f"{path}.set", "required")
+            return
+        for key in fields:
+            if not isinstance(key, str) or not STEP_ID_RE.match(key):
+                self.problem(f"{path}.set", "bad_field_name")
+        self.template(f"{path}.set", fields, roots)
+
+    def kind_foreach(self, path, step, roots, depth):
+        if depth >= MAX_FOREACH_DEPTH:
+            self.problem(path, "too_deep")
+            return
+        items = step.get("items")
+        if not isinstance(items, str) or "{{" not in items:
+            self.problem(f"{path}.items", "required")
+        else:
+            self.template(f"{path}.items", items, roots)
+        name = step.get("as", "item")
+        if (
+            not isinstance(name, str)
+            or not STEP_ID_RE.match(name)
+            or name in RESERVED_NAMES - {"item"}
+        ):
+            self.problem(f"{path}.as", "bad_id")
+            name = "item"
+        self.steps(f"{path}.steps", step.get("steps"), roots | {name}, depth + 1)
+
+    def kind_notify(self, path, step, roots, depth):
+        text = step.get("text")
+        if not isinstance(text, str) or not text.strip():
+            self.problem(f"{path}.text", "required")
+            return
+        if len(text) > MAX_NOTIFY_CHARS:
+            self.problem(f"{path}.text", "too_long")
+        self.template(f"{path}.text", text, roots)
+
+
+def validate_definition(definition, *, read_tools) -> dict:
+    if not isinstance(definition, dict):
+        raise DefinitionError([("", "not_an_object")])
+    try:
+        size = len(json.dumps(definition, ensure_ascii=False).encode())
+    except (TypeError, ValueError):
+        raise DefinitionError([("", "not_json")]) from None
+    if size > MAX_DEFINITION_BYTES:
+        raise DefinitionError([("", "too_large")])
+    checker = _Checker(read_tools)
+    unknown = set(definition) - {"schema", "trigger", "steps"}
+    if unknown:
+        checker.problem("", "unknown_keys")
+    if definition.get("schema") != SCHEMA_VERSION:
+        checker.problem("schema", "unsupported_schema")
+    trigger = definition.get("trigger")
+    if not isinstance(trigger, dict) or trigger.get("kind") not in TRIGGER_KINDS:
+        checker.problem("trigger.kind", "unknown_trigger")
+    elif set(trigger) - {"kind"}:
+        checker.problem("trigger", "unknown_keys")
+    checker.steps("steps", definition.get("steps"), frozenset(), 0)
+    if checker.count > settings.FLOWS_MAX_STEPS:
+        checker.problem("steps", "too_many_steps")
+    if checker.problems:
+        raise DefinitionError(checker.problems)
+    return json.loads(json.dumps(definition))
+
+
+def canonical_json(definition: dict) -> str:
+    return json.dumps(definition, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+
+
+def definition_sha256(definition: dict) -> str:
+    import hashlib
+
+    return hashlib.sha256(canonical_json(definition).encode()).hexdigest()
+
+
+def read_tools_used(definition: dict) -> list[str]:
+    """Every read tool a (valid) definition names, sorted and unique."""
+    found: set[str] = set()
+
+    def walk(steps):
+        for step in steps or []:
+            if step.get("kind") == "read":
+                found.add(step["tool"])
+            if step.get("kind") == "foreach":
+                walk(step.get("steps"))
+
+    walk(definition.get("steps"))
+    return sorted(found)

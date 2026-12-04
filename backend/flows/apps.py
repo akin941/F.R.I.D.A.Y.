@@ -1,0 +1,11 @@
+from django.apps import AppConfig
+
+
+class FlowsConfig(AppConfig):
+    """Phase 14 (ADR-019 Proposed): owner-authored automation flows.
+    May import `core`, `workspaces`, `accounts`, `audit`, `tools`,
+    `ai_core` and the memory scrubber; no app imports `flows` except
+    `assistant`, `hud` and `ops` (import-linter)."""
+
+    default_auto_field = "django.db.models.BigAutoField"
+    name = "flows"
