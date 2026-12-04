@@ -18,7 +18,9 @@ checked) instead of adding a second WebSocket library.
   `close_code`. No exception carries the URL: Slack's Socket Mode URL holds
   a connection ticket.
 - A message larger than `MAX_MESSAGE_BYTES` closes the connection (1009):
-  the `channels` process runs in 256 MB.
+  the `channels` process runs in 256 MB. Frames are only processed inside
+  `recv()` (never during `connect()`), so the outcome does not depend on
+  whether the first frame shared a TCP segment with the 101.
 """
 
 import socket
@@ -110,6 +112,10 @@ class WsConnection:
         """The next complete text message, or None after `timeout` seconds
         without one. Raises `WsClosed`."""
         deadline = self._monotonic() + max(0.0, timeout)
+        if not self._closed:
+            # Events already buffered (frames that came with the 101 or
+            # after the last complete message) before the first socket read.
+            self._drain()
         while True:
             if self._pending:
                 return self._pending.pop(0)
@@ -217,9 +223,11 @@ def connect(
             ws.receive_data(data)
             for event in ws.events():
                 if isinstance(event, AcceptConnection):
-                    connection = WsConnection(sock, ws, monotonic=monotonic)
-                    connection._drain()  # frames that arrived with the 101
-                    return connection
+                    # Frames that arrived in the same read as the 101 stay
+                    # buffered in `ws`; the first `recv()` drains them, so a
+                    # data frame (even an oversized one) never fails the
+                    # handshake itself.
+                    return WsConnection(sock, ws, monotonic=monotonic)
                 if isinstance(event, RejectConnection):
                     code = "auth_failed" if event.status_code in (401, 403) else "handshake_refused"
                     raise WsClosed(code)
