@@ -1351,10 +1351,17 @@ DEPLOY_PENDING_RECOVERY_GRACE_SECONDS = env.int("DEPLOY_PENDING_RECOVERY_GRACE_S
 
 # --- Telegram bot (MVP 9 §4) ---
 
-# Bot API token from @BotFather -- used only server-side by
-# integrations/telegram_client.py to call the Bot API. Never the same
-# value as TELEGRAM_WEBHOOK_SECRET below.
+# Bot API token from @BotFather -- the fallback when the credential vault
+# holds no `channel_telegram/bot_token` (Phase 16 D1); used only server-side
+# to call the Bot API. Never the same value as TELEGRAM_WEBHOOK_SECRET below.
 TELEGRAM_BOT_TOKEN = env("TELEGRAM_BOT_TOKEN", default="")
+# Phase 16 D3 (ADR-020 decision 6): `poll` (default) -- `manage.py
+# run_channels` long-polls getUpdates, nothing listens, and the webhook view
+# answers 404; `webhook` -- only for a future VPS: the webhook view accepts
+# Telegram's calls (secret header) and nothing polls.
+TELEGRAM_MODE = env("TELEGRAM_MODE", default="poll")
+if TELEGRAM_MODE not in ("poll", "webhook"):
+    raise ImproperlyConfigured("TELEGRAM_MODE must be 'poll' or 'webhook'.")
 
 # --- Proactive runs (Phase 12 D2-D5, ADR-016) ---
 # A probe slower than this is flagged in its run row and in preflight

@@ -2,7 +2,7 @@ import pytest
 
 from accounts.services import register_user
 from ai_core.models import ModelProvider, PromptTemplate, PromptVersion
-from channels.adapters import register_adapter, unregister_adapter
+from channels.adapters import get_adapter, register_adapter, unregister_adapter
 from channels.adapters.fake import FakeAdapter
 from channels.envelope import Envelope
 from channels.models import ChannelAccount
@@ -68,13 +68,18 @@ def llm(db):
 
 @pytest.fixture
 def adapters():
-    """A FakeAdapter registered for every kind, unregistered afterwards."""
+    """A FakeAdapter registered for every kind (in place of the real
+    Telegram adapter), the real ones restored afterwards."""
     fakes = {kind: FakeAdapter(kind) for kind in CHANNEL_KINDS}
-    for adapter in fakes.values():
+    real = {kind: get_adapter(kind) for kind in CHANNEL_KINDS}
+    for kind, adapter in fakes.items():
+        unregister_adapter(kind)
         register_adapter(adapter)
     yield fakes
     for kind in fakes:
         unregister_adapter(kind)
+        if real[kind] is not None:
+            register_adapter(real[kind])
 
 
 @pytest.fixture

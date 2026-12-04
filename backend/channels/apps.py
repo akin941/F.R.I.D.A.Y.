@@ -14,3 +14,13 @@ class ChannelsConfig(AppConfig):
     default_auto_field = "django.db.models.BigAutoField"
     name = "channels"
     label = "channels"
+
+    def ready(self):
+        # The real adapters (Phase 16 D3+). Registering one opens nothing:
+        # Telegram only dials out, from `manage.py run_channels` (polls)
+        # and from a worker sending a reply.
+        from channels.adapters import get_adapter, register_adapter
+        from channels.adapters.telegram import TelegramAdapter
+
+        if get_adapter(TelegramAdapter.kind) is None:
+            register_adapter(TelegramAdapter())

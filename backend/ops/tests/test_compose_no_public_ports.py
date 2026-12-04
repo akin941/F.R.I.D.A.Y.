@@ -238,3 +238,24 @@ def test_the_caddyfile_binds_the_lan_address_only():
     assert "reverse_proxy 127.0.0.1:8002" in directives
     assert not any("0.0.0.0" in line for line in directives)
     assert not any(line.startswith("bind") and line != "bind 192.168.1.20" for line in directives)
+
+
+def test_the_channels_poller_publishes_nothing_and_stays_small():
+    """Phase 16 D3: the `channels` service only dials out (Telegram long
+    polling): no port, no host network, the worker's image and env, a
+    256 MB memory cap (8 GB Mac), and the run_channels command; the daily
+    and Mac overrides add settings, never a port."""
+    docker = REPO / "deploy" / "docker"
+    base = _load(docker / "compose.yml")["services"]
+    channels = base["channels"]
+    worker = base["worker"]
+    assert "ports" not in channels and "expose" not in channels
+    assert channels.get("network_mode") is None
+    assert channels["build"] == worker["build"]
+    assert channels["environment"] == worker["environment"]
+    assert channels["command"] == "uv run python manage.py run_channels"
+    assert channels["mem_limit"] == "256m"
+    assert channels["environment"]["TELEGRAM_MODE"] == "${TELEGRAM_MODE:-poll}"
+    for name in ("compose.daily.yml", "compose.mac.yml"):
+        override = _load(docker / name)["services"]["channels"]
+        assert set(override) == {"environment"}, name

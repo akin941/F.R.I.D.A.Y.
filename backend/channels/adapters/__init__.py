@@ -3,9 +3,11 @@
 An adapter only dials out: it receives (long poll, websocket, local daemon,
 IMAP), normalises each message to an `Envelope` and hands it to
 `channels.ingest.accept_envelope` -- it never runs the LLM inline -- and it
-sends a reply text to one peer's immutable id. Branch 1 ships the interface
-and `FakeAdapter`; the real adapters register themselves in later branches
-(D3-D6).
+sends a reply text to one peer's immutable id. A pollable adapter
+(`pollable = True`) also offers `poll_once(account)` for `manage.py
+run_channels`. The real adapters register at startup
+(`ChannelsConfig.ready`): Telegram since D3 (`channels.adapters.telegram`);
+tests swap in `FakeAdapter`.
 """
 
 from channels.adapters.base import ChannelAdapter, SendFailed
