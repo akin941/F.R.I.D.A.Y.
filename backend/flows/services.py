@@ -237,6 +237,16 @@ def retire_version(version, *, actor, channel):
     return version
 
 
+def _resume_decided(workspace):
+    """Waiting runs whose card is already decided (a lost dispatch)."""
+    from flows.engine import redispatch_if_decided
+
+    for run_id in FlowRun.objects.filter(
+        workspace=workspace, status=FlowRun.Status.WAITING
+    ).values_list("pk", flat=True)[:50]:
+        redispatch_if_decided(run_id)
+
+
 def _reap_stuck(workspace):
     """Runs left `running` by a dead worker past twice the timeout."""
     cutoff = timezone.now() - timedelta(seconds=2 * settings.FLOWS_RUN_TIMEOUT_S + 60)
@@ -251,6 +261,7 @@ def _reap_stuck(workspace):
         )
         if reaped:
             record_finished(FlowRun.objects.get(pk=run_id))
+    _resume_decided(workspace)
 
 
 def request_run(flow, *, actor, channel, run_input=None):

@@ -12,12 +12,15 @@ Errors never store exception text: each failure is a closed code.
 `UnattendedDenied` is a `BaseException`; it is caught by name per step.
 """
 
+import hashlib
 import json
 import re
 import time
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 
 from django.conf import settings
+from django.db import connection
 from django.utils import timezone
 
 from ai_core.exceptions import BudgetExceeded, GatewayError
@@ -72,6 +75,23 @@ class Paused(Exception):
         self.request_id = request_id
         self.index = index
         super().__init__("paused")
+
+
+@contextmanager
+def _workspace_lock(workspace_id):
+    """A session-level Postgres advisory lock per workspace (no-op on other
+    databases)."""
+    if connection.vendor != "postgresql":
+        yield
+        return
+    key = int(hashlib.sha256(f"flows-cards:{workspace_id}".encode()).hexdigest()[:15], 16)
+    with connection.cursor() as cursor:
+        cursor.execute("SELECT pg_advisory_lock(%s)", [key])
+    try:
+        yield
+    finally:
+        with connection.cursor() as cursor:
+            cursor.execute("SELECT pg_advisory_unlock(%s)", [key])
 
 
 def proposable_gated_tools() -> list[str]:
@@ -367,31 +387,57 @@ class Engine:
         """Propose the gated tool as a card (origin `flow`) and pause. The
         owner decides it on /approvals; a decision resumes the run."""
         from approvals.models import ApprovalRequest
-        from approvals.services import ApprovalServiceError, create_request
+        from approvals.services import ApprovalServiceError, create_request, revoke_request
 
-        pending = ApprovalRequest.objects.filter(
-            workspace=self.workspace,
-            origin=ApprovalRequest.Origin.FLOW,
-            status=ApprovalRequest.Status.PENDING,
-        ).count()
-        if pending >= settings.FLOWS_MAX_PENDING_CARDS:
-            raise StepFailed("card_limit")
         tool = registry.get_tool(step["tool"])
         if tool is None or not tool.gated or step["tool"] not in proposable_gated_tools():
             raise StepFailed("card_refused")
         args = _scrubbed(templates.render(step.get("args", {}), context, extra_roots=extra))
         payload = {"arguments": args} if tool.draft_arguments is not None else args
-        try:
-            request = create_request(
+        # `create_request` runs some tools' prechecks outside any transaction,
+        # so the cap is held by a per-workspace advisory lock instead.
+        with _workspace_lock(self.workspace.pk):
+            pending = ApprovalRequest.objects.filter(
                 workspace=self.workspace,
-                actor=self.actor,
-                tool_name=step["tool"],
-                payload=payload,
                 origin=ApprovalRequest.Origin.FLOW,
-                channel=CHANNEL_SYSTEM,
-            )
-        except (ApprovalServiceError, registry.ToolValidationError):
-            raise StepFailed("card_refused") from None
+                status=ApprovalRequest.Status.PENDING,
+            ).count()
+            if pending >= settings.FLOWS_MAX_PENDING_CARDS:
+                raise StepFailed("card_limit")
+            try:
+                request = create_request(
+                    workspace=self.workspace,
+                    actor=self.actor,
+                    tool_name=step["tool"],
+                    payload=payload,
+                    origin=ApprovalRequest.Origin.FLOW,
+                    channel=CHANNEL_SYSTEM,
+                )
+            except (ApprovalServiceError, registry.ToolValidationError):
+                raise StepFailed("card_refused") from None
+        # Wait at once, with everything a resume needs, so a decision can
+        # never find the run half-paused.
+        output = {"request_id": str(request.pk), "decision": "pending"}
+        context["steps"][step["id"]] = output
+        waiting = FlowRun.objects.filter(pk=self.run.pk, status=FlowRun.Status.RUNNING).update(
+            status=FlowRun.Status.WAITING,
+            waiting_request_id=request.pk,
+            messages=self.state.messages,
+            step_count=self.state.executed,
+            state={
+                "steps": context["steps"],
+                "next": self.top_index + 1,
+                "approval_step": step["id"],
+                "executed": self.state.executed,
+                "position": self.state.position + 1,
+                "stored_bytes": self.state.stored_bytes,
+                "messages": self.state.messages,
+            },
+        )
+        if not waiting:
+            # Cancelled while the card was being made: withdraw it.
+            revoke_request(approval_request=request, actor=None)
+            raise RunCancelled()
         raise Paused(request.pk, self.top_index)
 
     def step_notify(self, step, context, path, extra):
@@ -492,6 +538,29 @@ def _fail_before_start(run, code):
 
 
 DECISION_CODES = {"rejected": "card_rejected", "expired": "card_expired"}
+_DECIDED = {"approved": "approved", "rejected": "rejected", "expired": "expired"}
+
+
+def redispatch_if_decided(run_id) -> bool:
+    """If the card this run waits on is already decided (decided before the
+    run reached `waiting`, or the decision's dispatch was lost), dispatch
+    the resume now. Returns whether it did."""
+    from approvals.models import ApprovalRequest
+
+    run = FlowRun.objects.filter(pk=run_id, status=FlowRun.Status.WAITING).first()
+    if run is None or run.waiting_request_id is None:
+        return False
+    card = ApprovalRequest.objects.filter(pk=run.waiting_request_id).first()
+    decision = _DECIDED.get(card.status) if card is not None else "expired"
+    if decision is None:
+        return False
+    from flows.tasks import resume_run
+
+    try:
+        resume_run.delay(str(run.waiting_request_id), decision)
+    except Exception:  # noqa: BLE001 -- the next sweep tries again
+        return False
+    return True
 
 
 def _execute(run: FlowRun, *, unattended, allowed_tools=None, resume=None) -> FlowRun:
@@ -504,6 +573,7 @@ def _execute(run: FlowRun, *, unattended, allowed_tools=None, resume=None) -> Fl
             pk=run.pk,
             status=FlowRun.Status.WAITING,
             waiting_request_id=resume["request_id"],
+            state__has_key="approval_step",
         ).update(status=FlowRun.Status.RUNNING, waiting_request_id=None)
     run.refresh_from_db()
     if not claimed:
@@ -552,22 +622,9 @@ def _execute(run: FlowRun, *, unattended, allowed_tools=None, resume=None) -> Fl
     finally:
         request_id_var.reset(token)
     if paused is not None:
-        definition = run.version.definition["steps"]
-        FlowRun.objects.filter(pk=run.pk, status=FlowRun.Status.RUNNING).update(
-            status=FlowRun.Status.WAITING,
-            waiting_request_id=paused.request_id,
-            messages=engine.state.messages,
-            step_count=engine.state.executed,
-            state={
-                "steps": context["steps"],
-                "next": paused.index + 1,
-                "approval_step": definition[paused.index]["id"],
-                "executed": engine.state.executed,
-                "position": engine.state.position,
-                "stored_bytes": engine.state.stored_bytes,
-                "messages": engine.state.messages,
-            },
-        )
+        # The waiting state was written by the step itself; a card decided
+        # in the meantime is picked up here rather than lost.
+        redispatch_if_decided(run.pk)
         run.refresh_from_db()
         return run
     FlowRun.objects.filter(pk=run.pk).exclude(status=FlowRun.Status.CANCELLED).update(

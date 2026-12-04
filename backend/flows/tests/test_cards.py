@@ -228,3 +228,95 @@ def test_an_unattended_run_proposes_only_its_allowlisted_card_and_resumes(
     run.refresh_from_db()
     assert run.status == FlowRun.Status.SUCCEEDED, run.error_code
     assert executed == [{"to": "ekip", "body": "Merhaba Bo"}]
+
+
+def test_a_cancel_racing_the_card_withdraws_it(owner, workspace, gated_tool, monkeypatch):
+    import approvals.services as approval_services
+
+    gated_tool("fake_send")
+    original = approval_services.create_request
+
+    def create_then_cancel(**kwargs):
+        request = original(**kwargs)
+        FlowRun.objects.filter(workspace=workspace).update(status=FlowRun.Status.CANCELLED)
+        return request
+
+    monkeypatch.setattr(approval_services, "create_request", create_then_cancel)
+    _, run = manual_run(owner, workspace, *CARD_FLOW, run_input={"who": "A"})
+    assert run.status == FlowRun.Status.CANCELLED
+    card = ApprovalRequest.objects.get(origin="flow")
+    assert card.status == "expired"
+
+
+def test_a_card_decided_before_the_run_waits_still_resumes(
+    owner, workspace, gated_tool, monkeypatch, django_capture_on_commit_callbacks
+):
+    import approvals.services as approval_services
+
+    gated_tool("fake_send")
+    original = approval_services.create_request
+
+    def create_then_approve(**kwargs):
+        request = original(**kwargs)
+        # The decision lands before the run is marked waiting; its own
+        # resume dispatch finds nothing to resume.
+        with django_capture_on_commit_callbacks(execute=True):
+            approve_request(approval_request=request, actor=owner, channel=CHANNEL_WEB)
+        return request
+
+    monkeypatch.setattr(approval_services, "create_request", create_then_approve)
+    _, run = manual_run(owner, workspace, *CARD_FLOW, run_input={"who": "A"})
+    run.refresh_from_db()
+    assert run.status == FlowRun.Status.SUCCEEDED, (run.status, run.error_code)
+    assert run.messages == ["karar: approved"]
+
+
+def test_a_lost_resume_dispatch_is_picked_up_by_the_sweep(
+    owner, workspace, gated_tool, monkeypatch, django_capture_on_commit_callbacks
+):
+    from flows import tasks
+
+    gated_tool("fake_send")
+    flow, run = manual_run(owner, workspace, *CARD_FLOW, run_input={"who": "A"})
+    card = card_of(run)
+    real_delay = tasks.resume_run.delay
+    monkeypatch.setattr(tasks.resume_run, "delay", lambda *a: (_ for _ in ()).throw(OSError()))
+    with django_capture_on_commit_callbacks(execute=True):
+        approve_request(approval_request=card, actor=owner, channel=CHANNEL_WEB)
+    run.refresh_from_db()
+    assert run.status == FlowRun.Status.WAITING
+    monkeypatch.setattr(tasks.resume_run, "delay", real_delay)
+    services.request_run(flow, actor=owner, channel=CHANNEL_WEB, run_input={"who": "B"})
+    run.refresh_from_db()
+    assert run.status == FlowRun.Status.SUCCEEDED
+
+
+def test_a_version_retired_while_waiting_stops_the_unattended_resume(
+    owner, workspace, gated_tool, django_capture_on_commit_callbacks
+):
+    executed = gated_tool("fake_send", destination_fields=frozenset({"to"}))
+    flow = services.create_flow(
+        actor=owner,
+        workspace=workspace,
+        channel=CHANNEL_WEB,
+        name="R",
+        definition=definition(*CARD_FLOW),
+    )
+    version = flow.versions.get()
+    preview = services.preview_version(version)
+    services.approve_version(
+        version,
+        actor=owner,
+        channel=CHANNEL_WEB,
+        sha256=version.sha256,
+        allowlist_hash=preview["allowlist_hash"],
+    )
+    run = services.start_unattended_run(flow, trigger_kind="schedule", run_input={"who": "C"})
+    run.refresh_from_db()
+    services.retire_version(version, actor=owner, channel=CHANNEL_WEB)
+    with django_capture_on_commit_callbacks(execute=True):
+        approve_request(approval_request=card_of(run), actor=owner, channel=CHANNEL_WEB)
+    run.refresh_from_db()
+    assert (run.status, run.error_code) == (FlowRun.Status.FAILED, "not_approved")
+    assert run.messages == []
+    assert len(executed) == 1  # the owner's approval still ran the tool itself
