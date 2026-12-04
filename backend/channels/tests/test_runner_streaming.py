@@ -223,11 +223,89 @@ def test_a_session_another_process_holds_is_locked_then_retried(
     assert adapter.sessions == 1
 
 
-def test_the_session_thread_runs_its_target_and_ends():
+@pytest.mark.filterwarnings("ignore::pytest.PytestUnhandledThreadExceptionWarning")
+@pytest.mark.parametrize("fails", [False, True])
+def test_the_session_thread_closes_its_database_connection(monkeypatch, fails):
+    """The thread's own connection (and with it any advisory lock) is
+    closed when the session ends, even when the body raised."""
+    from unittest import mock
+
+    fake = mock.Mock()
+    monkeypatch.setattr(runner, "connection", fake)
     ran = threading.Event()
-    thread = runner._spawn_thread(ran.set)
+
+    def target():
+        ran.set()
+        if fails:
+            raise RuntimeError("boom")
+
+    thread = runner._spawn_thread(target)
     thread.join(5)
     assert ran.is_set() and not thread.is_alive()
+    fake.close.assert_called_once()
+
+
+def test_a_reconnect_storm_before_ready_backs_off(make_account, streaming_adapter, clock):
+    """A provider that keeps saying `reconnect` before the session ever
+    became healthy is backed off, not redialled in a hot loop."""
+    account = make_account(kind="discord")
+    adapter = streaming_adapter(*(["reconnect"] * 4), healthy=False)
+    loop = make_runner(clock)
+    waits = []
+    for _ in range(3):
+        loop.run_once()  # starts a session
+        assert loop.run_once() == {account.pk: "reconnect"}
+        waits.append(loop._not_before[account.pk] - clock.now)
+        clock.now = loop._not_before[account.pk]
+    assert waits == [backoff_seconds(1), backoff_seconds(2), backoff_seconds(3)]
+    assert adapter.sessions == 3
+
+
+def test_a_stopped_session_the_runner_did_not_stop_backs_off(
+    make_account, streaming_adapter, clock
+):
+    account = make_account(kind="slack")
+    streaming_adapter("stopped")
+    loop = make_runner(clock)
+    loop.run_once()
+    assert loop.run_once() == {account.pk: "stopped"}
+    assert loop._not_before[account.pk] > clock.now
+
+
+def test_shutdown_shares_one_deadline(monkeypatch):
+    """Two hung session threads: `shutdown` waits about `timeout` in all,
+    not `timeout` per thread."""
+    import time as real_time
+
+    loop = Runner()
+    release = threading.Event()
+    for account_id in ("a", "b"):
+        session = StreamSession(account_id)
+        session.thread = threading.Thread(target=release.wait, args=(5,), daemon=True)
+        session.thread.start()
+        loop._sessions[account_id] = session
+    started = real_time.monotonic()
+    loop.shutdown(timeout=0.3)
+    elapsed = real_time.monotonic() - started
+    release.set()
+    assert elapsed < 0.55
+    assert all(s.stop.is_set() for s in loop._sessions.values())
+
+
+def test_the_default_connector_is_blocked_under_test_settings(settings):
+    from channels.adapters import network
+    from channels.adapters.wsclient import WsClosed, connect
+
+    settings.CHANNELS_BLOCK_NETWORK = True
+    blocked = network.default_ws_connect()
+    assert blocked is not connect
+    with pytest.raises(WsClosed) as caught:
+        blocked("wss://gateway.discord.gg/?v=10&encoding=json")
+    assert caught.value.code == "refused"
+    assert network.default_transport() is not None
+    settings.CHANNELS_BLOCK_NETWORK = False
+    assert network.default_ws_connect() is connect
+    assert network.default_transport() is None
 
 
 def test_a_finished_session_wakes_the_loop():

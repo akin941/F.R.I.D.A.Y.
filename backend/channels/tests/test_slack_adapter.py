@@ -308,3 +308,87 @@ def test_no_token_ticket_or_text_in_logs_or_audit(account, caplog):
     for blob in blobs:
         for secret in (APP_TOKEN, BOT_TOKEN, "TICKET-CANARY", "TEXT-CANARY"):
             assert secret not in blob
+
+
+# --- review fixes: 429 retry, stale IM channel, socket URL shape ---
+
+
+class ScriptedWebApi:
+    """`chat.postMessage` answers the scripted results in turn (an HTTP
+    status, or a Slack error string), then ok; conversations.open always
+    succeeds with a fresh IM id."""
+
+    def __init__(self, *results, retry_after="2"):
+        self.results = list(results)
+        self.retry_after = retry_after
+        self.calls = []
+        self.opened = 0
+
+    def __call__(self, request):
+        method = request.url.path.rsplit("/", 1)[-1]
+        self.calls.append((method, json.loads(request.content)))
+        if method == "conversations.open":
+            self.opened += 1
+            return httpx.Response(200, json={"ok": True, "channel": {"id": f"D{self.opened}"}})
+        result = self.results.pop(0) if self.results else None
+        if result == 429:
+            return httpx.Response(429, headers={"Retry-After": self.retry_after})
+        if isinstance(result, str):
+            return httpx.Response(200, json={"ok": False, "error": result})
+        return httpx.Response(200, json={"ok": True})
+
+
+def test_a_rate_limited_reply_waits_once_and_retries(account):
+    api = ScriptedWebApi(429)
+    slept = []
+    SlackAdapter(transport=httpx.MockTransport(api), sleep=slept.append).send(
+        account, "T1:U42", "hi"
+    )
+    assert slept == [2.0]
+    assert [m for m, _ in api.calls].count("chat.postMessage") == 2
+
+
+def test_a_second_429_is_rate_limited_and_the_wait_is_capped(account):
+    api = ScriptedWebApi(429, 429, retry_after="90")
+    slept = []
+    with pytest.raises(SendFailed) as caught:
+        SlackAdapter(transport=httpx.MockTransport(api), sleep=slept.append).send(
+            account, "T1:U42", "hi"
+        )
+    assert caught.value.code == "rate_limited"
+    assert slept == [5.0]
+
+
+def test_a_refused_post_forgets_the_im_channel(account):
+    api = ScriptedWebApi("channel_not_found")
+    adapter = SlackAdapter(transport=httpx.MockTransport(api), sleep=lambda s: None)
+    with pytest.raises(SendFailed) as caught:
+        adapter.send(account, "T1:U42", "hi")
+    assert caught.value.code == "refused"
+    adapter.send(account, "T1:U42", "again")
+    assert api.opened == 2
+    assert api.calls[-1] == ("chat.postMessage", {"channel": "D2", "text": "again"})
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "wss://wss-primary.slack.com:8443/link/?ticket=x",
+        "wss://user:pw@wss-primary.slack.com/link/",
+        "wss://evil.example@wss-primary.slack.com/link/",
+        "wss://wss-primary.slack.com:bad/link/",
+    ],
+)
+def test_a_socket_url_with_a_port_or_userinfo_is_refused(account, url):
+    rig = Rig([STOP], api=FakeWebApi(open_body={"ok": True, "url": url}))
+    with pytest.raises(SlackError) as caught:
+        rig.run(account)
+    assert caught.value.code == "bad_response"
+    assert rig.dialer.urls == []
+
+
+def test_the_standard_socket_url_is_accepted(account):
+    url = "wss://wss-primary.slack.com:443/link/?ticket=x"
+    rig = Rig([STOP], api=FakeWebApi(open_body={"ok": True, "url": url}))
+    assert rig.run(account) == "stopped"
+    assert rig.dialer.urls == [url]

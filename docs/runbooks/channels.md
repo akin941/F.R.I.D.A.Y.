@@ -129,7 +129,16 @@ the code on `/integrations` and checks the sender out of band.
 - **Rotate a token:** rotate the credential on `/connectors`; the next
   session (after a reconnect, or disable/enable the account) uses it.
 - **Stop one channel:** turn the account's **enabled** off — the poller
-  stops its session within one loop (≤ 15 s) and releases the lock.
+  stops its session within one loop (≤ 15 s) and releases the lock. When
+  a Telegram account is enabled too, its 25 s long poll runs in the same
+  loop and can add up to 25 s before the session is told to stop.
+- **Reconnects:** a reconnect Slack or Discord asks for after a healthy
+  session (READY / hello seen) is immediate; one before that is backed off
+  like an error, so a disconnect storm never hot-loops. On shutdown the
+  poller waits at most 5 s in total for all sessions.
+- **Rate limits:** a reply answered 429 waits the provider's
+  `Retry-After` once (at most 5 s) and retries once; a second 429 is
+  `rate_limited` (audited on `channel.reply`).
 - **Memory:** one thread, one socket and one database connection per
   account inside the 256 MB `channels` process; messages over 1 MiB close
   the connection.

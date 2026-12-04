@@ -30,5 +30,22 @@ def default_transport():
     return httpx.MockTransport(_blocked) if network_blocked() else None
 
 
+# A 429's `Retry-After` is honoured once, up to this long (a reply runs in
+# a Celery task; it must not sleep for minutes).
+RETRY_AFTER_CAP_SECONDS = 5.0
+
+
+def retry_after_seconds(response):
+    """The 429 response's `Retry-After` (seconds), capped; 1 s when absent
+    or unreadable."""
+    try:
+        value = float(response.headers.get("retry-after", "1"))
+    except ValueError:
+        value = 1.0
+    if value != value or value < 0:  # NaN or negative
+        value = 1.0
+    return min(RETRY_AFTER_CAP_SECONDS, value)
+
+
 def default_ws_connect():
     return _blocked_connect if network_blocked() else connect

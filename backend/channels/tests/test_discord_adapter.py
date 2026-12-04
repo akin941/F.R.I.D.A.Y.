@@ -337,3 +337,56 @@ def test_no_secret_or_text_in_logs_or_audit(account, caplog):
     assert TOKEN not in str(caught.value)
     for blob in [caplog.text, *(json.dumps(a.metadata) for a in AuditLog.objects.all())]:
         assert TOKEN not in blob and "TEXT-CANARY" not in blob
+
+
+# --- review fixes: 429 retry, stale DM channel ---
+
+
+class ScriptedRest:
+    """Answers message posts with the scripted statuses in turn (then 200);
+    the DM-channel lookup always succeeds with a fresh id."""
+
+    def __init__(self, *statuses, retry_after="0.5"):
+        self.statuses = list(statuses)
+        self.retry_after = retry_after
+        self.paths = []
+        self.opened = 0
+
+    def __call__(self, request):
+        self.paths.append(request.url.path)
+        if request.url.path.endswith("/users/@me/channels"):
+            self.opened += 1
+            return httpx.Response(200, json={"id": str(700 + self.opened)})
+        status = self.statuses.pop(0) if self.statuses else 200
+        if status == 429:
+            return httpx.Response(429, headers={"Retry-After": self.retry_after}, json={})
+        return httpx.Response(status, json={"id": "1"})
+
+
+def test_a_rate_limited_reply_waits_once_and_retries(account):
+    api = ScriptedRest(429)
+    slept = []
+    DiscordAdapter(transport=httpx.MockTransport(api), sleep=slept.append).send(account, "42", "hi")
+    assert slept == [0.5]
+    assert api.paths.count("/api/v10/channels/701/messages") == 2
+
+
+def test_a_second_429_is_rate_limited_and_the_wait_is_capped(account):
+    api = ScriptedRest(429, 429, retry_after="600")
+    slept = []
+    with pytest.raises(SendFailed) as caught:
+        DiscordAdapter(transport=httpx.MockTransport(api), sleep=slept.append).send(
+            account, "42", "hi"
+        )
+    assert caught.value.code == "rate_limited"
+    assert slept == [5.0]
+
+
+def test_a_refused_post_forgets_the_dm_channel(account):
+    api = ScriptedRest(403)
+    adapter = DiscordAdapter(transport=httpx.MockTransport(api), sleep=lambda s: None)
+    with pytest.raises(SendFailed):
+        adapter.send(account, "42", "hi")
+    adapter.send(account, "42", "again")
+    assert api.opened == 2
+    assert api.paths[-1] == "/api/v10/channels/702/messages"

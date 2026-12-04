@@ -38,9 +38,11 @@ account whose adapter is `streaming`, the loop keeps **one session thread**
 - `session.mark_ok()` (a heartbeat ACK, Slack's hello, an acked envelope)
   stamps `last_ok_at` at most once a minute, so `channels_poll` stays
   meaningful for streaming kinds.
-- When the thread ends, the loop books the outcome: `reconnect` (the
-  provider asked for one) and `stopped` restart at once; any other closed
-  code is a failure with the same capped backoff as a poll. A session that
+- When the thread ends, the loop books the outcome: a `reconnect` the
+  provider asked for after the session became healthy, and a `stopped`
+  the runner itself asked for, restart at once; anything else -- a
+  `reconnect` before READY/hello included, so a disconnect storm cannot
+  hot-loop -- is a failure with the same capped backoff as a poll. A session that
   had been healthy restarts the count, so a drop after hours of service
   waits `BACKOFF_BASE_SECONDS`, not the cap.
 - An account that is disabled (or whose adapter is gone) has its session
@@ -77,8 +79,7 @@ IDLE_SLEEP_SECONDS = 15
 _LOCK_NAMESPACE = b"friday.channels.poll:"
 # A streaming session stamps `last_ok_at` at most this often.
 OK_STAMP_SECONDS = 60
-# Session outcomes that restart at once instead of backing off.
-RESTART_OUTCOMES = frozenset({"reconnect", "stopped"})
+# `shutdown()` waits at most this long in total for the session threads.
 SESSION_JOIN_SECONDS = 5
 
 
@@ -210,12 +211,16 @@ class Runner:
         self._wake.set()
 
     def shutdown(self, timeout=SESSION_JOIN_SECONDS):
-        """Stop every session and wait for its thread (locks released)."""
+        """Stop every session and wait for the threads (locks released),
+        all within one shared `timeout` -- inside compose's 10 s stop grace
+        however many accounts there are. A thread still running after it
+        is a daemon: the process exit closes its socket and connection."""
         for session in self._sessions.values():
             session.stop.set()
+        deadline = time.monotonic() + timeout
         for session in list(self._sessions.values()):
             if session.thread is not None:
-                session.thread.join(timeout)
+                session.thread.join(max(0.0, deadline - time.monotonic()))
 
     def _accounts(self):
         return list(
@@ -283,7 +288,13 @@ class Runner:
         if session.healthy:
             self._failures.pop(account.pk, None)
             self._not_before.pop(account.pk, None)
-        if outcome in RESTART_OUTCOMES:
+        # At once only for a provider-asked reconnect of a session that
+        # served (READY/hello seen), or a stop the runner itself asked for.
+        # A session that never became healthy is a failure, so a disconnect
+        # storm backs off instead of hot-looping.
+        if outcome == "reconnect" and session.healthy:
+            return None
+        if outcome == "stopped" and session.stop.is_set():
             return None
         if outcome == "locked":
             self._not_before[account.pk] = self._monotonic() + IDLE_SLEEP_SECONDS

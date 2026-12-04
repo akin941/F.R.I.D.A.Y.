@@ -39,7 +39,11 @@ from urllib.parse import urlsplit
 import httpx
 
 from channels.adapters.base import ChannelAdapter, ChannelError, SendFailed
-from channels.adapters.network import default_transport, default_ws_connect
+from channels.adapters.network import (
+    default_transport,
+    default_ws_connect,
+    retry_after_seconds,
+)
 from channels.adapters.vault import vault_secret
 from channels.adapters.wsclient import WsClosed
 from channels.envelope import Envelope
@@ -90,7 +94,13 @@ def _socket_url(url):
         return None
     parts = urlsplit(url)
     host = parts.hostname or ""
+    try:
+        port = parts.port
+    except ValueError:
+        return None
     if parts.scheme != "wss" or not host.endswith(SOCKET_HOST_SUFFIX):
+        return None
+    if port not in (None, 443) or parts.username is not None or "@" in parts.netloc:
         return None
     return url
 
@@ -143,7 +153,10 @@ class SlackAdapter(ChannelAdapter):
     kind = CHANNEL_SLACK
     streaming = True
 
-    def __init__(self, *, transport=None, ws_connect=None, monotonic=time.monotonic):
+    def __init__(
+        self, *, transport=None, ws_connect=None, monotonic=time.monotonic, sleep=time.sleep
+    ):
+        self._sleep = sleep
         # Injectable for tests; None = the network (or the test-settings block).
         self._transport = transport
         self._ws_connect = ws_connect
@@ -152,11 +165,11 @@ class SlackAdapter(ChannelAdapter):
 
     # --- Web API ---
 
-    def _api(self, token, method, payload):
+    def _post(self, token, method, payload):
         transport = self._transport if self._transport is not None else default_transport()
         try:
             with httpx.Client(transport=transport, timeout=_HTTP_TIMEOUT) as client:
-                response = client.post(
+                return client.post(
                     f"{API_BASE}/{method}",
                     json=payload,
                     headers={"Authorization": f"Bearer {token}"},
@@ -165,6 +178,14 @@ class SlackAdapter(ChannelAdapter):
             raise SlackError("timeout") from None
         except httpx.HTTPError:
             raise SlackError("network") from None
+
+    def _api(self, token, method, payload):
+        response = self._post(token, method, payload)
+        if response.status_code == 429:
+            # Rate limited: wait the advertised time once (capped) and retry
+            # once, so a reply is not lost to a short window.
+            self._sleep(retry_after_seconds(response))
+            response = self._post(token, method, payload)
         if response.status_code == 429:
             raise SlackError("rate_limited")
         if response.status_code != 200:
@@ -198,7 +219,14 @@ class SlackAdapter(ChannelAdapter):
             token = _token(account, "bot_token")
             channel = self._im_channel(account, token, user)
             for piece in chunks(text):
-                self._api(token, "chat.postMessage", {"channel": channel, "text": piece})
+                try:
+                    self._api(token, "chat.postMessage", {"channel": channel, "text": piece})
+                except SlackError as exc:
+                    if exc.code == "refused":
+                        # The IM may be gone (channel_not_found, ...): resolve
+                        # it afresh next time.
+                        self._im_channels.pop((account.pk, user), None)
+                    raise
         except SlackError as exc:
             raise SendFailed(exc.code) from None
 

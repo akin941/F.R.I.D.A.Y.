@@ -38,7 +38,11 @@ from urllib.parse import urlsplit
 import httpx
 
 from channels.adapters.base import ChannelAdapter, ChannelError, SendFailed
-from channels.adapters.network import default_transport, default_ws_connect
+from channels.adapters.network import (
+    default_transport,
+    default_ws_connect,
+    retry_after_seconds,
+)
 from channels.adapters.vault import vault_secret
 from channels.adapters.wsclient import WsClosed
 from channels.envelope import Envelope
@@ -185,9 +189,18 @@ class DiscordAdapter(ChannelAdapter):
     kind = CHANNEL_DISCORD
     streaming = True
 
-    def __init__(self, *, transport=None, ws_connect=None, monotonic=time.monotonic, rng=None):
+    def __init__(
+        self,
+        *,
+        transport=None,
+        ws_connect=None,
+        monotonic=time.monotonic,
+        rng=None,
+        sleep=time.sleep,
+    ):
         # Injectable for tests; None = the network.
         self._transport = transport
+        self._sleep = sleep
         self._ws_connect = ws_connect
         self._monotonic = monotonic
         self._rng = rng or random.random
@@ -196,16 +209,24 @@ class DiscordAdapter(ChannelAdapter):
 
     # --- REST ---
 
-    def _rest(self, token, path, payload):
+    def _post(self, token, path, payload):
         headers = {"Authorization": f"Bot {token}", "User-Agent": USER_AGENT}
         try:
             transport = self._transport if self._transport is not None else default_transport()
             with httpx.Client(transport=transport, timeout=_HTTP_TIMEOUT) as client:
-                response = client.post(f"{API_BASE}{path}", json=payload, headers=headers)
+                return client.post(f"{API_BASE}{path}", json=payload, headers=headers)
         except httpx.TimeoutException:
             raise DiscordError("timeout") from None
         except httpx.HTTPError:
             raise DiscordError("network") from None
+
+    def _rest(self, token, path, payload):
+        response = self._post(token, path, payload)
+        if response.status_code == 429:
+            # Rate limited: wait the advertised time once (capped) and retry
+            # once, so a reply is not lost to a short bucket reset.
+            self._sleep(retry_after_seconds(response))
+            response = self._post(token, path, payload)
         if response.status_code not in (200, 201):
             raise DiscordError(_code_for_status(response.status_code))
         try:
@@ -234,11 +255,17 @@ class DiscordAdapter(ChannelAdapter):
             token = bot_token(account)
             channel_id = self._dm_channel(account, token, external_id)
             for piece in chunks(text):
-                self._rest(
-                    token,
-                    f"/channels/{channel_id}/messages",
-                    {"content": piece, "allowed_mentions": {"parse": []}},
-                )
+                try:
+                    self._rest(
+                        token,
+                        f"/channels/{channel_id}/messages",
+                        {"content": piece, "allowed_mentions": {"parse": []}},
+                    )
+                except DiscordError as exc:
+                    if exc.code == "refused":
+                        # The DM channel may be gone: resolve it afresh next time.
+                        self._dm_channels.pop((account.pk, external_id), None)
+                    raise
         except DiscordError as exc:
             raise SendFailed(exc.code) from None
 

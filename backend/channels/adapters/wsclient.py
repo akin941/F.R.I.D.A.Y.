@@ -166,11 +166,24 @@ class WsConnection:
             raise WsClosed("protocol_error") from None
 
 
-def connect(url, *, ssl_context=None, timeout=CONNECT_TIMEOUT_SECONDS, monotonic=time.monotonic):
-    """Dial `url` (`wss://` in production, `ws://` for a localhost test
-    server) and complete the WebSocket handshake. Raises `WsClosed`."""
+def connect(
+    url,
+    *,
+    ssl_context=None,
+    timeout=CONNECT_TIMEOUT_SECONDS,
+    monotonic=time.monotonic,
+    allow_plain=False,
+):
+    """Dial `url` and complete the WebSocket handshake. Only `wss://`
+    (TLS, system trust store, hostname checked) unless `allow_plain=True`,
+    which only the localhost test server passes. Raises `WsClosed`."""
     parts = urlsplit(url)
-    if parts.scheme not in ("wss", "ws") or not parts.hostname:
+    schemes = ("wss", "ws") if allow_plain else ("wss",)
+    try:
+        parts.port  # noqa: B018 -- raises on a malformed port
+    except ValueError:
+        raise WsClosed("bad_url") from None
+    if parts.scheme not in schemes or not parts.hostname:
         raise WsClosed("bad_url")
     host = parts.hostname
     default_port = 443 if parts.scheme == "wss" else 80
@@ -193,8 +206,11 @@ def connect(url, *, ssl_context=None, timeout=CONNECT_TIMEOUT_SECONDS, monotonic
         )
         deadline = monotonic() + timeout
         while True:
-            if monotonic() > deadline:
+            remaining = deadline - monotonic()
+            if remaining <= 0:
                 raise WsClosed("timeout")
+            # The handshake deadline bounds the whole exchange, not each recv.
+            sock.settimeout(max(0.1, remaining))
             data = sock.recv(_RECV_BYTES)
             if not data:
                 raise WsClosed("network")
