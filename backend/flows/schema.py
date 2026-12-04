@@ -17,7 +17,9 @@ from flows import templates
 SCHEMA_VERSION = 1
 STEP_ID_RE = re.compile(r"^[a-z][a-z0-9_]{0,31}$")
 TRIGGER_KINDS = frozenset({"manual"})
-STEP_KINDS = frozenset({"read", "transform", "foreach", "notify"})
+STEP_KINDS = frozenset({"read", "transform", "foreach", "notify", "llm"})
+MAX_INSTRUCTION_CHARS = 2000
+LLM_MAX_TOKENS = 800
 CONDITION_OPS = frozenset({"eq", "ne", "gt", "ge", "lt", "le", "contains", "empty", "not_empty"})
 UNARY_OPS = frozenset({"empty", "not_empty"})
 MAX_DEFINITION_BYTES = 32 * 1024
@@ -30,6 +32,7 @@ _STEP_KEYS = {
     "transform": {"id", "kind", "when", "set"},
     "foreach": {"id", "kind", "when", "items", "as", "steps"},
     "notify": {"id", "kind", "when", "text"},
+    "llm": {"id", "kind", "when", "instruction", "data", "max_tokens"},
 }
 
 
@@ -141,6 +144,26 @@ class _Checker:
             name = "item"
         self.steps(f"{path}.steps", step.get("steps"), roots | {name}, depth + 1)
 
+    def kind_llm(self, path, step, roots, depth):
+        """`instruction` is the owner's own literal text (no templates: it
+        must not be fillable by data); `data` is rendered and fenced."""
+        instruction = step.get("instruction")
+        if not isinstance(instruction, str) or not instruction.strip():
+            self.problem(f"{path}.instruction", "required")
+        elif len(instruction) > MAX_INSTRUCTION_CHARS:
+            self.problem(f"{path}.instruction", "too_long")
+        elif "{{" in instruction or "}}" in instruction:
+            self.problem(f"{path}.instruction", "templates_not_allowed")
+        if "data" in step:
+            self.template(f"{path}.data", step["data"], roots)
+        tokens = step.get("max_tokens", 400)
+        if (
+            not isinstance(tokens, int)
+            or isinstance(tokens, bool)
+            or not 16 <= tokens <= LLM_MAX_TOKENS
+        ):
+            self.problem(f"{path}.max_tokens", "out_of_range")
+
     def kind_notify(self, path, step, roots, depth):
         text = step.get("text")
         if not isinstance(text, str) or not text.strip():
@@ -187,6 +210,18 @@ def definition_sha256(definition: dict) -> str:
     import hashlib
 
     return hashlib.sha256(canonical_json(definition).encode()).hexdigest()
+
+
+def uses_kind(definition: dict, kind: str) -> bool:
+    def walk(steps):
+        for step in steps or []:
+            if step.get("kind") == kind:
+                return True
+            if step.get("kind") == "foreach" and walk(step.get("steps")):
+                return True
+        return False
+
+    return walk(definition.get("steps"))
 
 
 def read_tools_used(definition: dict) -> list[str]:

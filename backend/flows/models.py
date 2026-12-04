@@ -109,6 +109,14 @@ class FlowRun(WorkspaceScopedModel, TimestampedModel):
 
     class TriggerKind(models.TextChoices):
         MANUAL = "manual"
+        # Unattended (ADR-019): only from an approved version. Branch 3
+        # wires the triggers; 2b runs them through
+        # `services.start_unattended_run`.
+        SCHEDULE = "schedule"
+        WEBHOOK = "webhook"
+        EVENT = "event"
+
+    ATTENDED_TRIGGERS = frozenset({TriggerKind.MANUAL})
 
     flow = models.ForeignKey(Flow, on_delete=models.CASCADE, related_name="runs")
     version = models.ForeignKey(FlowVersion, on_delete=models.PROTECT, related_name="runs")

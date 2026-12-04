@@ -72,6 +72,9 @@ COMPRESSION_BYPASS = frozenset(
         # Phase 12 D18: the morning digest's number check needs the exact
         # facts it was given
         "proactive.digest",
+        # Phase 14 branch 2b: a flow step's owner instruction and fenced data
+        # must reach the model exactly as approved
+        "flows.llm",
         # Phase 12 D15/D18: the skill matcher needs the exact approved names
         "skills.match",
         # Phase 12 D17/D18: the playbook distiller's quotes are checked

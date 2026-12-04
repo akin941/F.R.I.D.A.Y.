@@ -38,6 +38,7 @@ from ai_core.audio import wav_seconds_or_zero
 from ai_core.exceptions import BudgetExceeded, GatewayError, NoProviderAvailable
 from ai_core.models import ModelProvider, ModelUsage
 from core.context import get_request_id
+from core.unattended import current as unattended_current
 from core.unattended import deny_purpose_if_unattended
 
 logger = logging.getLogger(__name__)
@@ -655,6 +656,12 @@ class InferenceGateway:
         Best effort -- a broker outage leaves the estimate in place."""
 
         def enqueue():
+            # Inside an unattended run (a proactive run, an approved flow)
+            # task dispatch is refused by design (ADR-016/019); the row
+            # keeps its configured-price estimate instead of tripping the
+            # publish guard.
+            if unattended_current() is not None:
+                return
             try:
                 from ai_core.tasks import correct_usage_cost
 

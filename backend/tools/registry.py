@@ -20,7 +20,8 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any
 
-from core.channels import CHANNEL_CLI, CHANNEL_NODE_VOICE, CHANNEL_WEB
+from core.channels import CHANNEL_CLI, CHANNEL_FLOW, CHANNEL_NODE_VOICE, CHANNEL_WEB
+from core.unattended import current as unattended_current
 from core.unattended import deny_if_unattended
 
 
@@ -246,9 +247,12 @@ DATA_CLASSES = frozenset({DATA_CLASS_FIRM, DATA_CLASS_PERSONAL})
 # voice channel ("Hey Friday, bugün ne var?"); a manifest or `ReadToolSpec`
 # that omits `node_voice` still refuses it. `cli` (personal), `hook`,
 # `openai`, `telegram` and `node` stay refused.
+# ADR-019 (Phase 14 branch 2b): `flow` may be listed by a read tool that
+# opts into unattended flow runs; `run_read_tool` admits it only inside the
+# run's unattended context for a tool its approved allowlist names.
 READ_CHANNELS = {
-    DATA_CLASS_FIRM: frozenset({CHANNEL_WEB, CHANNEL_CLI, CHANNEL_NODE_VOICE}),
-    DATA_CLASS_PERSONAL: frozenset({CHANNEL_WEB, CHANNEL_NODE_VOICE}),
+    DATA_CLASS_FIRM: frozenset({CHANNEL_WEB, CHANNEL_CLI, CHANNEL_NODE_VOICE, CHANNEL_FLOW}),
+    DATA_CLASS_PERSONAL: frozenset({CHANNEL_WEB, CHANNEL_NODE_VOICE, CHANNEL_FLOW}),
 }
 
 
@@ -488,6 +492,18 @@ def run_read_tool(
     own); outside one, the call is exactly `spec.execute(...)` -- plus
     `context=` for a spec with `accepts_context` (Phase 13 D6)."""
     deny_if_unattended("read_tool", subject=spec.name)
+    run_context = unattended_current()
+    if run_context is not None and run_context.allowed_effects and channel != CHANNEL_FLOW:
+        # Inside an allowlisted flow run every read goes over `flow`.
+        raise ReadToolError("channel_forbidden")
+    if channel == CHANNEL_FLOW:
+        # The flow channel exists only inside an unattended flow run whose
+        # allowlist names this tool -- the guard above has just let it
+        # through; outside any run it is refused here.
+        if run_context is None or ("read_tool", spec.name) not in run_context.allowed_effects:
+            raise ReadToolError("channel_forbidden")
+        if channel not in spec.channels:
+            raise ReadToolError("channel_forbidden")
     if spec.accepts_context:
         return spec.execute(
             workspace=workspace, actor=actor, args=args, channel=channel, context=context

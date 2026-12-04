@@ -45,7 +45,14 @@ class FakeRead:
     instead), `calls` (the arguments it saw)."""
 
     def __init__(
-        self, name, *, available=True, mode="sync", accepts_context=False, scope_fields=None
+        self,
+        name,
+        *,
+        available=True,
+        mode="sync",
+        accepts_context=False,
+        scope_fields=None,
+        channels=frozenset({"web", "flow"}),
     ):
         self.name = name
         self.available = available
@@ -58,7 +65,7 @@ class FakeRead:
             description="fake",
             argument_serializer=_Args,
             data_class=registry.DATA_CLASS_FIRM,
-            channels=frozenset({"web"}),
+            channels=channels,
             execute=self._execute,
             is_available=self._available,
             source="fake",

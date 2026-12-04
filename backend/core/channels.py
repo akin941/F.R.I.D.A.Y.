@@ -43,6 +43,13 @@ CHANNEL_NODE = "node"
 # voice-policy read. Never decides, confirms or approves anything.
 CHANNEL_NODE_VOICE = "node_voice"
 CHANNEL_TELEGRAM = "telegram"  # low-trust: relayed, no direct request at all
+# Not a request channel: an unattended run of an owner-approved flow version
+# (ADR-019 decision 6). Reads over it pass `tools.registry.run_read_tool`
+# only inside that run's unattended context and only for a read tool the
+# version's stored allowlist names; a tool must also opt in by listing it
+# in its own channels. Never decides, confirms or approves anything, and
+# never satisfies `core.owner_web.require_owner_web` (which wants `web`).
+CHANNEL_FLOW = "flow"
 # Not a request channel: machine-originated actions (agent engine, harness
 # gates, sweeps) that record "which channel" in audit metadata or on
 # `ApprovalRequest.requested_channel` (Phase 4 branch 1). Never trusted for
