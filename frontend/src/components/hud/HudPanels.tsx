@@ -60,12 +60,12 @@ export function CaptionsPanel({ presence, variant = "panel" }: { presence: Voice
             </p>
           ) : null}
           {caption ? (
-            <p className="font-mono text-xs tracking-[0.2em] text-hud-caption-muted uppercase" data-testid="hud-caption-phase">
+            <p className="text-sm text-hud-caption-muted" data-testid="hud-caption-phase">
               {tr.hud.captions[caption]}
             </p>
           ) : null}
           {presence.reply ? (
-            <p className="text-lg leading-snug text-hud-caption sm:text-xl" data-testid="hud-caption-reply">
+            <p className="text-xl leading-normal text-balance text-hud-caption sm:text-2xl" data-testid="hud-caption-reply">
               <span className="sr-only">{tr.hud.captions.reply}: </span>
               {presence.reply}
             </p>
@@ -187,7 +187,7 @@ export function CostPanel({ cost }: { cost: HudCost | null }) {
       <h2 id="hud-cost" className={HEADING}>
         {tr.hud.cost.heading}
       </h2>
-      <p className="text-2xl font-semibold text-hud-caption tabular-nums" data-testid="hud-cost-amount">
+      <p className="font-mono text-xl text-hud-caption tabular-nums" data-testid="hud-cost-amount">
         {tr.hud.cost.amount(cost ? Number(cost.estimated_cost).toFixed(4) : "0.0000")}
       </p>
       <ul className="flex flex-col gap-0.5 text-xs text-hud-caption-muted">

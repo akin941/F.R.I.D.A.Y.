@@ -23,23 +23,22 @@ export function HudTopBar({
   mic: MicState;
 }) {
   return (
-    <header className="grid grid-cols-[1fr_auto_1fr] items-center gap-3 border-b border-white/5 px-4 py-2.5 sm:px-6">
+    <header className="grid grid-cols-[1fr_auto_1fr] items-center gap-3 px-5 py-4 sm:px-8">
       <div className="flex min-w-0 items-baseline gap-3">
-        <h1 className="font-mono text-sm font-semibold tracking-[0.4em] text-hud-caption">
+        <h1 className="font-mono text-sm font-semibold tracking-[0.32em] text-hud-caption">
           F.R.I.D.A.Y.
           <span className="sr-only"> — {tr.hud.title}</span>
         </h1>
-        <span className="hidden truncate font-mono text-[0.65rem] tracking-[0.2em] text-hud-caption-muted uppercase md:inline">
-          {stateLabel}
-        </span>
+        {/* The state, for when the core has scrolled away (narrow screens). */}
+        <span className="truncate text-sm text-hud-caption-muted lg:hidden">{stateLabel}</span>
       </div>
       <HudClock />
-      <div className="flex items-center justify-end gap-2">
+      <div className="flex items-center justify-end gap-4">
         <Chip label={tr.hud.health.stream} value={tr.hud.health.streamStates[stream]} ok={stream === "open"} />
         <Chip label={tr.hud.health.mic} value={tr.hud.health.micStates[mic]} ok={mic === "open" || mic === "wake"} />
         <Link
           href="/voice"
-          className="inline-flex items-center gap-1 rounded-sm px-2 py-1 font-mono text-[0.65rem] tracking-[0.15em] text-hud-caption-muted uppercase hover:text-hud-caption"
+          className="-mx-2 inline-flex items-center gap-1.5 rounded-md px-2 py-1 text-sm text-hud-caption-muted transition-colors hover:text-hud-caption"
         >
           <X aria-hidden className="size-3.5" />
           {tr.hud.exit}
@@ -52,15 +51,16 @@ export function HudTopBar({
 function Chip({ label, value, ok }: { label: string; value: string; ok: boolean }) {
   return (
     <span
-      className="hidden items-center gap-1.5 rounded-sm border border-white/10 px-2 py-0.5 font-mono text-[0.62rem] tracking-[0.12em] text-hud-caption-muted uppercase lg:inline-flex"
+      className="hidden items-center gap-2 text-sm text-hud-caption-muted lg:inline-flex"
       title={`${label}: ${value}`}
     >
       <span
         aria-hidden
         className={cn("size-1.5 rounded-full", ok ? "bg-hud-speaking" : "bg-hud-awaiting-approval")}
       />
-      {label}
-      <span className="text-hud-caption">{value}</span>
+      <span>
+        {label} <span className="text-hud-caption">{value}</span>
+      </span>
     </span>
   );
 }
@@ -80,12 +80,12 @@ export function HudClock() {
   return (
     <div className="flex flex-col items-center leading-tight" data-testid="hud-clock" aria-hidden={now ? undefined : true}>
       <time
-        className="font-mono text-base tracking-[0.2em] text-hud-caption tabular-nums sm:text-lg"
+        className="font-mono text-lg tracking-[0.08em] text-hud-caption tabular-nums"
         dateTime={now ? now.toISOString() : undefined}
       >
         {now ? TIME.format(now) : "--:--:--"}
       </time>
-      <span className="font-mono text-[0.6rem] tracking-[0.2em] text-hud-caption-muted uppercase">
+      <span className="text-xs text-hud-caption-muted">
         {now ? DATE.format(now) : " "}
       </span>
     </div>

@@ -363,6 +363,20 @@ describe("HudView (A8)", () => {
     expect(screen.getByTestId("hud-captions")).toHaveAttribute("data-variant", "stage");
   });
 
+  it("rails: approvals lead the left rail, and the view settings are folded away", () => {
+    const h = setup();
+    h.push(data());
+    const approvals = screen.getByTestId("hud-approvals");
+    const tasks = screen.getByTestId("hud-tasks");
+    expect(approvals.parentElement).toHaveClass("hud-rail");
+    expect(approvals.parentElement!.firstElementChild).toBe(approvals);
+    expect(approvals.compareDocumentPosition(tasks) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    const settings = screen.getByTestId("hud-settings");
+    expect(settings.tagName).toBe("DETAILS");
+    expect(settings).not.toHaveAttribute("open");
+    expect(settings).toContainElement(screen.getByTestId("hud-orb-style"));
+  });
+
   it("speaking puts Friday's reply under the core, with what was heard", () => {
     setup();
     act(() => publishVoicePresence({ phase: "speaking", heard: "bugün ne var", reply: "Üç görevin var.", error: null }));

@@ -42,7 +42,7 @@ export interface HudCoreProps {
   size?: number;
   /** What kind of work runs (shown only in *tool-running*). */
   activity?: CoreActivity | null;
-  /** Words for the rotating text ring (the state label). */
+  /** Words for the rotating text ring; empty (the default) draws no ring. */
   ringText?: string;
   /** Test seam: replace requestAnimationFrame. */
   frameDeps?: FrameLoopDeps;
@@ -374,7 +374,9 @@ export function HudCore({
       }
       const words = textRef.current;
       if (textKey !== `${glow}|${words}`) {
-        textRing = buildTextRing(glow, words);
+        // No words, no ring: the full-screen HUD names the state in text
+        // under the core instead.
+        textRing = words ? buildTextRing(glow, words) : null;
         textKey = `${glow}|${words}`;
       }
 

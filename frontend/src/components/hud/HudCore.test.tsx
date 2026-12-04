@@ -169,6 +169,15 @@ describe("HudCore layers", () => {
     expect(ctx.drawImage).toHaveBeenCalled();
   });
 
+  it("draws no text ring without words (the default)", () => {
+    const raf = fakeRaf();
+    const { rerender } = render(<HudCore state="idle" fps={0} frameDeps={raf.deps} />);
+    // Only the instrument ring's numerals are text: no F.R.I.D.A.Y. letters.
+    expect(ctx.fillText.mock.calls.some(([ch]) => ch === "F")).toBe(false);
+    rerender(<HudCore state="idle" fps={0} ringText="Boşta" frameDeps={raf.deps} />);
+    expect(ctx.fillText.mock.calls.some(([ch]) => ch === "F")).toBe(true);
+  });
+
   it("rebuilds the text ring when the words change", () => {
     const raf = fakeRaf();
     const { rerender } = render(<HudCore state="idle" fps={0} ringText="Boşta" frameDeps={raf.deps} />);

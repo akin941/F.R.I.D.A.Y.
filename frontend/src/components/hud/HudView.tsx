@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useMemo, useRef, useState, type CSSProperties, type RefObject } from "react";
+import { ChevronDown } from "lucide-react";
 import { HudLearningPanel, HudSessionsPanel } from "@/components/hud/HudLearningPanels";
 import { HudNodesPanel, showNodesPanel } from "@/components/hud/HudNodesPanel";
 import { HudNoticesPanel } from "@/components/hud/HudNoticesPanel";
@@ -174,10 +175,11 @@ export function HudView({
     >
       <HudTopBar stateLabel={label} stream={status} mic={mic} />
 
-      <div className="grid flex-1 grid-cols-1 gap-4 p-4 sm:p-6 lg:grid-cols-[minmax(15rem,21rem)_minmax(0,1fr)_minmax(15rem,21rem)]">
+      <div className="grid flex-1 grid-cols-1 gap-8 p-5 sm:p-8 lg:grid-cols-[minmax(14rem,19rem)_minmax(0,1fr)_minmax(14rem,19rem)] lg:gap-12">
+        {/* Left rail: what needs the owner -- approvals first, then the day. */}
         <div className={cn(SIDE_COLUMN, "order-2 lg:order-1")}>
-          <TasksPanel tasks={data?.tasks ?? null} />
           <ApprovalsPanel approvals={data?.approvals ?? null} />
+          <TasksPanel tasks={data?.tasks ?? null} />
           <HudTerminalPanel terminal={data?.terminal ?? null} streamFactory={terminalStreamFactory} />
           {/* Phase 8A branch 6: the sessions panel and the morning-card summary. */}
           <HudSessionsPanel />
@@ -194,18 +196,17 @@ export function HudView({
             source={fromNode ? "node" : "browser"}
             variant={settings.orbStyle}
             activity={activity}
-            ringText={label}
             dark
           />
           <div className="flex flex-col items-center gap-1.5">
             <p
-              className="flex items-center gap-2.5 font-mono text-sm font-semibold tracking-[0.3em] uppercase sm:text-base"
+              className="flex items-center gap-2.5 font-mono text-sm font-medium tracking-[0.24em] uppercase"
               data-testid="hud-state-label"
             >
               <span
                 aria-hidden
-                className="inline-block size-2 rotate-45"
-                style={{ backgroundColor: `var(${visual.token})`, boxShadow: `0 0 10px var(${visual.token})` }}
+                className="inline-block size-1.5 rounded-full"
+                style={{ backgroundColor: `var(${visual.token})` }}
               />
               <span style={{ color: `var(${visual.token})` }}>{label}</span>
               {fromNode ? (
@@ -216,7 +217,7 @@ export function HudView({
             </p>
             {activity ? (
               <p
-                className="font-mono text-[0.7rem] tracking-[0.2em] text-hud-caption-muted uppercase"
+                className="text-sm text-hud-caption-muted"
                 data-testid="hud-activity"
                 data-activity={activity}
               >
@@ -236,6 +237,7 @@ export function HudView({
           )}
         </div>
 
+        {/* Right rail: what Friday has to tell, then how it is running. */}
         <div className={cn(SIDE_COLUMN, "order-3")}>
           {/* Phase 12 D7/D20: the digest card ("Dinle", speak_on_open) and notices. */}
           <DigestCard
@@ -251,33 +253,40 @@ export function HudView({
           <HealthPanel health={data?.health ?? null} mic={mic} stream={status} hideNodeLine={multiNode} />
           <CostPanel cost={data?.cost ?? null} />
           <HudLearningPanel />
-          <fieldset className={cn(HUD_PANEL, "gap-1.5 text-xs")}>
-            <legend className={cn(HUD_HEADING, "px-1")}>{tr.hud.settings.heading}</legend>
-            <label className="flex items-center gap-2">
-              <input
-                type="checkbox"
-                checked={settings.animateOnBattery}
-                onChange={(e) => update({ animateOnBattery: e.target.checked })}
-              />
-              {tr.hud.settings.animateOnBattery}
-            </label>
-            <label className="flex items-center gap-2">
-              <input type="checkbox" checked={settings.earcons} onChange={(e) => update({ earcons: e.target.checked })} />
-              {tr.hud.settings.earcons}
-            </label>
-            <label className="flex items-center gap-2">
-              {tr.hud.settings.orbStyle}
-              <select
-                className="rounded-sm border border-white/15 bg-transparent px-1 py-0.5"
-                value={settings.orbStyle}
-                onChange={(e) => update({ orbStyle: e.target.value === "classic" ? "classic" : "core" })}
-                data-testid="hud-orb-style"
-              >
-                <option value="core">{tr.hud.settings.orbStyles.core}</option>
-                <option value="classic">{tr.hud.settings.orbStyles.classic}</option>
-              </select>
-            </label>
-          </fieldset>
+          {/* The view settings are rarely touched: folded away by default. */}
+          <details className={cn(HUD_PANEL, "group text-sm")} data-testid="hud-settings">
+            <summary className={cn(HUD_HEADING, "cursor-pointer list-none hover:text-hud-caption")}>
+              {tr.hud.settings.heading}
+              <ChevronDown aria-hidden className="size-4 transition-transform group-open:rotate-180" />
+            </summary>
+            <fieldset className="flex flex-col gap-2 pt-1 text-hud-caption">
+              <legend className="sr-only">{tr.hud.settings.heading}</legend>
+              <label className="flex items-center gap-2">
+                <input
+                  type="checkbox"
+                  checked={settings.animateOnBattery}
+                  onChange={(e) => update({ animateOnBattery: e.target.checked })}
+                />
+                {tr.hud.settings.animateOnBattery}
+              </label>
+              <label className="flex items-center gap-2">
+                <input type="checkbox" checked={settings.earcons} onChange={(e) => update({ earcons: e.target.checked })} />
+                {tr.hud.settings.earcons}
+              </label>
+              <label className="flex items-center gap-2">
+                {tr.hud.settings.orbStyle}
+                <select
+                  className="rounded-md border border-white/15 bg-transparent px-1.5 py-0.5"
+                  value={settings.orbStyle}
+                  onChange={(e) => update({ orbStyle: e.target.value === "classic" ? "classic" : "core" })}
+                  data-testid="hud-orb-style"
+                >
+                  <option value="core">{tr.hud.settings.orbStyles.core}</option>
+                  <option value="classic">{tr.hud.settings.orbStyles.classic}</option>
+                </select>
+              </label>
+            </fieldset>
+          </details>
         </div>
       </div>
     </div>
@@ -285,7 +294,7 @@ export function HudView({
 }
 
 /** Side columns (the HUD root is the one scroll region, VIEW_SCROLL_ROOT). */
-const SIDE_COLUMN = "flex min-w-0 flex-col gap-3";
+const SIDE_COLUMN = "hud-rail flex min-w-0 flex-col gap-[1.125rem]";
 
 const CORE_MIN = 260;
 const CORE_MAX = 720;
