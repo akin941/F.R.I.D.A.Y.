@@ -35,6 +35,10 @@ class PublishArgs(serializers.Serializer):
     priority = serializers.ChoiceField(choices=PRIORITIES, required=False, default="3")
 
     def validate(self, attrs):
+        # ntfy's message limit is in bytes (~4 KB); Turkish text is longer
+        # in UTF-8 than in characters.
+        if len(attrs["message"].encode("utf-8")) > 4000:
+            raise serializers.ValidationError({"message": "at most 4000 bytes"})
         attrs["priority"] = int(attrs["priority"])
         return attrs
 
@@ -95,6 +99,10 @@ MANIFEST = ConnectorManifest(
             renderer=render_publish,
             label="Telefon bildirimi",
             records_work_log=False,
+            # The chat router and a flow's approval step draft the card with
+            # exact arguments (validated by `PublishArgs`); personal class,
+            # so drafting runs on personal-data providers only.
+            draft_arguments=True,
         ),
     ),
 )

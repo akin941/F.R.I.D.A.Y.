@@ -93,8 +93,13 @@ def _display_rows(policy, arguments):
 
 
 def prepare_write_payload(connector, tool, workspace, payload):
-    deny_if_unattended("connector_write")
     manifest, policy = _resolve(connector, tool)
+    # Preparing a card is not a send. Inside an unattended run it is allowed
+    # only for exactly the gate an owner-approved flow version may propose
+    # (ADR-019: the same `("approval_request", gate)` pair the approvals
+    # service checks); every other unattended caller is denied.
+    gate = manifest.gate_name(policy) if manifest is not None and policy is not None else None
+    deny_if_unattended("approval_request" if gate else "connector_write", subject=gate)
     if policy is None:
         raise ToolValidationError("This connector tool is not available.")
     binding = ConnectorBinding.objects.filter(

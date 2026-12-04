@@ -112,3 +112,63 @@ def test_unknown_argument_keys_are_dropped_not_sent(net, enable, workspace, owne
     assert response.status_code == 201
     card = ApprovalRequest.objects.get(pk=response.json()["id"])
     assert "url" not in card.payload["arguments"]
+
+
+def test_the_card_payload_matches_what_is_sent_and_the_topic_stays_out_of_audits(
+    net, enable, workspace, owner, web_client, committed
+):
+    from audit.models import AuditLog
+    from connectors.writes import describe_write_request
+
+    enable(get_manifest("ntfy"), workspace)
+    request_id = _request(
+        web_client, owner, workspace, {"topic": ARGS["topic"], "message": "Selam", "title": ""}
+    ).json()["id"]
+    card = ApprovalRequest.objects.get(pk=request_id)
+    assert card.payload["arguments"] == {
+        "topic": ARGS["topic"],
+        "message": "Selam",
+        "title": "",
+        "priority": 3,
+    }
+    described = describe_write_request(card)
+    assert json.loads(described["arguments_json"]) == card.payload["arguments"]
+    with committed():
+        web_client(owner).post(f"{URL}/{request_id}/approve")
+    assert json.loads(net["requests"][0].read()) == {
+        "topic": ARGS["topic"],
+        "message": "Selam",
+        "priority": 3,
+    }
+    for log in AuditLog.objects.all():
+        assert ARGS["topic"] not in json.dumps(log.metadata, default=str)
+
+
+@pytest.mark.parametrize(("status", "expected"), [(400, "failed"), (502, "unknown_outcome")])
+def test_server_refusals_and_failures(
+    monkeypatch, net, enable, workspace, owner, web_client, committed, status, expected
+):
+    monkeypatch.setattr(
+        bridge_http,
+        "_transport",
+        httpx.MockTransport(lambda r: httpx.Response(status, stream=httpx.ByteStream(b""))),
+    )
+    enable(get_manifest("ntfy"), workspace)
+    request_id = _request(web_client, owner, workspace).json()["id"]
+    with committed():
+        web_client(owner).post(f"{URL}/{request_id}/approve")
+    execution = ConnectorWriteExecution.objects.get(approval_request_id=request_id)
+    assert execution.status == expected
+
+
+def test_a_message_over_4000_bytes_is_refused(net, enable, workspace, owner, web_client):
+    enable(get_manifest("ntfy"), workspace)
+    response = _request(web_client, owner, workspace, {**ARGS, "message": "ğ" * 2500})
+    assert response.status_code == 400
+
+
+def test_the_gate_drafts_arguments():
+    from tools.registry import get_tool
+
+    spec = get_tool("ntfy_publish")
+    assert spec.draft_arguments is not None and spec.draft_arguments.data_class == "personal"

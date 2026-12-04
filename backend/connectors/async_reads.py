@@ -99,7 +99,7 @@ def _audit(*, actor, workspace, binding, metadata):
 def start_async_read(manifest, policy, *, workspace, actor, args, channel):
     """`ReadToolSpec.start_async` of an async connector read (see module
     docstring). Raises `ReadToolError` on any refusal."""
-    deny_if_unattended("connector_read", subject=policy.name)
+    deny_if_unattended("connector_read", subject=getattr(policy, "name", None))
     binding = enabled_binding(workspace, manifest.name)
     audit = {
         "connector": manifest.name,
