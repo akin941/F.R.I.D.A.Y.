@@ -43,6 +43,22 @@ CHANNEL_NODE = "node"
 # voice-policy read. Never decides, confirms or approves anything.
 CHANNEL_NODE_VOICE = "node_voice"
 CHANNEL_TELEGRAM = "telegram"  # low-trust: relayed, no direct request at all
+# Low-trust chat kinds of the `channels` app (Phase 16 D1, ADR-020): like
+# Telegram, a turn over them is relayed by an outbound-only adapter, never a
+# request to our API. They may chat and propose as text; they never read a
+# connector, create or decide a card.
+CHANNEL_DISCORD = "discord"
+CHANNEL_SLACK = "slack"
+CHANNEL_SIGNAL = "signal"
+CHANNEL_EMAIL = "email"
+# Every chat kind the `channels` app relays (its `ChannelAccount.kind`s).
+CHANNEL_KINDS = (
+    CHANNEL_TELEGRAM,
+    CHANNEL_DISCORD,
+    CHANNEL_SLACK,
+    CHANNEL_SIGNAL,
+    CHANNEL_EMAIL,
+)
 # Not a request channel: an unattended run of an owner-approved flow version
 # (ADR-019 decision 6). Reads over it pass `tools.registry.run_read_tool`
 # only inside that run's unattended context and only for a read tool the

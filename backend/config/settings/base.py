@@ -114,6 +114,9 @@ INSTALLED_APPS = [
     "proactive",
     # Phase 14 (ADR-019 Proposed): owner-authored automation flows.
     "flows",
+    # Phase 16 (ADR-020 Proposed): outbound-only chat channels and sender
+    # pairing. Only ops and hud may import it (import-linter).
+    "channels",
 ]
 
 AUTH_USER_MODEL = "accounts.User"
@@ -1438,6 +1441,16 @@ SKILLS_ATTACH_MAX = env.int("SKILLS_ATTACH_MAX", default=5)
 # anything. Empty by default: an unconfigured secret must never match an
 # empty/missing header (fail closed, not fail open).
 TELEGRAM_WEBHOOK_SECRET = env("TELEGRAM_WEBHOOK_SECRET", default="")
+
+# Phase 16 D1: inbound turns per channel account per hour (on top of the
+# per-peer `chat` throttle); beyond it a message is dropped silently.
+CHANNEL_INBOUND_PER_HOUR = env.int("CHANNEL_INBOUND_PER_HOUR", default=60)
+# Messages from unknown senders per channel account per hour -- a budget of
+# their own, so a stranger flood never spends the paired peers' one.
+CHANNEL_STRANGER_PER_HOUR = env.int("CHANNEL_STRANGER_PER_HOUR", default=30)
+# Pairing-code notices sent per channel account per hour; beyond it an
+# unknown sender's request is still recorded but nothing is sent.
+CHANNEL_PAIRING_NOTICES_PER_HOUR = env.int("CHANNEL_PAIRING_NOTICES_PER_HOUR", default=10)
 
 # Error tracking — active only when a DSN is configured.
 SENTRY_DSN = env("SENTRY_DSN", default="")

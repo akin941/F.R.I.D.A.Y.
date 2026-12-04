@@ -81,7 +81,10 @@ class CredentialPermissionDenied(ConnectorPermissionDenied):
 
 
 def known_connectors() -> list[str]:
-    return sorted(m.name for m in list_manifests() if not m.blocked)
+    """Manifest names a credential may be bound to: every active connector
+    and every vault-only stub (Phase 16 N2: the `channel_*` secrets), never
+    a blocked placeholder."""
+    return sorted(m.name for m in list_manifests() if m.stub or not m.blocked)
 
 
 def require_vault_owner_web(*, actor, workspace, channel, effect="credential_write"):

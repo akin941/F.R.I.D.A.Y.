@@ -47,6 +47,12 @@ class ApprovalRequest(WorkspaceScopedModel, TimestampedModel):
         WEB = "web"
         CLI = "cli"
         TELEGRAM = "telegram"
+        # Phase 16 D1 / N5: the `channels` app's kinds, for completeness
+        # only -- a channel turn never creates a request (ADR-020).
+        DISCORD = "discord"
+        SLACK = "slack"
+        SIGNAL = "signal"
+        EMAIL = "email"
         SYSTEM = "system"
         UNKNOWN = "unknown"
 

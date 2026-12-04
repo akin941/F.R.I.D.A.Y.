@@ -1,0 +1,286 @@
+"""The one inbound pipeline (Phase 16 D1/D2, ADR-020 Proposed).
+
+`process(row)` runs one stored `InboundMessage` (claimed by
+`channels.tasks.process_inbound`) and returns its outcome:
+
+1. a disabled account, a non-direct message or an empty text: silence;
+2. an unknown sender: pairing (D2) -- a chat kind gets a request (and, in
+   `reply` mode, one notice with its code), email gets silence;
+3. a revoked peer: silence;
+4. the paired user must still be active and a member of the personal
+   workspace, else silence;
+5. per-peer (the `chat` throttle) and per-account
+   (`CHANNEL_INBOUND_PER_HOUR`) rate limits;
+6. the same `classify_intent -> build_gateway_stream -> persist` path the
+   web chat and the Telegram relay run, with `channel = account.kind` (a
+   low-trust constant: no connector read, no card -- tool/task drafts come
+   back as "do it from the web" text). A non-personal account's turn is an
+   empty-context turn (`context_scope="none"`) in a private conversation,
+   so no memory extraction runs on it either (N1);
+7. the reply goes to that peer's immutable id only (ADR-020's amendment
+   to ADR-004: a reply to the peer's own turn is not a gated send).
+
+Audited as `channel.turn` and `channel.reply` with the kind, a peer hash,
+lengths and outcomes; nothing here logs or audits message text, secrets or
+raw external ids.
+"""
+
+import logging
+import uuid
+
+from django.conf import settings
+from django.core.cache import cache
+from django.db import transaction
+
+from assistant.context import CONTEXT_SCOPE_FULL, CONTEXT_SCOPE_NONE
+from assistant.models import Conversation, Message
+from assistant.services import (
+    build_gateway_stream,
+    classify_intent,
+    iter_assistant_reply_events,
+    mark_conversation_private,
+)
+from channels import pairing, trail
+from channels.adapters import SendFailed, get_adapter
+from channels.models import ChannelAccount, ChannelPeer, InboundMessage
+from workspaces.models import Workspace
+
+logger = logging.getLogger(__name__)
+
+Outcome = InboundMessage.Outcome
+
+RATE_LIMITED_NOTICE = "You're sending messages too fast -- please wait a moment and try again."
+
+
+def _parse_rate(rate):
+    """`"<count>/<period>"`, period s/m/h/d -- DRF's own format."""
+    num, period = rate.split("/")
+    return int(num), {"s": 1, "m": 60, "h": 3600, "d": 86400}[period[0]]
+
+
+def _over_limit(key, limit, window):
+    cache.add(key, 0, timeout=window)
+    return cache.incr(key) > limit
+
+
+def peer_rate_limited(peer):
+    """The web chat's `chat` throttle budget, per peer (mirrors the
+    Telegram relay's limiter)."""
+    limit, window = _parse_rate(settings.REST_FRAMEWORK["DEFAULT_THROTTLE_RATES"]["chat"])
+    return _over_limit(f"channel-peer-throttle:{peer.pk}", limit, window)
+
+
+def account_rate_limited(account):
+    return _over_limit(
+        f"channel-account-throttle:{account.pk}", settings.CHANNEL_INBOUND_PER_HOUR, 3600
+    )
+
+
+def stranger_rate_limited(account):
+    """Unknown senders have their own per-account budget
+    (`CHANNEL_STRANGER_PER_HOUR`), so a stranger flood never spends the
+    paired peers' `CHANNEL_INBOUND_PER_HOUR`."""
+    return _over_limit(
+        f"channel-stranger-throttle:{account.pk}", settings.CHANNEL_STRANGER_PER_HOUR, 3600
+    )
+
+
+def pairing_notices_limited(account):
+    """Pairing notices per account per hour (review fix 1): strangers
+    cannot make Friday spam codes. Beyond the cap the request is still
+    recorded for the owner, but nothing is sent."""
+    return _over_limit(
+        f"channel-pairing-notices:{account.pk}", settings.CHANNEL_PAIRING_NOTICES_PER_HOUR, 3600
+    )
+
+
+def _send(account, external_id, text, *, kind_of_send):
+    """Deliver `text` to `external_id` through the kind's adapter and audit
+    it (`channel.reply`: kind, peer hash, length, outcome)."""
+    adapter = get_adapter(account.kind)
+    if adapter is None:
+        outcome = "no_adapter"
+    else:
+        try:
+            adapter.send(account, external_id, text)
+            outcome = "sent"
+        except SendFailed as exc:
+            outcome = exc.code if isinstance(exc.code, str) else "failed"
+    trail.record(
+        "channel.reply",
+        account=account,
+        peer=trail.peer_hash(account, external_id),
+        length=len(text),
+        outcome=outcome[:40],
+        reply=kind_of_send,
+    )
+    if outcome != "sent":
+        logger.warning("channel reply not delivered: kind=%s outcome=%s", account.kind, outcome)
+    return outcome
+
+
+def _still_eligible(peer):
+    user = peer.user
+    return (
+        user.is_active
+        and peer.workspace.type == Workspace.Type.PERSONAL
+        and Workspace.objects.filter(pk=peer.workspace_id, members__user=user).exists()
+    )
+
+
+def process(row):
+    """Run one claimed inbound row; returns `(outcome, peer)`."""
+    account = row.account
+    if not account.enabled:
+        return Outcome.DISABLED, None
+    if not row.is_direct:
+        return Outcome.NOT_DIRECT, None
+    text = (row.text or "").strip()
+    if not text:
+        return Outcome.EMPTY, None
+
+    peer = (
+        ChannelPeer.objects.filter(account=account, external_id=row.external_id)
+        .select_related("user", "workspace", "conversation")
+        .first()
+    )
+    if peer is None:
+        # Strangers spend their own budget, never the paired peers'.
+        if stranger_rate_limited(account):
+            return Outcome.RATE_LIMITED, None
+        return _unknown_sender(account, row), None
+    if peer.revoked_at is not None:
+        return Outcome.REVOKED, peer
+    if not _still_eligible(peer):
+        return Outcome.INELIGIBLE, peer
+    if account_rate_limited(account):
+        return Outcome.RATE_LIMITED, peer
+    if peer_rate_limited(peer):
+        _send(account, peer.external_id, RATE_LIMITED_NOTICE, kind_of_send="notice")
+        return Outcome.RATE_LIMITED, peer
+
+    _run_turn(account, peer, text)
+    return Outcome.ANSWERED, peer
+
+
+def _unknown_sender(account, row):
+    with transaction.atomic():
+        locked = ChannelAccount.objects.select_for_update().get(pk=account.pk)
+        code = pairing.request_pairing(locked, external_id=row.external_id, display=row.display)
+    if code is None:
+        return Outcome.PAIRING if account.kind in pairing.CHAT_KINDS else Outcome.UNKNOWN_SENDER
+    if pairing_notices_limited(account):
+        trail.record(
+            "channel.pairing.notice_suppressed",
+            account=account,
+            peer=trail.peer_hash(account, row.external_id),
+        )
+        return Outcome.PAIRING
+    _send(
+        account,
+        row.external_id,
+        pairing.PAIRING_NOTICE.format(code=code),
+        kind_of_send="pairing",
+    )
+    return Outcome.PAIRING
+
+
+def _run_turn(account, peer, text):
+    conversation = peer.conversation
+    user = peer.user
+    kind = account.kind
+    if account.personal:
+        scope = CONTEXT_SCOPE_FULL
+    else:
+        scope = CONTEXT_SCOPE_NONE
+        # N1: no memory extraction on a non-personal channel conversation,
+        # even one created while the account was still personal.
+        if not Conversation.objects.filter(pk=conversation.pk, private=True).exists():
+            mark_conversation_private(conversation=conversation, actor=user)
+            conversation.refresh_from_db()
+
+    classification = classify_intent(
+        conversation, actor=user, content=text, client_local_date=None, channel=kind
+    )
+    gateway_stream, usage_holder, memory_ids, chunk_ids, _overlay = build_gateway_stream(
+        conversation,
+        actor=user,
+        content=text,
+        channel=kind,
+        intent=classification["intent"],
+        context_scope=scope,
+    )
+    Message.objects.create(
+        workspace=conversation.workspace,
+        conversation=conversation,
+        role=Message.Role.USER,
+        content=text,
+        status=Message.Status.COMPLETE,
+        created_by=user,
+        intent=classification["intent"],
+        intent_payload=classification["intent_payload"],
+        channel=kind,
+    )
+    reply_text, error_type = _consume(
+        conversation, gateway_stream, usage_holder, memory_ids, chunk_ids, kind
+    )
+    note = draft_description(classification)
+    if note:
+        reply_text = f"{reply_text}\n\n{note}" if reply_text else note
+    trail.record(
+        "channel.turn",
+        account=account,
+        actor=user,
+        resource=peer,
+        peer=trail.peer_hash(account, peer.external_id),
+        text_length=len(text),
+        reply_length=len(reply_text),
+        intent=classification["intent"],
+        context_scope=scope,
+        outcome="error" if error_type else "answered",
+    )
+    if reply_text:
+        _send(account, peer.external_id, reply_text, kind_of_send="turn")
+
+
+def _consume(conversation, gateway_stream, usage_holder, memory_ids, chunk_ids, kind):
+    """The reply's structured events, consumed server-side through the same
+    single write site the web chat and the Telegram relay use."""
+    chunks = []
+    error_type = None
+    for event in iter_assistant_reply_events(
+        conversation,
+        gateway_stream,
+        usage_holder,
+        request_id=str(uuid.uuid4()),
+        memory_ids=memory_ids,
+        chunk_ids=chunk_ids,
+        channel=kind,
+    ):
+        if event["type"] == "chunk":
+            chunks.append(event["text"])
+        elif event["type"] == "error":
+            error_type = event["error_type"]
+    if error_type is not None:
+        return f"(Something went wrong: {error_type}.)", error_type
+    return "".join(chunks), None
+
+
+def draft_description(classification):
+    """A task or tool draft from a channel turn is text only: a channel
+    never creates or decides a card (D1, ADR-020). Acting on it means
+    sending the same request from the web chat."""
+    intent = classification["intent"]
+    payload = classification["intent_payload"]
+    if intent == Message.Intent.TASK_DRAFT:
+        due = f" (due {payload['due_date']})" if payload.get("due_date") else ""
+        return (
+            f'(I would create a task "{payload["title"]}"{due} -- send this from the '
+            "web chat if you'd like me to actually do it.)"
+        )
+    if intent == Message.Intent.TOOL_REQUEST:
+        return (
+            f'(I would run the "{payload["tool_name"]}" tool -- send this from the '
+            "web chat if you'd like me to actually do it.)"
+        )
+    return None

@@ -62,6 +62,16 @@ _BEAT_SCHEDULE = {
         "task": "agents.tasks.recover_stale_agents",
         "schedule": 60.0,
     },
+    # Phase 16 D1/D2 (N3): re-enqueue stuck inbound rows, delete week-old
+    # ones; expire pairing requests past their hour.
+    "channel-inbound-sweep": {
+        "task": "channels.tasks.sweep_inbound",
+        "schedule": 60.0,
+    },
+    "channel-pairing-expiry-sweep": {
+        "task": "channels.tasks.sweep_pairing_requests",
+        "schedule": 300.0,
+    },
     "telegram-link-code-expiry-sweep": {
         "task": "integrations.tasks.sweep_expired_link_codes",
         "schedule": 60.0,

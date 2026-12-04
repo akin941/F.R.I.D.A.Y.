@@ -17,6 +17,11 @@ class MessageChannel(models.TextChoices):
     OPENAI = "openai"
     # The node's voice child (Phase 11 D4): a live voice turn.
     NODE_VOICE = "node_voice"
+    # The `channels` app's low-trust chat kinds (Phase 16 D1, ADR-020).
+    DISCORD = "discord"
+    SLACK = "slack"
+    SIGNAL = "signal"
+    EMAIL = "email"
 
 
 class Conversation(WorkspaceScopedModel, TimestampedModel):

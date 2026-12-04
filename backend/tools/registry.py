@@ -20,7 +20,16 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any
 
-from core.channels import CHANNEL_CLI, CHANNEL_FLOW, CHANNEL_NODE_VOICE, CHANNEL_WEB
+from core.channels import (
+    CHANNEL_CLI,
+    CHANNEL_FLOW,
+    CHANNEL_HOOK,
+    CHANNEL_KINDS,
+    CHANNEL_NODE,
+    CHANNEL_NODE_VOICE,
+    CHANNEL_OPENAI,
+    CHANNEL_WEB,
+)
 from core.unattended import current as unattended_current
 from core.unattended import deny_if_unattended
 
@@ -260,6 +269,14 @@ READ_CHANNELS = {
     DATA_CLASS_PERSONAL: frozenset({CHANNEL_WEB, CHANNEL_NODE_VOICE, CHANNEL_FLOW}),
 }
 
+# Channels no read may ever run over, whatever the data class (ADR-010
+# decision 4; Phase 16 D1 / ADR-020 extend it to every `channels` kind:
+# Telegram, Discord, Slack, Signal, email "may chat", never read). Checked at
+# registration on top of `READ_CHANNELS`, so widening `READ_CHANNELS` by
+# mistake still cannot open a read to them.
+NO_READ_CHANNELS = frozenset({CHANNEL_OPENAI, CHANNEL_HOOK, CHANNEL_NODE, *CHANNEL_KINDS})
+assert not any(NO_READ_CHANNELS & allowed for allowed in READ_CHANNELS.values())
+
 
 class ReadToolError(Exception):
     """Raised by `ReadToolSpec.execute` when a read is refused or fails.
@@ -436,6 +453,9 @@ def register_read_tool(spec: ReadToolSpec) -> None:
     channels = frozenset(spec.channels)
     if not channels:
         raise ValueError(f"{spec.name!r}: a read tool needs at least one channel.")
+    refused = channels & NO_READ_CHANNELS
+    if refused:
+        raise ValueError(f"{spec.name!r}: channels {sorted(refused)} are not allowed for any read.")
     widened = channels - READ_CHANNELS[spec.data_class]
     if widened:
         raise ValueError(
@@ -481,6 +501,8 @@ def list_read_tools(*, workspace, channel, context=None) -> list[ReadToolSpec]:
     arguments are required -- there is no "any channel" or "any workspace"
     listing. Sorted by name for a deterministic prompt/test ordering.
     `context` (Phase 13 D6) reaches only the specs that accept it."""
+    if channel in NO_READ_CHANNELS:
+        return []
     return [
         spec
         for name, spec in sorted(_READ_REGISTRY.items())
@@ -497,6 +519,8 @@ def run_read_tool(
     own); outside one, the call is exactly `spec.execute(...)` -- plus
     `context=` for a spec with `accepts_context` (Phase 13 D6)."""
     deny_if_unattended("read_tool", subject=spec.name)
+    if channel in NO_READ_CHANNELS:
+        raise ReadToolError("channel_forbidden")
     run_context = unattended_current()
     if run_context is not None and run_context.allowed_effects and channel != CHANNEL_FLOW:
         # Inside an allowlisted flow run every read goes over `flow`.

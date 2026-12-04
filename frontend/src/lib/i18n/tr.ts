@@ -337,6 +337,19 @@ export const ERROR_MESSAGES = {
     specific: true,
   },
   "ha_direct.invalid": { message: "Doğrudan medya ayarı geçerli değil.", specific: true },
+  // Channels (Phase 16 D1/D2/D8).
+  "channel.invalid": { message: "Kanal isteği geçersiz: tür, alan ya da değer uygun değil.", specific: true },
+  "channel.permission_denied": {
+    message: "Kanalları yalnızca sahibi, web uygulamasından ve kişisel çalışma alanında yönetebilir.",
+    specific: true,
+  },
+  "channel.conflict": { message: "Bu türde bir kanal hesabı zaten var.", specific: true },
+  "channel.pairing_not_pending": { message: "Bu eşleşme isteği artık beklemede değil (karar verildi ya da süresi doldu).", specific: true },
+  "channel.pairing_code_mismatch": { message: "Eşleşme kodu tutmadı.", specific: true },
+  "channel.pairing_locked": {
+    message: "Çok fazla yanlış kod girildi; bu hesapta eşleşme onayları bir saat kilitli.",
+    specific: true,
+  },
   // Workspaces
   "workspace.permission_denied": {
     message: "Rolün bu çalışma alanını düzenlemeye yetmiyor.",
