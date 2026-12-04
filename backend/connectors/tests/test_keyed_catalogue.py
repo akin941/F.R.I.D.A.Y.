@@ -340,8 +340,11 @@ def test_drafted_body_keys_are_rebuilt_from_the_validated_fields():
     assert data["properties"]["title"]["title"][0]["text"]["content"] == "Not"
     assert data["children"][0]["paragraph"]["rich_text"][0]["text"]["content"] == "Merhaba"
     assert "icon" not in data
-    for bad in ("abc", PAGE + "\n", "", PAGE[:-1] + "g"):
+    for bad in ("abc", "", PAGE[:-1] + "g", PAGE + "/x", f"{PAGE}?a=b"):
         assert not notion.CreatePageArgs(data={**injected, "parent_page_id": bad}).is_valid()
+    # Surrounding whitespace is trimmed; the stored id is always bare hex.
+    padded = notion.CreatePageArgs(data={**injected, "parent_page_id": f" {PAGE}\n"})
+    assert padded.is_valid() and padded.validated_data["parent"] == {"page_id": PAGE}
 
 
 def test_too_many_paragraphs_are_refused(net, enable, workspace, owner, web_client):
