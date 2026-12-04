@@ -120,6 +120,12 @@ scoping or the personal-data rules.
   `personal` account it sees what a Telegram turn sees today. It can never
   read a connector, decide a card or reach another workspace; the owner
   revokes the peer on the web.
+- **Signal at-most-once window.** The local `signal-cli` daemon
+  (Phase 16 D5; reached on loopback or as the compose-internal service
+  `signal-cli`, never a public host) acknowledges a message to Signal when
+  Friday's `receive` call returns it; there is no cursor to rewind, so a
+  crash between that response and the dedupe row's commit loses that one
+  message. It is never processed twice.
 - **Provider metadata.** Message text transits the chat provider; the
   owner chooses which providers to enable.
 

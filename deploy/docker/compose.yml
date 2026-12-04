@@ -127,6 +127,11 @@ services:
       # Phase 16 D3: `poll` (default) -- the `channels` service long-polls and
       # the webhook answers 404; `webhook` only for a future VPS (and e2e).
       TELEGRAM_MODE: "${TELEGRAM_MODE:-poll}"
+      # Phase 16 D5: the signal-cli sidecar's internal URL (empty = Signal
+      # off; the adapter accepts only loopback or `signal-cli`) and Friday's
+      # own number it is linked as. No Signal key lives in Friday.
+      SIGNAL_CLI_URL: "${SIGNAL_CLI_URL:-}"
+      SIGNAL_ACCOUNT: "${SIGNAL_ACCOUNT:-}"
       # Connector sidecar URLs (Phase 5, ADR-010): only the URL -- each
       # credential lives in its sidecar's own environment, never here.
       GITHUB_MCP_URL: "${GITHUB_MCP_URL:-}"
@@ -200,8 +205,9 @@ services:
       - ${OBSIDIAN_VAULT_HOST_PATH:-../../.devdata/obsidian-vault}:/vault
     environment: *backend_env
     # Connector writes, pin checks and health checks run here (Celery);
-    # background gateway calls may use the compression stage too.
-    networks: ["default", "connectors", "compression"]
+    # background gateway calls may use the compression stage too. Signal
+    # replies (Phase 16 D5) go to the signal-cli sidecar over `signal`.
+    networks: ["default", "connectors", "compression", "signal"]
     depends_on:
       postgres:
         condition: service_healthy
@@ -230,6 +236,8 @@ services:
       - ../../backend:/app
     environment: *backend_env
     mem_limit: 256m
+    # `signal`: reaches the signal-cli sidecar (D5); nothing else is on it.
+    networks: ["default", "signal"]
     stop_grace_period: 35s
     restart: unless-stopped
     depends_on:
@@ -332,6 +340,46 @@ services:
     networks: ["compression"]
     restart: unless-stopped
 
+  # Signal daemon (Phase 16 D5, ADR-020, docs/runbooks/channels.md):
+  # `signal-cli` linked as a secondary device of Friday's own Signal account,
+  # in JSON-RPC HTTP mode with manual receive (Friday's `channels` poller
+  # asks for messages; the worker sends replies). Off by default -- a JVM
+  # of ~300-500 MB on the 8 GB Mac: `docker compose --profile signal up -d
+  # signal-cli`. NO published port: only the `channels` and `worker`
+  # services reach it, over the internal `signal` network (no route out);
+  # `signal-egress` is its own way to Signal's servers. Its data (the
+  # linked device's keys) stays in the `signal-cli-data` volume, mounted
+  # here only -- never into a Friday service. The image is the owner's
+  # reviewed, digest-pinned choice (SIGNAL_CLI_IMAGE=repo@sha256:..., set in
+  # deploy/docker/.env); unset, the service has no image and the profile
+  # refuses to start. The image's entrypoint must be `signal-cli`.
+  signal-cli:
+    profiles: ["signal"]
+    image: "${SIGNAL_CLI_IMAGE:-}"
+    command:
+      - "--config"
+      - "/var/lib/signal-cli"
+      - "daemon"
+      - "--http"
+      - "0.0.0.0:8080"
+      - "--receive-mode"
+      - "manual"
+      - "--ignore-attachments"
+      - "--ignore-stories"
+    environment:
+      JAVA_OPTS: "-Xmx256m"
+    volumes:
+      - signal-cli-data:/var/lib/signal-cli
+    read_only: true
+    cap_drop: ["ALL"]
+    security_opt: ["no-new-privileges:true"]
+    # libsignal's native library is unpacked into /tmp and loaded from
+    # there, so this tmpfs (unlike the connector sidecars') allows exec.
+    tmpfs: ["/tmp:rw,exec,nosuid,nodev,size=64m"]
+    mem_limit: 512m
+    networks: ["signal", "signal-egress"]
+    restart: unless-stopped
+
   postgres:
     image: pgvector/pgvector:pg16
     environment:
@@ -374,6 +422,8 @@ volumes:
     # Fresh installs get this legacy name too, on purpose: one fixed name
     # for every install, so no upgrade path ever has to move the volume.
     name: jarvis-os_postgres-data
+  # The signal-cli linked device (Phase 16 D5): only the sidecar mounts it.
+  signal-cli-data: {}
 
 networks:
   default: {}
@@ -386,3 +436,9 @@ networks:
   # The compressor sidecar and its two clients only; no route out (D11).
   compression:
     internal: true
+  # Signal (Phase 16 D5): signal-cli and its two clients (channels,
+  # worker) only; no route out.
+  signal:
+    internal: true
+  # signal-cli's own way out to Signal's servers; no Friday service joins.
+  signal-egress: {}

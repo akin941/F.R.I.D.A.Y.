@@ -1363,6 +1363,17 @@ TELEGRAM_MODE = env("TELEGRAM_MODE", default="poll")
 if TELEGRAM_MODE not in ("poll", "webhook"):
     raise ImproperlyConfigured("TELEGRAM_MODE must be 'poll' or 'webhook'.")
 
+# --- Signal channel (Phase 16 D5, ADR-020) ---
+# The local `signal-cli` daemon's base URL (`daemon --http`, JSON-RPC at
+# /api/v1/rpc): http:// on 127.0.0.1 / ::1 / localhost or the compose
+# service `signal-cli` only (the adapter refuses any other host). Empty =
+# the Signal adapter is not configured. Friday stores no Signal key: the
+# daemon holds the linked device (docs/runbooks/channels.md).
+SIGNAL_CLI_URL = env("SIGNAL_CLI_URL", default="")
+# Friday's own Signal number the daemon is linked as (E.164, e.g. +4915...;
+# a second account, not the owner's); sent to the daemon only, never logged.
+SIGNAL_ACCOUNT = env("SIGNAL_ACCOUNT", default="")
+
 # --- Proactive runs (Phase 12 D2-D5, ADR-016) ---
 # A probe slower than this is flagged in its run row and in preflight
 # (measured, not interrupted: probes are DB reads).

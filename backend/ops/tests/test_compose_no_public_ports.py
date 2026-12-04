@@ -259,3 +259,51 @@ def test_the_channels_poller_publishes_nothing_and_stays_small():
     for name in ("compose.daily.yml", "compose.mac.yml"):
         override = _load(docker / name)["services"]["channels"]
         assert set(override) == {"environment"}, name
+
+
+def test_the_signal_daemon_is_opt_in_unpublished_and_pinned_by_the_owner():
+    """Phase 16 D5: the signal-cli sidecar runs only under the `signal`
+    profile, publishes nothing, is reachable only over the internal `signal`
+    network (joined by `channels` and `worker` alone), keeps its linked
+    device in a volume no Friday service mounts, stays under 512 MB, and
+    its image is either digest-pinned or the owner's SIGNAL_CLI_IMAGE
+    (empty by default, so the profile refuses to start unpinned)."""
+    document = _load(REPO / "deploy" / "docker" / "compose.yml")
+    services = document["services"]
+    signal = services["signal-cli"]
+    assert signal["profiles"] == ["signal"]
+    assert "ports" not in signal and "expose" not in signal
+    assert signal.get("network_mode") is None
+    assert signal["mem_limit"] == "512m"
+    assert signal["read_only"] is True
+    assert signal["cap_drop"] == ["ALL"]
+    assert "no-new-privileges:true" in signal["security_opt"]
+    image = signal["image"]
+    assert image == "${SIGNAL_CLI_IMAGE:-}" or re.search(r"@sha256:[0-9a-f]{64}$", image)
+    command = signal["command"]
+    assert command[command.index("--http") + 1] == "0.0.0.0:8080"  # in-container only
+    assert command[command.index("--receive-mode") + 1] == "manual"
+    assert sorted(signal["networks"]) == ["signal", "signal-egress"]
+    assert document["networks"]["signal"] == {"internal": True}
+
+    def members(network):
+        return sorted(
+            name
+            for name, spec in services.items()
+            if network in ((spec or {}).get("networks") or [])
+        )
+
+    assert members("signal") == ["channels", "signal-cli", "worker"]
+    assert members("signal-egress") == ["signal-cli"]
+    assert signal["volumes"] == ["signal-cli-data:/var/lib/signal-cli"]
+    for name, spec in services.items():
+        if name != "signal-cli":
+            for volume in (spec or {}).get("volumes") or []:
+                assert "signal-cli-data" not in str(volume), name
+    for name in ("SIGNAL_CLI_URL", "SIGNAL_ACCOUNT"):
+        assert services["worker"]["environment"][name] == f"${{{name}:-}}"
+    # No override adds a port or a network to it.
+    for override in ("compose.daily.yml", "compose.mac.yml"):
+        assert "signal-cli" not in (
+            _load(REPO / "deploy" / "docker" / override).get("services") or {}
+        )
