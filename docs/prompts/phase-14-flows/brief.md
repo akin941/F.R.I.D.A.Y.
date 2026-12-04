@@ -158,10 +158,19 @@ ADR-019's per-version allowlist.
    shown once); the version's trigger must match the run's; daily run
    retention. Deferred to a later branch: internal-event triggers,
    step retries/backoff, the error flow and the notices bridge.
-4. `feat/p14-flows-ui` — `/flows` pages and HUD line.
-5. `feat/p14-flow-drafts` — the assistant drafts a definition as a
-   proposal card.
-6. `chore/p14-closeout` — preflight rows, e2e, runbook `flows.md`.
+4. `feat/p14-flows-ui` — `/flows` pages (implemented: list, JSON editor,
+   version review with the allowlist and problems, approve by sha256 +
+   allowlist hash, retire, on/off, manual run with input, run detail with
+   steps and cancel, webhook secret shown once). The HUD line and the
+   ADR-009 trash move for deletes follow in `feat/p14-flows-trash-hud`.
+5. `feat/p14-flow-drafts` — the assistant drafts a definition (implemented
+   as "Friday'e tarif et" on `/flows`: purpose `flows.draft`, prompt
+   `friday_flows_draft`, `FLOWS_DRAFTS_PER_DAY`; the draft fills the
+   editor and is never saved; chat-turn drafting is not built).
+6. `chore/p14-closeout` — preflight rows (`flows_ai`, `flows_beat`,
+   `flows_credential_key`, `flows_schedules`, `flows_allowlists`,
+   `flows_recent_runs`), the API e2e (`flows/tests/test_e2e.py`), runbook
+   `docs/runbooks/flows.md` (implemented).
 
 ## Go/no-go
 ≥ 3 real flows run for two weeks; zero effects outside approved

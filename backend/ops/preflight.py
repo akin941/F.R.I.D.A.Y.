@@ -4113,6 +4113,214 @@ def check_home_direct():
     return [_guarded("ha_direct_media", _check_ha_direct_media)]
 
 
+# Phase 14 (ADR-019): the flows beat, the two purposes and their prompts.
+FLOWS_BEAT_TASKS = (
+    ("flows.tasks.tick", 60),
+    ("flows.tasks.prune", 24 * 60 * 60),
+)
+FLOWS_PURPOSE_PROMPTS = (
+    ("flows.llm", "friday_flows_llm"),
+    ("flows.draft", "friday_flows_draft"),
+)
+# A schedule whose next run is this far past due means the beat is not running.
+FLOWS_STALE_SECONDS = 10 * 60
+FLOWS_RECENT_HOURS = 24
+FLOWS_CREDENTIAL_STEP = (
+    "owner step: set FRIDAY_CREDENTIAL_KEY in .env (Fernet.generate_key()) to use webhook triggers"
+)
+
+
+def _flow_label(flow):
+    # Closed label: the id prefix, never the owner's flow name.
+    return f"flow:{str(flow.pk)[:8]}"
+
+
+def _check_flows_ai():
+    return _seeded_row("flows_ai", FLOWS_PURPOSE_PROMPTS)
+
+
+def _check_flows_beat():
+    problems = _worker_beat_problems(FLOWS_BEAT_TASKS)
+    if problems:
+        return CheckResult("flows_beat", FAIL, "; ".join(problems))
+    return CheckResult("flows_beat", PASS, "the schedule tick every <= 60s and the daily run prune")
+
+
+def _check_flows_credential_key():
+    """The webhook secrets' Fernet key: unset is a `warn` (webhooks are
+    unavailable, an owner step); malformed, or a stored secret it cannot
+    read (the key changed), is a `fail`. Never prints the key."""
+    from flows.models import Flow
+    from flows.schedule import CredentialKeyMissing, _fernet, decrypt_secret
+
+    hooked = list(Flow.objects.exclude(webhook_secret="").only("pk", "webhook_secret"))
+    key = getattr(settings, "FRIDAY_CREDENTIAL_KEY", "") or ""
+    if not key:
+        if hooked:
+            return CheckResult(
+                "flows_credential_key",
+                FAIL,
+                f"{len(hooked)} webhook secret(s) stored but no key ({FLOWS_CREDENTIAL_STEP})",
+            )
+        return CheckResult("flows_credential_key", WARN, FLOWS_CREDENTIAL_STEP)
+    try:
+        _fernet()
+    except CredentialKeyMissing:
+        return CheckResult(
+            "flows_credential_key", FAIL, "FRIDAY_CREDENTIAL_KEY is not a valid Fernet key"
+        )
+    unreadable = [_flow_label(f) for f in hooked if decrypt_secret(f.webhook_secret) is None]
+    if unreadable:
+        return CheckResult(
+            "flows_credential_key",
+            FAIL,
+            "webhook secret(s) unreadable with the current key (re-issue them): "
+            + ", ".join(unreadable),
+        )
+    return CheckResult(
+        "flows_credential_key", PASS, f"key set; {len(hooked)} webhook secret(s) readable"
+    )
+
+
+def _approved_flows():
+    from flows.models import Flow, FlowVersion
+
+    flows = list(Flow.objects.filter(enabled=True).order_by("created_at"))
+    approved = {
+        v.flow_id: v
+        for v in FlowVersion.objects.filter(flow__in=flows, status=FlowVersion.Status.APPROVED)
+    }
+    return [(flow, approved[flow.pk]) for flow in flows if flow.pk in approved]
+
+
+def _check_flows_schedules(approved, now):
+    """Every enabled flow whose approved version is scheduled has a next run
+    the tick will claim; one more than ten minutes overdue means the beat
+    is not running."""
+    from datetime import timedelta
+
+    scheduled = [
+        (flow, version)
+        for flow, version in approved
+        if (version.definition.get("trigger") or {}).get("kind") == "schedule"
+    ]
+    if not scheduled:
+        return CheckResult("flows_schedules", PASS, "no scheduled flow")
+    stale_before = now - timedelta(seconds=FLOWS_STALE_SECONDS)
+    missing = [_flow_label(f) for f, _ in scheduled if f.next_run_at is None]
+    stale = [_flow_label(f) for f, _ in scheduled if f.next_run_at and f.next_run_at < stale_before]
+    problems = []
+    if missing:
+        problems.append(f"no next run: {', '.join(missing)}")
+    if stale:
+        problems.append(
+            f"next run more than {FLOWS_STALE_SECONDS // 60} min overdue "
+            f"(is the beat running?): {', '.join(stale)}"
+        )
+    if problems:
+        return CheckResult("flows_schedules", FAIL, "; ".join(problems))
+    return CheckResult("flows_schedules", PASS, f"{len(scheduled)} scheduled flow(s) on time")
+
+
+def _check_flows_allowlists(approved):
+    """ADR-019 decision 2: an approved version whose tools changed since
+    approval refuses every unattended run (`allowlist_drift`); the owner
+    reviews and approves a new version."""
+    from flows import approval
+
+    drifted = [
+        _flow_label(flow)
+        for flow, version in approved
+        if approval.effect_allowlist(version.definition) != (version.effect_allowlist or [])
+        or approval.drifted(version.effect_allowlist or [])
+    ]
+    if drifted:
+        return CheckResult(
+            "flows_allowlists",
+            WARN,
+            "tools changed since approval; unattended runs refuse until a new version is "
+            f"approved: {', '.join(drifted)}",
+        )
+    return CheckResult(
+        "flows_allowlists", PASS, f"{len(approved)} approved version(s) match their tools"
+    )
+
+
+def _check_flows_recent_runs(now):
+    """The last day's runs: failures by closed code (`warn`) and runs still
+    queued or running past the run timeout (`warn`: a lost worker; the
+    tick reaps them)."""
+    from datetime import timedelta
+
+    from django.db.models import Count
+
+    from flows.models import FlowRun
+
+    since = now - timedelta(hours=FLOWS_RECENT_HOURS)
+    recent = FlowRun.objects.filter(created_at__gte=since)
+    total = recent.count()
+    failures = dict(
+        recent.filter(status=FlowRun.Status.FAILED)
+        .values_list("error_code")
+        .annotate(n=Count("id"))
+        .order_by()
+    )
+    stuck_before = now - timedelta(seconds=settings.FLOWS_RUN_TIMEOUT_S + 120)
+    stuck = FlowRun.objects.filter(
+        status__in=[FlowRun.Status.QUEUED, FlowRun.Status.RUNNING], created_at__lt=stuck_before
+    ).count()
+    notes = []
+    if failures:
+        notes.append(
+            "failed: "
+            + ", ".join(f"{code or 'unknown'}={n}" for code, n in sorted(failures.items()))
+        )
+    if stuck:
+        notes.append(f"{stuck} run(s) queued or running past the timeout")
+    if notes:
+        return CheckResult(
+            "flows_recent_runs",
+            WARN,
+            f"{total} run(s) in {FLOWS_RECENT_HOURS}h; " + "; ".join(notes),
+        )
+    return CheckResult(
+        "flows_recent_runs", PASS, f"{total} run(s) in {FLOWS_RECENT_HOURS}h, none failed"
+    )
+
+
+def check_flows():
+    """Phase 14 (ADR-019), read-only (no model call, no run started, nothing
+    written): `flows_ai`, `flows_beat`, `flows_credential_key`,
+    `flows_schedules`, `flows_allowlists` and `flows_recent_runs`. Details
+    carry purposes, closed codes, counts and flow id prefixes -- never a
+    flow name, definition, input or output."""
+    from django.utils import timezone
+
+    now = timezone.now()
+    try:
+        approved = _approved_flows()
+    except Exception as exc:
+        crashed = f"check crashed: {_error_label(exc)}"
+        approved = None
+    rows = [
+        _guarded("flows_ai", _check_flows_ai),
+        _guarded("flows_beat", _check_flows_beat),
+        _guarded("flows_credential_key", _check_flows_credential_key),
+    ]
+    if approved is None:
+        rows += [
+            CheckResult("flows_schedules", FAIL, crashed),
+            CheckResult("flows_allowlists", FAIL, crashed),
+        ]
+    else:
+        rows += [
+            _guarded("flows_schedules", lambda: _check_flows_schedules(approved, now)),
+            _guarded("flows_allowlists", lambda: _check_flows_allowlists(approved)),
+        ]
+    rows.append(_guarded("flows_recent_runs", lambda: _check_flows_recent_runs(now)))
+    return rows
+
+
 CHECKS = (
     ("web", check_web),
     ("bff", check_bff),
@@ -4134,6 +4342,7 @@ CHECKS = (
     ("proactive", check_proactive),
     ("n8n", check_n8n),
     ("skills", check_skills),
+    ("flows", check_flows),
     ("home", check_home),
     ("home_control", check_home_control),
     ("home_direct", check_home_direct),
