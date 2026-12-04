@@ -561,3 +561,78 @@ def prune_runs(now=None):
         status__in=list(FlowRun.TERMINAL), finished_at__lt=cutoff
     ).delete()
     return per_model.get("flows.FlowRun", 0)
+
+
+# --- trash (ADR-009) ---
+
+
+def trash_flow(flow, *, actor, channel):
+    """Move the flow to the trash (ADR-009): reversible. It stops at once --
+    turned off, no next run, every live run cancelled (a waiting run's card
+    is withdrawn) -- and disappears from every list, trigger and webhook.
+    Purged for good TRASH_RETENTION_DAYS later by the daily prune."""
+    _require_owner(actor=actor, workspace=flow.workspace, channel=channel)
+    with transaction.atomic():
+        locked = Flow.objects.select_for_update().filter(pk=flow.pk).first()
+        if locked is None:
+            raise FlowsError("This flow is already in the trash.", code="conflict")
+        locked.deleted_at = timezone.now()
+        locked.enabled = False
+        locked.next_run_at = None
+        locked.save(update_fields=["deleted_at", "enabled", "next_run_at", "updated_at"])
+    live = FlowRun.objects.filter(
+        flow=locked,
+        status__in=[FlowRun.Status.QUEUED, FlowRun.Status.RUNNING, FlowRun.Status.WAITING],
+    )
+    for run in live:
+        try:
+            cancel_run(run, actor=actor, channel=channel)
+        except FlowsError:
+            pass  # it finished meanwhile
+    _audit("flow.trashed", actor=actor, workspace=locked.workspace, resource=locked)
+    return locked
+
+
+def restore_flow(flow_id, *, actor, channel):
+    """Bring a trashed flow back, turned off: the owner turns it on (which
+    starts from the next future occurrence) when they want it to run."""
+    flow = Flow.all_objects.for_actor(actor).filter(pk=flow_id, deleted_at__isnull=False).first()
+    if flow is None:
+        return None
+    _require_owner(actor=actor, workspace=flow.workspace, channel=channel)
+    with transaction.atomic():
+        updated = Flow.all_objects.filter(pk=flow.pk, deleted_at__isnull=False).update(
+            deleted_at=None, updated_at=timezone.now()
+        )
+    if not updated:
+        raise FlowsError("This flow is not in the trash.", code="conflict")
+    flow.refresh_from_db()
+    _audit("flow.restored", actor=actor, workspace=flow.workspace, resource=flow)
+    return flow
+
+
+def purge_expired_trashed_flows(now=None):
+    """Retention sweep (ADR-009): flows trashed more than
+    TRASH_RETENTION_DAYS ago are deleted with their versions and runs.
+    Runs first (they PROTECT their version). Audited per flow, no content."""
+    now = now or timezone.now()
+    cutoff = now - timedelta(days=settings.TRASH_RETENTION_DAYS)
+    purged = 0
+    for flow_id in list(
+        Flow.all_objects.filter(deleted_at__lt=cutoff).values_list("pk", flat=True)
+    ):
+        with transaction.atomic():
+            flow = (
+                Flow.all_objects.select_for_update()
+                .select_related("workspace")
+                .filter(pk=flow_id, deleted_at__lt=cutoff)
+                .first()
+            )
+            if flow is None:
+                continue
+            FlowRun.objects.filter(flow=flow).delete()
+            workspace = flow.workspace
+            flow.delete()
+            _audit("flow.purged", actor=None, workspace=workspace, flow=str(flow_id))
+            purged += 1
+    return purged

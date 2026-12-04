@@ -45,6 +45,7 @@ export interface FlowSummary {
   webhook_secret_set_at: string | null;
   latest_version: { id: string; number: number; status: VersionStatus } | null;
   approved_version: { id: string; number: number; trigger: FlowTrigger } | null;
+  deleted_at?: string | null;
 }
 
 export interface AllowlistEntry {
@@ -271,6 +272,19 @@ export const DRAFT_REQUEST_MAX_CHARS = 2000;
 
 export function fetchFlow(flowId: string): Promise<FlowSummary> {
   return apiGetJson(`/api/flows/${id(flowId)}`);
+}
+
+/** ADR-009: to the trash (reversible); purged after the retention window. */
+export function trashFlow(flowId: string): Promise<void> {
+  return apiDelete(`/api/flows/${id(flowId)}`);
+}
+
+export function fetchTrashedFlows(workspaceId: string): Promise<{ flows: FlowSummary[] }> {
+  return apiGetJson(`/api/flows/trash?${ws(workspaceId)}`);
+}
+
+export function restoreFlow(flowId: string): Promise<FlowSummary> {
+  return apiPostJson(`/api/flows/${id(flowId)}/restore`);
 }
 
 export function updateFlow(

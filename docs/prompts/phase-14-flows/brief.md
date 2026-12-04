@@ -161,8 +161,10 @@ ADR-019's per-version allowlist.
 4. `feat/p14-flows-ui` — `/flows` pages (implemented: list, JSON editor,
    version review with the allowlist and problems, approve by sha256 +
    allowlist hash, retire, on/off, manual run with input, run detail with
-   steps and cancel, webhook secret shown once). The HUD line and the
-   ADR-009 trash move for deletes follow in `feat/p14-flows-trash-hud`.
+   steps and cancel, webhook secret shown once). The HUD `flows` line and
+   the ADR-009 trash move for deletes (restore on `/trash`, retention
+   purge in the daily prune; not part of `purge_trash`) landed in
+   `feat/p14-flows-trash-hud`.
 5. `feat/p14-flow-drafts` — the assistant drafts a definition (implemented
    as "Friday'e tarif et" on `/flows`: purpose `flows.draft`, prompt
    `friday_flows_draft`, `FLOWS_DRAFTS_PER_DAY`; the draft fills the

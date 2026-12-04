@@ -224,6 +224,26 @@ export interface HudNodes {
 
 export const EMPTY_NODES: HudNodes = { items: [], total: 0, online: 0 };
 
+// Phase 14: the workspace's flows -- counts, the next start and the latest
+// run's status and closed code; never a flow name or output.
+export interface HudFlows {
+  enabled: number;
+  next_run_at: string | null;
+  running: number;
+  waiting: number;
+  failed_recent: number;
+  last_run: { status: string; error_code: string; finished_at: string } | null;
+}
+
+export const EMPTY_FLOWS: HudFlows = {
+  enabled: 0,
+  next_run_at: null,
+  running: 0,
+  waiting: 0,
+  failed_recent: 0,
+  last_run: null,
+};
+
 export interface HudData {
   approvals: HudApprovals;
   tasks: HudTasks;
@@ -236,6 +256,8 @@ export interface HudData {
   digest?: HudDigest | null;
   /** Optional: absent from a backend predating Phase 13 branch 3. */
   nodes?: HudNodes;
+  /** Optional: absent from a backend predating Phase 14. */
+  flows?: HudFlows;
 }
 
 export const HUD_SECTIONS = ["approvals", "tasks", "cost", "health"] as const;
@@ -281,6 +303,7 @@ export function parseHudFrame(raw: string): HudFrame | null {
     if (isObject(payload.terminal)) delta.terminal = payload.terminal;
     if (isObject(payload.notices)) delta.notices = payload.notices;
     if (isObject(payload.nodes)) delta.nodes = payload.nodes;
+    if (isObject(payload.flows)) delta.flows = payload.flows;
     // The digest section may turn null (no digest): `in`, not isObject.
     if ("digest" in payload && (payload.digest === null || isObject(payload.digest))) {
       delta.digest = payload.digest;
@@ -305,6 +328,7 @@ export function applyHudFrame(data: HudData | null, frame: HudFrame): HudData | 
       notices: isObject(frame.notices) ? frame.notices : EMPTY_NOTICES,
       digest: isObject(frame.digest) ? frame.digest : null,
       nodes: isObject(frame.nodes) ? frame.nodes : EMPTY_NODES,
+      flows: isObject(frame.flows) ? frame.flows : EMPTY_FLOWS,
     };
   }
   if (frame.type === "delta") {
@@ -318,6 +342,7 @@ export function applyHudFrame(data: HudData | null, frame: HudFrame): HudData | 
       notices: frame.notices ?? data.notices,
       digest: frame.digest !== undefined ? frame.digest : data.digest,
       nodes: frame.nodes ?? data.nodes,
+      flows: frame.flows ?? data.flows,
     };
   }
   return data;

@@ -4,6 +4,8 @@ import userEvent from "@testing-library/user-event";
 import { FlowDetailView } from "@/components/flows/FlowDetailView";
 import { FlowRunDetailPage } from "@/components/flows/FlowRunDetail";
 import { FlowsView } from "@/components/flows/FlowsView";
+import { HudFlowsPanel, showFlowsPanel } from "@/components/hud/HudFlowsPanel";
+import { EMPTY_FLOWS, applyHudFrame, parseHudFrame } from "@/lib/hud/events";
 import { describeTrigger } from "@/lib/api/flows";
 
 const push = vi.fn();
@@ -273,6 +275,16 @@ describe("FlowDetailView", () => {
     expect(screen.queryByText("s3cr3t")).not.toBeInTheDocument();
   });
 
+  it("moves the flow to the trash after confirmation", async () => {
+    const calls = stub(routes({ "DELETE /api/flows/f1": empty(204) }));
+    render(<FlowDetailView flowId="f1" />);
+    await userEvent.click(await screen.findByRole("button", { name: "Sil" }));
+    expect(calls.some((c) => c.method === "DELETE")).toBe(false);
+    await userEvent.click(await screen.findByRole("button", { name: "Çöp kutusuna taşı" }));
+    await waitFor(() => expect(push).toHaveBeenCalledWith("/flows"));
+    expect(calls.filter((c) => c.method === "DELETE")).toHaveLength(1);
+  });
+
   it("toggles the flow off", async () => {
     const calls = stub(routes({ "PATCH /api/flows/f1": json(flow({ enabled: false })) }));
     render(<FlowDetailView flowId="f1" />);
@@ -327,5 +339,35 @@ describe("FlowRunDetailPage", () => {
     expect(await screen.findByTestId("flow-run-error")).toHaveTextContent("Onay kartı reddedildi");
     expect(calls.some((c) => c.url.endsWith("/cancel"))).toBe(true);
     expect(screen.queryByRole("button", { name: "İptal et" })).not.toBeInTheDocument();
+  });
+});
+
+describe("HUD flows line", () => {
+  it("is hidden with nothing to say and shows counts and the last run", () => {
+    expect(showFlowsPanel(EMPTY_FLOWS)).toBe(false);
+    expect(showFlowsPanel(undefined)).toBe(false);
+    const flows = {
+      enabled: 2,
+      next_run_at: null,
+      running: 1,
+      waiting: 1,
+      failed_recent: 3,
+      last_run: { status: "failed", error_code: "read_refused", finished_at: "2026-12-01T07:00:00Z" },
+    };
+    expect(showFlowsPanel(flows)).toBe(true);
+    render(<HudFlowsPanel flows={flows} />);
+    expect(screen.getByText("2 açık")).toBeInTheDocument();
+    expect(screen.getByTestId("hud-flows-waiting")).toHaveTextContent("1 çalışma onay bekliyor");
+    expect(screen.getByTestId("hud-flows-failed")).toHaveTextContent("Son 24 saatte 3 başarısız");
+    expect(screen.getByText(/Başarısız \(Okuma aracı reddedildi\)/)).toBeInTheDocument();
+  });
+
+  it("a delta replaces the flows section", () => {
+    const section = { approvals: {}, tasks: {}, cost: {}, health: {} };
+    const snapshot = parseHudFrame(`data: ${JSON.stringify({ type: "snapshot", workspace: "w1", interval_seconds: 5, ...section })}`);
+    const data = applyHudFrame(null, snapshot!);
+    expect(data!.flows).toEqual(EMPTY_FLOWS);
+    const delta = parseHudFrame(`data: ${JSON.stringify({ type: "delta", flows: { ...EMPTY_FLOWS, enabled: 4 } })}`);
+    expect(applyHudFrame(data, delta!)!.flows!.enabled).toBe(4);
   });
 });

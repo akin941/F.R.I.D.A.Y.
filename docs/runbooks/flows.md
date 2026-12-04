@@ -20,7 +20,8 @@ Sources: `docs/adr/ADR-019-owner-approved-flows.md` (decisions 1–10),
 | `flows.draft` (purpose, tier `mid`) | one call per "Taslak yaz" | turns the owner's words into a draft shown in the editor; never saves; `FLOWS_DRAFTS_PER_DAY` (20) |
 | `flows.tasks.execute_run` | worker | a manual run (attended, web channel) or an unattended run (flow channel, the approved allowlist only) |
 | `flows.tasks.tick` | worker beat, every 60 s | fails runs stuck `running` or `queued` past twice `FLOWS_RUN_TIMEOUT_S` (`timeout`), resumes runs whose card was decided but whose resume was lost, then starts due schedules (a start more than 2 min late is skipped, never caught up) |
-| `flows.tasks.prune` | worker beat, daily | deletes finished runs older than `FLOWS_RUN_RETENTION_DAYS` (30) |
+| `flows.tasks.prune` | worker beat, daily | deletes finished runs older than `FLOWS_RUN_RETENTION_DAYS` (30) and flows trashed more than `TRASH_RETENTION_DAYS` (30) ago |
+| HUD `flows` line | `/hud` | counts of enabled flows, live, waiting and recently failed runs, the next start, the latest run's status and code; read-only |
 | `POST /api/v1/flows/hooks/<id>` | the backend on this Mac only (Caddy exposes no hooks path) | starts the approved version of a webhook flow when the HMAC signature checks out |
 | `flows.llm` (purpose, tier `cheap`) | inside a run | one call per `llm` step; personal-data (local) providers only; the `flows` budget |
 
@@ -108,4 +109,9 @@ and refused — it is in the audit log), `llm_unavailable`,
   by one).
 - Internal-event triggers, step retries, the error flow, subflows and the
   notices bridge are not built (ADR-019 decisions 5–6 deferrals).
-- Deleting a flow is not available yet; turn it off or retire its version.
+- Deleting a flow (**Sil** on its page) moves it to the trash (ADR-009): it
+  stops at once (off, no next run, live runs cancelled, a waiting card
+  withdrawn) and disappears from every list, trigger and webhook. **Geri
+  yükle** on `/trash` brings it back turned off. A trashed flow is not
+  part of a `purge_trash` request; the daily prune deletes it with its
+  versions and runs `TRASH_RETENTION_DAYS` (30) after it was trashed.

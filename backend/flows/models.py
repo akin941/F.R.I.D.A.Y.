@@ -12,7 +12,7 @@
 from django.conf import settings
 from django.db import models
 
-from core.db import WorkspaceScopedModel
+from core.db import LiveWorkspaceScopedManager, WorkspaceScopedManager, WorkspaceScopedModel
 from core.models import TimestampedModel
 
 
@@ -30,6 +30,13 @@ class Flow(WorkspaceScopedModel, TimestampedModel):
     # with FRIDAY_CREDENTIAL_KEY; shown to the owner once, never returned.
     webhook_secret = models.TextField(blank=True, default="")
     webhook_secret_set_at = models.DateTimeField(null=True, blank=True)
+    # ADR-009: deleting moves the flow to the trash (reversible); the daily
+    # prune purges it TRASH_RETENTION_DAYS later. The default manager hides
+    # trashed rows, so no list, trigger or webhook ever sees one.
+    deleted_at = models.DateTimeField(null=True, blank=True, db_index=True)
+
+    objects = LiveWorkspaceScopedManager()
+    all_objects = WorkspaceScopedManager()
 
     class Meta:
         indexes = [

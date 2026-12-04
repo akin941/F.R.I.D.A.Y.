@@ -19,6 +19,7 @@ import { tr } from "@/lib/i18n/tr";
 import { queryKeys } from "@/lib/query/keys";
 import { TRASH_RETENTION_DAYS_DEFAULT, purgeDate } from "@/lib/trash";
 import type { ApiApprovalRequest, ApiKnowledgeDocument, ApiTask } from "@/types/api";
+import { fetchTrashedFlows, type FlowSummary } from "@/lib/api/flows";
 import { VIEW_SCROLL_ROOT } from "@/components/shell/view-scroll";
 import { cn } from "@/lib/utils";
 
@@ -27,7 +28,7 @@ const copy = tr.trash;
 /** `purge_trash`'s per-request cap (backend tools/purge.py MAX_ITEMS). */
 export const PURGE_MAX_ITEMS = 200;
 
-type Kind = "task" | "document";
+type Kind = "task" | "document" | "flow";
 
 interface TrashItem {
   kind: Kind;
@@ -80,6 +81,13 @@ function Trash({ workspaceId }: { workspaceId: string }) {
       ),
   });
 
+  // Phase 14 (ADR-019): trashed flows -- restore only; `purge_trash` does
+  // not cover them, they purge on their own after the retention window.
+  const flows = useQuery({
+    queryKey: queryKeys.trashFlows(workspaceId),
+    queryFn: () => fetchTrashedFlows(workspaceId).then((data) => data.flows),
+  });
+
   const taskItems: TrashItem[] = (tasks.data ?? []).map((task) => ({
     kind: "task",
     id: task.id,
@@ -92,6 +100,13 @@ function Trash({ workspaceId }: { workspaceId: string }) {
     title: document.title,
     deletedAt: document.deleted_at ?? document.updated_at,
   }));
+  const flowItems: TrashItem[] = (flows.data ?? []).map((flow) => ({
+    kind: "flow",
+    id: flow.id,
+    title: flow.name,
+    deletedAt: flow.deleted_at ?? flow.updated_at,
+  }));
+  // Only tasks and documents can be selected for a permanent purge.
   const allItems = [...taskItems, ...documentItems];
   // Only rows still in the trash count (a restored/purged row drops out).
   const selectedItems = allItems.filter((item) => selected.has(selectionKey(item)));
@@ -110,6 +125,10 @@ function Trash({ workspaceId }: { workspaceId: string }) {
     if (item.kind === "task") {
       queryClient.setQueryData<ApiTask[]>(queryKeys.trashTasks(workspaceId), (prev = []) =>
         prev.filter((task) => task.id !== item.id),
+      );
+    } else if (item.kind === "flow") {
+      queryClient.setQueryData<FlowSummary[]>(queryKeys.trashFlows(workspaceId), (prev = []) =>
+        prev.filter((flow) => flow.id !== item.id),
       );
     } else {
       queryClient.setQueryData<ApiKnowledgeDocument[]>(
@@ -175,11 +194,12 @@ function Trash({ workspaceId }: { workspaceId: string }) {
           <Skeleton className="h-16 w-full" />
           <Skeleton className="h-16 w-full" />
         </div>
-      ) : allItems.length === 0 ? (
+      ) : allItems.length === 0 && flowItems.length === 0 ? (
         <EmptyState icon={Trash2} title={copy.empty} description={copy.emptyHint} />
       ) : (
         <>
-          <div className="flex flex-wrap items-center gap-2">
+          {allItems.length > 0 ? (
+            <div className="flex flex-wrap items-center gap-2">
             <Button
               variant="outline"
               size="sm"
@@ -224,7 +244,8 @@ function Trash({ workspaceId }: { workspaceId: string }) {
             {tooMany ? (
               <span className="text-sm text-destructive">{copy.purgeLimit(PURGE_MAX_ITEMS)}</span>
             ) : null}
-          </div>
+            </div>
+          ) : null}
 
           <TrashSection
             title={copy.tasks}
@@ -244,6 +265,19 @@ function Trash({ workspaceId }: { workspaceId: string }) {
             onToggle={toggle}
             onRestored={removeFromTrash}
           />
+          {flowItems.length > 0 ? (
+            <TrashSection
+              title={copy.flows}
+              empty={copy.noFlows}
+              note={copy.flowsNote}
+              items={flowItems}
+              retentionDays={retentionDays}
+              selected={selected}
+              onToggle={toggle}
+              onRestored={removeFromTrash}
+              selectable={false}
+            />
+          ) : null}
         </>
       )}
     </div>
@@ -253,14 +287,18 @@ function Trash({ workspaceId }: { workspaceId: string }) {
 function TrashSection({
   title,
   empty,
+  note,
   items,
   retentionDays,
   selected,
   onToggle,
   onRestored,
+  selectable = true,
 }: {
   title: string;
   empty: string;
+  note?: string;
+  selectable?: boolean;
   items: TrashItem[];
   retentionDays: number;
   selected: Set<string>;
@@ -273,6 +311,7 @@ function TrashSection({
       <h2 id={headingId} className="text-lg font-medium tracking-tight">
         {title} {items.length > 0 ? `(${items.length})` : ""}
       </h2>
+      {note ? <p className="text-sm text-muted-foreground">{note}</p> : null}
       {items.length === 0 ? (
         <p className="text-sm text-muted-foreground">{empty}</p>
       ) : (
@@ -285,6 +324,7 @@ function TrashSection({
               checked={selected.has(selectionKey(item))}
               onToggle={() => onToggle(item)}
               onRestored={() => onRestored(item)}
+              selectable={selectable}
             />
           ))}
         </ul>
@@ -299,8 +339,10 @@ function TrashRow({
   checked,
   onToggle,
   onRestored,
+  selectable,
 }: {
   item: TrashItem;
+  selectable: boolean;
   retentionDays: number;
   checked: boolean;
   onToggle: () => void;
@@ -318,7 +360,9 @@ function TrashRow({
       await apiPostJson(
         item.kind === "task"
           ? `/api/tasks/${item.id}/restore`
-          : `/api/knowledge/documents/${item.id}/restore`,
+          : item.kind === "flow"
+            ? `/api/flows/${item.id}/restore`
+            : `/api/knowledge/documents/${item.id}/restore`,
       );
       onRestored();
     } catch (err) {
@@ -334,13 +378,17 @@ function TrashRow({
       className="flex flex-col gap-2 rounded-lg border p-3"
     >
       <div className="flex flex-wrap items-start gap-3">
-        <input
-          type="checkbox"
-          className="mt-1 size-4 accent-primary"
-          aria-label={copy.select(item.title)}
-          checked={checked}
-          onChange={onToggle}
-        />
+        {selectable ? (
+          <input
+            type="checkbox"
+            className="mt-1 size-4 accent-primary"
+            aria-label={copy.select(item.title)}
+            checked={checked}
+            onChange={onToggle}
+          />
+        ) : (
+          <span aria-hidden className="mt-1 size-4" />
+        )}
         <div className="flex min-w-0 flex-1 flex-col gap-0.5">
           <span className="font-medium break-words">{item.title}</span>
           <span className="flex flex-wrap gap-x-3 text-xs text-muted-foreground">

@@ -4,9 +4,11 @@ from flows.views import (
     FlowDetailView,
     FlowDraftView,
     FlowListView,
+    FlowRestoreView,
     FlowRunCancelView,
     FlowRunDetailView,
     FlowRunListView,
+    FlowTrashListView,
     FlowVersionApproveView,
     FlowVersionListView,
     FlowVersionRetireView,
@@ -18,6 +20,8 @@ from flows.views import (
 urlpatterns = [
     path("flows", FlowListView.as_view(), name="flows"),
     path("flows/draft", FlowDraftView.as_view(), name="flow-draft"),
+    path("flows/trash", FlowTrashListView.as_view(), name="flow-trash"),
+    path("flows/<uuid:flow_id>/restore", FlowRestoreView.as_view(), name="flow-restore"),
     path("flows/runs/<uuid:run_id>", FlowRunDetailView.as_view(), name="flow-run-detail"),
     path("flows/hooks/<uuid:flow_id>", FlowWebhookView.as_view(), name="flow-webhook"),
     path(

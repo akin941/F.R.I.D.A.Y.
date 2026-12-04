@@ -4,6 +4,7 @@ import { useEffect, useMemo, useRef, useState, type CSSProperties, type RefObjec
 import { ChevronDown } from "lucide-react";
 import { HudLearningPanel, HudSessionsPanel } from "@/components/hud/HudLearningPanels";
 import { HudNodesPanel, showNodesPanel } from "@/components/hud/HudNodesPanel";
+import { HudFlowsPanel, showFlowsPanel } from "@/components/hud/HudFlowsPanel";
 import { HudNoticesPanel } from "@/components/hud/HudNoticesPanel";
 import { HudOrb } from "@/components/hud/HudOrb";
 import { HudTopBar } from "@/components/hud/HudTopBar";
@@ -248,6 +249,8 @@ export function HudView({
             playerDeps={digestPlayerDeps}
           />
           <HudNoticesPanel notices={data?.notices ?? null} />
+          {/* Phase 14: the flows line, only once there is a flow or a run. */}
+          {showFlowsPanel(data?.flows) ? <HudFlowsPanel flows={data!.flows!} /> : null}
           {/* Phase 13 D4: one row per node when there is more than one; the line otherwise. */}
           {multiNode && data?.nodes ? <HudNodesPanel nodes={data.nodes} /> : null}
           <HealthPanel health={data?.health ?? null} mic={mic} stream={status} hideNodeLine={multiNode} />

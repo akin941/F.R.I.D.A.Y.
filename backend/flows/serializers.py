@@ -38,6 +38,7 @@ class FlowSerializer(serializers.ModelSerializer):
             "webhook_secret_set_at",
             "latest_version",
             "approved_version",
+            "deleted_at",
         ]
 
     def get_latest_version(self, flow):
