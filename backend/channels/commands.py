@@ -7,9 +7,11 @@ it. Handlers are registered by the app that owns the command's data --
 `integrations` registers `/link` at startup (it owns `TelegramLinkCode`) --
 so `channels` never imports `integrations` (import-linter).
 
-A handler is `handler(account, *, external_id, display, argument) -> str`:
-it returns the reply text (sent to `external_id` only) and never raises for
-a bad argument.
+A handler is `handler(account, *, external_id, display, argument) ->
+(succeeded, reply)`: it returns whether the command worked and the reply
+text (sent to `external_id` only), and never raises for a bad argument.
+The pipeline sends a failure reply only where a sender may be answered at
+all (not on a `silent` account, not to a revoked or ineligible peer).
 """
 
 _HANDLERS = {}  # (kind, word) -> handler

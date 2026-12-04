@@ -205,3 +205,21 @@ def test_the_command_once_records_a_missing_token(make_account, settings):
     account.refresh_from_db()
     assert account.last_error == "credential_missing" and account.last_ok_at is None
     assert ChannelAccount.objects.get(pk=account.pk).enabled
+
+
+def test_a_dead_connection_at_unlock_closes_it_instead_of_crashing(make_account, monkeypatch):
+    """Reviewer minor 4: the unlock's DatabaseError is swallowed and the
+    connection closed (a dead session already released its lock)."""
+    from unittest import mock
+
+    from django.db import DatabaseError
+
+    account = make_account()
+    fake = mock.MagicMock()
+    lock_cursor = mock.MagicMock()
+    lock_cursor.__enter__.return_value.fetchone.return_value = (True,)
+    fake.cursor.side_effect = [lock_cursor, DatabaseError("server closed the connection")]
+    monkeypatch.setattr(runner, "connection", fake)
+    with account_lock(account.pk) as acquired:
+        assert acquired is True
+    fake.close.assert_called_once()

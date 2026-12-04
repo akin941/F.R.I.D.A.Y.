@@ -227,9 +227,9 @@ def test_a_code_minted_for_another_workspace_is_refused_on_this_account(owner, a
     other_ws = Workspace.objects.get(owner=other, type=Workspace.Type.PERSONAL)
     code = make_link_code(other, other_ws)
 
-    reply = handle_link(account, external_id=str(CHAT), display="Ada", argument="abc123")
+    succeeded, reply = handle_link(account, external_id=str(CHAT), display="Ada", argument="abc123")
 
-    assert reply == INVALID_CODE_REPLY
+    assert succeeded is False and reply == INVALID_CODE_REPLY
     code.refresh_from_db()
     assert code.consumed_at is None
     assert not ChannelPeer.objects.exists()
@@ -427,3 +427,55 @@ def test_sweep_deletes_only_expired_unconsumed_codes(owner, workspace):
     assert not TelegramLinkCode.objects.filter(pk=expired_unconsumed.pk).exists()
     assert TelegramLinkCode.objects.filter(pk=expired_consumed.pk).exists()
     assert TelegramLinkCode.objects.filter(pk=still_valid.pk).exists()
+
+
+# --- reviewer minors (Phase 16 branch 2) ---
+
+
+def test_an_invalid_code_on_a_silent_account_gets_no_reply(owner, workspace, account, bot, deliver):
+    ChannelAccount.objects.filter(pk=account.pk).update(pairing_mode="silent")
+    deliver(update("/link nope"))
+    assert bot.sent == []
+    assert InboundMessage.objects.get().outcome == InboundMessage.Outcome.COMMAND
+
+
+def test_a_valid_code_on_a_silent_account_still_confirms(owner, workspace, account, bot, deliver):
+    ChannelAccount.objects.filter(pk=account.pk).update(pairing_mode="silent")
+    make_link_code(owner, workspace)
+    deliver(update("/link abc123"))
+    assert bot.texts() == [LINKED_REPLY]
+
+
+def test_a_revoked_peer_gets_no_invalid_code_reply_but_can_relink(
+    owner, workspace, account, bot, deliver
+):
+    peer = _linked(owner, workspace, account, bot, deliver)
+    ChannelPeer.objects.filter(pk=peer.pk).update(revoked_at=timezone.now())
+    deliver(update("/link nope"))
+    assert bot.sent == []
+    make_link_code(owner, workspace, code="again")
+    deliver(update("/link again"))
+    assert bot.texts() == [LINKED_REPLY]
+    peer.refresh_from_db()
+    assert peer.revoked_at is None
+
+
+def test_an_ineligible_peer_gets_no_invalid_code_reply(owner, workspace, account, bot, deliver):
+    _linked(owner, workspace, account, bot, deliver)
+    WorkspaceMember.objects.filter(workspace=workspace, user=owner).delete()
+    deliver(update("/link nope"))
+    assert bot.sent == []
+
+
+def test_a_paired_peer_spends_its_chat_budget_on_commands(
+    owner, workspace, account, bot, deliver, settings
+):
+    peer = _linked(owner, workspace, account, bot, deliver)
+    limit, window = _parse_rate(settings.REST_FRAMEWORK["DEFAULT_THROTTLE_RATES"]["chat"])
+    cache.set(f"channel-peer-throttle:{peer.pk}", limit, timeout=window)
+    code = make_link_code(owner, workspace, code="throttled")
+    deliver(update("/link throttled"))
+    code.refresh_from_db()
+    assert code.consumed_at is None
+    assert bot.sent == []
+    assert InboundMessage.objects.filter(outcome=InboundMessage.Outcome.RATE_LIMITED).exists()

@@ -315,3 +315,46 @@ def test_no_token_reaches_a_log_line_or_an_audit_row(make_account, owner, worksp
             pass
     assert TOKEN not in caplog.text
     assert TOKEN not in json.dumps([a.metadata for a in AuditLog.objects.all()])
+
+
+# --- reviewer minors (Phase 16 branch 2) ---
+
+
+def test_a_conflict_makes_the_next_poll_delete_the_webhook_again(make_account):
+    account = make_account()
+    api = FakeBotApi()
+    adapter = adapter_for(api)
+    adapter.poll_once(account)
+    api.status = 409
+    with pytest.raises(TelegramError):
+        adapter.poll_once(account)
+    api.status = 200
+    adapter.poll_once(account)
+    assert api.methods() == [
+        "deleteWebhook",
+        "getUpdates",
+        "getUpdates",
+        "deleteWebhook",
+        "getUpdates",
+    ]
+
+
+def test_an_empty_vault_value_falls_back_to_the_env_token(make_account, monkeypatch):
+    monkeypatch.setattr("connectors.credentials.credential_value", lambda *args: ("bearer", ""))
+    assert bot_token(make_account()) == ENV_TOKEN
+
+
+def test_an_empty_vault_value_without_env_is_missing(make_account, monkeypatch, settings):
+    settings.TELEGRAM_BOT_TOKEN = ""
+    monkeypatch.setattr("connectors.credentials.credential_value", lambda *args: ("bearer", ""))
+    with pytest.raises(TelegramError) as caught:
+        bot_token(make_account())
+    assert caught.value.code == "credential_missing"
+
+
+def test_an_adapter_built_without_a_transport_never_reaches_the_network(make_account):
+    """Not only the registered instance: any TelegramAdapter() under the
+    test settings gets a refusing transport."""
+    with pytest.raises(TelegramError) as caught:
+        TelegramAdapter().poll_once(make_account())
+    assert caught.value.code == "refused"

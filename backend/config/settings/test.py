@@ -15,3 +15,7 @@ CACHES = {"default": {"BACKEND": "django.core.cache.backends.locmem.LocMemCache"
 # the missing/invalid-key paths override NODE_SIGNING_KEY themselves.
 NODE_SIGNING_KEY = base64.b64encode(secrets.token_bytes(32)).decode("ascii")
 NODE_SIGNING_KEYS_RETIRED = []
+
+# Phase 16 D3: a channel adapter built without its own transport refuses
+# every call under test (channels.adapters.telegram.default_transport).
+CHANNELS_BLOCK_NETWORK = True

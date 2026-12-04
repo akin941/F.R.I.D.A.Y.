@@ -279,3 +279,45 @@ def test_webhook_correct_secret_enqueues_and_returns_200_without_running_relay_i
         )
     assert response.status_code == 200
     delay.assert_called_once_with(payload)
+
+
+def test_webhook_accepts_a_vault_only_token(settings):
+    """Reviewer minor 1: with no env token, an enabled Telegram account's
+    vault token is enough; with neither, the view still fails closed."""
+    from cryptography.fernet import Fernet
+
+    from connectors.credentials import create_credential
+    from core.channels import CHANNEL_WEB
+
+    settings.TELEGRAM_BOT_TOKEN = ""
+    settings.FRIDAY_CREDENTIAL_KEY = Fernet.generate_key().decode()
+    owner = register_user(email="vault@test.dev", password=PASSWORD, name="Vault")
+    owner.is_owner = True
+    owner.save()
+    workspace = Workspace.objects.get(owner=owner, type=Workspace.Type.PERSONAL)
+
+    def post():
+        with mock.patch("integrations.views.process_telegram_update.delay") as delay:
+            response = APIClient().post(
+                "/api/v1/integrations/telegram/webhook",
+                {"update_id": 1},
+                format="json",
+                HTTP_X_TELEGRAM_BOT_API_SECRET_TOKEN="test-secret",
+            )
+        return response.status_code, delay.call_count
+
+    assert post() == (403, 0)
+    ChannelAccount.objects.create(
+        workspace=workspace, kind="telegram", enabled=True, personal=True, pairing_mode="reply"
+    )
+    assert post() == (403, 0)
+    create_credential(
+        actor=owner,
+        workspace=workspace,
+        channel=CHANNEL_WEB,
+        connector="channel_telegram",
+        name="bot_token",
+        kind="bearer",
+        value="123:VAULT-ONLY",
+    )
+    assert post() == (200, 1)
