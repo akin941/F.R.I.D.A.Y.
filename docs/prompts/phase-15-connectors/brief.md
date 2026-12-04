@@ -52,7 +52,8 @@ reach a prompt, a payload, an audit row, a URL or a log line.
   use. Tests: a flow reading GitHub, Google and Home Assistant (fake
   servers) unattended succeeds; the same read outside an approved
   allowlist, over `flow` without a run, or of a non-opted read, is
-  denied and audited.
+  denied and audited; a non-connector read tool with the same name in an
+  allowlist does not unlock `perform_read` (name-collision test).
 
 ### D2 Credential vault — branch 2
 - **`core.crypto`** (reads `django.conf.settings` only): `MultiFernet`
@@ -110,7 +111,9 @@ reach a prompt, a payload, an audit row, a URL or a log line.
   `FRIDAY_HTTP_USER_AGENT` (default `FridayOS/1.0 (self-hosted personal
   assistant)`; the owner may add a contact — never the owner's name or
   email by default), no cookies, no Referer. Redirects: not followed,
-  except feeds (D4).
+  except same-host https redirects for a fixed-host operation (at most 2,
+  the guard re-run on each hop; Wikipedia's canonical-title 302) and
+  feeds (D4).
 - **SSRF guard.** Refuse IP-literal hosts, userinfo and ports other than
   443. Resolve once; every address must be `ipaddress.is_global` after
   unwrapping IPv4-mapped, NAT64 (64:ff9b::/96), 6to4 and Teredo; then
@@ -121,7 +124,8 @@ reach a prompt, a payload, an audit row, a URL or a log line.
 - **Rate limits and cache.** Per manifest: a token bucket and a
   concurrency cap (Redis), `429`/`Retry-After` honoured (fails the read
   `rate_limited`), and a short TTL cache keyed on (operation, argument
-  hash) for public, credential-less operations only.
+  hash) for public, credential-less operations only. Buckets and the
+  cache are per manifest (shared across workspaces: public data only).
 - Preflight `connectors_http` (each http manifest's fixed hosts resolve
   to global addresses; no request made) ships in this branch.
 
@@ -132,6 +136,7 @@ Each: manifest + twin + allowlist row + fake-server tests, sync,
   workspaces only**: a home place is personal data sent to a third
   party; coordinates rounded to 2 decimals; non-commercial terms and
   CC BY 4.0 attribution noted in the twin and the result).
+- All four bind to personal workspaces only in v1 (D6).
 - `hacker_news` (Algolia `front_page`/search: one request; title, url,
   points, time; capped).
 - `wikipedia` (`<lang>.wikipedia.org` REST `page/summary`, `lang` a
