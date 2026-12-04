@@ -1,7 +1,9 @@
 """The Signal adapter (Phase 16 D5, ADR-020 decision 6): a local daemon.
 
 Friday never talks to Signal's servers and holds no Signal key. The owner
-runs `signal-cli` as a linked secondary device in its own compose sidecar
+runs `signal-cli` as a linked secondary device of Friday's own Signal
+account (a second number: the owner's own devices reach a linked device only
+as sync messages, which are dropped) in its own compose sidecar
 (profile `signal`, off by default) as `daemon --http --receive-mode manual`;
 this adapter dials that daemon's JSON-RPC endpoint (`POST /api/v1/rpc`).
 
@@ -32,7 +34,7 @@ the moment it is parsed to keep that window small.
   UUID (`sourceUuid` / `sourceServiceId`), never `sourceNumber`; an envelope
   without one is dropped. The dedupe key is `<uuid>:<timestamp>`. A profile
   name that looks like a phone number is not used as the display label.
-  The owner's own number (`SIGNAL_ACCOUNT`) goes only into the JSON-RPC
+  Friday's own number (`SIGNAL_ACCOUNT`) goes only into the JSON-RPC
   params, never into an exception, audit row or log line.
 - Replies go through `send` (JSON-RPC `send`, recipient = the peer's UUID
   only), chunked at `SIGNAL_MESSAGE_LIMIT`.
@@ -118,7 +120,7 @@ def daemon_endpoint():
 
 
 def signal_account():
-    """The owner's registered Signal number (`SIGNAL_ACCOUNT`): the daemon
+    """Friday's linked Signal number (`SIGNAL_ACCOUNT`): the daemon
     serves several accounts, every call names one. Never logged."""
     value = (getattr(settings, "SIGNAL_ACCOUNT", "") or "").strip()
     if not value:

@@ -128,8 +128,8 @@ services:
       # the webhook answers 404; `webhook` only for a future VPS (and e2e).
       TELEGRAM_MODE: "${TELEGRAM_MODE:-poll}"
       # Phase 16 D5: the signal-cli sidecar's internal URL (empty = Signal
-      # off; the adapter accepts only loopback or `signal-cli`) and the
-      # owner's number it is linked as. No Signal key lives in Friday.
+      # off; the adapter accepts only loopback or `signal-cli`) and Friday's
+      # own number it is linked as. No Signal key lives in Friday.
       SIGNAL_CLI_URL: "${SIGNAL_CLI_URL:-}"
       SIGNAL_ACCOUNT: "${SIGNAL_ACCOUNT:-}"
       # Connector sidecar URLs (Phase 5, ADR-010): only the URL -- each
@@ -341,7 +341,7 @@ services:
     restart: unless-stopped
 
   # Signal daemon (Phase 16 D5, ADR-020, docs/runbooks/channels.md):
-  # `signal-cli` linked as a secondary device of the owner's Signal account,
+  # `signal-cli` linked as a secondary device of Friday's own Signal account,
   # in JSON-RPC HTTP mode with manual receive (Friday's `channels` poller
   # asks for messages; the worker sends replies). Off by default -- a JVM
   # of ~300-500 MB on the 8 GB Mac: `docker compose --profile signal up -d

@@ -5,7 +5,7 @@ beyond 127.0.0.1. Each channel kind is low trust (chat only, no connector
 read, never a card). The `channels` compose service runs
 `manage.py run_channels`, which polls every enabled account and only stores
 and enqueues each message; the worker runs the turn and sends the reply.
-Later branches add Signal and email sections here.
+A later branch adds the email section here.
 
 ## Telegram (Phase 16 branch 2, D3)
 
@@ -142,3 +142,87 @@ the code on `/integrations` and checks the sender out of band.
 - **Memory:** one thread, one socket and one database connection per
   account inside the 256 MB `channels` process; messages over 1 MiB close
   the connection.
+
+## Signal (Phase 16 branch 4, D5)
+
+Friday never talks to Signal's servers and stores no Signal key. Friday
+needs **its own Signal account** (a second number, e.g. on a spare phone):
+messages you send from your own account's devices reach a linked device
+only as sync messages, which are dropped, so "Note to Self" can never be a
+turn. The owner runs `signal-cli` as a **linked secondary device** of that
+Friday account in the `signal-cli` compose sidecar (profile `signal`, off by
+default: a JVM of ~300-500 MB, capped at 512 MB). The daemon runs as
+`daemon --http 0.0.0.0:8080 --receive-mode manual` inside its container; it
+publishes **no port**, and only the `channels` and `worker` services reach
+it over the internal `signal` network. The `channels` poller asks it for
+messages with the JSON-RPC `receive` method (a 10-second wait, the same
+loop, lock and backoff as Telegram); the worker replies with `send` to the
+peer's UUID. Only direct text messages become turns: group messages, your
+own other devices' sync messages, receipts, typing, reactions, deletes,
+stories, edits and calls are dropped before anything is stored. A sender
+is known by their Signal **UUID**, never their phone number; no number
+reaches a peer row, an audit row or a log line. Pairing defaults to
+`silent`.
+
+### Owner steps
+
+1. **Pin the image.** Choose a `signal-cli` container image whose
+   entrypoint is `signal-cli` (the project's own published image; a native
+   build uses less memory than the JVM one), review it, pull it once and
+   read its digest:
+   `docker image inspect --format '{{index .RepoDigests 0}}' <image>` and
+   `docker image inspect --format '{{json .Config.Entrypoint}}' <image>`.
+   Put the digest reference in `deploy/docker/.env`:
+   `SIGNAL_CLI_IMAGE=<repo>@sha256:<digest>`. Until it is set the service
+   has no image and `--profile signal` refuses to start (no reviewed digest
+   could be verified when this branch was written, so the repository pins
+   none). Re-pin the same way to upgrade.
+2. **Link signal-cli as a secondary device of Friday's account** (one
+   time; the phone holding Friday's number stays the primary; the keys stay in
+   the `signal-cli-data` volume, which no Friday service mounts):
+   `docker compose -f deploy/docker/compose.yml --profile signal run --rm
+   signal-cli --config /var/lib/signal-cli link -n Friday`.
+   It prints a `sgnl://linkdevice?...` URI and waits. In a second terminal
+   render it as a QR code (`brew install qrencode`, then
+   `qrencode -t ansiutf8 '<the sgnl:// URI>'`), and scan it in the Signal
+   app on the phone holding Friday's number → Settings → Linked devices →
+   Link new device. The
+   command ends once linked. Never paste the URI anywhere else: it grants
+   the device.
+3. **Set the daemon settings** in `deploy/docker/.env`:
+   `SIGNAL_CLI_URL=http://signal-cli:8080` and `SIGNAL_ACCOUNT=+<Friday's
+   number>` (E.164; the account the daemon was linked as). Only
+   `http://` on `127.0.0.1`, `::1`, `localhost` or the compose host
+   `signal-cli` is accepted; any other host is refused
+   (`daemon_url_refused`) and nothing is sent.
+4. **Start the profile** and reload the two clients:
+   `docker compose -f deploy/docker/compose.yml --profile signal up -d
+   signal-cli` then `docker compose -f deploy/docker/compose.yml up -d
+   channels worker`.
+5. **Enable the account.** On `/integrations` → channels, create the
+   Signal account, turn **enabled** on and choose **personal** as for
+   Telegram (off = empty-context turns).
+6. **Pair.** From your own Signal account, message Friday's number. You
+   get no answer (`silent`); `/integrations` → pending requests shows the
+   request with its code and your profile name; approve it by typing that
+   code. Switch the account to `reply` if senders should receive the code
+   instead.
+7. **Check.** `manage.py preflight` → `channels_accounts` PASS (the daemon
+   settings are set and allowed; a WARN names `not_configured`,
+   `daemon_url_refused` or `account_missing`) and `channels_poll` PASS
+   (a `receive` succeeded within 10 minutes; a WARN shows `network` when
+   the sidecar is down, `unsupported` when it is not in manual receive
+   mode, `refused`/`timeout` otherwise). Never a number or message text.
+
+### Operations
+
+- **Stop Signal:** turn the account's **enabled** off, or
+  `docker compose -f deploy/docker/compose.yml stop signal-cli` (the poll
+  then backs off with `network`). The profile stays off after a reboot
+  unless started again.
+- **Unlink:** remove "Friday" under Linked devices in the Signal app; to
+  wipe the local keys too, `docker volume rm friday_signal-cli-data` with
+  the sidecar stopped (only after unlinking).
+- **Residual:** signal-cli acknowledges a message to Signal when `receive`
+  returns it, so a crash in the instant between that response and the
+  dedupe row's commit loses that one message; it is never processed twice.

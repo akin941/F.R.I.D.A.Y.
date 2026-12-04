@@ -1370,8 +1370,8 @@ if TELEGRAM_MODE not in ("poll", "webhook"):
 # the Signal adapter is not configured. Friday stores no Signal key: the
 # daemon holds the linked device (docs/runbooks/channels.md).
 SIGNAL_CLI_URL = env("SIGNAL_CLI_URL", default="")
-# The owner's Signal number the daemon is linked as (E.164, e.g. +4915...);
-# sent to the daemon only, never logged or stored.
+# Friday's own Signal number the daemon is linked as (E.164, e.g. +4915...;
+# a second account, not the owner's); sent to the daemon only, never logged.
 SIGNAL_ACCOUNT = env("SIGNAL_ACCOUNT", default="")
 
 # --- Proactive runs (Phase 12 D2-D5, ADR-016) ---
