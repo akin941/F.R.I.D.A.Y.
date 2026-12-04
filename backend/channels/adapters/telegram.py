@@ -27,7 +27,7 @@ import httpx
 from django.conf import settings
 from django.utils import timezone
 
-from channels.adapters.base import ChannelAdapter, SendFailed
+from channels.adapters.base import ChannelAdapter, ChannelError, SendFailed
 from channels.envelope import Envelope
 from channels.kinds import ENV_FALLBACK, VAULT_CONNECTOR
 from core.channels import CHANNEL_TELEGRAM
@@ -47,15 +47,11 @@ STATE_OFFSET_KEY = "telegram_offset"
 EMPTY_REPLY = "(empty reply)"
 
 
-class TelegramError(Exception):
+class TelegramError(ChannelError):
     """A Bot API call failed. `code` is a closed token, never provider text:
     `credential_missing`, `credential_unreadable`, `auth_failed`,
     `conflict` (a webhook is set, or another poller holds the bot),
     `rate_limited`, `timeout`, `network`, `bad_response`, `refused`."""
-
-    def __init__(self, code):
-        self.code = code
-        super().__init__(code)
 
 
 def _code_for_status(status):

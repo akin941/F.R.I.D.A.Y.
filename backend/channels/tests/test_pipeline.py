@@ -333,8 +333,9 @@ def test_injected_text_cannot_decide_a_pending_card(make_account, owner, llm, ad
 
 
 def test_a_reply_without_an_adapter_is_audited_not_lost(make_account, owner, llm, deliver):
-    # Discord has no registered adapter yet (Telegram's is real since D3).
-    account = make_account("discord")
+    # Signal has no registered adapter yet (Telegram's is real since D3,
+    # Discord's and Slack's since D4).
+    account = make_account("signal")
     pair(account, owner)
     row = deliver(account, envelope())
     assert _outcome(row) == InboundMessage.Outcome.ANSWERED

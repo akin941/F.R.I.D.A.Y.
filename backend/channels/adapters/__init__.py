@@ -5,12 +5,15 @@ IMAP), normalises each message to an `Envelope` and hands it to
 `channels.ingest.accept_envelope` -- it never runs the LLM inline -- and it
 sends a reply text to one peer's immutable id. A pollable adapter
 (`pollable = True`) also offers `poll_once(account)` for `manage.py
-run_channels`. The real adapters register at startup
-(`ChannelsConfig.ready`): Telegram since D3 (`channels.adapters.telegram`);
-tests swap in `FakeAdapter`.
+run_channels`; a streaming adapter (`streaming = True`) offers
+`run_session(account, session)`, one websocket connection run in a session
+thread (`channels.runner`). The real adapters register at startup
+(`ChannelsConfig.ready`): Telegram since D3 (`channels.adapters.telegram`),
+Discord and Slack since D4 (`channels.adapters.discord`, `.slack`); tests
+swap in `FakeAdapter`.
 """
 
-from channels.adapters.base import ChannelAdapter, SendFailed
+from channels.adapters.base import ChannelAdapter, ChannelError, SendFailed
 
 _ADAPTERS: dict[str, ChannelAdapter] = {}
 
@@ -30,4 +33,11 @@ def get_adapter(kind: str) -> ChannelAdapter | None:
     return _ADAPTERS.get(kind)
 
 
-__all__ = ["ChannelAdapter", "SendFailed", "get_adapter", "register_adapter", "unregister_adapter"]
+__all__ = [
+    "ChannelAdapter",
+    "ChannelError",
+    "SendFailed",
+    "get_adapter",
+    "register_adapter",
+    "unregister_adapter",
+]
