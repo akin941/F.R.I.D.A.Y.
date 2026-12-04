@@ -375,6 +375,10 @@ describe("HudView (A8)", () => {
     expect(settings.tagName).toBe("DETAILS");
     expect(settings).not.toHaveAttribute("open");
     expect(settings).toContainElement(screen.getByTestId("hud-orb-style"));
+    fireEvent.click(within(settings).getByText(tr.hud.settings.heading));
+    expect(settings).toHaveAttribute("open");
+    fireEvent.change(screen.getByTestId("hud-orb-style"), { target: { value: "classic" } });
+    expect(screen.getByTestId("hud-orb")).toHaveAttribute("data-renderer", "canvas");
   });
 
   it("speaking puts Friday's reply under the core, with what was heard", () => {

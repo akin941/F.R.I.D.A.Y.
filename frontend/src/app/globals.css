@@ -236,26 +236,28 @@
   background-attachment: fixed;
 }
 
-/* A HUD rail section: no frame. Sections in a rail are divided by one
-   hairline, so the rails read as two quiet columns of text around the
-   core rather than a wall of cards. */
-.hud-panel {
-  padding-top: 1.125rem;
-  border-top: 1px solid var(--hud-rule);
-}
+@layer components {
+  /* A HUD rail section: no frame. Sections in a rail are divided by one
+     hairline, so the rails read as two quiet columns of text around the
+     core rather than a wall of cards. */
+  .hud-panel {
+    padding-top: 1.125rem;
+    border-top: 1px solid var(--hud-rule);
+  }
 
-.hud-rail > .hud-panel:first-child {
-  padding-top: 0;
-  border-top: 0;
-}
+  .hud-rail > .hud-panel:first-child {
+    padding-top: 0;
+    border-top: 0;
+  }
 
-.hud-heading {
-  display: flex;
-  align-items: baseline;
-  justify-content: space-between;
-  gap: 0.75rem;
-  font-size: 0.8125rem;
-  font-weight: 500;
-  line-height: 1.25rem;
-  color: var(--hud-caption-muted);
+  .hud-heading {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 0.75rem;
+    font-size: 0.8125rem;
+    font-weight: 500;
+    line-height: 1.25rem;
+    color: var(--hud-caption-muted);
+  }
 }

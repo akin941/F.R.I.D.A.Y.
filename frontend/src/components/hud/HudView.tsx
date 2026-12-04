@@ -255,12 +255,11 @@ export function HudView({
           <HudLearningPanel />
           {/* The view settings are rarely touched: folded away by default. */}
           <details className={cn(HUD_PANEL, "group text-sm")} data-testid="hud-settings">
-            <summary className={cn(HUD_HEADING, "cursor-pointer list-none hover:text-hud-caption")}>
+            <summary className={cn(HUD_HEADING, "cursor-pointer list-none rounded-sm hover:text-hud-caption focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-hud-caption")}>
               {tr.hud.settings.heading}
               <ChevronDown aria-hidden className="size-4 transition-transform group-open:rotate-180" />
             </summary>
-            <fieldset className="flex flex-col gap-2 pt-1 text-hud-caption">
-              <legend className="sr-only">{tr.hud.settings.heading}</legend>
+            <div className="flex flex-col gap-2 pt-1 text-hud-caption">
               <label className="flex items-center gap-2">
                 <input
                   type="checkbox"
@@ -285,7 +284,7 @@ export function HudView({
                   <option value="classic">{tr.hud.settings.orbStyles.classic}</option>
                 </select>
               </label>
-            </fieldset>
+            </div>
           </details>
         </div>
       </div>
