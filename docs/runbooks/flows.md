@@ -19,7 +19,7 @@ Sources: `docs/adr/ADR-019-owner-approved-flows.md` (decisions 1–10),
 | `/flows`, `/flows/<id>`, `/flows/runs/<id>` | the owner's browser (web channel, owner only) | write a definition or ask Friday for a draft, save drafts, review and approve a version, retire it, run by hand, turn a flow on/off, issue a webhook secret, cancel a run |
 | `flows.draft` (purpose, tier `mid`) | one call per "Taslak yaz" | turns the owner's words into a draft shown in the editor; never saves; `FLOWS_DRAFTS_PER_DAY` (20) |
 | `flows.tasks.execute_run` | worker | a manual run (attended, web channel) or an unattended run (flow channel, the approved allowlist only) |
-| `flows.tasks.tick` | worker beat, every 60 s | starts due schedules (a start more than 2 min late is skipped, never caught up), reaps stuck runs, resumes runs whose card was decided |
+| `flows.tasks.tick` | worker beat, every 60 s | fails runs stuck `running` or `queued` past twice `FLOWS_RUN_TIMEOUT_S` (`timeout`), resumes runs whose card was decided but whose resume was lost, then starts due schedules (a start more than 2 min late is skipped, never caught up) |
 | `flows.tasks.prune` | worker beat, daily | deletes finished runs older than `FLOWS_RUN_RETENTION_DAYS` (30) |
 | `POST /api/v1/flows/hooks/<id>` | the backend on this Mac only (Caddy exposes no hooks path) | starts the approved version of a webhook flow when the HMAC signature checks out |
 | `flows.llm` (purpose, tier `cheap`) | inside a run | one call per `llm` step; personal-data (local) providers only; the `flows` budget |
@@ -84,10 +84,10 @@ in the admin after the first migration). All in `.env.example`.
 |---|---|---|
 | `flows_ai` | a purpose has no tier, budget or prompt | `uv run python manage.py seed_ai_defaults` |
 | `flows_beat` | the tick or prune is not on the worker beat | check `config/celery.py`, restart `beat` |
-| `flows_credential_key` | warn: no key (webhooks unavailable); fail: malformed key, or a stored secret the key cannot read | set the key; re-issue the listed flows' secrets |
+| `flows_credential_key` | warn: no key and no stored secret (webhooks unavailable); fail: secrets stored but no key, a malformed key, or a stored secret the key cannot read (one log warning per unreadable secret) | set the key (the one that made the secrets, if you still have it); otherwise re-issue the listed flows' secrets |
 | `flows_schedules` | a scheduled flow has no next run, or it is > 10 min overdue | is `beat` running? turning the flow off and on recomputes it |
-| `flows_allowlists` | warn: a tool changed since approval, so unattended runs refuse (`allowlist_drift`) | review and approve a new version |
-| `flows_recent_runs` | warn: failures in the last 24 h by code, or runs past the timeout | open the run page; the tick reaps stuck runs |
+| `flows_allowlists` | warn: the definition no longer matches its hash, or a tool changed since approval, so unattended runs refuse (`allowlist_drift`) | review and approve a new version |
+| `flows_recent_runs` | warn: failures in the last 24 h by code, or runs queued/running past the timeout | open the run page; the tick fails stuck runs as `timeout` past twice the timeout |
 
 Details carry purposes, closed codes, counts and flow id prefixes — never a
 flow name, definition, input or output.

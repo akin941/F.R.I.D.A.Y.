@@ -4227,11 +4227,14 @@ def _check_flows_allowlists(approved):
     approval refuses every unattended run (`allowlist_drift`); the owner
     reviews and approves a new version."""
     from flows import approval
+    from flows.schema import definition_sha256
 
+    # The same three tests as the engine's `_unattended_allowlist`.
     drifted = [
         _flow_label(flow)
         for flow, version in approved
-        if approval.effect_allowlist(version.definition) != (version.effect_allowlist or [])
+        if definition_sha256(version.definition) != version.sha256
+        or approval.effect_allowlist(version.definition) != (version.effect_allowlist or [])
         or approval.drifted(version.effect_allowlist or [])
     ]
     if drifted:
@@ -4248,8 +4251,8 @@ def _check_flows_allowlists(approved):
 
 def _check_flows_recent_runs(now):
     """The last day's runs: failures by closed code (`warn`) and runs still
-    queued or running past the run timeout (`warn`: a lost worker; the
-    tick reaps them)."""
+    queued or running past the run timeout (`warn`: a lost worker or
+    dispatch; the tick reaps them as `timeout` past twice the timeout)."""
     from datetime import timedelta
 
     from django.db.models import Count

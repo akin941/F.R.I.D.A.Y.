@@ -45,7 +45,9 @@ def resume_run(request_id: str, decision: str) -> None:
 
 @shared_task(name="flows.tasks.tick")
 def tick() -> int:
-    """Every minute (beat): start due scheduled flows."""
+    """Every minute (beat): reap stuck runs, resume runs whose card was
+    decided, then start due scheduled flows."""
+    services.reap_stuck_runs()
     return services.run_due_schedules()
 
 
