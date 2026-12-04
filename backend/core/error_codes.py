@@ -126,6 +126,12 @@ DOMAIN_ERROR_CODES = frozenset(
         "ha_entity.not_allowed",
         "ha_entity.conflict",
         "ha_entity.read_failed",
+        # The credential vault and the owner's feeds (Phase 15 D2/D4).
+        "credential.invalid",
+        "credential.conflict",
+        "credential_key_missing",
+        "feed.invalid",
+        "feed.conflict",
         # The direct media class (Phase 13b branch 1b, ADR-018 D5/D6).
         "ha_entity.direct_not_allowed",
         "ha_direct.invalid",

@@ -321,6 +321,11 @@ export const ERROR_MESSAGES = {
     specific: true,
   },
   "ha_entity.conflict": { message: "Bu varlık zaten izin listesinde.", specific: true },
+  "credential.invalid": { message: "Kimlik bilgisi geçersiz: bağlayıcı, ad, tür ya da değer uygun değil.", specific: true },
+  "credential.conflict": { message: "Bu adla bir kimlik bilgisi zaten var (çöp kutusunda da olabilir).", specific: true },
+  credential_key_missing: { message: "Sunucuda FRIDAY_CREDENTIAL_KEY tanımlı değil; kimlik bilgisi saklanamaz.", specific: true },
+  "feed.invalid": { message: "Besleme kabul edilmedi: adres https olmalı ve herkese açık bir siteye gitmeli; ad küçük harf, rakam ve alt çizgi.", specific: true },
+  "feed.conflict": { message: "Bu adla bir besleme zaten var (çöp kutusunda da olabilir).", specific: true },
   "ha_entity.read_failed": {
     message: "Home Assistant okunamadı; bağlantının açık ve sağlıklı olduğundan emin ol.",
     specific: true,
@@ -1969,6 +1974,7 @@ export const tr = {
       worker_lost:
         "Çalışan süreç gönderim sırasında kayboldu: gönderildi mi bilinmiyor. Yeniden gönderilmez.",
       head_moved: "Dalın ucu onaylanan commit'ten ilerledi; hiçbir şey gönderilmedi.",
+      rate_limited: "Servisin istek sınırına takıldı; hiçbir şey gönderilmedi.",
       unknown: "Beklenmeyen hata: gönderildi mi bilinmiyor. Yeniden gönderilmez.",
     } as Record<string, string>,
     unknownOutcomeNote:

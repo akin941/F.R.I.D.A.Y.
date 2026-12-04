@@ -253,3 +253,60 @@ def test_a_flow_reads_two_catalogue_connectors_unattended(
     assert run.messages == ["Rust 2 / A language."]
     reads = AuditLog.objects.filter(action="connector.read", metadata__channel=CHANNEL_FLOW)
     assert {r.metadata["connector"] for r in reads} == {"hacker_news", "wikipedia"}
+
+
+def test_a_flow_approval_step_proposes_an_ntfy_card_and_sends_only_after_approval(
+    owner, workspace, enable, committed, monkeypatch, settings
+):
+    """Phase 15 branch 6: an unattended flow only proposes the card."""
+    import socket
+
+    import httpx
+
+    from approvals.models import ApprovalRequest
+    from approvals.services import approve_request
+    from connectors.bridges import http as bridge_http
+
+    settings.CONNECTOR_HTTP_PER_MINUTE = 100
+    sent = []
+
+    def handler(request):
+        sent.append(json.loads(request.read()))
+        return httpx.Response(
+            200,
+            stream=httpx.ByteStream(b'{"id": "x", "time": 1}'),
+            headers={"content-type": "application/json"},
+        )
+
+    monkeypatch.setattr(bridge_http, "_transport", httpx.MockTransport(handler))
+    monkeypatch.setattr(
+        bridge_http,
+        "_resolver",
+        lambda host, port, type=None: [
+            (socket.AF_INET, socket.SOCK_STREAM, 6, "", ("159.203.148.75", 443))
+        ],
+    )
+    enable(get_manifest("ntfy"), workspace)
+    flow = _approved_flow(
+        owner,
+        workspace,
+        [
+            {
+                "id": "push",
+                "kind": "approval",
+                "tool": "ntfy_publish",
+                "args": {"topic": "friday-ab12cd34ef", "message": "Günaydın", "priority": "3"},
+            }
+        ],
+    )
+    with committed():
+        assert flow_services.run_due_schedules(now=flow.next_run_at) == 1
+    run = FlowRun.objects.get(flow=flow)
+    assert run.status == "waiting" and sent == []
+    card = ApprovalRequest.objects.get(pk=run.waiting_request_id)
+    assert card.payload["arguments"]["message"] == "Günaydın"
+    with committed():
+        approve_request(approval_request=card, actor=owner, channel=CHANNEL_WEB)
+    assert sent == [{"topic": "friday-ab12cd34ef", "message": "Günaydın", "priority": 3}]
+    run.refresh_from_db()
+    assert run.status == "succeeded", run.error_code
