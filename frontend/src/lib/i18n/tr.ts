@@ -1382,6 +1382,7 @@ export const tr = {
       human: "İnsan",
       agent: "Ajan",
       harness: "Harness",
+      flow: "Akış",
     } satisfies Record<ApprovalOrigin, string> as Record<string, string>,
     channel: {
       web: "Web",

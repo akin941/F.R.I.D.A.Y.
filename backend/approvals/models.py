@@ -34,6 +34,10 @@ class ApprovalRequest(WorkspaceScopedModel, TimestampedModel):
         HUMAN = "human"
         AGENT = "agent"
         HARNESS = "harness"
+        # Phase 14 branch 2c (ADR-019 decision 4): an approval step of an
+        # owner-approved flow proposed this card; the owner decides it here
+        # like any other, and the flow resumes only after that.
+        FLOW = "flow"
 
     class RequestedChannel(models.TextChoices):
         # The channel the request arrived over (Phase 4 branch 1) -- the

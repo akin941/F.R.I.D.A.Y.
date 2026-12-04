@@ -64,7 +64,11 @@ steps.
    the owner into rubber-stamping. Rejection or expiry ends the branch.
    Resume: `approvals` cannot import `flows`; it calls a decision-listener
    registry (like `tools.registry.notify_async_read`), and `flows`
-   registers the listener that dispatches the resume task.
+   registers the listener that dispatches the resume task. (Implemented as a
+   `post_save` receiver on `ApprovalRequest`, the harness pattern; the run
+   writes its waiting state right after the card is created, re-checks the
+   card for an early decision, and a sweep re-dispatches lost resumes. The
+   run's wall-time budget applies per segment: it restarts on resume.)
 5. **The context is opened inside the run task.** The unattended
    `ContextVar` does not cross a Celery hop, so the flow-run task (and the
    resume task) re-reads the version from the database, re-verifies its

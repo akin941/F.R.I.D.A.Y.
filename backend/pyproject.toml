@@ -845,7 +845,7 @@ source_modules = ["core", "accounts", "workspaces", "audit", "ai_core", "memory"
 forbidden_modules = ["flows"]
 
 [[tool.importlinter.contracts]]
-name = "flows may import only core, workspaces, accounts, audit, tools, ai_core, the memory scrubber (Phase 14 D1)"
+name = "flows may import only core, workspaces, accounts, audit, tools, ai_core, approvals (models, services), the memory scrubber (Phase 14 D1)"
 type = "forbidden"
 source_modules = ["flows"]
-forbidden_modules = ["config", "assistant", "knowledge", "tasks", "approvals", "agents", "skills", "integrations", "harness", "connectors", "deploys", "voice", "hud", "nodes", "proactive", "memory.models", "memory.services", "memory.graph", "memory.retrieval"]
+forbidden_modules = ["config", "assistant", "knowledge", "tasks", "approvals.views", "approvals.urls", "approvals.serializers", "agents", "skills", "integrations", "harness", "connectors", "deploys", "voice", "hud", "nodes", "proactive", "memory.models", "memory.services", "memory.graph", "memory.retrieval"]

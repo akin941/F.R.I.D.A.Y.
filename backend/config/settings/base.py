@@ -1467,3 +1467,6 @@ FLOWS_RUN_OUTPUT_MAX_BYTES = env.int("FLOWS_RUN_OUTPUT_MAX_BYTES", default=26214
 FLOWS_RUN_TIMEOUT_S = env.int("FLOWS_RUN_TIMEOUT_S", default=300)
 # Runs per workspace per rolling day; more is refused with 429.
 FLOWS_RUNS_PER_DAY = env.int("FLOWS_RUNS_PER_DAY", default=200)
+# ADR-019 decision 4: pending approval cards proposed by flows, per
+# workspace; a run that would exceed it fails (`card_limit`).
+FLOWS_MAX_PENDING_CARDS = env.int("FLOWS_MAX_PENDING_CARDS", default=5)
