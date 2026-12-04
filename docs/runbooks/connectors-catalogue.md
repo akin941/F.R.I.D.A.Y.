@@ -109,7 +109,10 @@ flow's `approval` step can only propose the card.
   pages and their children). `/connectors` → **Kimlik bilgileri**:
   connector `notion`, name `api_token`, the secret. Switch **Notion** on.
   Reads and writes take a page id (the 32 hex characters at the end of
-  the page's URL).
+  the page's URL). **In a flow, write it as a dashed UUID**
+  (`1a2b3c4d-5e6f-4071-8293-a4b5c6d7e8f9`): the flow scrubber treats 32
+  bare hex characters as a possible secret and redacts them, so the card
+  is refused (`card_refused`) or the read fails.
 
 A missing credential fails `not_configured`. Rotating a token: **Yenile**
 on the credential row.
@@ -126,6 +129,7 @@ byte caps and cache TTLs (in each twin), `TRASH_RETENTION_DAYS`.
 | Row | Fail means | Fix |
 |---|---|---|
 | `connectors_credentials` | credentials stored but no usable key, or a value (trashed ones too) unreadable with the configured keys | set the key; run the rotation with the old key as previous |
+| `connectors_keyed` (WARN) | a keyed connector (Todoist, Notion) is switched on but its `api_token` credential is missing or trashed | store it on `/connectors` → **Kimlik bilgileri** |
 | `connectors_http` | an HTTP connector's host does not resolve to public addresses, or a pin differs from its declared shape | check DNS / the network; a pin change is a reviewed manifest commit |
 
 ## 7. Read error codes

@@ -400,3 +400,16 @@ on the audit view.
   and ADR-019 (Proposed) added with it; revised after an independent
   review (REVISE, 15 points: ADR-019 decisions 3-10, brief D3-D9, two
   more rejects, the ADR-016 amendment note). Next: `feat/p14-flows-core`.
+- 2026-12-04: **Phase 14 (Flows) complete** on `integ/phase-13`: core,
+  approval + unattended allowlist, llm/approval steps, schedule and
+  webhook triggers, `/flows` UI, assistant drafts, closeout, trash + HUD.
+  Deferred: internal-event triggers, step retries, error flow, subflows.
+- 2026-12-04: **Phase 15 (Connector SDK and catalogue) complete** on
+  `integ/phase-13`: flow reads, credential vault, declarative HTTP bridge
+  (SSRF guard, gated POST writes, literal GET headers, named reducers),
+  catalogue weather, Hacker News, Wikipedia, RSS/Atom feeds, ntfy,
+  Todoist, Notion; closeout (keyed-flow e2e, `connectors_keyed`
+  preflight row). Deferred (brief D6): app-event polling triggers, OAuth2
+  helper, HTTP connectors in company workspaces, the rest of catalogue
+  wave 1 (Drive/Sheets/Docs, Linear, Spotify, Slack/Discord, Dropbox).
+  Next: Phase 16 (channels).
