@@ -16,7 +16,7 @@ from audit.services import record_audit
 from core.owner_web import OwnerWebRequired, require_owner_web
 from core.unattended import deny_if_unattended
 from flows import schema
-from flows.engine import _scrubbed, readable_tools
+from flows.engine import _scrubbed, proposable_gated_tools, readable_tools
 from flows.models import Flow, FlowRun, FlowVersion
 from workspaces.models import Workspace
 
@@ -118,7 +118,9 @@ def update_flow(flow, *, actor, channel, fields):
 def _create_version(flow, *, actor, definition):
     try:
         normalized = schema.validate_definition(
-            definition, read_tools=readable_tools(flow.workspace)
+            definition,
+            read_tools=readable_tools(flow.workspace),
+            gated_tools=proposable_gated_tools(),
         )
     except schema.DefinitionError as exc:
         raise FlowsError("Invalid flow definition.", problems=exc.problems) from None
@@ -358,11 +360,22 @@ def _dispatch(run_id):
 
 def cancel_run(run, *, actor, channel):
     _require_owner(actor=actor, workspace=run.workspace, channel=channel)
+    waiting_on = run.waiting_request_id
     updated = FlowRun.objects.filter(
-        pk=run.pk, status__in=[FlowRun.Status.QUEUED, FlowRun.Status.RUNNING]
-    ).update(status=FlowRun.Status.CANCELLED)
+        pk=run.pk,
+        status__in=[FlowRun.Status.QUEUED, FlowRun.Status.RUNNING, FlowRun.Status.WAITING],
+    ).update(status=FlowRun.Status.CANCELLED, waiting_request_id=None)
     if not updated:
         raise FlowsError("This run has already finished.")
+    if waiting_on is not None:
+        # A cancelled run's pending card is withdrawn, not left to decide.
+        from approvals.models import ApprovalRequest
+        from approvals.services import revoke_request
+
+        card = ApprovalRequest.objects.filter(pk=waiting_on).first()
+        if card is not None:
+            revoke_request(approval_request=card, actor=actor)
+        FlowRun.objects.filter(pk=run.pk).update(finished_at=timezone.now(), state={})
     FlowRun.objects.filter(pk=run.pk, started_at__isnull=True).update(finished_at=timezone.now())
     _audit("flow.run_cancelled", actor=actor, workspace=run.workspace, resource=run)
     run.refresh_from_db()

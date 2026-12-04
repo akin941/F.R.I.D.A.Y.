@@ -175,6 +175,11 @@ class ToolSpec:
     # A short Friday-authored label ("Ev yedeği") for the wake-route list;
     # empty = the tool name.
     label: str = ""
+    # ADR-019 decision 3 (Phase 14 branch 2c): the argument names that
+    # choose *where* a write goes (a recipient, a URL, a channel, a repo).
+    # A flow's approval step may fill them only with literals. `None`
+    # (default) fails closed: every argument is a destination field.
+    destination_fields: frozenset | None = None
 
 
 @dataclass(frozen=True)

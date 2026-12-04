@@ -9,3 +9,6 @@ class FlowsConfig(AppConfig):
 
     default_auto_field = "django.db.models.BigAutoField"
     name = "flows"
+
+    def ready(self):
+        from flows import signals  # noqa: F401 -- connects the decision receiver

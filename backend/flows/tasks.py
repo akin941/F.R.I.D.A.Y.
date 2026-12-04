@@ -24,3 +24,20 @@ def execute_run(run_id: str) -> None:
     finished = engine.execute(run)
     if finished.status in FlowRun.TERMINAL and finished.started_at is not None:
         services.record_finished(finished)
+
+
+@shared_task(name="flows.tasks.resume_run", time_limit=settings.FLOWS_RUN_TIMEOUT_S + 60)
+def resume_run(request_id: str, decision: str) -> None:
+    """Resume the run waiting on this approval card with the owner's
+    decision. A run that is not waiting on it (already resumed, cancelled)
+    is left alone."""
+    run = (
+        FlowRun.objects.select_related("version", "workspace", "requested_by")
+        .filter(waiting_request_id=request_id, status=FlowRun.Status.WAITING)
+        .first()
+    )
+    if run is None:
+        return
+    finished = engine.execute(run, resume={"request_id": request_id, "decision": decision})
+    if finished.status in FlowRun.TERMINAL:
+        services.record_finished(finished)

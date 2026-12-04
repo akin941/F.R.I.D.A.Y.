@@ -15,7 +15,7 @@ import json
 
 from core.channels import CHANNEL_FLOW
 from flows import templates
-from flows.schema import read_tools_used, uses_kind
+from flows.schema import approval_tools_used, read_tools_used, uses_kind
 from tools import registry
 
 LLM_PURPOSE = "flows.llm"
@@ -70,6 +70,8 @@ def effect_allowlist(definition: dict) -> list[dict]:
                 "fingerprint": spec_fingerprint(spec) if spec is not None else "",
             }
         )
+    for name in approval_tools_used(definition):
+        allowlist.append({"effect": "approval_request", "subject": name, "fingerprint": ""})
     if uses_kind(definition, "llm"):
         allowlist.append({"effect": "gateway", "subject": LLM_PURPOSE, "fingerprint": ""})
     if _has_notify(definition.get("steps")):
@@ -115,6 +117,12 @@ def pinning_problems(definition: dict) -> list[tuple[str, str]]:
                 for key, value in (step.get("args") or {}).items():
                     if (scope is None or key in scope) and _derived(value):
                         problems.append((f"{path}.args.{key}", "unpinned_scope"))
+            if step.get("kind") == "approval":
+                tool = registry.get_tool(step.get("tool"))
+                destinations = None if tool is None else tool.destination_fields
+                for key, value in (step.get("args") or {}).items():
+                    if (destinations is None or key in destinations) and _derived(value):
+                        problems.append((f"{path}.args.{key}", "unpinned_destination"))
             if step.get("kind") == "foreach":
                 walk(step.get("steps"), f"{path}.steps")
 

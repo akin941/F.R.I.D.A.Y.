@@ -133,6 +133,11 @@ class FlowRun(WorkspaceScopedModel, TimestampedModel):
     # The `notify` steps' rendered texts, in order (bounded, scrubbed).
     messages = models.JSONField(default=list, blank=True)
     step_count = models.PositiveIntegerField(default=0)
+    # Branch 2c: a run waiting on an approval card. `state` holds what a
+    # resume needs (the steps' outputs so far, the next top-level index,
+    # counters); `waiting_request_id` the card it waits on.
+    state = models.JSONField(default=dict, blank=True)
+    waiting_request_id = models.UUIDField(null=True, blank=True, db_index=True)
 
     class Meta:
         indexes = [

@@ -17,7 +17,7 @@ from flows import templates
 SCHEMA_VERSION = 1
 STEP_ID_RE = re.compile(r"^[a-z][a-z0-9_]{0,31}$")
 TRIGGER_KINDS = frozenset({"manual"})
-STEP_KINDS = frozenset({"read", "transform", "foreach", "notify", "llm"})
+STEP_KINDS = frozenset({"read", "transform", "foreach", "notify", "llm", "approval"})
 MAX_INSTRUCTION_CHARS = 2000
 LLM_MAX_TOKENS = 800
 CONDITION_OPS = frozenset({"eq", "ne", "gt", "ge", "lt", "le", "contains", "empty", "not_empty"})
@@ -33,6 +33,7 @@ _STEP_KEYS = {
     "foreach": {"id", "kind", "when", "items", "as", "steps"},
     "notify": {"id", "kind", "when", "text"},
     "llm": {"id", "kind", "when", "instruction", "data", "max_tokens"},
+    "approval": {"id", "kind", "when", "tool", "args"},
 }
 
 
@@ -45,8 +46,9 @@ class DefinitionError(ValueError):
 
 
 class _Checker:
-    def __init__(self, read_tools):
+    def __init__(self, read_tools, gated_tools=()):
         self.read_tools = frozenset(read_tools)
+        self.gated_tools = frozenset(gated_tools)
         self.problems: list[tuple[str, str]] = []
         self.ids: set[str] = set()
         self.count = 0
@@ -164,6 +166,20 @@ class _Checker:
         ):
             self.problem(f"{path}.max_tokens", "out_of_range")
 
+    def kind_approval(self, path, step, roots, depth):
+        """A card for a gated, proposable tool; the run waits for the
+        owner's decision. Top level only: a run resumes after it by
+        position."""
+        if depth > 0:
+            self.problem(path, "approval_in_loop")
+        if step.get("tool") not in self.gated_tools:
+            self.problem(f"{path}.tool", "unknown_tool")
+        args = step.get("args", {})
+        if not isinstance(args, dict):
+            self.problem(f"{path}.args", "not_an_object")
+        else:
+            self.template(f"{path}.args", args, roots)
+
     def kind_notify(self, path, step, roots, depth):
         text = step.get("text")
         if not isinstance(text, str) or not text.strip():
@@ -174,7 +190,7 @@ class _Checker:
         self.template(f"{path}.text", text, roots)
 
 
-def validate_definition(definition, *, read_tools) -> dict:
+def validate_definition(definition, *, read_tools, gated_tools=()) -> dict:
     if not isinstance(definition, dict):
         raise DefinitionError([("", "not_an_object")])
     try:
@@ -183,7 +199,7 @@ def validate_definition(definition, *, read_tools) -> dict:
         raise DefinitionError([("", "not_json")]) from None
     if size > MAX_DEFINITION_BYTES:
         raise DefinitionError([("", "too_large")])
-    checker = _Checker(read_tools)
+    checker = _Checker(read_tools, gated_tools)
     unknown = set(definition) - {"schema", "trigger", "steps"}
     if unknown:
         checker.problem("", "unknown_keys")
@@ -222,6 +238,12 @@ def uses_kind(definition: dict, kind: str) -> bool:
         return False
 
     return walk(definition.get("steps"))
+
+
+def approval_tools_used(definition: dict) -> list[str]:
+    return sorted(
+        {step["tool"] for step in definition.get("steps") or [] if step.get("kind") == "approval"}
+    )
 
 
 def read_tools_used(definition: dict) -> list[str]:

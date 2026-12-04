@@ -24,7 +24,7 @@ from ai_core.exceptions import BudgetExceeded, GatewayError
 from ai_core.gateway import InferenceGateway
 from ai_core.models import PromptTemplate
 from audit.unattended import DenialRecorder
-from core.channels import CHANNEL_FLOW, CHANNEL_WEB
+from core.channels import CHANNEL_FLOW, CHANNEL_SYSTEM, CHANNEL_WEB
 from core.context import request_id_var
 from core.unattended import UnattendedDenied, unattended_run
 from flows import templates
@@ -63,6 +63,27 @@ class StepFailed(Exception):
 
 class RunCancelled(Exception):
     pass
+
+
+class Paused(Exception):
+    """An approval step created its card; the run waits for the owner."""
+
+    def __init__(self, request_id, index):
+        self.request_id = request_id
+        self.index = index
+        super().__init__("paused")
+
+
+def proposable_gated_tools() -> list[str]:
+    """Gated tools a flow's approval step may propose: the same set the chat
+    router and planner may propose (`list_tool_names` leaves out
+    system-only and person-only tools)."""
+    names = []
+    for name in registry.list_tool_names():
+        tool = registry.get_tool(name)
+        if tool is not None and tool.gated:
+            names.append(name)
+    return names
 
 
 def readable_tools(workspace) -> list[str]:
@@ -198,11 +219,18 @@ class Engine:
 
     # --- steps -------------------------------------------------------
 
+    top_index = 0
+
     def run_steps(self, steps, context, prefix=""):
         last = None
         for step in steps:
             last = self.run_step(step, context, f"{prefix}{step['id']}")
         return last
+
+    def run_top(self, steps, context, start=0):
+        for index in range(start, len(steps)):
+            self.top_index = index
+            self.run_step(steps[index], context, steps[index]["id"])
 
     def run_step(self, step, context, path):
         # Every step counts -- skipped ones too -- so `when: false` inside
@@ -234,6 +262,11 @@ class Engine:
                 step, path, FlowStepRun.Status.FAILED, error="unattended_denied", started=started
             )
             raise StepFailed("unattended_denied") from None
+        except Paused as paused:
+            output = {"request_id": str(paused.request_id), "decision": "pending"}
+            context["steps"][step["id"]] = output
+            self._record(step, path, FlowStepRun.Status.SUCCEEDED, output=output, started=started)
+            raise
         context["steps"][step["id"]] = output
         if step["kind"] != "foreach":
             self._record(
@@ -330,6 +363,37 @@ class Engine:
         text = _scrubbed((result.text or "").strip())[:LLM_OUTPUT_MAX_CHARS]
         return {"text": text}, False
 
+    def step_approval(self, step, context, path, extra):
+        """Propose the gated tool as a card (origin `flow`) and pause. The
+        owner decides it on /approvals; a decision resumes the run."""
+        from approvals.models import ApprovalRequest
+        from approvals.services import ApprovalServiceError, create_request
+
+        pending = ApprovalRequest.objects.filter(
+            workspace=self.workspace,
+            origin=ApprovalRequest.Origin.FLOW,
+            status=ApprovalRequest.Status.PENDING,
+        ).count()
+        if pending >= settings.FLOWS_MAX_PENDING_CARDS:
+            raise StepFailed("card_limit")
+        tool = registry.get_tool(step["tool"])
+        if tool is None or not tool.gated or step["tool"] not in proposable_gated_tools():
+            raise StepFailed("card_refused")
+        args = _scrubbed(templates.render(step.get("args", {}), context, extra_roots=extra))
+        payload = {"arguments": args} if tool.draft_arguments is not None else args
+        try:
+            request = create_request(
+                workspace=self.workspace,
+                actor=self.actor,
+                tool_name=step["tool"],
+                payload=payload,
+                origin=ApprovalRequest.Origin.FLOW,
+                channel=CHANNEL_SYSTEM,
+            )
+        except (ApprovalServiceError, registry.ToolValidationError):
+            raise StepFailed("card_refused") from None
+        raise Paused(request.pk, self.top_index)
+
     def step_notify(self, step, context, path, extra):
         rendered = templates.render(step["text"], context, extra_roots=extra)
         text = _scrubbed(templates._to_text(rendered).strip())[:500]
@@ -379,14 +443,16 @@ def _unattended_allowlist(run):
     return stored
 
 
-def execute(run: FlowRun) -> FlowRun:
-    """Run one queued flow run to a terminal status. Idempotent on a run
-    that is no longer queued (a duplicate task delivery is a no-op).
-    Manual runs are attended; every other trigger runs unattended inside
-    the approved version's allowlist (ADR-019)."""
+def execute(run: FlowRun, *, resume=None) -> FlowRun:
+    """Run one queued flow run (or resume a waiting one, `resume` =
+    `{"decision": ...}`) until it ends or waits again. Idempotent: a run
+    not in the expected status is left alone (a duplicate delivery is a
+    no-op). Manual runs are attended; every other trigger runs unattended
+    inside the approved version's allowlist (ADR-019), re-verified on every
+    start and resume."""
     unattended = run.trigger_kind not in FlowRun.ATTENDED_TRIGGERS
     if not unattended:
-        return _execute(run, unattended=False)
+        return _execute(run, unattended=False, resume=resume)
     recorder = DenialRecorder(workspace=run.workspace, source="flows.run")
     try:
         try:
@@ -405,64 +471,115 @@ def execute(run: FlowRun) -> FlowRun:
                 run,
                 unattended=True,
                 allowed_tools=[e["subject"] for e in stored if e["effect"] == "read_tool"],
+                resume=resume,
             )
     finally:
         recorder.flush()
 
 
 def _fail_before_start(run, code):
-    FlowRun.objects.filter(pk=run.pk, status=FlowRun.Status.QUEUED).update(
+    FlowRun.objects.filter(
+        pk=run.pk, status__in=[FlowRun.Status.QUEUED, FlowRun.Status.WAITING]
+    ).update(
         status=FlowRun.Status.FAILED,
         error_code=code,
-        started_at=timezone.now(),
+        started_at=run.started_at or timezone.now(),
         finished_at=timezone.now(),
+        waiting_request_id=None,
     )
     run.refresh_from_db()
     return run
 
 
-def _execute(run: FlowRun, *, unattended, allowed_tools=None) -> FlowRun:
-    """Run one queued flow run to a terminal status. Idempotent on a run
-    that is no longer queued (a duplicate task delivery is a no-op)."""
-    claimed = FlowRun.objects.filter(pk=run.pk, status=FlowRun.Status.QUEUED).update(
-        status=FlowRun.Status.RUNNING, started_at=timezone.now()
-    )
+DECISION_CODES = {"rejected": "card_rejected", "expired": "card_expired"}
+
+
+def _execute(run: FlowRun, *, unattended, allowed_tools=None, resume=None) -> FlowRun:
+    if resume is None:
+        claimed = FlowRun.objects.filter(pk=run.pk, status=FlowRun.Status.QUEUED).update(
+            status=FlowRun.Status.RUNNING, started_at=timezone.now()
+        )
+    else:
+        claimed = FlowRun.objects.filter(
+            pk=run.pk,
+            status=FlowRun.Status.WAITING,
+            waiting_request_id=resume["request_id"],
+        ).update(status=FlowRun.Status.RUNNING, waiting_request_id=None)
     run.refresh_from_db()
     if not claimed:
         return run
     status, error = FlowRun.Status.SUCCEEDED, ""
     engine = None
+    paused = None
+    context = None
     token = request_id_var.set(f"flowrun:{run.pk}")
     try:
         engine = Engine(run, unattended=unattended, allowed_tools=allowed_tools)
+        state = run.state or {}
         context = {
             "input": run.input or {},
-            "steps": {},
+            "steps": dict(state.get("steps") or {}),
             "now": timezone.localtime(run.started_at).isoformat(),
         }
+        start = 0
+        if resume is not None:
+            engine.state.executed = state.get("executed", 0)
+            engine.state.position = state.get("position", 0)
+            engine.state.stored_bytes = state.get("stored_bytes", 0)
+            engine.state.messages = list(state.get("messages") or [])
+            step_id = state["approval_step"]
+            decision = resume["decision"]
+            output = {"request_id": str(resume["request_id"]), "decision": decision}
+            context["steps"][step_id] = output
+            FlowStepRun.objects.filter(run=run, step_id=step_id, path=step_id).update(output=output)
+            if decision != "approved":
+                raise RunCancelled(DECISION_CODES.get(decision, "card_rejected"))
+            start = state["next"]
         # Timeout and cancel are checked between steps; a step that never
         # returns is ended by the task's hard time limit and the run is
         # then reaped (`services._reap_stuck`).
-        engine.run_steps(run.version.definition["steps"], context)
+        engine.run_top(run.version.definition["steps"], context, start=start)
+    except Paused as exc:
+        paused = exc
     except StepFailed as exc:
         status, error = FlowRun.Status.FAILED, exc.code
-    except RunCancelled:
-        status = FlowRun.Status.CANCELLED
+    except RunCancelled as exc:
+        status, error = FlowRun.Status.CANCELLED, (exc.args[0] if exc.args else "")
     except UnattendedDenied:
         status, error = FlowRun.Status.FAILED, "unattended_denied"
     except Exception:  # noqa: BLE001 -- never leak exception text
         status, error = FlowRun.Status.FAILED, "internal"
     finally:
         request_id_var.reset(token)
+    if paused is not None:
+        definition = run.version.definition["steps"]
+        FlowRun.objects.filter(pk=run.pk, status=FlowRun.Status.RUNNING).update(
+            status=FlowRun.Status.WAITING,
+            waiting_request_id=paused.request_id,
+            messages=engine.state.messages,
+            step_count=engine.state.executed,
+            state={
+                "steps": context["steps"],
+                "next": paused.index + 1,
+                "approval_step": definition[paused.index]["id"],
+                "executed": engine.state.executed,
+                "position": engine.state.position,
+                "stored_bytes": engine.state.stored_bytes,
+                "messages": engine.state.messages,
+            },
+        )
+        run.refresh_from_db()
+        return run
     FlowRun.objects.filter(pk=run.pk).exclude(status=FlowRun.Status.CANCELLED).update(
         status=status,
         error_code=error,
         finished_at=timezone.now(),
         messages=engine.state.messages if engine else [],
         step_count=engine.state.executed if engine else 0,
+        state={},
     )
     FlowRun.objects.filter(pk=run.pk, status=FlowRun.Status.CANCELLED, finished_at=None).update(
-        finished_at=timezone.now(), step_count=engine.state.executed if engine else 0
+        finished_at=timezone.now(), step_count=engine.state.executed if engine else 0, state={}
     )
     run.refresh_from_db()
     return run

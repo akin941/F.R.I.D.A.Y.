@@ -745,7 +745,7 @@ export type ApiDisplaySummary =
   | ApiConnectorWriteDisplaySummary
   | null;
 
-export type ApprovalOrigin = "human" | "agent" | "harness";
+export type ApprovalOrigin = "human" | "agent" | "harness" | "flow";
 
 export type ApprovalRequestedChannel = "web" | "cli" | "telegram" | "system" | "unknown";
 

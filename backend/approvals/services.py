@@ -345,7 +345,9 @@ def create_request(
     HUMAN-origin request for a system-created gate. The HTTP view passes
     False unconditionally; nothing in a request body, header or origin
     value can reach this flag."""
-    deny_if_unattended("approval_request")
+    # ADR-019 decision 4: an approved flow version may propose exactly the
+    # gated tools its allowlist names; everything else stays denied.
+    deny_if_unattended("approval_request", subject=tool_name)
     if channel not in ApprovalRequest.RequestedChannel.values:
         raise InvalidTransition(f"Unknown request channel {channel!r}.")
     _require(get_role(actor, workspace) in _WRITER_ROLES, "requesting a gated action")
