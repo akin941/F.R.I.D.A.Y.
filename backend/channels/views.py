@@ -8,6 +8,10 @@ unattended run -- the services enforce all three.
 - `GET channels/peers?workspace=<id>`; `POST channels/peers/<id>/revoke`
 - `GET channels/pairing?workspace=<id>`: pending requests;
   `POST channels/pairing/<id>/approve` (`{"code"}`) and `.../deny`
+- `POST channels/accounts/<id>/email-pairing` (`{"address"}`, D6): starts
+  an owner-initiated email pairing; the code is in this response only
+- an email account's `PATCH` also takes `email` (its non-secret connection
+  settings); its body shows them (never a password: those are in the vault)
 """
 
 import uuid
@@ -17,9 +21,9 @@ from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
-from channels import services
+from channels import email_config, services
 from core.api_errors import service_error_response
-from core.channels import request_channel
+from core.channels import CHANNEL_EMAIL, request_channel
 from core.permissions import IsWebChannel
 from workspaces.models import Workspace
 
@@ -52,6 +56,10 @@ def account_body(account):
         "last_error": account.last_error,
         "pairing_locked_until": _iso(account.pairing_locked_until),
         "created_at": _iso(account.created_at),
+        # D6: an email account's own connection settings (no secret), and
+        # whether its last accepted mail lacked Authentication-Results (N4).
+        "email": email_config.account_settings(account) if account.kind == CHANNEL_EMAIL else None,
+        "email_auth_unverified": bool((account.state or {}).get(email_config.STATE_AUTH_ABSENT)),
     }
 
 
@@ -188,6 +196,28 @@ class PairingApproveView(_OwnerWebView):
         if peer is None:
             return Response(status=status.HTTP_404_NOT_FOUND)
         return Response(peer_body(peer), status=status.HTTP_201_CREATED)
+
+
+class EmailPairingStartView(_OwnerWebView):
+    def post(self, request, account_id):
+        body = request.data if isinstance(request.data, dict) else {}
+        try:
+            started = services.start_email_pairing(
+                actor=request.user,
+                channel=request_channel(request),
+                account_id=account_id,
+                address=body.get("address"),
+            )
+        except services.ChannelServiceError as exc:
+            return _refusal(exc)
+        if started is None:
+            return Response(status=status.HTTP_404_NOT_FOUND)
+        pairing_request, code = started
+        # The code is shown once, here; only its hash is kept.
+        return Response(
+            {"request": request_body(pairing_request), "code": code},
+            status=status.HTTP_201_CREATED,
+        )
 
 
 class PairingDenyView(_OwnerWebView):

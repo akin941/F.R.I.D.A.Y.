@@ -13,10 +13,10 @@ from django.db import IntegrityError, transaction
 from django.utils import timezone
 
 from assistant.services import create_conversation
-from channels import pairing, trail
+from channels import email_config, hosts, pairing, trail
 from channels.kinds import KINDS, default_pairing_mode
 from channels.models import ChannelAccount, ChannelPeer, PairingRequest
-from core.channels import CHANNEL_WEB
+from core.channels import CHANNEL_EMAIL, CHANNEL_WEB
 from core.owner_web import OwnerWebRequired, require_owner_web
 from core.unattended import deny_if_unattended
 from workspaces.models import Workspace
@@ -107,12 +107,45 @@ def create_account(*, actor, workspace, channel, kind):
 
 
 _ACCOUNT_FIELDS = ("enabled", "personal", "pairing_mode")
+# Email only (D6): the non-secret connection settings, kept in `state`.
+EMAIL_SETTINGS_FIELD = "email"
+
+
+def _update_email_settings(account, raw, *, actor):
+    """Validate and store an email account's settings (hosts, ports, user,
+    own address, folder, SMTP security). A change resets the IMAP cursor,
+    so the next poll starts at the folder's end. Audited as a flag only --
+    no host, user or address in the row. Returns whether anything changed."""
+    try:
+        cleaned = email_config.clean_settings(raw)
+    except email_config.SettingsInvalid as exc:
+        raise ChannelInvalid(str(exc)) from None
+    # Review fix 1: the passwords go to these hosts, so each must be a DNS
+    # name with only public addresses (resolved again at connect time).
+    for field in ("imap_host", "smtp_host"):
+        try:
+            hosts.check_public_host(cleaned[field])
+        except hosts.HostRefused as exc:
+            raise ChannelInvalid(f"{field} must be a public host name ({exc.code}).") from None
+    with transaction.atomic():
+        locked = ChannelAccount.objects.select_for_update().get(pk=account.pk)
+        state = dict(locked.state or {})
+        if state.get(email_config.STATE_SETTINGS) == cleaned:
+            return False
+        state[email_config.STATE_SETTINGS] = cleaned
+        for key in (*email_config.CURSOR_KEYS, email_config.STATE_AUTH_ABSENT):
+            state.pop(key, None)
+        locked.state = state
+        locked.save(update_fields=["state", "updated_at"])
+        trail.record("channel.account.updated", account=locked, actor=actor, email_settings=True)
+    return True
 
 
 def update_account(*, actor, channel, account_id, changes):
     """`changes` may set `enabled`, `personal` (the owner's flag: a
     non-personal account's turns are empty-context, D1) and
-    `pairing_mode`. Audited once with the changed fields; no change, no
+    `pairing_mode`; on an email account also `email` (its connection
+    settings, D6). Audited once with the changed fields; no change, no
     row."""
     account = ChannelAccount.objects.for_actor(actor).filter(pk=account_id).first()
     if account is None:
@@ -120,6 +153,12 @@ def update_account(*, actor, channel, account_id, changes):
     require_channel_owner(
         actor=actor, workspace=account.workspace, channel=channel, effect="channel_write"
     )
+    email_settings = None
+    if isinstance(changes, dict) and EMAIL_SETTINGS_FIELD in changes:
+        if account.kind != CHANNEL_EMAIL:
+            raise ChannelInvalid("Only an email account has email settings.")
+        changes = dict(changes)
+        email_settings = changes.pop(EMAIL_SETTINGS_FIELD)
     if not isinstance(changes, dict) or not set(changes) <= set(_ACCOUNT_FIELDS):
         raise ChannelInvalid("Only enabled, personal and pairing_mode can change.")
     for flag in ("enabled", "personal"):
@@ -131,6 +170,8 @@ def update_account(*, actor, channel, account_id, changes):
     ):
         raise ChannelInvalid("Unknown pairing mode.")
     with transaction.atomic():
+        if email_settings is not None:
+            _update_email_settings(account, email_settings, actor=actor)
         locked = ChannelAccount.objects.select_for_update().get(pk=account.pk)
         changed = {
             field: changes[field]
@@ -269,6 +310,10 @@ def approve_pairing(*, actor, channel, request_id, code):
     require_channel_owner(
         actor=actor, workspace=request.workspace, channel=channel, effect="channel_pairing"
     )
+    if request.account.kind == CHANNEL_EMAIL:
+        # D6: the owner typing the code they were shown proves nothing about
+        # the address; only the mail sent from it does.
+        raise ChannelInvalid("An email pairing completes when the code arrives by mail.")
     now = timezone.now()
     refusal = None
     with transaction.atomic():
@@ -302,7 +347,7 @@ def approve_pairing(*, actor, channel, request_id, code):
                 else PairingCodeMismatch("The code does not match.")
             )
         else:
-            peer = _pair(account, request, actor=actor, now=now)
+            peer = pair_request(account, request, actor=actor, now=now)
     if request.status == PairingRequest.Status.PENDING and request.expires_at <= now:
         pairing.expire_stale(PairingRequest.objects.filter(pk=request.pk), now=now)
     if refusal is not None:
@@ -310,7 +355,9 @@ def approve_pairing(*, actor, channel, request_id, code):
     return peer
 
 
-def _pair(account, request, *, actor, now):
+def pair_request(account, request, *, actor, now):
+    """Create (or re-pair) the request's peer and its Conversation; the
+    caller holds the account and request row locks."""
     conversation = create_conversation(
         workspace=account.workspace,
         actor=actor,
@@ -351,6 +398,74 @@ def _pair(account, request, *, actor, now):
         peer=trail.peer_hash(account, request.external_id),
     )
     return peer
+
+
+def start_email_pairing(*, actor, channel, account_id, address):
+    """D6: the owner starts pairing one address on an email account.
+    Returns `(request, code)`; the code is shown once (only its sha256 is
+    kept) and the owner mails it from `address` within the hour
+    (`channels.email_pairing.pair_by_mail`). A new start for the same
+    address replaces its pending request; the account's pending cap and
+    the wrong-code lock apply as for chat kinds (D2)."""
+    account = ChannelAccount.objects.for_actor(actor).filter(pk=account_id).first()
+    if account is None:
+        return None
+    require_channel_owner(
+        actor=actor, workspace=account.workspace, channel=channel, effect="channel_pairing"
+    )
+    if account.kind != CHANNEL_EMAIL:
+        raise ChannelInvalid("Only an email account is paired from the web.")
+    cleaned = email_config.clean_address(address)
+    if cleaned is None:
+        raise ChannelInvalid("Enter one email address.")
+    settings_ = email_config.account_settings(account)
+    if settings_ is not None and settings_["address"] == cleaned:
+        raise ChannelInvalid("Friday's own address cannot be paired.")
+    now = timezone.now()
+    with transaction.atomic():
+        locked = ChannelAccount.objects.select_for_update().get(pk=account.pk)
+        if locked.pairing_locked_until and locked.pairing_locked_until > now:
+            raise PairingLocked("Too many wrong codes; try again later.")
+        if ChannelPeer.objects.filter(
+            account=locked, external_id=cleaned, revoked_at__isnull=True
+        ).exists():
+            raise ChannelConflict("This address is already paired.")
+        pairing.expire_stale(locked.pairing_requests.all(), now=now)
+        pending = locked.pairing_requests.filter(status=PairingRequest.Status.PENDING)
+        same_address = list(pending.filter(external_id=cleaned))
+        others = list(pending.exclude(external_id=cleaned).order_by("created_at", "pk"))
+        # Room for the new request under the cap: the oldest others go.
+        overflow = max(0, len(others) + 1 - pairing.MAX_PENDING_PER_ACCOUNT)
+        for old in same_address + others[:overflow]:
+            PairingRequest.objects.filter(pk=old.pk).update(
+                status=PairingRequest.Status.EXPIRED, code_display="", updated_at=now
+            )
+            trail.record(
+                "channel.pairing.replaced",
+                account=locked,
+                actor=actor,
+                resource=old,
+                peer=trail.peer_hash(locked, old.external_id),
+            )
+        code = pairing.new_code()
+        request = PairingRequest.objects.create(
+            workspace_id=locked.workspace_id,
+            account=locked,
+            external_id=cleaned,
+            display=email_config.masked(cleaned),
+            code_hash=pairing.hash_code(code),
+            expires_at=now + pairing.PAIRING_TTL,
+        )
+        trail.record(
+            "channel.pairing.requested",
+            account=locked,
+            actor=actor,
+            resource=request,
+            peer=trail.peer_hash(locked, cleaned),
+            mode="owner_email",
+        )
+    request.account = locked
+    return request, pairing.format_code(code)
 
 
 def deny_pairing(*, actor, channel, request_id):

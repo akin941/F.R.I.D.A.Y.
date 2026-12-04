@@ -579,6 +579,11 @@ ignore_imports = [
     # (`channels` may import `connectors.credentials`, D1). That edge is
     # channels' own; integrations still never imports `connectors`.
     "channels.adapters.telegram -> connectors.credentials",
+    # Phase 16 D6 (review fix 1): the email channel's IMAP/SMTP hosts get
+    # the HTTP executor's SSRF guard (public addresses only, pinned at
+    # connect time). `connectors.http_guard` is standard library only; this
+    # edge is channels' own, integrations still never imports `connectors`.
+    "channels.hosts -> connectors.http_guard",
     # The webhook test stores a vault-only bot token (reviewer minor 1).
     "integrations.tests.test_views -> connectors.credentials",
 ]

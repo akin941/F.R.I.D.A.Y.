@@ -93,7 +93,13 @@ scoping or the personal-data rules.
    drops the copy. Sessions stamp `last_ok_at` (at most once a minute) for
    the `channels_poll` preflight row and reconnect with the polls' capped
    backoff. The websocket client is the already-pinned `wsproto`, not a new
-   library.
+   library. **Email** (Phase 16 branch 5) is a pollable kind checked every
+   2 minutes (IMAP over TLS, one read-only folder; no IDLE, which Python
+   3.12's `imaplib` lacks); its cursor is `(UIDVALIDITY, last UID)` and a
+   first poll or a renumbered folder starts at the folder's end, so old
+   mail is never answered. An email turn's user text is a fixed stub and
+   the mail's subject and body excerpt reach the model only as a fenced
+   `inbound_message` block of a chat-only turn.
 7. **Audit without content.** `channel.turn`, `channel.reply`,
    `channel.pairing.*`, `channel.account.*` and `channel.peer.*` rows carry
    the kind, a peer hash (the 12-hex prefix of an HMAC-SHA256 over the
@@ -115,7 +121,20 @@ scoping or the personal-data rules.
   is bounded: a reply goes only to the paired address (never to the
   forger), email turns are chat-only with the message body in a fenced
   untrusted-data block, a non-personal account sees no workspace data, and
-  replies are capped per peer per day.
+  replies are capped per peer per day. The domain match is relaxed
+  alignment **without a public suffix list** (no new dependency): a
+  `dkim`/`spf` pass counts when its domain equals the sender's, or one is
+  a subdomain of the other (never a single label). So a pass for
+  `co.uk` would "align" with `me@example.co.uk`; nobody but the registry
+  can sign for a public suffix, so this needs a compromised registry or a
+  provider that stamps such a result, and it is accepted as residual.
+  Only the receiving provider's own header is read (the topmost one, or
+  the owner's configured `authserv_id`, compared case-insensitively).
+- **Email hosts.** The IMAP/SMTP hosts the owner enters receive the vault
+  passwords, so each must be a DNS name whose every address is public
+  (the HTTP executor's SSRF guard), checked when saved and resolved again
+  at connect time, where the adapter dials the pinned address with TLS
+  SNI and certificate checks on the name (no DNS rebinding).
 - **A compromised chat account of the owner** can chat as the owner: on a
   `personal` account it sees what a Telegram turn sees today. It can never
   read a connector, decide a card or reach another workspace; the owner

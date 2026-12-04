@@ -5,7 +5,6 @@ beyond 127.0.0.1. Each channel kind is low trust (chat only, no connector
 read, never a card). The `channels` compose service runs
 `manage.py run_channels`, which polls every enabled account and only stores
 and enqueues each message; the worker runs the turn and sends the reply.
-A later branch adds the email section here.
 
 ## Telegram (Phase 16 branch 2, D3)
 
@@ -230,3 +229,88 @@ reaches a peer row, an audit row or a log line. Pairing defaults to
   processed twice. A long reply whose later piece fails stops there (the
   `channel.reply` audit row shows the code) and is not retried, so earlier
   pieces are never repeated.
+
+## Email (Phase 16 branch 5, D6)
+
+The `channels` service checks one IMAP folder every **2 minutes** (polling,
+not IDLE: Python 3.12's `imaplib` has no IDLE, and replies by mail are not
+chat-speed) and replies over SMTP. Both connections are TLS only, with
+certificate and host-name checks: IMAP over implicit TLS (`IMAP4_SSL`),
+SMTP over implicit TLS (465) or STARTTLS (587) that must be offered and must
+succeed; there is no plaintext fallback. The folder is opened **read-only**
+and fetched with `BODY.PEEK`: nothing is marked read, moved or deleted.
+
+What Friday does with a mail:
+
+- **Only paired addresses are read.** Everything else is dropped before it
+  is stored and gets silence (never a pairing notice). Also dropped (loop
+  guard): `Auto-Submitted` other than `no`, `Precedence: bulk/list/junk`,
+  any `List-Id`, and mail from Friday's own address.
+- **Sender check (N4).** When the provider stamped `Authentication-Results`,
+  the mail needs `dkim=pass` or `spf=pass` for the sender's domain (a
+  subdomain counts), else it is dropped and audited as
+  `channel.email.auth_failed`. Only the provider's own header is read: the
+  topmost one, or the one whose authserv-id you set as `authserv_id` (for
+  Gmail `mx.google.com`). When the header is absent the mail is accepted and
+  preflight `channels_email_auth` WARNs: a forged From of a paired address
+  could then start a turn (bounded: the reply goes to the paired address,
+  never to the forger, at most 20 a day).
+- **A turn is chat only.** The user text is a fixed stub; the subject and
+  the first 2 000 characters of the text part (HTML stripped; attachments
+  never read) go into the prompt as fenced untrusted data. A mail can never
+  create or decide a card, run a tool or read a connector.
+- **Replies** go only to the paired address (never `Reply-To`, `From` or
+  `Cc` of the mail), with `Auto-Submitted: auto-replied`, `In-Reply-To` and
+  `Re: <subject>`; at most **20 per peer per day** (a suppressed one is
+  audited as `channel.reply` outcome `daily_cap`). Friday sends no other
+  mail in this phase.
+- **Old mail is never answered.** The first poll, a new UIDVALIDITY and any
+  settings change start at the folder's current end.
+
+### Owner steps
+
+1. **App password.** Turn on two-step verification at your mail provider
+   and create an app password for Friday (Gmail: Google Account → Security
+   → App passwords; Fastmail/iCloud: their app-password page). Use a
+   dedicated address or a dedicated folder: Friday answers paired senders
+   in that folder.
+2. **Choose the folder.** Create a folder (for example `Friday`) and a
+   provider filter that moves mail from your own addresses into it, or use
+   `INBOX` of a dedicated address. ASCII folder names only.
+3. **Store the passwords.** `/connectors` → credentials, connector
+   `channel_email`: `imap_password` and `smtp_password` (often the same app
+   password), kind `api_key`. Never put them in the settings form or a
+   file.
+4. **Settings.** On `/integrations` → channels, add the E-posta account and
+   fill in IMAP host/port (993), user name, Friday's address, folder, SMTP
+   host/port and security (465 SSL/TLS or 587 STARTTLS); optionally
+   `authserv_id` via the API. Hosts must be DNS names with only public
+   addresses (no IP literal, no LAN or loopback server): the passwords are
+   sent there, and each connection dials the address resolved at that
+   moment, with TLS checked against the name. Save, then turn **enabled**
+   on. Choose
+   **personal** only if mail turns may see your memory.
+5. **Pair an address.** Under the account, enter the address you will
+   write from and press **E-posta eşleşmesi başlat**. The code (e.g.
+   `ABCD-EFGH`) is shown **once**. Within an hour, mail it **from that
+   address** to Friday's address, in the subject or the first line. The
+   next poll pairs it (nothing is mailed back; the address appears under
+   paired senders). Five mails from that address carrying a wrong code
+   expire that request (start a new one); a mail with no code in it counts
+   for nothing. An email request cannot be
+   approved by typing its code on the web; "İptal et" cancels it.
+6. **Check.** `manage.py preflight` → `channels_accounts` PASS (passwords
+   and settings present; `email@…:settings` means the form is incomplete),
+   `channels_poll` PASS, `channels_email_auth` PASS. WARN codes:
+   `not_configured`, `credential_missing`, `auth_failed` (wrong app
+   password), `folder_missing`, `tls_failed`, `tls_unavailable` (SMTP
+   offered no STARTTLS), `timeout`, `network`.
+
+### Operations
+
+- **Rotate a password:** rotate the `channel_email` credential; the next
+  poll or reply uses it.
+- **Change folder or server:** save the settings again; the cursor resets
+  to the new folder's end (no backlog is answered).
+- **Stop email:** turn the account's **enabled** off; revoke a paired
+  address on `/integrations` (its conversation stays).

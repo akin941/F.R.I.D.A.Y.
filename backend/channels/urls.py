@@ -9,6 +9,11 @@ urlpatterns = [
         views.AccountDetailView.as_view(),
         name="channel-account-detail",
     ),
+    path(
+        "channels/accounts/<uuid:account_id>/email-pairing",
+        views.EmailPairingStartView.as_view(),
+        name="channel-email-pairing",
+    ),
     path("channels/peers", views.PeerListView.as_view(), name="channel-peers"),
     path(
         "channels/peers/<uuid:peer_id>/revoke",

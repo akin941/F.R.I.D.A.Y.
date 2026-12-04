@@ -6,6 +6,14 @@ from channels.adapters import get_adapter, register_adapter, unregister_adapter
 from channels.adapters.fake import FakeAdapter
 from channels.envelope import Envelope
 from channels.models import ChannelAccount
+
+# Phase 16 D6: the fake IMAP/SMTP fixtures of the email tests.
+from channels.tests.email_fakes import (  # noqa: F401, I001
+    email_account,
+    email_adapter,
+    mailbox,
+    smtp,
+)
 from core.channels import CHANNEL_KINDS
 from workspaces.models import Workspace
 
@@ -17,6 +25,28 @@ def ai_settings(settings):
     settings.AI_FAKE_PROVIDER = True
     settings.AI_RETRY_BACKOFF_SECONDS = 0
     return settings
+
+
+PUBLIC_IP = "93.184.216.34"
+
+
+@pytest.fixture(autouse=True)
+def fake_dns(monkeypatch):
+    """Phase 16 D6: every name resolves to one public address unless a test
+    maps it elsewhere (`fake_dns[name] = ip`). No test reaches DNS."""
+    import socket
+
+    from channels import hosts
+
+    answers = {}
+
+    def resolve(host, port, type=0, **kwargs):
+        ip = answers.get(host, PUBLIC_IP)
+        family = socket.AF_INET6 if ":" in ip else socket.AF_INET
+        return [(family, socket.SOCK_STREAM, 6, "", (ip, port))]
+
+    monkeypatch.setattr(hosts, "resolver", resolve)
+    return answers
 
 
 @pytest.fixture

@@ -101,6 +101,8 @@ class PairingRequest(WorkspaceScopedModel, TimestampedModel):
     expires_at = models.DateTimeField()
     status = models.CharField(max_length=10, choices=Status.choices, default=Status.PENDING)
     decided_at = models.DateTimeField(null=True, blank=True)
+    # Email (D6): wrong codes mailed for this request; the fifth expires it.
+    failed_attempts = models.PositiveSmallIntegerField(default=0)
 
     class Meta:
         indexes = [models.Index(fields=["account", "status", "created_at"])]

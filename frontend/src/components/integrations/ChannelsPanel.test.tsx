@@ -109,6 +109,70 @@ describe("ChannelsPanel", () => {
     expect(await screen.findByRole("alert")).toHaveTextContent("Eşleşme kodu tutmadı.");
   });
 
+  const EMAIL_ACCOUNT = {
+    ...ACCOUNT,
+    id: "e1",
+    kind: "email",
+    pairing_mode: "silent",
+    email: null,
+    email_auth_unverified: true,
+  };
+  const EMAIL_REQUEST = { ...REQUEST, id: "r2", account: "e1", kind: "email", display: "p…@example.com" };
+
+  it("starts an email pairing and shows the code once", async () => {
+    const calls = stub(
+      baseRoutes({
+        "GET /api/channels/accounts?workspace=w1": json({ results: [EMAIL_ACCOUNT] }),
+        "GET /api/channels/pairing?workspace=w1": json({ results: [EMAIL_REQUEST] }),
+        "POST /api/channels/accounts/e1/email-pairing": json({ request: EMAIL_REQUEST, code: "ABCD-EFGH" }, 201),
+      }),
+    );
+    render(<ChannelsPanel workspaceId="w1" />);
+    await screen.findByTestId("channel-account");
+    expect(screen.getByText(/gönderen doğrulanamadı/)).toBeInTheDocument();
+    const start = screen.getByRole("button", { name: "E-posta eşleşmesi başlat" });
+    expect(start).toBeDisabled();
+    await userEvent.type(screen.getByLabelText("Eşleştirilecek adres"), "peer@example.com");
+    await userEvent.click(start);
+    expect(await screen.findByTestId("email-pairing-code")).toHaveTextContent("ABCD-EFGH");
+    expect(calls.find((c) => c.method === "POST")!.body).toEqual({ address: "peer@example.com" });
+    // An email request is completed by mail, never approved with a typed code.
+    const request = screen.getByTestId("pairing-request");
+    expect(within(request).queryByLabelText("Eşleşme kodu")).toBeNull();
+    expect(within(request).getByRole("button", { name: "İptal et" })).toBeInTheDocument();
+  });
+
+  it("saves the email settings without a password field", async () => {
+    const calls = stub(
+      baseRoutes({
+        "GET /api/channels/accounts?workspace=w1": json({ results: [EMAIL_ACCOUNT] }),
+        "PATCH /api/channels/accounts/e1": json(EMAIL_ACCOUNT),
+      }),
+    );
+    render(<ChannelsPanel workspaceId="w1" />);
+    await screen.findByTestId("channel-account");
+    expect(screen.queryByLabelText(/parola/i)).toBeNull();
+    await userEvent.type(screen.getByLabelText("IMAP sunucusu"), "imap.mine.dev");
+    await userEvent.type(screen.getByLabelText("Kullanıcı adı"), "me");
+    await userEvent.type(screen.getByLabelText("Friday'nin adresi"), "friday@mine.dev");
+    await userEvent.type(screen.getByLabelText("SMTP sunucusu"), "smtp.mine.dev");
+    await userEvent.selectOptions(screen.getByLabelText("SMTP güvenliği"), "starttls");
+    await userEvent.click(screen.getByRole("button", { name: "E-posta ayarlarını kaydet" }));
+    await screen.findByText("E-posta ayarları kaydedildi.");
+    expect(calls.find((c) => c.method === "PATCH")!.body).toEqual({
+      email: {
+        imap_host: "imap.mine.dev",
+        imap_port: 993,
+        username: "me",
+        address: "friday@mine.dev",
+        folder: "INBOX",
+        smtp_host: "smtp.mine.dev",
+        smtp_port: 465,
+        smtp_security: "starttls",
+      },
+    });
+  });
+
   it("flips the personal flag and adds an account", async () => {
     const calls = stub(
       baseRoutes({

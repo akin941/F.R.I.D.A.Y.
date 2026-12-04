@@ -1480,6 +1480,7 @@ def build_gateway_stream(
     connector_turn=None,
     skill_turn=None,
     context_scope="full",
+    inbound_block="",
 ):
     """Start the gateway call and return (generator, usage_holder, memory_ids,
     chunk_ids, overlay_source_workspaces).
@@ -1524,6 +1525,9 @@ def build_gateway_stream(
 
     `context_scope` (Phase 16 D1) is passed straight to `build_context`:
     `none` is a non-personal channel account's empty-context turn.
+
+    `inbound_block` (Phase 16 D6) is passed straight to `build_context`: an
+    email turn's fenced untrusted subject and body excerpt.
     """
     if connector_turn is not None and connector_turn.error_type:
         return _eager_error_stream(GatewayError(connector_turn.error_type)), {}, [], [], {}
@@ -1540,6 +1544,7 @@ def build_gateway_stream(
             skill_block=skill_turn.block if skill_turn else "",
             skill_entries=skill_turn.entries if skill_turn else None,
             context_scope=context_scope,
+            inbound_block=inbound_block,
         )
     )
     if skill_turn is not None and skill_turn.outcome:

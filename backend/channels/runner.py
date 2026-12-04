@@ -16,10 +16,11 @@ update once it is stored. The account then backs off and `last_error`
 shows the code until the cause is fixed; nothing after it is lost, and
 nothing is skipped silently.
 
-Accounts are polled one after the other: Telegram's 25-second long poll and
-Signal's 10-second `receive` on the local signal-cli daemon (D5).
-`Runner.run_once()` is one iteration (the tests' seam); `Runner.run()`
-loops until `stop()`.
+Accounts are polled one after the other: Telegram's 25-second long poll,
+Signal's 10-second `receive` on the local signal-cli daemon (D5), and
+email's IMAP check (D6), which is due again only after the adapter's
+`poll_interval_seconds` (2 minutes). `Runner.run_once()` is one
+iteration (the tests' seam); `Runner.run()` loops until `stop()`.
 
 Streaming kinds (Phase 16 D4: the Discord gateway, Slack Socket Mode) do not
 fit a 25-second poll: a websocket stays open for hours. For each enabled
@@ -357,7 +358,13 @@ class Runner:
                 )
                 return self._failed(account, "internal_error")
         self._failures.pop(account.pk, None)
-        self._not_before.pop(account.pk, None)
+        # A kind that polls on a timer (email, D6: `poll_interval_seconds`)
+        # is not due again until it elapsed; a long poll is due at once.
+        interval = getattr(adapter, "poll_interval_seconds", 0) or 0
+        if interval:
+            self._not_before[account.pk] = self._monotonic() + interval
+        else:
+            self._not_before.pop(account.pk, None)
         ChannelAccount.objects.filter(pk=account.pk).update(
             last_ok_at=timezone.now(), last_error="", updated_at=timezone.now()
         )

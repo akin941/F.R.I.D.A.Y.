@@ -11,6 +11,22 @@ import { apiGetJson, apiPatchJson, apiPostJson } from "@/lib/api-client";
 
 export type ChannelKind = "telegram" | "discord" | "slack" | "signal" | "email";
 export type PairingMode = "reply" | "silent";
+export type SmtpSecurity = "ssl" | "starttls";
+
+/** An email account's non-secret connection settings (Phase 16 D6); the
+ * IMAP and SMTP passwords live in the vault (`channel_email`). */
+export interface EmailSettings {
+  imap_host: string;
+  imap_port: number;
+  username: string;
+  address: string;
+  folder: string;
+  smtp_host: string;
+  smtp_port: number;
+  smtp_security: SmtpSecurity;
+  smtp_username?: string;
+  authserv_id?: string;
+}
 
 export interface ChannelAccount {
   id: string;
@@ -23,6 +39,10 @@ export interface ChannelAccount {
   last_error: string;
   pairing_locked_until: string | null;
   created_at: string;
+  /** Email accounts only (D6); null for every other kind. */
+  email?: EmailSettings | null;
+  /** N4: the last accepted mail had no Authentication-Results. */
+  email_auth_unverified?: boolean;
 }
 
 export interface ChannelPeer {
@@ -73,11 +93,23 @@ export function createChannelAccount(workspaceId: string, kind: ChannelKind): Pr
   return apiPostJson(`/api/channels/accounts?${ws(workspaceId)}`, { kind });
 }
 
-export function updateChannelAccount(
-  accountId: string,
-  changes: Partial<Pick<ChannelAccount, "enabled" | "personal" | "pairing_mode">>,
-): Promise<ChannelAccount> {
+export type AccountChanges = Partial<Pick<ChannelAccount, "enabled" | "personal" | "pairing_mode">> & {
+  email?: EmailSettings;
+};
+
+export function updateChannelAccount(accountId: string, changes: AccountChanges): Promise<ChannelAccount> {
   return apiPatchJson(`/api/channels/accounts/${id(accountId)}`, changes);
+}
+
+export interface EmailPairingStart {
+  request: PairingRequest;
+  /** Shown once: only its hash is kept. Mail it from the address. */
+  code: string;
+}
+
+/** D6: the owner starts pairing one address; the code comes back once. */
+export function startEmailPairing(accountId: string, address: string): Promise<EmailPairingStart> {
+  return apiPostJson(`/api/channels/accounts/${id(accountId)}/email-pairing`, { address });
 }
 
 export async function fetchChannelPeers(workspaceId: string): Promise<ChannelPeer[]> {

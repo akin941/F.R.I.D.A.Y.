@@ -127,7 +127,11 @@ Phase 16 branch 1 adds `check_channels` (database only, no provider
 contacted): `channels_accounts` (every enabled channel account has its
 vault credentials; WARN), `channels_poll` (each enabled account's adapter
 succeeded within 10 minutes; WARN) and `channels_pairing` (accounts locked
-after wrong pairing codes, pending pairing requests; WARN).
+after wrong pairing codes, pending pairing requests; WARN). Branch 5 (D6)
+adds an email account's connection settings to `channels_accounts` and the
+row `channels_email_auth` (N4: an enabled email account whose last accepted
+mail carried no `Authentication-Results`, so its sender could not be
+verified; WARN).
 
 Rules this module keeps:
 
@@ -4483,10 +4487,11 @@ def _check_channels_accounts():
     back to TELEGRAM_BOT_TOKEN; Signal (no credential, D5) needs an allowed
     SIGNAL_CLI_URL and a SIGNAL_ACCOUNT. Names and codes only, never a
     value. WARN."""
+    from channels.email_config import account_settings
     from channels.kinds import CREDENTIAL_NAMES, ENV_FALLBACK, VAULT_CONNECTOR
     from channels.models import ChannelAccount
     from connectors.models import Credential
-    from core.channels import CHANNEL_SIGNAL
+    from core.channels import CHANNEL_EMAIL, CHANNEL_SIGNAL
 
     enabled = list(ChannelAccount.objects.filter(enabled=True).order_by("kind"))
     if not enabled:
@@ -4511,6 +4516,9 @@ def _check_channels_accounts():
             if name in have or (env_name and getattr(settings, env_name, "")):
                 continue
             missing.append(f"{_channel_label(account)}:{name}")
+        if account.kind == CHANNEL_EMAIL and account_settings(account) is None:
+            # D6: hosts, user, own address, folder (non-secret account state).
+            missing.append(f"{_channel_label(account)}:settings")
     problems = []
     if missing:
         problems.append(
@@ -4575,12 +4583,40 @@ def _check_channels_pairing(now=None):
     return CheckResult("channels_pairing", PASS, "no pairing lock, nothing pending")
 
 
+def _check_channels_email_auth():
+    """N4: an enabled email account whose last accepted mail had no
+    `Authentication-Results` header -- its sender could not be checked
+    (DKIM/SPF), so a forged From would have been accepted. WARN; names
+    only."""
+    from channels.email_config import STATE_AUTH_ABSENT
+    from channels.models import ChannelAccount
+    from core.channels import CHANNEL_EMAIL
+
+    accounts = list(
+        ChannelAccount.objects.filter(enabled=True, kind=CHANNEL_EMAIL).order_by("created_at")
+    )
+    if not accounts:
+        return CheckResult("channels_email_auth", PASS, "no email account enabled")
+    unverified = [_channel_label(a) for a in accounts if (a.state or {}).get(STATE_AUTH_ABSENT)]
+    if unverified:
+        return CheckResult(
+            "channels_email_auth",
+            WARN,
+            "mail accepted without Authentication-Results (sender unverified; see the "
+            "channels runbook): " + ", ".join(unverified),
+        )
+    return CheckResult(
+        "channels_email_auth", PASS, f"{len(accounts)} email account(s), no unverified mail"
+    )
+
+
 def check_channels():
     """Phase 16 D8, read-only (database only)."""
     return [
         _guarded("channels_accounts", _check_channels_accounts),
         _guarded("channels_poll", _check_channels_poll),
         _guarded("channels_pairing", _check_channels_pairing),
+        _guarded("channels_email_auth", _check_channels_email_auth),
     ]
 
 

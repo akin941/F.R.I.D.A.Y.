@@ -9,7 +9,8 @@ run_channels`; a streaming adapter (`streaming = True`) offers
 `run_session(account, session)`, one websocket connection run in a session
 thread (`channels.runner`). The real adapters register at startup
 (`ChannelsConfig.ready`): Telegram since D3 (`channels.adapters.telegram`),
-Discord and Slack since D4 (`channels.adapters.discord`, `.slack`); tests
+Discord and Slack since D4 (`channels.adapters.discord`, `.slack`), email
+since D6 (`channels.adapters.mail`, IMAP polled every 2 minutes); tests
 swap in `FakeAdapter`.
 """
 

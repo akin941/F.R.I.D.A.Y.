@@ -18,6 +18,11 @@ Branch 3 `feat/p16-discord-slack` (D4) implemented 2026-12-05, awaiting its
 independent review: Discord gateway and Slack Socket Mode adapters as
 streaming sessions in `run_channels` (one thread per account holding the
 advisory lock), over the already-pinned `wsproto` instead of `websockets`.
+Branch 5 `feat/p16-email` (D6, N4) implemented 2026-12-05, awaiting its
+independent review: IMAP polled every 2 min from `run_channels` (no IDLE in
+Python 3.12's `imaplib`), SMTP replies over TLS, owner-initiated pairing by
+mailed code, the fenced `inbound_message` block, preflight
+`channels_email_auth`.
 
 ## Goal
 Reach Friday from the chat apps the owner already uses, the way
