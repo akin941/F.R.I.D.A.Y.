@@ -6,7 +6,16 @@ from flows.models import Flow, FlowRun, FlowStepRun, FlowVersion
 class FlowVersionSerializer(serializers.ModelSerializer):
     class Meta:
         model = FlowVersion
-        fields = ["id", "number", "status", "sha256", "definition", "created_at", "approved_at"]
+        fields = [
+            "id",
+            "number",
+            "status",
+            "sha256",
+            "definition",
+            "effect_allowlist",
+            "created_at",
+            "approved_at",
+        ]
 
 
 class FlowSerializer(serializers.ModelSerializer):

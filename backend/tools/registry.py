@@ -362,6 +362,11 @@ class ReadToolSpec:
     # keyword `context=` (a `ToolCallContext` or None). Off by default, so
     # every other read tool's callables are called exactly as before.
     accepts_context: bool = False
+    # ADR-019 decision 3: the argument names that choose *what* is read (a
+    # repository, a mailbox, a path). A flow may fill them only with
+    # literals. `None` (default) fails closed: every argument is a scope
+    # field.
+    scope_fields: frozenset | None = None
 
     @property
     def display_label(self) -> str:
@@ -482,7 +487,7 @@ def run_read_tool(
     before the spec is touched (no network call, no audit row of its
     own); outside one, the call is exactly `spec.execute(...)` -- plus
     `context=` for a spec with `accepts_context` (Phase 13 D6)."""
-    deny_if_unattended("read_tool")
+    deny_if_unattended("read_tool", subject=spec.name)
     if spec.accepts_context:
         return spec.execute(
             workspace=workspace, actor=actor, args=args, channel=channel, context=context

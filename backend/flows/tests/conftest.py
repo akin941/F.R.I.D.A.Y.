@@ -44,7 +44,9 @@ class FakeRead:
     """A controllable read tool: `result` (a ReadResult), `error` (raised
     instead), `calls` (the arguments it saw)."""
 
-    def __init__(self, name, *, available=True, mode="sync", accepts_context=False):
+    def __init__(
+        self, name, *, available=True, mode="sync", accepts_context=False, scope_fields=None
+    ):
         self.name = name
         self.available = available
         self.result = registry.ReadResult(text="ok", structured={"items": []})
@@ -64,6 +66,7 @@ class FakeRead:
             start_async=(lambda **kw: None) if mode == "async" else None,
             fetch_async=(lambda handle: None) if mode == "async" else None,
             accepts_context=accepts_context,
+            scope_fields=scope_fields,
         )
 
     def _available(self, workspace, context=None):

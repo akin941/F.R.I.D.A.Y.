@@ -10,6 +10,10 @@ through `for_actor()`; anything outside the actor's workspaces is a 404.
 - `GET | PATCH /api/v1/flows/<id>`
 - `GET | POST /api/v1/flows/<id>/versions`
 - `GET | POST /api/v1/flows/<id>/runs`
+- `GET /api/v1/flows/<id>/versions/<version_id>/review` (branch 2a)
+- `POST /api/v1/flows/<id>/versions/<version_id>/approve`
+  `{"sha256", "allowlist_hash"}` (ADR-019 decision 1)
+- `POST /api/v1/flows/<id>/versions/<version_id>/retire`
 - `GET /api/v1/flows/runs/<run_id>`
 - `POST /api/v1/flows/runs/<run_id>/cancel`
 """
@@ -43,6 +47,8 @@ def _error(exc):
         body["problems"] = [{"path": path, "code": code} for path, code in exc.problems]
     if isinstance(exc, services.FlowsPermissionDenied):
         return Response(body, status=status.HTTP_403_FORBIDDEN)
+    if exc.code == "conflict":
+        return Response(body, status=status.HTTP_409_CONFLICT)
     if isinstance(exc, services.FlowsThrottled):
         return Response(body, status=status.HTTP_429_TOO_MANY_REQUESTS)
     return Response(body, status=status.HTTP_400_BAD_REQUEST)
@@ -204,3 +210,59 @@ class FlowRunCancelView(APIView):
         except services.FlowsError as exc:
             return _error(exc)
         return Response(FlowRunSerializer(run).data)
+
+
+def _version(request, flow_id, version_id):
+    flow = _flow(request, flow_id)
+    if flow is None:
+        return None
+    return flow.versions.filter(pk=version_id).first()
+
+
+class FlowVersionReviewView(APIView):
+    permission_classes = _PERMISSIONS
+
+    def get(self, request, flow_id, version_id):
+        version = _version(request, flow_id, version_id)
+        if version is None:
+            return _not_found()
+        return Response(
+            {**FlowVersionSerializer(version).data, "review": services.preview_version(version)}
+        )
+
+
+class FlowVersionApproveView(APIView):
+    permission_classes = _PERMISSIONS
+
+    def post(self, request, flow_id, version_id):
+        version = _version(request, flow_id, version_id)
+        if version is None:
+            return _not_found()
+        body = _body(request)
+        try:
+            version = services.approve_version(
+                version,
+                actor=request.user,
+                channel=request_channel(request),
+                sha256=body.get("sha256"),
+                allowlist_hash=body.get("allowlist_hash"),
+            )
+        except services.FlowsError as exc:
+            return _error(exc)
+        return Response(FlowVersionSerializer(version).data)
+
+
+class FlowVersionRetireView(APIView):
+    permission_classes = _PERMISSIONS
+
+    def post(self, request, flow_id, version_id):
+        version = _version(request, flow_id, version_id)
+        if version is None:
+            return _not_found()
+        try:
+            version = services.retire_version(
+                version, actor=request.user, channel=request_channel(request)
+            )
+        except services.FlowsError as exc:
+            return _error(exc)
+        return Response(FlowVersionSerializer(version).data)
