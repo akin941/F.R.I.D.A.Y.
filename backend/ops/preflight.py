@@ -123,6 +123,12 @@ workspace, the env and owner kill switches, Home Assistant usable, the
 limits and the volume maximum). Phase 13b branch 2 added
 `home_server_platform` to `check_home`.
 
+Phase 16 branch 1 adds `check_channels` (database only, no provider
+contacted): `channels_accounts` (every enabled channel account has its
+vault credentials; WARN), `channels_poll` (each enabled account's adapter
+succeeded within 10 minutes; WARN) and `channels_pairing` (accounts locked
+after wrong pairing codes, pending pairing requests; WARN).
+
 Rules this module keeps:
 
 - Provider calls go through the single door (ADR-003): one minimal
@@ -4463,6 +4469,104 @@ def check_connectors():
     ]
 
 
+# Phase 16 D8: channel rows, database only (no provider is contacted).
+CHANNELS_POLL_STALE_SECONDS = 10 * 60
+
+
+def _channel_label(account):
+    return f"{account.kind}@{str(account.workspace_id)[:8]}"
+
+
+def _check_channels_accounts():
+    """Each enabled channel account has every vault credential its kind's
+    adapter reads (`channel_<kind>` stub, Phase 16 N2); Telegram may fall
+    back to TELEGRAM_BOT_TOKEN. Names only, never a value. WARN."""
+    from channels.kinds import CREDENTIAL_NAMES, ENV_FALLBACK, VAULT_CONNECTOR
+    from channels.models import ChannelAccount
+    from connectors.models import Credential
+
+    enabled = list(ChannelAccount.objects.filter(enabled=True).order_by("kind"))
+    if not enabled:
+        return CheckResult("channels_accounts", PASS, "no channel account enabled")
+    missing = []
+    for account in enabled:
+        have = set(
+            Credential.objects.filter(
+                workspace_id=account.workspace_id, connector=VAULT_CONNECTOR[account.kind]
+            ).values_list("name", flat=True)
+        )
+        for name in CREDENTIAL_NAMES[account.kind]:
+            env_name = ENV_FALLBACK.get(account.kind, {}).get(name)
+            if name in have or (env_name and getattr(settings, env_name, "")):
+                continue
+            missing.append(f"{_channel_label(account)}:{name}")
+    if missing:
+        return CheckResult(
+            "channels_accounts",
+            WARN,
+            "enabled without its credential (store it on /connectors): " + ", ".join(missing),
+        )
+    return CheckResult(
+        "channels_accounts", PASS, f"{len(enabled)} enabled account(s) have their credentials"
+    )
+
+
+def _check_channels_poll(now=None):
+    """Each enabled account's adapter reported success within 10 minutes
+    (`last_ok_at`). WARN with the closed `last_error` code, never text."""
+    from django.utils import timezone
+
+    from channels.models import ChannelAccount
+
+    now = now or timezone.now()
+    enabled = list(ChannelAccount.objects.filter(enabled=True).order_by("kind"))
+    if not enabled:
+        return CheckResult("channels_poll", PASS, "no channel account enabled")
+    stale = []
+    for account in enabled:
+        last_ok = account.last_ok_at
+        if last_ok is None or (now - last_ok).total_seconds() > CHANNELS_POLL_STALE_SECONDS:
+            reason = account.last_error or ("never" if last_ok is None else "stale")
+            stale.append(f"{_channel_label(account)}={reason}")
+    if stale:
+        return CheckResult("channels_poll", WARN, "no recent poll: " + ", ".join(stale))
+    return CheckResult("channels_poll", PASS, f"{len(enabled)} account(s) polled recently")
+
+
+def _check_channels_pairing(now=None):
+    """Accounts locked after wrong pairing codes, and pending pairing
+    requests waiting for the owner on /integrations. WARN."""
+    from django.utils import timezone
+
+    from channels.models import ChannelAccount, PairingRequest
+
+    now = now or timezone.now()
+    locked = [
+        _channel_label(a)
+        for a in ChannelAccount.objects.filter(pairing_locked_until__gt=now).order_by("kind")
+    ]
+    pending = PairingRequest.objects.filter(
+        status=PairingRequest.Status.PENDING, expires_at__gt=now
+    ).count()
+    problems = []
+    if locked:
+        problems.append("pairing locked after wrong codes: " + ", ".join(locked))
+    if pending:
+        problems.append(f"{pending} pairing request(s) pending on /integrations")
+    if problems:
+        return CheckResult("channels_pairing", WARN, "; ".join(problems))
+    return CheckResult("channels_pairing", PASS, "no pairing lock, nothing pending")
+
+
+def check_channels():
+    """Phase 16 D8, read-only (database only)."""
+    return [
+        _guarded("channels_accounts", _check_channels_accounts),
+        _guarded("channels_poll", _check_channels_poll),
+        _guarded("channels_pairing", _check_channels_pairing),
+    ]
+
+
 CHECKS = (
     ("web", check_web),
     ("bff", check_bff),
@@ -4486,6 +4590,7 @@ CHECKS = (
     ("skills", check_skills),
     ("flows", check_flows),
     ("connectors", check_connectors),
+    ("channels", check_channels),
     ("home", check_home),
     ("home_control", check_home_control),
     ("home_direct", check_home_direct),

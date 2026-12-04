@@ -59,6 +59,8 @@ urlpatterns = [
     path("api/v1/", include("proactive.urls")),
     # Phase 14 (ADR-019 Proposed): flows.
     path("api/v1/", include("flows.urls")),
+    # Phase 16 (ADR-020 Proposed): channel accounts, peers, pairing.
+    path("api/v1/", include("channels.urls")),
     # Phase 12 D14/D20: SKILL.md instruction skills (owner, web).
     path("api/v1/", include("skills.urls")),
     # Phase 5 branch 6: `deploys` may not import `accounts` (ADR-010), so the

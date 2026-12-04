@@ -123,6 +123,8 @@ root_packages = [
     "proactive",
     # Phase 14 (ADR-019 Proposed): owner-authored automation flows.
     "flows",
+    # Phase 16 (ADR-020 Proposed): outbound-only chat channels.
+    "channels",
     # The MCP SDK (Phase 5 branch 4, ADR-010 decision 3) is analysed as a
     # root package only so the contract below can name its `mcp.server`
     # subpackage -- import-linter cannot forbid a subpackage of an external
@@ -145,12 +147,12 @@ forbidden_modules = ["config"]
 name = "core must stay independent of kernel apps"
 type = "forbidden"
 source_modules = ["core"]
-forbidden_modules = ["accounts", "workspaces", "audit", "ai_core", "assistant", "memory", "knowledge", "tasks", "approvals", "tools", "agents", "skills", "integrations", "harness", "connectors", "deploys", "voice", "hud", "nodes", "proactive", "flows"]
+forbidden_modules = ["accounts", "workspaces", "audit", "ai_core", "assistant", "memory", "knowledge", "tasks", "approvals", "tools", "agents", "skills", "integrations", "harness", "connectors", "deploys", "voice", "hud", "nodes", "proactive", "flows", "channels"]
 
 [[tool.importlinter.contracts]]
 name = "kernel apps must not import the Django project config"
 type = "forbidden"
-source_modules = ["accounts", "workspaces", "audit", "ai_core", "assistant", "memory", "knowledge", "tasks", "approvals", "tools", "agents", "skills", "integrations", "harness", "connectors", "deploys", "ops", "voice", "hud", "nodes", "proactive", "flows"]
+source_modules = ["accounts", "workspaces", "audit", "ai_core", "assistant", "memory", "knowledge", "tasks", "approvals", "tools", "agents", "skills", "integrations", "harness", "connectors", "deploys", "ops", "voice", "hud", "nodes", "proactive", "flows", "channels"]
 forbidden_modules = ["config"]
 ignore_imports = [
     "proactive.tests.** -> config.**",
@@ -602,7 +604,7 @@ allow_indirect_imports = true
 [[tool.importlinter.contracts]]
 name = "no app may import ops (ops is a leaf: operations tooling only)"
 type = "forbidden"
-source_modules = ["core", "accounts", "workspaces", "audit", "ai_core", "assistant", "memory", "knowledge", "tasks", "approvals", "tools", "agents", "skills", "integrations", "harness", "connectors", "deploys", "voice", "hud", "nodes", "proactive"]
+source_modules = ["core", "accounts", "workspaces", "audit", "ai_core", "assistant", "memory", "knowledge", "tasks", "approvals", "tools", "agents", "skills", "integrations", "harness", "connectors", "deploys", "voice", "hud", "nodes", "proactive", "channels"]
 forbidden_modules = ["ops"]
 
 # The MCP SDK (ADR-010 decision 3, brief D2) ships server-side code
@@ -709,7 +711,7 @@ ignore_imports = [
 [[tool.importlinter.contracts]]
 name = "no app may import hud (hud is a leaf, Phase 6 A8)"
 type = "forbidden"
-source_modules = ["core", "accounts", "workspaces", "audit", "ai_core", "assistant", "memory", "knowledge", "tasks", "approvals", "tools", "agents", "skills", "integrations", "harness", "connectors", "deploys", "ops", "voice", "nodes", "proactive"]
+source_modules = ["core", "accounts", "workspaces", "audit", "ai_core", "assistant", "memory", "knowledge", "tasks", "approvals", "tools", "agents", "skills", "integrations", "harness", "connectors", "deploys", "ops", "voice", "nodes", "proactive", "channels"]
 forbidden_modules = ["hud"]
 
 # Phase 9 (ADR-013 decision 9, brief D2): `nodes` may import `approvals`,
@@ -739,7 +741,7 @@ ignore_imports = [
 [[tool.importlinter.contracts]]
 name = "only tools, hud, ops may import nodes (ADR-013, Phase 9 D2)"
 type = "forbidden"
-source_modules = ["core", "accounts", "workspaces", "audit", "ai_core", "assistant", "memory", "knowledge", "tasks", "approvals", "agents", "skills", "integrations", "harness", "connectors", "deploys", "voice", "proactive"]
+source_modules = ["core", "accounts", "workspaces", "audit", "ai_core", "assistant", "memory", "knowledge", "tasks", "approvals", "agents", "skills", "integrations", "harness", "connectors", "deploys", "voice", "proactive", "channels"]
 forbidden_modules = ["nodes"]
 ignore_imports = [
     "proactive.tests.** -> nodes.**",
@@ -842,7 +844,7 @@ ignore_imports = [
 [[tool.importlinter.contracts]]
 name = "only assistant, hud, ops may import flows (Phase 14 D1)"
 type = "forbidden"
-source_modules = ["core", "accounts", "workspaces", "audit", "ai_core", "memory", "knowledge", "tasks", "approvals", "tools", "agents", "skills", "integrations", "harness", "connectors", "deploys", "voice", "nodes", "proactive"]
+source_modules = ["core", "accounts", "workspaces", "audit", "ai_core", "memory", "knowledge", "tasks", "approvals", "tools", "agents", "skills", "integrations", "harness", "connectors", "deploys", "voice", "nodes", "proactive", "channels"]
 forbidden_modules = ["flows"]
 
 [[tool.importlinter.contracts]]
@@ -850,3 +852,25 @@ name = "flows may import only core, workspaces, accounts, audit, tools, ai_core,
 type = "forbidden"
 source_modules = ["flows"]
 forbidden_modules = ["config", "assistant", "knowledge", "tasks", "approvals.views", "approvals.urls", "approvals.serializers", "agents", "skills", "integrations", "harness", "connectors", "deploys", "voice", "hud", "nodes", "proactive", "memory.models", "memory.services", "memory.graph", "memory.retrieval"]
+
+# Phase 16 (ADR-020 Proposed, brief D1): `channels` may import core,
+# workspaces, accounts, audit, assistant, tools (to register `channel_send`,
+# D7) and the credential vault (`connectors.credentials`); it never imports
+# approvals (a channel turn creates no card), agents or flows. Only ops and
+# hud may import `channels`; the kernel apps below never do.
+[[tool.importlinter.contracts]]
+name = "assistant, approvals, agents, tools, connectors, flows must not import channels (Phase 16 D1)"
+type = "forbidden"
+source_modules = ["assistant", "approvals", "agents", "tools", "connectors", "flows"]
+forbidden_modules = ["channels"]
+
+[[tool.importlinter.contracts]]
+name = "channels must not import approvals, agents, flows (Phase 16 D1)"
+type = "forbidden"
+source_modules = ["channels"]
+forbidden_modules = ["approvals", "agents", "flows"]
+# Tests assert the service-level refusal of every channel constant and that
+# a channel turn leaves no ApprovalRequest row (brief D1 "Cards").
+ignore_imports = [
+    "channels.tests.** -> approvals.**",
+]

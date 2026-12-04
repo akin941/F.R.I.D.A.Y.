@@ -29,6 +29,7 @@ from agents.execution import AgentServiceError
 from approvals.models import ApprovalRequest
 from approvals.services import ApprovalServiceError
 from assistant.wake_aliases import WakeAliasError
+from channels.services import ChannelServiceError
 from connectors.services import ConnectorServiceError
 from core.api_errors import (
     STATUS_FALLBACK_CODES,
@@ -55,6 +56,7 @@ _DOMAIN_BASES = [
     AgentServiceError,
     LabelError,
     ApprovalServiceError,
+    ChannelServiceError,
     ConnectorServiceError,
     DeployServiceError,
     HarnessServiceError,
