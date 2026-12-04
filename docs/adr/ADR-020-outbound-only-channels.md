@@ -118,7 +118,10 @@ scoping or the personal-data rules.
   `flows`. `assistant`, `approvals`, `agents`, `tools`, `connectors` and
   `flows` never import it (import-linter).
 - Telegram moves from the public webhook to long polling under `channels`
-  (Phase 16 branch 2); existing links become peers.
+  (Phase 16 branch 2); existing links become peers. `integrations` keeps
+  the web-minted `/link` code and the webhook-mode view and therefore
+  imports `channels` (registering `/link` as a channel command); `channels`
+  never imports `integrations` (import-linter).
 - Go/no-go: two weeks of daily use on two channels with zero answered
   turns from an unpaired sender, zero cards decided from a channel, and no
   listener beyond 127.0.0.1.

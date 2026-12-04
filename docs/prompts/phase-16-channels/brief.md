@@ -9,6 +9,12 @@ Mac: every adapter **dials out** (long polling, a websocket gateway,
 Socket Mode, a local daemon, IMAP); nothing new listens anywhere, and no
 port is opened beyond 127.0.0.1.
 
+Progress: branch 1 `feat/p16-channels-core` merged into `integ/phase-13`
+(e779f37). Branch 2 `feat/p16-telegram-poll` (D3) implemented 2026-12-04,
+awaiting its independent review: Telegram long-polls from `run_channels`
+(compose `channels` service), `/link` pairs through `pair_linked_peer`,
+links migrated to peers, webhook only with `TELEGRAM_MODE=webhook`.
+
 ## Goal
 Reach Friday from the chat apps the owner already uses, the way
 OpenClaw and Hermes do, without widening Friday's rules. A channel turn
