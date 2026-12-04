@@ -332,6 +332,12 @@ class Engine:
         limit = settings.FLOWS_STEP_OUTPUT_MAX_BYTES
         if _size(output) <= limit:
             return output, False
+        if output["data"] is not None:
+            # The structure is what templates address; the text is the same
+            # content rendered. Keep the data and drop the text first.
+            data_only = {**output, "text": ""}
+            if _size(data_only) <= limit:
+                return data_only, True
         output["data"] = None
         text = output["text"]
         while text and _size({**output, "text": text}) > limit:

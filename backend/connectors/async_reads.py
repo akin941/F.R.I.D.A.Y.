@@ -38,7 +38,7 @@ from connectors import bridges, mcp_client
 from connectors.manifest import get_manifest
 from connectors.models import ConnectorAsyncRead, ConnectorBinding
 from connectors.reads import (
-    arguments_sha256,
+    arguments_digest,
     checked_arguments,
     compose_result_text,
     read_timeout,
@@ -106,7 +106,7 @@ def start_async_read(manifest, policy, *, workspace, actor, args, channel):
         "tool": policy.name,
         "binding": str(binding.id) if binding else "",
         "channel": channel,
-        "args_sha256": arguments_sha256(args if isinstance(args, dict) else {}),
+        "args_sha256": arguments_digest(args if isinstance(args, dict) else {}),
         "size": 0,
         "truncated": False,
         "outcome": "started",
@@ -136,7 +136,7 @@ def start_async_read(manifest, policy, *, workspace, actor, args, channel):
             manifest_version=manifest.version,
             schema_sha256=policy.schema_sha256,
             arguments=clean,
-            arguments_sha256=arguments_sha256(clean),
+            arguments_sha256=arguments_digest(clean),
             data_class=data_class,
         )
         read_id = str(row.id)

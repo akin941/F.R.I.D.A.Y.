@@ -122,3 +122,78 @@ def test_wikipedia_language_host_and_title_segment(net, enable, workspace, owner
 def test_a_firm_workspace_cannot_bind_the_catalogue(firm):
     for name in ("weather", "hacker_news", "wikipedia"):
         assert firm.type not in get_manifest(name).workspace_types
+
+
+def test_place_search_without_results_and_hn_search(net, enable, workspace, owner):
+    enable(get_manifest("weather"), workspace)
+    enable(get_manifest("hacker_news"), workspace)
+    net["routes"][("geocoding-api.open-meteo.com", "/v1/search")] = {"generationtime_ms": 1}
+    result = get_read_tool("weather_place_search").execute(
+        workspace=workspace, actor=owner, args={"name": "Yokköy"}, channel=CHANNEL_WEB
+    )
+    assert '"places": []' in result.text and "GeoNames" in result.text
+    net["routes"][("hn.algolia.com", "/api/v1/search")] = {"hits": [{"title": "Rust"}]}
+    get_read_tool("hn_search").execute(
+        workspace=workspace, actor=owner, args={"query": "rust lang"}, channel=CHANNEL_WEB
+    )
+    params = dict(net["requests"][-1].url.params)
+    assert params == {"query": "rust lang", "tags": "story", "hitsPerPage": "10"}
+
+
+def test_wikipedia_follows_the_canonical_redirect_and_cache_keeps_attribution(
+    monkeypatch, enable, workspace, owner, settings
+):
+    settings.CONNECTOR_HTTP_PER_MINUTE = 100
+    seen = []
+
+    def handler(request):
+        seen.append(request)
+        if request.url.raw_path.endswith(b"/rust"):
+            return httpx.Response(302, headers={"location": "Rust_(language)"})
+        body = {"title": "Rust (language)", "extract": "A language."}
+        return httpx.Response(
+            200,
+            stream=httpx.ByteStream(json.dumps(body).encode()),
+            headers={"content-type": 'application/json; charset=utf-8; profile="x"'},
+        )
+
+    monkeypatch.setattr(bridge_http, "_transport", httpx.MockTransport(handler))
+    monkeypatch.setattr(
+        bridge_http,
+        "_resolver",
+        lambda host, port, type=None: [(socket.AF_INET, socket.SOCK_STREAM, 6, "", (PUBLIC, 443))],
+    )
+    enable(get_manifest("wikipedia"), workspace)
+    tool = get_read_tool("wikipedia_summary")
+    for _ in range(2):
+        result = tool.execute(
+            workspace=workspace,
+            actor=owner,
+            args={"title": "rust", "lang": "en"},
+            channel=CHANNEL_WEB,
+        )
+        assert "A language." in result.text and "CC BY-SA" in result.text
+    assert len(seen) == 2  # the second call came from the cache
+    assert seen[1].headers["host"] == "en.wikipedia.org"
+
+
+def test_only_the_flow_channel_gets_the_structure(net, enable, workspace, owner):
+    from connectors.reads import perform_read
+    from core.unattended import unattended_run
+
+    enable(get_manifest("hacker_news"), workspace)
+    net["routes"][("hn.algolia.com", "/api/v1/search")] = {"hits": [{"title": "A"}]}
+    manifest = get_manifest("hacker_news")
+    policy = manifest.get_tool("hn_front_page")
+    web = perform_read(
+        manifest, policy, workspace=workspace, actor=owner, args={}, channel=CHANNEL_WEB
+    )
+    assert web.structured is None
+    effects = frozenset({("read_tool", "hn_front_page"), ("connector_read", "hn_front_page")})
+    with unattended_run(
+        "flowrun:t", allowed_purposes=frozenset(), on_denied=lambda d: None, allowed_effects=effects
+    ):
+        flow = perform_read(
+            manifest, policy, workspace=workspace, actor=owner, args={}, channel=CHANNEL_FLOW
+        )
+    assert flow.structured["stories"][0]["title"] == "A"

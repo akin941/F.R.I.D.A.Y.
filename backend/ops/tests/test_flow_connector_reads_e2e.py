@@ -189,7 +189,21 @@ def test_a_flow_reads_two_catalogue_connectors_unattended(
 
     settings.CONNECTOR_HTTP_PER_MINUTE = 100
     routes = {
-        ("hn.algolia.com", "/api/v1/search"): {"hits": [{"title": "Rust 2", "points": 300}]},
+        ("hn.algolia.com", "/api/v1/search"): {
+            "hits": [{"title": "Rust 2", "points": 300}]
+            + [
+                {
+                    "title": "T" * 70,
+                    "url": "https://example.org/" + "p" * 40,
+                    "points": i,
+                    "num_comments": i,
+                    "author": "someone",
+                    "created_at": "2026-12-04T10:00:00Z",
+                    "objectID": str(i),
+                }
+                for i in range(29)
+            ]
+        },
         ("en.wikipedia.org", "/api/rest_v1/page/summary/Rust"): {
             "title": "Rust",
             "extract": "A language.",
@@ -218,7 +232,7 @@ def test_a_flow_reads_two_catalogue_connectors_unattended(
         owner,
         workspace,
         [
-            {"id": "hn", "kind": "read", "tool": "hn_front_page", "args": {"limit": 3}},
+            {"id": "hn", "kind": "read", "tool": "hn_front_page", "args": {"limit": 30}},
             {
                 "id": "wiki",
                 "kind": "read",

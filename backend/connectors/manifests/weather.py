@@ -23,6 +23,7 @@ from connectors.manifest import (
 from core.channels import CHANNEL_WEB
 
 ATTRIBUTION = "Weather data by Open-Meteo.com (CC BY 4.0)"
+PLACE_ATTRIBUTION = "Place data from GeoNames via Open-Meteo.com (CC BY 4.0)"
 LANGUAGES = ("tr", "en", "de", "fr", "es")
 
 
@@ -94,7 +95,7 @@ PLACE_SEARCH = HttpOperation(
     list_cap=5,
     max_bytes=65_536,
     cache_seconds=86_400,
-    attribution=ATTRIBUTION,
+    attribution=PLACE_ATTRIBUTION,
 )
 
 BRIDGE = HttpBridge((FORECAST, PLACE_SEARCH), server_name="open-meteo")
@@ -103,7 +104,7 @@ BRIDGE = HttpBridge((FORECAST, PLACE_SEARCH), server_name="open-meteo")
 # these (and the version) in the same reviewed commit (the boot check and
 # `connectors/tests/test_catalogue.py` compare them).
 FORECAST_PIN = "c8afab34dbfbe93118760edeaf9e5e1c6327deab4fd010fc23a16896e279b95b"
-PLACE_SEARCH_PIN = "a865134b43ef98403b452da0fdc592e9be58bf8cb1dde649044dd6b2ae18e210"
+PLACE_SEARCH_PIN = "67007a3887040268daa741c140f48f0ec5b07b3f0f9c80fcc5bb6cf5c40b733b"
 
 MANIFEST = ConnectorManifest(
     name="weather",

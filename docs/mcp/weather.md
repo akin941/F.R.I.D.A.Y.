@@ -16,7 +16,7 @@
 | Friday name | Operation | Kind | Pin (sha256) | Scope | Gate | work_log |
 |---|---|---|---|---|---|---|
 | `weather_forecast` | `forecast` | read | `c8afab34dbfbe93118760edeaf9e5e1c6327deab4fd010fc23a16896e279b95b` | serializer (coordinates rounded to 2 decimals, 1-7 days) | — | — |
-| `weather_place_search` | `place_search` | read | `a865134b43ef98403b452da0fdc592e9be58bf8cb1dde649044dd6b2ae18e210` | serializer (2-80 chars, language enum) | — | — |
+| `weather_place_search` | `place_search` | read | `67007a3887040268daa741c140f48f0ec5b07b3f0f9c80fcc5bb6cf5c40b733b` | serializer (2-80 chars, language enum) | — | — |
 
 ## Credentials
 - None.
@@ -36,8 +36,10 @@
 - `place_search` query: `name`, `language`, `count=5`. Kept: name,
   country, region, latitude, longitude (≤ 5). 64 KB cap, cache 24 h.
 - User-Agent `FRIDAY_HTTP_USER_AGENT`; `CONNECTOR_HTTP_PER_MINUTE`.
-- Licence: CC BY 4.0, non-commercial free API — every result carries
-  "Weather data by Open-Meteo.com (CC BY 4.0)".
+- Licence: CC BY 4.0, non-commercial free API — forecasts carry
+  "Weather data by Open-Meteo.com (CC BY 4.0)", place search results
+  "Place data from GeoNames via Open-Meteo.com (CC BY 4.0)" (Open-Meteo
+  geocodes with GeoNames; verify the current terms at enable time).
 
 ## Outbound data
 - Coordinates rounded to ~1 km, or a place name typed by the owner; no

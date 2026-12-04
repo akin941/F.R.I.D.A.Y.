@@ -3,7 +3,7 @@
 import pytest
 
 from audit.models import AuditLog
-from connectors.reads import arguments_sha256
+from connectors.reads import arguments_digest
 from connectors.tests import fakes
 from core.channels import CHANNEL_CLI, CHANNEL_OPENAI, CHANNEL_TELEGRAM, CHANNEL_WEB
 from tools.registry import ReadToolError, get_read_tool, list_read_tools
@@ -26,7 +26,7 @@ def test_a_read_is_audited_without_content(fake_manifest, workspace, owner, enab
     assert log.metadata["outcome"] == "ok"
     assert log.metadata["channel"] == "web"
     assert log.metadata["size"] == len("SECRET-RESULT-TEXT")
-    assert log.metadata["args_sha256"] == arguments_sha256({"query": "invoices", "limit": 3})
+    assert log.metadata["args_sha256"] == arguments_digest({"query": "invoices", "limit": 3})
     assert "duration_ms" in log.metadata
     assert "SECRET-RESULT-TEXT" not in str(log.metadata)
     assert "invoices" not in str(log.metadata)

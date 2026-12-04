@@ -25,6 +25,7 @@ memory and never reaches the router.
 
 import dataclasses
 import hashlib
+import hmac
 import json
 import time
 
@@ -55,6 +56,16 @@ def canonical_json(value):
 
 def arguments_sha256(arguments):
     return hashlib.sha256(canonical_json(arguments).encode("utf-8")).hexdigest()
+
+
+def arguments_digest(arguments):
+    """The read audit's argument fingerprint: keyed (HMAC with SECRET_KEY),
+    so a small argument space (rounded coordinates, a place name) cannot be
+    brute-forced back from an audit row. Writes keep `arguments_sha256`
+    (their snapshot binds the exact payload)."""
+    return hmac.new(
+        settings.SECRET_KEY.encode(), canonical_json(arguments).encode("utf-8"), hashlib.sha256
+    ).hexdigest()
 
 
 def json_safe(value):
@@ -131,7 +142,7 @@ def checked_arguments(manifest, policy, *, workspace, binding, args, channel, au
     if not tool_available(binding, policy):
         raise ReadToolError("not_available")
     clean = validate_arguments(manifest, policy, workspace, args)
-    audit["args_sha256"] = arguments_sha256(clean)
+    audit["args_sha256"] = arguments_digest(clean)
     data_class = policy.classify(workspace, clean) if policy.classify else ""
     if data_class:
         audit["data_class"] = data_class
@@ -170,7 +181,7 @@ def perform_read(manifest, policy, *, workspace, actor, args, channel, as_data=F
         "tool": policy.name,
         "binding": str(binding.id) if binding else "",
         "channel": channel,
-        "args_sha256": arguments_sha256(args if isinstance(args, dict) else {}),
+        "args_sha256": arguments_digest(args if isinstance(args, dict) else {}),
         "size": 0,
         "truncated": False,
         "outcome": "ok",

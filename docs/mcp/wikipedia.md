@@ -35,7 +35,14 @@
   4.0)" and the page URL.
 
 ## Outbound data
-- The article title; no identity or workspace data.
+- The article title (chosen by the owner, the chat router from the
+  conversation, or an approved flow literally); no identity or workspace
+  data. Titles containing `/` (e.g. "AC/DC") are refused in v1.
+
+## Owner step
+- Wikimedia's User-Agent policy asks for a contact: set
+  `FRIDAY_HTTP_USER_AGENT` in `.env` to e.g. `FridayOS/1.0 (contact: <an
+  address you choose>)`; Friday never fills it with your name or email.
 
 ## Prompt-injection surface
 - Results are third-party text (titles, summaries, place names): projected

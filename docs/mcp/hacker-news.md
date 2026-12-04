@@ -32,8 +32,9 @@
 - Terms: Algolia's public HN API; content belongs to its authors.
 
 ## Outbound data
-- The search words the owner (or an approved flow, literally) gives; no
-  identity or workspace data.
+- The search words (from the owner, the chat router choosing them from the
+  conversation, or an approved flow literally); no identity or workspace
+  data.
 
 ## Prompt-injection surface
 - Results are third-party text (titles, summaries, place names): projected
