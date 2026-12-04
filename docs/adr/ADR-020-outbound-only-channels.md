@@ -49,9 +49,11 @@ scoping or the personal-data rules.
    denied inside unattended runs) by typing the code; the compare is
    constant time; five wrong codes lock approvals on that account for an
    hour. One pending request per sender, at most ten per account (the
-   eleventh replaces the oldest); a sender denied, or whose request
-   expired, waits an hour before a new request. Unknown senders count
-   against the account's inbound rate limit. When the owner turns an
+   eleventh replaces the oldest); a sender the owner denied waits an hour
+   before a new request (an expired or replaced one may ask again at
+   once). Unknown senders have their own hourly budget per account
+   (`CHANNEL_STRANGER_PER_HOUR`), so a stranger flood never spends the
+   paired peers' budget; a notice suppressed by the cap is audited. When the owner turns an
    account's `personal` flag off, every peer moves to a new private
    conversation (the old one stays), so no earlier full-context history
    reaches an empty-context turn. **Email pairing is owner-initiated only**:

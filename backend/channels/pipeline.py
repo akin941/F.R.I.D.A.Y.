@@ -76,6 +76,15 @@ def account_rate_limited(account):
     )
 
 
+def stranger_rate_limited(account):
+    """Unknown senders have their own per-account budget
+    (`CHANNEL_STRANGER_PER_HOUR`), so a stranger flood never spends the
+    paired peers' `CHANNEL_INBOUND_PER_HOUR`."""
+    return _over_limit(
+        f"channel-stranger-throttle:{account.pk}", settings.CHANNEL_STRANGER_PER_HOUR, 3600
+    )
+
+
 def pairing_notices_limited(account):
     """Pairing notices per account per hour (review fix 1): strangers
     cannot make Friday spam codes. Beyond the cap the request is still
@@ -136,8 +145,8 @@ def process(row):
         .first()
     )
     if peer is None:
-        # The per-account limit covers strangers too (review fix 1).
-        if account_rate_limited(account):
+        # Strangers spend their own budget, never the paired peers'.
+        if stranger_rate_limited(account):
             return Outcome.RATE_LIMITED, None
         return _unknown_sender(account, row), None
     if peer.revoked_at is not None:
@@ -161,6 +170,11 @@ def _unknown_sender(account, row):
     if code is None:
         return Outcome.PAIRING if account.kind in pairing.CHAT_KINDS else Outcome.UNKNOWN_SENDER
     if pairing_notices_limited(account):
+        trail.record(
+            "channel.pairing.notice_suppressed",
+            account=account,
+            peer=trail.peer_hash(account, row.external_id),
+        )
         return Outcome.PAIRING
     _send(
         account,

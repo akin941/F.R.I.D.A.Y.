@@ -93,12 +93,14 @@ def request_pairing(account, *, external_id, display="", now=None):
     pending = account.pairing_requests.filter(status=PairingRequest.Status.PENDING)
     if pending.filter(external_id=external_id).exists():
         return None
-    # A sender denied, or whose request expired or was replaced, within the
-    # last PAIRING_TTL waits it out: silence, no new request, no notice.
+    # A sender the owner denied within the last PAIRING_TTL waits it out:
+    # silence, no new request, no notice. An expired or replaced request
+    # allows a new one at once (the pending cap and the notice limit bound
+    # the spam).
     if account.pairing_requests.filter(
         external_id=external_id,
-        status__in=(PairingRequest.Status.DENIED, PairingRequest.Status.EXPIRED),
-        updated_at__gt=now - PAIRING_TTL,
+        status=PairingRequest.Status.DENIED,
+        decided_at__gt=now - PAIRING_TTL,
     ).exists():
         return None
     open_requests = list(pending.order_by("created_at", "pk"))

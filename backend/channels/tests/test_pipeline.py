@@ -484,6 +484,22 @@ def test_a_non_personal_prompt_carries_no_workspace_content(
         for canary in ("MEMORY-CANARY", "KNOWLEDGE-CANARY", "PROFILE-CANARY"):
             assert canary not in text
 
+    # Positive control: the same fixtures on a personal account do reach
+    # the prompt, so the absence above is the scope, not a broken fixture.
+    account.personal = True
+    account.save(update_fields=["personal"])
+    seen.clear()
+    with mock.patch.object(FakeAdapter, "stream", spy):
+        row = deliver(account, envelope(text="what about coffee?", message_id="m-personal"))
+    assert _outcome(row) == InboundMessage.Outcome.ANSWERED
+    personal_prompts = [text for purpose, text in seen if purpose == "chat"]
+    assert personal_prompts
+    assert any(
+        canary in text
+        for text in personal_prompts
+        for canary in ("MEMORY-CANARY", "KNOWLEDGE-CANARY", "PROFILE-CANARY")
+    )
+
 
 def test_a_hostile_display_is_scrubbed_and_never_audited(
     make_account, llm, adapters, deliver, caplog

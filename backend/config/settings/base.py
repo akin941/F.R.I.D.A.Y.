@@ -1445,6 +1445,9 @@ TELEGRAM_WEBHOOK_SECRET = env("TELEGRAM_WEBHOOK_SECRET", default="")
 # Phase 16 D1: inbound turns per channel account per hour (on top of the
 # per-peer `chat` throttle); beyond it a message is dropped silently.
 CHANNEL_INBOUND_PER_HOUR = env.int("CHANNEL_INBOUND_PER_HOUR", default=60)
+# Messages from unknown senders per channel account per hour -- a budget of
+# their own, so a stranger flood never spends the paired peers' one.
+CHANNEL_STRANGER_PER_HOUR = env.int("CHANNEL_STRANGER_PER_HOUR", default=30)
 # Pairing-code notices sent per channel account per hour; beyond it an
 # unknown sender's request is still recorded but nothing is sent.
 CHANNEL_PAIRING_NOTICES_PER_HOUR = env.int("CHANNEL_PAIRING_NOTICES_PER_HOUR", default=10)

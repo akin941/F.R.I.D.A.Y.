@@ -137,16 +137,9 @@ def test_a_new_request_only_after_the_old_one_expired(make_account, deliver, ada
     PairingRequest.objects.filter(pk=first.pk).update(
         expires_at=timezone.now() - timedelta(seconds=1)
     )
-    # Expired just now: the sender waits another hour (review fix 2).
     deliver(account, envelope(message_id="m-again"))
     first.refresh_from_db()
     assert first.status == "expired"
-    assert not PairingRequest.objects.filter(status="pending").exists()
-    assert len(adapters["telegram"].sent) == 1
-    PairingRequest.objects.filter(pk=first.pk).update(
-        updated_at=timezone.now() - pairing.PAIRING_TTL - timedelta(seconds=1)
-    )
-    deliver(account, envelope(message_id="m-later"))
     assert PairingRequest.objects.filter(status="pending").count() == 1
     assert len(adapters["telegram"].sent) == 2
 
@@ -243,15 +236,44 @@ def test_pairing_notices_are_capped_per_account(make_account, deliver, adapters,
         deliver(account, envelope(external_id=f"s{i}", message_id=f"m{i}"))
     assert PairingRequest.objects.filter(status="pending").count() == 4
     assert len(adapters["telegram"].sent) == 2
+    suppressed = AuditLog.objects.filter(action="channel.pairing.notice_suppressed")
+    assert suppressed.count() == 2
+    assert all(set(r.metadata) == {"kind", "peer"} for r in suppressed)
 
 
-def test_unknown_senders_count_against_the_account_limit(make_account, deliver, adapters, settings):
+def test_a_stranger_flood_never_spends_the_paired_peers_budget(
+    make_account, owner, llm, deliver, adapters, settings
+):
+    from channels.tests.helpers import pair
+
+    settings.CHANNEL_STRANGER_PER_HOUR = 1
     settings.CHANNEL_INBOUND_PER_HOUR = 1
     account = make_account("telegram")
+    pair(account, owner, external_id="friend")
     first = deliver(account, envelope(external_id="s1", message_id="m1"))
     second = deliver(account, envelope(external_id="s2", message_id="m2"))
-    first.refresh_from_db()
-    second.refresh_from_db()
+    friend = deliver(account, envelope(external_id="friend", message_id="m3"))
+    for row in (first, second, friend):
+        row.refresh_from_db()
     assert (first.outcome, second.outcome) == ("pairing", "rate_limited")
+    assert friend.outcome == "answered"
     assert PairingRequest.objects.count() == 1
-    assert len(adapters["telegram"].sent) == 1
+
+
+def test_a_replaced_sender_may_ask_again_a_denied_one_waits(make_account, owner, deliver, adapters):
+    account = make_account("discord")
+    for i in range(pairing.MAX_PENDING_PER_ACCOUNT + 1):
+        _request(deliver, account, external_id=f"s{i}")
+    assert PairingRequest.objects.get(external_id="s0").status == "expired"
+    deliver(account, envelope(external_id="s0", message_id="m-s0-again"))
+    assert PairingRequest.objects.filter(external_id="s0", status="pending").count() == 1
+
+    denied = PairingRequest.objects.get(external_id="s5", status="pending")
+    services.deny_pairing(actor=owner, channel=CHANNEL_WEB, request_id=denied.pk)
+    deliver(account, envelope(external_id="s5", message_id="m-s5-again"))
+    assert not PairingRequest.objects.filter(external_id="s5", status="pending").exists()
+    PairingRequest.objects.filter(pk=denied.pk).update(
+        decided_at=timezone.now() - pairing.PAIRING_TTL - timedelta(seconds=1)
+    )
+    deliver(account, envelope(external_id="s5", message_id="m-s5-later"))
+    assert PairingRequest.objects.filter(external_id="s5", status="pending").count() == 1
