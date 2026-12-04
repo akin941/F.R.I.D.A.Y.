@@ -1,6 +1,7 @@
 import {
   GENERIC_CONNECTOR_WRITE_PREFIX,
   calendarCreateEventRenderer,
+  channelSendRenderer,
   genericConnectorWriteRenderer,
   githubOpenPrRenderer,
   haCallServiceRenderer,
@@ -31,6 +32,7 @@ const RENDERERS: Record<string, ApprovalRenderer> = Object.fromEntries(
     haCallServiceRenderer,
     mailSendRenderer,
     calendarCreateEventRenderer,
+    channelSendRenderer,
   ].map((renderer) => [renderer.toolName, renderer]),
 );
 

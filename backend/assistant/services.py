@@ -397,6 +397,18 @@ def classify_intent(
                     "action_class": proposal["action_class"],
                 },
             }
+        from core.channels import CHANNEL_KINDS
+
+        if channel in CHANNEL_KINDS:
+            # Phase 16 (ADR-020 decision 1): a channel turn never creates a
+            # card, so it never drafts arguments either -- no argument call,
+            # no owner vocabulary (e.g. `channel_send`'s paired contacts)
+            # in a low-trust turn's prompt, nothing argument-derived in
+            # `intent_payload`. The turn answers "do it from the web" text.
+            return {
+                "intent": parsed["intent"],
+                "intent_payload": {"tool_name": parsed["tool_name"], "payload": {}},
+            }
         try:
             payload = draft_tool_payload(
                 conversation,

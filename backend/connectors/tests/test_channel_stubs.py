@@ -12,7 +12,7 @@ from connectors.manifest import STATUS_STUB, get_manifest, list_manifests, valid
 from connectors.models import ConnectorBinding
 from connectors.services import ConnectorInvalidTransition, set_binding_enabled
 from core.channels import CHANNEL_KINDS, CHANNEL_WEB
-from tools.registry import list_read_tools, list_tool_names
+from tools.registry import get_tool, list_read_tools, list_tool_names
 
 pytestmark = pytest.mark.django_db
 
@@ -28,7 +28,10 @@ def test_every_channel_kind_has_a_stub_with_nothing_to_call():
         assert manifest.workspace_types == frozenset({"personal"})
     stub_tools = {p.name for m in list_manifests() if m.stub for p in m.tools}
     assert stub_tools == set()
-    assert not [n for n in list_tool_names() if n.startswith("channel_")]
+    # The one `channel_*` gated tool is D7's `channel_send`, registered by
+    # the `channels` app itself -- never by a stub manifest.
+    assert [n for n in list_tool_names() if n.startswith("channel_")] == ["channel_send"]
+    assert get_tool("channel_send").create_execution.__module__ == "channels.send"
 
 
 def test_a_stub_cannot_grow_tools_or_read_channels():

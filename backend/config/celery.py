@@ -72,6 +72,11 @@ _BEAT_SCHEDULE = {
         "task": "channels.tasks.sweep_pairing_requests",
         "schedule": 300.0,
     },
+    # Phase 16 D7: lost `channel_send` dispatches and workers.
+    "channel-send-recovery-scan": {
+        "task": "channels.tasks.sweep_channel_sends",
+        "schedule": 60.0,
+    },
     "telegram-link-code-expiry-sweep": {
         "task": "integrations.tasks.sweep_expired_link_codes",
         "schedule": 60.0,
