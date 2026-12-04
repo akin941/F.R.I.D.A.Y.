@@ -95,9 +95,18 @@ class HttpOperation:
     accept: tuple = JSON_TYPES
     # A licence attribution every result carries (`attribution` key).
     attribution: str = ""
+    # Phase 15 branch 5: a gated write (`POST`), sent once through the
+    # connector write pipeline. `body` maps JSON fields (or, with
+    # `body_format="text"`, the single `text` field) to `"arg:<name>"` or a
+    # literal; `request_headers` maps extra headers the same way (reserved
+    # ones refused). Never cached, never redirected.
+    method: str = "GET"
+    body: dict = field(default_factory=dict)
+    body_format: str = "json"
+    request_headers: dict = field(default_factory=dict)
 
     def shape(self) -> dict:
-        return {
+        shape = {
             "server_tool": self.server_tool,
             "host": self.host,
             "path": self.path,
@@ -112,6 +121,17 @@ class HttpOperation:
             "accept": list(self.accept),
             "attribution": self.attribution,
         }
+        if self.method != "GET":
+            # Only for writes, so every existing GET pin is unchanged.
+            shape.update(
+                {
+                    "method": self.method,
+                    "body": dict(sorted(self.body.items())),
+                    "body_format": self.body_format,
+                    "request_headers": dict(sorted(self.request_headers.items())),
+                }
+            )
+        return shape
 
     def pin(self) -> str:
         material = json.dumps(self.shape(), sort_keys=True, separators=(",", ":"), default=str)
@@ -137,6 +157,21 @@ def validate_operation(op: HttpOperation) -> None:
         http_guard.check_host(op.host)
     if not op.path.startswith("/") or "?" in op.path or "#" in op.path:
         raise ValueError(f"{op.server_tool}: path must be absolute without query")
+    if op.method not in ("GET", "POST"):
+        raise ValueError(f"{op.server_tool}: unknown method {op.method!r}")
+    if op.method == "GET" and (op.body or op.request_headers):
+        raise ValueError(f"{op.server_tool}: a GET has no body or extra headers")
+    if op.method == "POST" and op.same_host_redirects:
+        raise ValueError(f"{op.server_tool}: a write never follows redirects")
+    if op.body_format not in ("json", "text") or (
+        op.body_format == "text" and set(op.body) - {"text"}
+    ):
+        raise ValueError(f"{op.server_tool}: a text body has one `text` field")
+    for name in op.request_headers:
+        if not re.match(r"\A[A-Za-z0-9-]{1,40}\Z", name) or name.lower() in _RESERVED_HEADERS | {
+            "authorization"
+        }:
+            raise ValueError(f"{op.server_tool}: header {name!r} cannot be declared")
     if op.auth and not op.credential:
         raise ValueError(f"{op.server_tool}: auth needs a credential name")
     if op.auth not in ("", "bearer") and not re.match(r"\Aheader:[A-Za-z0-9-]{1,40}\Z", op.auth):
@@ -399,6 +434,112 @@ def _secrets(headers: dict) -> list[str]:
     return values
 
 
+# --- writes (Phase 15 branch 5) ---
+
+
+def _mapped(mapping: dict, arguments: dict) -> dict:
+    out = {}
+    for key, source in mapping.items():
+        if isinstance(source, str) and source.startswith("arg:"):
+            value = arguments.get(source[4:])
+            if value is None or value == "":
+                continue
+            out[key] = value
+        else:
+            out[key] = source
+    return out
+
+
+def _header_value(value) -> str:
+    text = str(value)
+    if any(ch in text for ch in "\r\n\x00") or len(text) > 500:
+        raise ConnectorError("not_allowed")
+    return text
+
+
+def send_write(op: HttpOperation, host, path, params, *, headers: dict, arguments, deadline):
+    """One guarded POST, sent at most once. Returns `(status, structured)`:
+    2xx -> the projected JSON (or `{}`), 4xx -> refused by the server (the
+    caller reports a tool error; nothing happened). Raises `ConnectorError`
+    with `sent` set once the request reached the transport (a timeout or 5xx
+    after that is an unknown outcome, never retried)."""
+    try:
+        address = http_guard.resolve_public(host, **({"resolver": _resolver} if _resolver else {}))
+    except http_guard.GuardRefused as exc:
+        raise ConnectorError("not_allowed") from exc
+    body = _mapped(op.body, arguments)
+    if op.body_format == "text":
+        content = str(body.get("text", "")).encode("utf-8")
+        content_type = "text/plain; charset=utf-8"
+    else:
+        content = json.dumps(body, ensure_ascii=False).encode("utf-8")
+        content_type = "application/json"
+    extra = {
+        name: _header_value(value) for name, value in _mapped(op.request_headers, arguments).items()
+    }
+    timeout = min(_deadline_left(deadline), float(settings.CONNECTOR_WRITE_TIMEOUT_SECONDS))
+    try:
+        url = httpx.URL(scheme="https", host=address, port=443, path=path, params=params)
+    except (httpx.InvalidURL, ValueError):
+        raise ConnectorError("protocol_error") from None
+    request_headers = {
+        **extra,
+        "Host": host,
+        "User-Agent": settings.FRIDAY_HTTP_USER_AGENT,
+        "Accept": "application/json",
+        "Accept-Encoding": "identity",
+        "Content-Type": content_type,
+        **headers,
+    }
+    sent = False
+    try:
+        with httpx.Client(
+            transport=_transport, timeout=timeout, follow_redirects=False, trust_env=False
+        ) as client:
+            request = client.build_request(
+                "POST",
+                url,
+                headers=request_headers,
+                content=content,
+                extensions={"sni_hostname": host},
+            )
+            sent = True
+            response = client.send(request, stream=True)
+            try:
+                status = response.status_code
+                raw = bytearray()
+                for chunk in response.iter_raw():
+                    raw.extend(chunk)
+                    if len(raw) > op.max_bytes:
+                        break
+            finally:
+                response.close()
+        if 200 <= status < 300:
+            if not op.projection or not raw:
+                return status, {}
+            try:
+                return status, project(parse_json(bytes(raw)), op.projection, op.list_cap)
+            except ConnectorError:
+                return status, {}
+        if 400 <= status < 500 and status != 429:
+            return status, None
+        error = ConnectorError("rate_limited" if status == 429 else "protocol_error")
+        # A 429 was refused before acting; a 5xx may have acted.
+        error.sent = status != 429
+        raise error
+    except (httpx.ConnectError, httpx.ConnectTimeout):
+        # No connection was made: nothing reached the server.
+        raise ConnectorError("transport_error") from None
+    except httpx.TimeoutException:
+        error = ConnectorError("timeout")
+        error.sent = sent
+        raise error from None
+    except httpx.HTTPError:
+        error = ConnectorError("transport_error")
+        error.sent = sent
+        raise error from None
+
+
 # --- the bridge ---
 
 
@@ -444,7 +585,7 @@ class HttpBridge:
             raise ConnectorError("tool_missing")
         if op.pin() != schema_sha256:
             raise ConnectorError("pin_mismatch")
-        cacheable = not op.credential and op.cache_seconds > 0
+        cacheable = op.method == "GET" and not op.credential and op.cache_seconds > 0
         key = _cache_key(manifest.name, op, arguments) if cacheable else None
         if key is not None:
             cached = cache.get(key)
@@ -456,6 +597,25 @@ class HttpBridge:
         deadline = time.monotonic() + max(1.0, float(timeout))
         host, path, params = build_target(op, arguments)
         headers = self._auth_headers(manifest, op, workspace)
+        if op.method == "POST":
+            status, structured = send_write(
+                op, host, path, params, headers=headers, arguments=arguments, deadline=deadline
+            )
+            if structured is None:
+                return CallResult(
+                    texts=(f"The service refused the request (HTTP {status}).",),
+                    structured=None,
+                    is_error=True,
+                    dropped_blocks=0,
+                    listing=None,
+                )
+            return CallResult(
+                texts=(),
+                structured={**structured, "status": status},
+                is_error=False,
+                dropped_blocks=0,
+                listing=None,
+            )
         _content_type, body = fetch(op, host, path, params, headers=headers, deadline=deadline)
         data = parse_json(body)
         structured = project(data, op.projection, op.list_cap) if op.projection else None

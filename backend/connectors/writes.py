@@ -329,6 +329,7 @@ def execute_claimed_write(execution_id, claim_token):
             arguments=payload["arguments"],
             schema_sha256=payload["schema_sha256"],
             timeout=settings.CONNECTOR_WRITE_TIMEOUT_SECONDS,
+            workspace=execution.workspace,
         )
     except mcp_client.ConnectorError as exc:
         if exc.listing is not None:
@@ -347,6 +348,8 @@ def execute_claimed_write(execution_id, claim_token):
             # The allowlist narrowed between request and execution (e.g.
             # `HA_ALLOWED_DOMAINS`): the connector changed under the decision.
             "not_allowed": ErrorType.CONNECTOR_CHANGED,
+            # Phase 15 branch 5: the per-connector limit or an upstream 429.
+            "rate_limited": ErrorType.RATE_LIMITED,
         }.get(exc.code, ErrorType.UNKNOWN)
         _finalize_fenced(
             execution_id,
