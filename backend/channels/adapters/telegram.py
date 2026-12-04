@@ -83,8 +83,34 @@ def bot_token(account):
             return fallback
         raise TelegramError(exc.code) from None
     if not value:
+        # An empty vault value counts as missing: the env fallback applies.
+        fallback = getattr(settings, ENV_FALLBACK[CHANNEL_TELEGRAM]["bot_token"], "")
+        if fallback:
+            return fallback
         raise TelegramError("credential_missing")
     return value
+
+
+def has_token(account):
+    """True when `account` has a usable bot token (vault or env); never
+    returns or logs the value."""
+    try:
+        return bool(bot_token(account))
+    except TelegramError:
+        return False
+
+
+def _blocked_transport(request):
+    return httpx.Response(503)
+
+
+def default_transport():
+    """None (the network) in a deployment. Under the test settings
+    (`CHANNELS_BLOCK_NETWORK`), every adapter built without a transport
+    gets a refusing mock instead: no test can reach api.telegram.org."""
+    if getattr(settings, "CHANNELS_BLOCK_NETWORK", False):
+        return httpx.MockTransport(_blocked_transport)
+    return None
 
 
 def normalize_update(update):
@@ -146,7 +172,8 @@ class TelegramAdapter(ChannelAdapter):
 
     def _call(self, token, method, payload, *, timeout=_CALL_HTTP_TIMEOUT):
         try:
-            with httpx.Client(transport=self._transport, timeout=timeout) as client:
+            transport = self._transport if self._transport is not None else default_transport()
+            with httpx.Client(transport=transport, timeout=timeout) as client:
                 response = client.post(f"{API_BASE}/bot{token}/{method}", json=payload)
         except httpx.TimeoutException:
             raise TelegramError("timeout") from None
@@ -206,7 +233,14 @@ class TelegramAdapter(ChannelAdapter):
         offset = (account.state or {}).get(STATE_OFFSET_KEY)
         if not isinstance(offset, int):
             offset = None
-        updates = self.get_updates(account, offset)
+        try:
+            updates = self.get_updates(account, offset)
+        except TelegramError as exc:
+            if exc.code == "conflict":
+                # A webhook was (re)set since we deleted it, or another
+                # poller holds the bot: delete the webhook again next time.
+                self._webhook_cleared.discard(account.pk)
+            raise
         consumed = 0
         for update in sorted(
             (u for u in updates if isinstance(u, dict) and isinstance(u.get("update_id"), int)),

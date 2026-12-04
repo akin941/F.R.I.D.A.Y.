@@ -105,9 +105,12 @@ def _consume_link_code(code, account, external_id, display):
 
 def handle_link(account, *, external_id, display, argument):
     """The `/link <code>` chat command (registered with `channels.commands`).
-    Returns the reply text for the sending chat only."""
+    Returns `(succeeded, reply)`; the pipeline decides whether a failure is
+    answered at all."""
     peer = _consume_link_code(argument, account, external_id, display)
-    return LINKED_REPLY if peer is not None else INVALID_CODE_REPLY
+    if peer is not None:
+        return True, LINKED_REPLY
+    return False, INVALID_CODE_REPLY
 
 
 # --- webhook mode (TELEGRAM_MODE=webhook, a future VPS only) ---

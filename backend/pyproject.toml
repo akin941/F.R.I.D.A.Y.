@@ -579,6 +579,8 @@ ignore_imports = [
     # (`channels` may import `connectors.credentials`, D1). That edge is
     # channels' own; integrations still never imports `connectors`.
     "channels.adapters.telegram -> connectors.credentials",
+    # The webhook test stores a vault-only bot token (reviewer minor 1).
+    "integrations.tests.test_views -> connectors.credentials",
 ]
 
 # harness may import connectors (the `github_open_pr` gate, PR/CI reads)

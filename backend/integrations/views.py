@@ -24,7 +24,8 @@ from rest_framework.permissions import AllowAny, IsAuthenticated
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
-from channels.models import ChannelPeer
+from channels.adapters.telegram import has_token
+from channels.models import ChannelAccount, ChannelPeer
 from channels.services import ChannelServiceError, revoke_own_linked_peers
 from core.api_errors import service_error_response
 from core.channels import CHANNEL_TELEGRAM, request_channel
@@ -127,6 +128,15 @@ class TelegramUnlinkView(APIView):
         return Response(status=status.HTTP_204_NO_CONTENT)
 
 
+def _vault_token_configured():
+    return any(
+        has_token(account)
+        for account in ChannelAccount.objects.filter(
+            kind=CHANNEL_TELEGRAM, enabled=True
+        ).select_related("workspace")
+    )
+
+
 class TelegramWebhookView(APIView):
     """Telegram is not a Friday user and holds no JWT -- authenticity is
     verified via the `X-Telegram-Bot-Api-Secret-Token` header instead
@@ -157,11 +167,13 @@ class TelegramWebhookView(APIView):
         # update consume a code and create a link before the reply attempt
         # fails against an invalid Bot API URL (Codex review, branch 3
         # round 4).
-        if (
-            not configured
-            or not settings.TELEGRAM_BOT_TOKEN
-            or not hmac.compare_digest(configured, provided)
-        ):
+        # Phase 16: the token may live in the vault only (an enabled
+        # Telegram account's `channel_telegram/bot_token`); either source
+        # counts. Checked after the secret, so an unauthenticated caller
+        # never triggers a vault read.
+        if not configured or not hmac.compare_digest(configured, provided):
+            return Response(status=status.HTTP_403_FORBIDDEN)
+        if not settings.TELEGRAM_BOT_TOKEN and not _vault_token_configured():
             return Response(status=status.HTTP_403_FORBIDDEN)
 
         process_telegram_update.delay(request.data)

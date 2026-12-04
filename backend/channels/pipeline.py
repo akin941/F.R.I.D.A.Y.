@@ -153,8 +153,11 @@ def process(row):
     command = commands.match(account.kind, text)
     if command is not None:
         # Before pairing: a web-minted `/link` code pairs an unknown sender
-        # (D2's second path) or re-links a revoked one.
-        _run_command(account, row, *command)
+        # (D2's second path) or re-links a revoked one. A known peer spends
+        # its own `chat` budget on commands too.
+        if peer is not None and peer_rate_limited(peer):
+            return Outcome.RATE_LIMITED, peer
+        _run_command(account, row, peer, *command)
         return Outcome.COMMAND, peer
     if peer is None:
         return _unknown_sender(account, row), None
@@ -172,9 +175,24 @@ def process(row):
     return Outcome.ANSWERED, peer
 
 
-def _run_command(account, row, handler, argument):
-    reply = handler(account, external_id=row.external_id, display=row.display, argument=argument)
-    if reply:
+def _may_answer_failure(account, peer):
+    """A failed command is answered only where an ordinary message would
+    get an answer or a pairing notice: never on a `silent` account, never
+    to a revoked or ineligible peer."""
+    if account.pairing_mode == pairing.PAIRING_SILENT:
+        return False
+    if peer is None:
+        return True
+    return peer.revoked_at is None and _still_eligible(peer)
+
+
+def _run_command(account, row, peer, handler, argument):
+    # Decided before the handler runs: a successful /link re-pairs the peer.
+    may_answer_failure = _may_answer_failure(account, peer)
+    succeeded, reply = handler(
+        account, external_id=row.external_id, display=row.display, argument=argument
+    )
+    if reply and (succeeded or may_answer_failure):
         _send(account, row.external_id, reply, kind_of_send="command")
 
 

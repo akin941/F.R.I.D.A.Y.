@@ -9,6 +9,13 @@ that succeeds stamps `last_ok_at` and clears `last_error`; one that fails
 records the closed error code (never provider text) and the account backs
 off exponentially, capped at `BACKOFF_CAP_SECONDS`.
 
+Poison updates: an update whose storing keeps failing (not one that is
+merely refused or unusable -- those are skipped and the cursor moves on)
+stays at the head of the queue, because the cursor only advances past an
+update once it is stored. The account then backs off and `last_error`
+shows the code until the cause is fixed; nothing after it is lost, and
+nothing is skipped silently.
+
 Accounts are polled one after the other: Telegram's 25-second long poll is
 the only pollable kind so far. `Runner.run_once()` is one iteration (the
 tests' seam); `Runner.run()` loops until `stop()`.
@@ -20,7 +27,7 @@ import time
 from contextlib import contextmanager
 
 from django.conf import settings
-from django.db import close_old_connections, connection
+from django.db import DatabaseError, close_old_connections, connection
 from django.utils import timezone
 
 from channels.adapters import get_adapter
@@ -56,8 +63,15 @@ def account_lock(account_id):
         yield acquired
     finally:
         if acquired:
-            with connection.cursor() as cursor:
-                cursor.execute("SELECT pg_advisory_unlock(%s)", [key])
+            try:
+                with connection.cursor() as cursor:
+                    cursor.execute("SELECT pg_advisory_unlock(%s)", [key])
+            except DatabaseError:
+                # A dead connection already released the session lock;
+                # drop it so the next iteration reconnects instead of
+                # crashing run().
+                logger.warning("channel poll lock release failed; reconnecting")
+                connection.close()
 
 
 def pollable(kind):
