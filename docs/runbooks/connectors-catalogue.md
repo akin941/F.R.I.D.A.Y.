@@ -15,8 +15,8 @@ amendments (D3 HTTP bridges, D4 feeds), each connector's twin in
 |---|---|---|
 | `/connectors` | the owner's browser (web, owner only) | switch connectors on/off, see which reads flows may use ("akışlar kullanabilir"), list feeds by name, store/rotate/trash credentials |
 | `weather_forecast`, `weather_place_search` | read (personal) | Open-Meteo forecast for rounded coordinates; place search |
-| `hn_front_page`, `hn_search` | read (public) | HN Search by Algolia |
-| `wikipedia_summary` | read (public) | `tr/en/de/fr/es.wikipedia.org` page summary |
+| `hn_front_page`, `hn_search` | read (firm data class, public source) | HN Search by Algolia |
+| `wikipedia_summary` | read (firm data class, public source) | `tr/en/de/fr/es.wikipedia.org` page summary |
 | `feed_items` | read (personal) | one of the owner's feeds, by name |
 | flow reads | approved flow versions | the reads above plus GitHub reads, `calendar_agenda`, `mail_search`, `ha_states` — unattended, every argument written literally in the flow |
 | `connectors.tasks.purge_expired_trashed_credentials_task`, `..._feeds_task` | worker beat, daily | delete credentials/feeds trashed `TRASH_RETENTION_DAYS` ago |
@@ -37,7 +37,7 @@ address you choose)`. Friday never puts your name or email there itself.
 
 ## 2. Feeds (owner step)
 
-`/connectors` → switch **Beslemeler** on → **Beslemeler** panel → a name
+`/connectors` → switch **Beslemeler** on → the **Beslemeler** panel (below the cards) → a name
 (`haberler`) and an https URL. Only you can add a URL: chat and flows can
 only name one. A URL must be ASCII https on port 443 with a public host;
 it is checked again on every fetch (a host that later resolves private
@@ -61,7 +61,7 @@ unattended:
 `steps.<id>.data` is the reduced result (when it fits the step cap,
 `FLOWS_STEP_OUTPUT_MAX_BYTES`; the text copy is dropped first);
 `steps.<id>.text` is the same as text. A templated argument
-(`{{ input.x }}`) blocks approval (`unpinned_scope`) for connector reads.
+(`{{ input.x }}` or `{{ steps.… }}`; only `{{ now }}` is allowed) blocks approval (`unpinned_scope`) for connector reads.
 
 ## 4. Credentials (owner step; used by keyed connectors in later branches)
 
@@ -75,7 +75,7 @@ Key rotation: put the old key in `FRIDAY_CREDENTIAL_KEY_PREVIOUS`, the
 new one in `FRIDAY_CREDENTIAL_KEY`, restart web and worker, then
 
 ```bash
-docker exec -w /app friday-web-1 uv run --no-sync python manage.py rotate_credential_key
+docker compose -f deploy/docker/compose.yml exec web uv run python manage.py rotate_credential_key
 ```
 
 It re-encrypts every credential and flow webhook secret and fails (listing
