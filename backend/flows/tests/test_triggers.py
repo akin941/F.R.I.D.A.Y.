@@ -204,7 +204,12 @@ def test_a_signed_webhook_starts_an_unattended_run(hooked):
 def test_the_secret_is_stored_encrypted_and_never_returned(hooked, web_client, owner):
     flow, secret = hooked
     assert secret not in flow.webhook_secret
-    assert secret not in json.dumps(web_client(owner).get(f"/api/v1/flows/{flow.pk}").json())
+    detail = web_client(owner).get(f"/api/v1/flows/{flow.pk}").json()
+    assert secret not in json.dumps(detail)
+    assert flow.webhook_secret not in json.dumps(detail)
+    assert detail["webhook_configured"] is True
+    assert detail["webhook_secret_set_at"]
+    assert detail["approved_version"]["trigger"] == {"kind": "webhook"}
     assert AuditLog.objects.filter(action="flow.webhook_secret_rotated").exists()
 
 

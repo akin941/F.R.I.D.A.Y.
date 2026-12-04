@@ -401,6 +401,7 @@ export const tr = {
       coreBlocks: "Çekirdek bloklar",
       graph: "Bilgi grafiği",
       skills: "Beceriler",
+      flows: "Akışlar",
     },
     pendingApprovals: (count: number) => `${count} bekleyen onay`,
     pendingElsewhere: (count: number) => `Diğer çalışma alanlarında ${count} bekleyen onay`,
