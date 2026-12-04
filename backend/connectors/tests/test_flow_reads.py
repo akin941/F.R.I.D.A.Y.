@@ -102,3 +102,14 @@ def test_a_non_opted_read_refuses_the_flow_channel_even_inside_a_run(owner, work
     with _run({("read_tool", "mail_read"), ("connector_read", "mail_read")}):
         with pytest.raises(ReadToolError):
             run_read_tool(spec, workspace=workspace, actor=owner, args={}, channel=CHANNEL_FLOW)
+
+
+def test_inside_an_allowlisted_run_only_the_flow_channel_reaches_the_connector(
+    bound, owner, workspace
+):
+    from connectors.reads import perform_read
+
+    policy = HA.get_tool("ha_states")
+    with _run({("read_tool", "ha_states"), ("connector_read", "ha_states")}):
+        with pytest.raises(ReadToolError):
+            perform_read(HA, policy, workspace=workspace, actor=owner, args={}, channel="web")

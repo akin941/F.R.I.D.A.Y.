@@ -158,6 +158,11 @@ def perform_read(manifest, policy, *, workspace, actor, args, channel, as_data=F
     # ADR-019: allowed only for a read an approved flow version names
     # (`flows.approval.allowlist_effects` derives this pair).
     deny_if_unattended("connector_read", subject=policy.name)
+    run_context = unattended_current()
+    if run_context is not None and run_context.allowed_effects and channel != CHANNEL_FLOW:
+        # Inside an allowlisted flow run every connector read goes over
+        # `flow` (mirrors `tools.registry.run_read_tool`).
+        raise ReadToolError("channel_forbidden")
     started = time.monotonic()
     binding = enabled_binding(workspace, manifest.name)
     audit = {
