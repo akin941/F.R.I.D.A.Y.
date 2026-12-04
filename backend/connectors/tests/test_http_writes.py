@@ -196,3 +196,19 @@ def test_non_ascii_header_values_are_refused_before_any_send(net):
     with pytest.raises(ConnectorError) as exc:
         call(arguments={"topic": "t1", "message": "x", "title": "Günaydın"})
     assert exc.value.code == "not_allowed" and net["requests"] == []
+
+
+def test_a_slow_response_never_fails_a_sent_write(net, monkeypatch):
+    clock = iter([0.0, 0.0, 0.0, 100.0, 200.0, 300.0, 400.0])
+    monkeypatch.setattr(bridge_http.time, "monotonic", lambda: next(clock, 500.0))
+
+    class Drip(httpx.SyncByteStream):
+        def __iter__(self):
+            yield b'{"id": '
+            yield b'"m1"}'
+
+    net["responder"] = lambda r: httpx.Response(
+        200, stream=Drip(), headers={"content-type": "application/json"}
+    )
+    result = call()
+    assert not result.is_error and result.structured == {"status": 200}

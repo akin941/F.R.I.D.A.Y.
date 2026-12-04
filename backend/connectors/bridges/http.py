@@ -514,7 +514,10 @@ def send_write(op: HttpOperation, host, path, params, *, headers: dict, argument
                 raw = bytearray()
                 for chunk in response.iter_raw():
                     raw.extend(chunk)
-                    if len(raw) > op.max_bytes:
+                    # The write was sent; its response is optional. Stop at
+                    # the cap or the deadline without failing the write.
+                    if len(raw) > op.max_bytes or time.monotonic() >= deadline:
+                        raw = bytearray()
                         break
             finally:
                 response.close()
