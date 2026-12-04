@@ -5,7 +5,8 @@ Not a connector: it exists only so the credential vault
 secrets. Status `stub`: no tools, no read channels, no binding, no row on
 `/connectors`. The `channels` app reads the secret with
 `credential_value(workspace, "channel_email", <name>)` inside its adapter
-(ADR-020). Credentials: the IMAP and SMTP passwords (host, user and port are
+(ADR-020; adapter `channels.adapters.mail`, Phase 16 D6). Credentials: the
+IMAP and SMTP passwords (host, user, port and folder are
 non-secret account state).
 """
 

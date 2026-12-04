@@ -1,0 +1,148 @@
+"""Email channel settings (Phase 16 D6): the owner's non-secret
+connection facts, kept in `ChannelAccount.state["email"]`, and the state
+keys the email adapter writes. Pure validation -- no network, no vault --
+so the owner services, views and preflight can use it without importing
+the adapter (and with it the credential vault).
+"""
+
+import re
+
+STATE_SETTINGS = "email"
+STATE_UIDVALIDITY = "email_uidvalidity"
+STATE_LAST_UID = "email_last_uid"
+STATE_AUTH_ABSENT = "email_auth_results_absent"
+CURSOR_KEYS = (STATE_UIDVALIDITY, STATE_LAST_UID)
+
+SECURITY_SSL = "ssl"
+SECURITY_STARTTLS = "starttls"
+
+_HOST_RE = re.compile(
+    r"^(?=.{1,253}$)([a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)(\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+$"
+)
+_ADDRESS_RE = re.compile(r"^[a-z0-9.!#$%&'*+/=?^_`{|}~-]{1,64}@[a-z0-9.-]{1,253}$")
+_AUTHSERV_RE = re.compile(r"^[a-z0-9.-]{1,253}$")
+
+
+# --- settings (non-secret account state) ---
+
+SETTINGS_FIELDS = (
+    "imap_host",
+    "imap_port",
+    "username",
+    "address",
+    "folder",
+    "smtp_host",
+    "smtp_port",
+    "smtp_security",
+    "smtp_username",
+    "authserv_id",
+)
+REQUIRED_SETTINGS = ("imap_host", "username", "address", "smtp_host")
+DEFAULTS = {
+    "imap_port": 993,
+    "folder": "INBOX",
+    "smtp_port": 465,
+    "smtp_security": SECURITY_SSL,
+    "smtp_username": "",
+    "authserv_id": "",
+}
+
+
+class SettingsInvalid(ValueError):
+    """A closed, owner-facing phrase naming the field; never the value."""
+
+
+def clean_address(value):
+    """A lowercased single mailbox address, or None."""
+    if not isinstance(value, str):
+        return None
+    value = value.strip().lower()
+    if not _ADDRESS_RE.match(value):
+        return None
+    domain = value.split("@", 1)[1]
+    if not _HOST_RE.match(domain):
+        return None
+    return value
+
+
+def _host(value, field):
+    if not isinstance(value, str) or not _HOST_RE.match(value.strip().lower()):
+        raise SettingsInvalid(f"{field} must be a host name.")
+    return value.strip().lower()
+
+
+def _port(value, field):
+    if isinstance(value, bool) or not isinstance(value, int) or not 1 <= value <= 65535:
+        raise SettingsInvalid(f"{field} must be a port number.")
+    return value
+
+
+def _folder(value):
+    if (
+        not isinstance(value, str)
+        or not value.strip()
+        or len(value) > 100
+        or not value.isascii()
+        or any(not ch.isprintable() for ch in value)
+    ):
+        raise SettingsInvalid("folder must be a printable ASCII folder name.")
+    return value.strip()
+
+
+def _username(value, field, *, required):
+    if not isinstance(value, str) or len(value) > 320 or any(not ch.isprintable() for ch in value):
+        raise SettingsInvalid(f"{field} must be printable text.")
+    value = value.strip()
+    if required and not value:
+        raise SettingsInvalid(f"{field} is required.")
+    return value
+
+
+def clean_settings(raw):
+    """The owner's email settings, validated and completed with defaults.
+    Raises `SettingsInvalid`."""
+    if not isinstance(raw, dict) or not set(raw) <= set(SETTINGS_FIELDS):
+        raise SettingsInvalid("Unknown email setting.")
+    merged = {**DEFAULTS, **raw}
+    for field in REQUIRED_SETTINGS:
+        if not merged.get(field):
+            raise SettingsInvalid(f"{field} is required.")
+    address = clean_address(merged["address"])
+    if address is None:
+        raise SettingsInvalid("address must be an email address.")
+    security = merged["smtp_security"]
+    if security not in (SECURITY_SSL, SECURITY_STARTTLS):
+        raise SettingsInvalid("smtp_security must be ssl or starttls.")
+    authserv = merged["authserv_id"]
+    if not isinstance(authserv, str) or (
+        authserv and not _AUTHSERV_RE.match(authserv.strip().lower())
+    ):
+        raise SettingsInvalid("authserv_id must be a host name.")
+    return {
+        "imap_host": _host(merged["imap_host"], "imap_host"),
+        "imap_port": _port(merged["imap_port"], "imap_port"),
+        "username": _username(merged["username"], "username", required=True),
+        "address": address,
+        "folder": _folder(merged["folder"]),
+        "smtp_host": _host(merged["smtp_host"], "smtp_host"),
+        "smtp_port": _port(merged["smtp_port"], "smtp_port"),
+        "smtp_security": security,
+        "smtp_username": _username(merged["smtp_username"], "smtp_username", required=False),
+        "authserv_id": authserv.strip().lower(),
+    }
+
+
+def account_settings(account):
+    """The account's validated settings, or None when not configured."""
+    raw = (account.state or {}).get(STATE_SETTINGS)
+    try:
+        return clean_settings(raw) if raw else None
+    except SettingsInvalid:
+        return None
+
+
+def masked(address):
+    """`a…@example.com`: enough for the owner to recognise an address in a
+    list, without printing it whole."""
+    local, _, domain = (address or "").partition("@")
+    return f"{local[:1]}…@{domain}" if local and domain else ""

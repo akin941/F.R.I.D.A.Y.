@@ -23,6 +23,15 @@
 8. the reply goes to that peer's immutable id only (ADR-020's amendment
    to ADR-004: a reply to the peer's own turn is not a gated send).
 
+Email (D6) differs in four places: no chat command is ever matched; an
+unknown sender is only ever an owner-started pairing (`email_pairing`),
+else silence; the turn's user text is the fixed `EMAIL_TURN_STUB` with the
+subject and body excerpt in a fenced untrusted-data block, classified as
+chat only (no router call, so no tool or task intent); and replies -- turn
+replies only, no notices -- carry `In-Reply-To` and a `Re:` subject, at
+most `EMAIL_REPLIES_PER_PEER_PER_DAY` per peer (a suppressed one is audited
+as `channel.reply` with outcome `daily_cap`).
+
 Audited as `channel.turn` and `channel.reply` with the kind, a peer hash,
 lengths and outcomes; nothing here logs or audits message text, secrets or
 raw external ids.
@@ -30,12 +39,18 @@ raw external ids.
 
 import logging
 import uuid
+from datetime import timedelta
 
 from django.conf import settings
 from django.core.cache import cache
 from django.db import transaction
+from django.utils import timezone
 
-from assistant.context import CONTEXT_SCOPE_FULL, CONTEXT_SCOPE_NONE
+from assistant.context import (
+    CONTEXT_SCOPE_FULL,
+    CONTEXT_SCOPE_NONE,
+    render_inbound_message_block,
+)
 from assistant.models import Conversation, Message
 from assistant.services import (
     build_gateway_stream,
@@ -43,9 +58,11 @@ from assistant.services import (
     iter_assistant_reply_events,
     mark_conversation_private,
 )
-from channels import commands, pairing, trail
+from audit.models import AuditLog
+from channels import commands, email_pairing, pairing, trail
 from channels.adapters import SendFailed, get_adapter
 from channels.models import ChannelAccount, ChannelPeer, InboundMessage
+from core.channels import CHANNEL_EMAIL
 from workspaces.models import Workspace
 
 logger = logging.getLogger(__name__)
@@ -53,6 +70,10 @@ logger = logging.getLogger(__name__)
 Outcome = InboundMessage.Outcome
 
 RATE_LIMITED_NOTICE = "You're sending messages too fast -- please wait a moment and try again."
+# D6: an email turn's user text. Nothing of the mail itself ever speaks as
+# the user; its subject and body go into the fenced untrusted block.
+EMAIL_TURN_STUB = "An email arrived; read it and reply."
+EMAIL_REPLIES_PER_PEER_PER_DAY = 20
 
 
 def _parse_rate(rate):
@@ -97,15 +118,38 @@ def pairing_notices_limited(account):
     )
 
 
-def _send(account, external_id, text, *, kind_of_send):
+def email_reply_cap_reached(account, external_id):
+    """D6: replies actually sent to this peer in the last 24 hours, counted
+    from the `channel.reply` audit rows (durable across restarts)."""
+    return (
+        AuditLog.objects.filter(
+            action="channel.reply",
+            workspace_id=account.workspace_id,
+            created_at__gte=timezone.now() - timedelta(days=1),
+            metadata__kind=CHANNEL_EMAIL,
+            metadata__peer=trail.peer_hash(account, external_id),
+            metadata__outcome="sent",
+        ).count()
+        >= EMAIL_REPLIES_PER_PEER_PER_DAY
+    )
+
+
+def _send(account, external_id, text, *, kind_of_send, reply_context=None):
     """Deliver `text` to `external_id` through the kind's adapter and audit
-    it (`channel.reply`: kind, peer hash, length, outcome)."""
+    it (`channel.reply`: kind, peer hash, length, outcome). `reply_context`
+    (email: the inbound Message-ID and subject) goes to an adapter that
+    offers `send_reply`."""
     adapter = get_adapter(account.kind)
     if adapter is None:
         outcome = "no_adapter"
+    elif account.kind == CHANNEL_EMAIL and email_reply_cap_reached(account, external_id):
+        outcome = "daily_cap"
     else:
         try:
-            adapter.send(account, external_id, text)
+            if reply_context is not None and hasattr(adapter, "send_reply"):
+                adapter.send_reply(account, external_id, text, **reply_context)
+            else:
+                adapter.send(account, external_id, text)
             outcome = "sent"
         except SendFailed as exc:
             outcome = exc.code if isinstance(exc.code, str) else "failed"
@@ -138,8 +182,9 @@ def process(row):
         return Outcome.DISABLED, None
     if not row.is_direct:
         return Outcome.NOT_DIRECT, None
+    is_email = account.kind == CHANNEL_EMAIL
     text = (row.text or "").strip()
-    if not text:
+    if not text and not (is_email and (row.subject or "").strip()):
         return Outcome.EMPTY, None
 
     peer = (
@@ -150,7 +195,8 @@ def process(row):
     # Strangers spend their own budget, never the paired peers'.
     if peer is None and stranger_rate_limited(account):
         return Outcome.RATE_LIMITED, None
-    command = commands.match(account.kind, text)
+    # Mail text is never a command (D6): it is untrusted data only.
+    command = None if is_email else commands.match(account.kind, text)
     if command is not None:
         # Before pairing: a web-minted `/link` code pairs an unknown sender
         # (D2's second path) or re-links a revoked one. A known peer spends
@@ -160,6 +206,8 @@ def process(row):
         _run_command(account, row, peer, *command)
         return Outcome.COMMAND, peer
     if peer is None:
+        if is_email:
+            return email_pairing.pair_by_mail(account, row), None
         return _unknown_sender(account, row), None
     if peer.revoked_at is not None:
         return Outcome.REVOKED, peer
@@ -168,10 +216,11 @@ def process(row):
     if account_rate_limited(account):
         return Outcome.RATE_LIMITED, peer
     if peer_rate_limited(peer):
-        _send(account, peer.external_id, RATE_LIMITED_NOTICE, kind_of_send="notice")
+        if not is_email:  # D6: no mail but turn replies
+            _send(account, peer.external_id, RATE_LIMITED_NOTICE, kind_of_send="notice")
         return Outcome.RATE_LIMITED, peer
 
-    _run_turn(account, peer, text)
+    _run_turn(account, peer, row)
     return Outcome.ANSWERED, peer
 
 
@@ -218,7 +267,24 @@ def _unknown_sender(account, row):
     return Outcome.PAIRING
 
 
-def _run_turn(account, peer, text):
+def _email_turn(row):
+    """D6: `(content, classification, inbound_block, reply_context)` for an
+    email turn -- a fixed stub as the user text, chat only (the router never
+    sees the mail), the subject and body excerpt fenced as untrusted data."""
+    block = render_inbound_message_block(
+        source=CHANNEL_EMAIL, subject=row.subject or "", body=row.text or ""
+    )
+    reply_context = {
+        # The dedupe key is the Message-ID when the mail had a valid one.
+        "in_reply_to": row.message_id if row.message_id.startswith("<") else "",
+        "subject": row.subject or "",
+    }
+    classification = {"intent": Message.Intent.CHAT, "intent_payload": {}}
+    return EMAIL_TURN_STUB, classification, block, reply_context
+
+
+def _run_turn(account, peer, row):
+    text = (row.text or "").strip()
     conversation = peer.conversation
     user = peer.user
     kind = account.kind
@@ -232,22 +298,27 @@ def _run_turn(account, peer, text):
             mark_conversation_private(conversation=conversation, actor=user)
             conversation.refresh_from_db()
 
-    classification = classify_intent(
-        conversation, actor=user, content=text, client_local_date=None, channel=kind
-    )
+    if kind == CHANNEL_EMAIL:
+        content, classification, inbound_block, reply_context = _email_turn(row)
+    else:
+        content, inbound_block, reply_context = text, "", None
+        classification = classify_intent(
+            conversation, actor=user, content=text, client_local_date=None, channel=kind
+        )
     gateway_stream, usage_holder, memory_ids, chunk_ids, _overlay = build_gateway_stream(
         conversation,
         actor=user,
-        content=text,
+        content=content,
         channel=kind,
         intent=classification["intent"],
         context_scope=scope,
+        inbound_block=inbound_block,
     )
     Message.objects.create(
         workspace=conversation.workspace,
         conversation=conversation,
         role=Message.Role.USER,
-        content=text,
+        content=content,
         status=Message.Status.COMPLETE,
         created_by=user,
         intent=classification["intent"],
@@ -273,7 +344,13 @@ def _run_turn(account, peer, text):
         outcome="error" if error_type else "answered",
     )
     if reply_text:
-        _send(account, peer.external_id, reply_text, kind_of_send="turn")
+        _send(
+            account,
+            peer.external_id,
+            reply_text,
+            kind_of_send="turn",
+            reply_context=reply_context,
+        )
 
 
 def _consume(conversation, gateway_stream, usage_holder, memory_ids, chunk_ids, kind):

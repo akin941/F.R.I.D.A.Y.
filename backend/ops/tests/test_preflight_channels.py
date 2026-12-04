@@ -273,3 +273,51 @@ def test_discord_and_slack_sessions_make_channels_poll_pass_or_warn(
     row = preflight._check_channels_poll()
     assert row.status == WARN and "slack@" in row.detail and "=auth_failed" in row.detail
     assert "CANARY" not in row.detail
+
+
+def test_an_email_account_needs_its_settings_too(owner_ws):
+    """Phase 16 D6: the non-secret connection settings are part of
+    `channels_accounts` (names only, never a host or an address)."""
+    from channels.models import ChannelAccount
+
+    _, workspace = owner_ws
+    account = ChannelAccount.objects.create(
+        workspace=workspace, kind="email", enabled=True, pairing_mode="silent"
+    )
+    row = preflight._check_channels_accounts()
+    assert row.status == WARN
+    assert "email@" in row.detail and ":settings" in row.detail
+    assert ":imap_password" in row.detail and ":smtp_password" in row.detail
+    account.state = {
+        "email": {
+            "imap_host": "imap.mine.dev",
+            "username": "me",
+            "address": "friday-canary@mine.dev",
+            "smtp_host": "smtp.mine.dev",
+        }
+    }
+    account.save()
+    detail = preflight._check_channels_accounts().detail
+    assert ":settings" not in detail and "friday-canary" not in detail
+
+
+def test_email_auth_results_absent_warns(owner_ws):
+    """N4: the adapter flags an account whose last accepted mail had no
+    Authentication-Results; the row WARNs until a verified mail clears it."""
+    from channels.models import ChannelAccount
+
+    _, workspace = owner_ws
+    assert preflight._check_channels_email_auth().status == PASS
+    account = ChannelAccount.objects.create(
+        workspace=workspace,
+        kind="email",
+        enabled=True,
+        pairing_mode="silent",
+        state={"email_auth_results_absent": True},
+    )
+    row = preflight._check_channels_email_auth()
+    assert row.status == WARN and "email@" in row.detail
+    account.state = {"email_auth_results_absent": False}
+    account.save()
+    assert preflight._check_channels_email_auth().status == PASS
+    assert "channels_email_auth" in {r.name for r in preflight.check_channels()}

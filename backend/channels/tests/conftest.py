@@ -6,6 +6,14 @@ from channels.adapters import get_adapter, register_adapter, unregister_adapter
 from channels.adapters.fake import FakeAdapter
 from channels.envelope import Envelope
 from channels.models import ChannelAccount
+
+# Phase 16 D6: the fake IMAP/SMTP fixtures of the email tests.
+from channels.tests.email_fakes import (  # noqa: F401, I001
+    email_account,
+    email_adapter,
+    mailbox,
+    smtp,
+)
 from core.channels import CHANNEL_KINDS
 from workspaces.models import Workspace
 

@@ -120,9 +120,25 @@ def test_a_disabled_account_is_skipped(make_account, scripted, clock):
     assert adapter.polls == 0
 
 
-def test_a_kind_without_a_poller_is_skipped(make_account, clock):
+def test_a_kind_without_a_poller_is_skipped(make_account, clock, monkeypatch):
+    monkeypatch.setattr(runner, "get_adapter", lambda kind: None)
     make_account(kind="email")
     assert make_runner(clock).run_once() == {}
+
+
+def test_a_timed_poller_is_due_again_only_after_its_interval(make_account, scripted, clock):
+    """Email (D6) polls every `poll_interval_seconds`, not back to back."""
+    account = make_account(kind="email")
+    adapter = scripted()
+    adapter.poll_interval_seconds = 120
+    loop = make_runner(clock)
+    assert loop.run_once() == {account.pk: "ok"}
+    assert loop.run_once() == {account.pk: "backoff"}
+    clock.now += 119
+    assert loop.run_once() == {account.pk: "backoff"}
+    clock.now += 1
+    assert loop.run_once() == {account.pk: "ok"}
+    assert adapter.polls == 2
 
 
 def test_webhook_mode_does_not_poll_telegram(make_account, settings, clock):
