@@ -174,3 +174,82 @@ def test_opting_a_read_in_changes_its_fingerprint():
     spec = get_read_tool("ha_states")
     narrowed = dataclasses.replace(spec, channels=spec.channels - {CHANNEL_FLOW})
     assert approval.spec_fingerprint(spec) != approval.spec_fingerprint(narrowed)
+
+
+def test_a_flow_reads_two_catalogue_connectors_unattended(
+    owner, workspace, enable, committed, monkeypatch, settings
+):
+    """Phase 15 D4/D9: an approved scheduled flow reads Hacker News and
+    Wikipedia unattended (fake HTTP + DNS) and notifies a summary."""
+    import socket
+
+    import httpx
+
+    from connectors.bridges import http as bridge_http
+
+    settings.CONNECTOR_HTTP_PER_MINUTE = 100
+    routes = {
+        ("hn.algolia.com", "/api/v1/search"): {
+            "hits": [{"title": "Rust 2", "points": 300}]
+            + [
+                {
+                    "title": "T" * 70,
+                    "url": "https://example.org/" + "p" * 40,
+                    "points": i,
+                    "num_comments": i,
+                    "author": "someone",
+                    "created_at": "2026-12-04T10:00:00Z",
+                    "objectID": str(i),
+                }
+                for i in range(29)
+            ]
+        },
+        ("en.wikipedia.org", "/api/rest_v1/page/summary/Rust"): {
+            "title": "Rust",
+            "extract": "A language.",
+        },
+    }
+
+    def handler(request):
+        key = (request.headers["host"], request.url.raw_path.split(b"?")[0].decode())
+        return httpx.Response(
+            200,
+            stream=httpx.ByteStream(json.dumps(routes[key]).encode()),
+            headers={"content-type": "application/json"},
+        )
+
+    monkeypatch.setattr(bridge_http, "_transport", httpx.MockTransport(handler))
+    monkeypatch.setattr(
+        bridge_http,
+        "_resolver",
+        lambda host, port, type=None: [
+            (socket.AF_INET, socket.SOCK_STREAM, 6, "", ("93.184.216.34", 443))
+        ],
+    )
+    enable(get_manifest("hacker_news"), workspace)
+    enable(get_manifest("wikipedia"), workspace)
+    flow = _approved_flow(
+        owner,
+        workspace,
+        [
+            {"id": "hn", "kind": "read", "tool": "hn_front_page", "args": {"limit": 30}},
+            {
+                "id": "wiki",
+                "kind": "read",
+                "tool": "wikipedia_summary",
+                "args": {"title": "Rust", "lang": "en"},
+            },
+            {
+                "id": "say",
+                "kind": "notify",
+                "text": "{{ steps.hn.data.stories.0.title }} / {{ steps.wiki.data.extract }}",
+            },
+        ],
+    )
+    with committed():
+        assert flow_services.run_due_schedules(now=flow.next_run_at) == 1
+    run = FlowRun.objects.get(flow=flow)
+    assert run.status == "succeeded", run.error_code
+    assert run.messages == ["Rust 2 / A language."]
+    reads = AuditLog.objects.filter(action="connector.read", metadata__channel=CHANNEL_FLOW)
+    assert {r.metadata["connector"] for r in reads} == {"hacker_news", "wikipedia"}
