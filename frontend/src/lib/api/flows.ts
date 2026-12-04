@@ -1,7 +1,15 @@
 "use client";
 
 import type { ApiErrorBody } from "@/types/api";
-import { ApiError, apiDelete, apiFetch, apiGetJson, apiPatchJson, apiPostJson } from "@/lib/api-client";
+import {
+  ApiError,
+  apiDelete,
+  apiFetch,
+  apiGetJson,
+  apiPatchJson,
+  apiPostJson,
+  errorMessage,
+} from "@/lib/api-client";
 
 /**
  * Owner-approved flows (Phase 14, ADR-019) over the same-origin BFF routes
@@ -171,10 +179,34 @@ export const CODE_LABELS: Record<string, string> = {
   bad_weekdays: "Günler 0 (Pazartesi) ile 6 arasında olmalı",
   conflict: "Sürüm sen incelediğinden beri değişti; yeniden incele",
   credential_key_missing: "Sunucuda FRIDAY_CREDENTIAL_KEY tanımlı değil",
+  throttled: "Günlük sınıra ulaşıldı; yarın yeniden dene",
+  draft_unusable: "Friday kullanılabilir bir taslak üretemedi; tarifi biraz daha açık yazmayı dene",
+  draft_unavailable: "Taslak için uygun bir yerel model ya da bütçe yok",
+  not_an_object: "Bir nesne olmalı",
+  required: "Zorunlu",
+  bad_id: "Geçersiz kimlik",
+  duplicate_id: "Bu kimlik zaten kullanılıyor",
+  unknown_kind: "Bilinmeyen adım türü",
+  unknown_operator: "Bilinmeyen karşılaştırma",
+  too_long: "Çok uzun",
+  too_deep: "Çok fazla iç içe döngü",
+  templates_not_allowed: "Burada şablon kullanılamaz",
+  approval_in_loop: "Onay adımı döngü içinde olamaz",
+  bad_field_name: "Geçersiz alan adı",
 };
 
 export function codeLabel(code: string): string {
   return CODE_LABELS[code] ?? code;
+}
+
+/** A flow-specific code in Turkish when the server sent one, otherwise the
+ * shared catalog message (or `fallback`). */
+export function flowErrorMessage(err: unknown, fallback: string): string {
+  if (err instanceof ApiError) {
+    const code = (err.body as { code?: unknown }).code;
+    if (typeof code === "string" && code in CODE_LABELS) return `${CODE_LABELS[code]}.`;
+  }
+  return errorMessage(err, fallback);
 }
 
 const WEEKDAYS = ["Pzt", "Sal", "Çar", "Per", "Cum", "Cmt", "Paz"];
@@ -223,6 +255,19 @@ export function createFlow(
 ): Promise<FlowSummary> {
   return apiPostJson(`/api/flows?${ws(workspaceId)}`, body);
 }
+
+export interface FlowDraft {
+  name: string;
+  definition: Record<string, unknown>;
+  problems: Problem[];
+}
+
+/** One assistant draft from the owner's words (branch 5). Never saved. */
+export function draftFlow(workspaceId: string, request: string): Promise<FlowDraft> {
+  return apiPostJson(`/api/flows/draft?${ws(workspaceId)}`, { request });
+}
+
+export const DRAFT_REQUEST_MAX_CHARS = 2000;
 
 export function fetchFlow(flowId: string): Promise<FlowSummary> {
   return apiGetJson(`/api/flows/${id(flowId)}`);

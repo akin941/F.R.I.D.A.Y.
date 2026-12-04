@@ -565,6 +565,9 @@ AI_PURPOSE_TIERS = {
     # Phase 14 branch 2b (ADR-019): a flow's `llm` step (fenced data,
     # personal-data providers only, the `flows` budget).
     "flows.llm": "cheap",
+    # Phase 14 branch 5: the flow drafter (owner present, structured JSON
+    # out, re-validated; personal-data providers only, the `flows` budget).
+    "flows.draft": "mid",
     # Phase 12 D15/D18: the per-turn instruction-skill matcher (the `skills`
     # budget; a timeout or refusal means "no skill").
     "skills.match": "cheap",
@@ -686,7 +689,8 @@ AI_BUDGET_PROACTIVE_DAILY_USD = env("AI_BUDGET_PROACTIVE_DAILY_USD", default="0.
 # steps, created once by the ai_core data migration 0014 (and
 # `seed_ai_defaults`), owner-editable afterwards. A refused call fails the
 # step (`budget_exceeded`).
-AI_FLOWS_PURPOSES = ("flows.llm",)
+# Branch 5 adds the attended drafter (`flows.draft`) to the same row.
+AI_FLOWS_PURPOSES = ("flows.llm", "flows.draft")
 AI_BUDGET_FLOWS_MONTHLY_USD = env("AI_BUDGET_FLOWS_MONTHLY_USD", default="3")
 AI_BUDGET_FLOWS_DAILY_USD = env("AI_BUDGET_FLOWS_DAILY_USD", default="0.25")
 # Phase 12 D18: the `skills` cap over the instruction-skill purposes (5 USD
@@ -1481,3 +1485,6 @@ FLOWS_WEBHOOK_PER_MINUTE = env.int("FLOWS_WEBHOOK_PER_MINUTE", default=30)
 # such as flow webhook secrets. Never in the database; back it up with the
 # age key. Empty = webhook secrets cannot be created.
 FRIDAY_CREDENTIAL_KEY = env("FRIDAY_CREDENTIAL_KEY", default="")
+# Branch 5: drafts the assistant may write per workspace per day (each is
+# one `flows.draft` gateway call); more is refused with 429.
+FLOWS_DRAFTS_PER_DAY = env.int("FLOWS_DRAFTS_PER_DAY", default=20)

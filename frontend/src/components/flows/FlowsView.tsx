@@ -16,11 +16,14 @@ import { ProblemList } from "@/components/flows/ProblemList";
 import { useWorkspace } from "@/contexts/workspace-context";
 import { errorMessage } from "@/lib/api-client";
 import {
+  DRAFT_REQUEST_MAX_CHARS,
   NEW_FLOW_TEMPLATE,
   VERSION_STATUS_LABELS,
   createFlow,
   describeTrigger,
+  draftFlow,
   fetchFlows,
+  flowErrorMessage,
   problemsOf,
   type FlowSummary,
   type Problem,
@@ -52,6 +55,9 @@ export function FlowsView() {
   const [busy, setBusy] = useState(false);
   const [name, setName] = useState("");
   const [definition, setDefinition] = useState(NEW_FLOW_TEMPLATE);
+  const [describe, setDescribe] = useState("");
+  const [notice, setNotice] = useState<string | null>(null);
+  const [drafting, setDrafting] = useState(false);
   const current = useRef<string | null>(null);
 
   const load = useCallback(async (id: string) => {
@@ -72,9 +78,42 @@ export function FlowsView() {
   }, [workspaceId, load]);
   /* eslint-enable react-hooks/set-state-in-effect */
 
+  async function askDraft() {
+    if (!workspaceId) return;
+    const edited = definition.trim() !== NEW_FLOW_TEMPLATE.trim() && definition.trim() !== "";
+    if (edited && !window.confirm("Editördeki tanımın yerine Friday'in taslağı konacak. Devam edilsin mi?")) {
+      return;
+    }
+    const asked = workspaceId;
+    setError(null);
+    setProblems([]);
+    setNotice(null);
+    setBusy(true);
+    setDrafting(true);
+    try {
+      const draft = await draftFlow(asked, describe.trim());
+      // The owner switched workspace meanwhile: this draft is not for it.
+      if (current.current !== asked) return;
+      setName(draft.name);
+      setDefinition(`${JSON.stringify(draft.definition, null, 2)}\n`);
+      setProblems(draft.problems);
+      setNotice(
+        draft.problems.length > 0
+          ? "Friday bir taslak yazdı ama düzeltilmesi gereken yerler var. Aşağıdaki editörde düzelt, sonra kaydet."
+          : "Friday bir taslak yazdı. Aşağıdaki editörde gözden geçir; kaydedip onaylayana kadar hiçbir şey çalışmaz.",
+      );
+    } catch (err) {
+      if (current.current === asked) setError(flowErrorMessage(err, "Taslak yazılamadı."));
+    } finally {
+      setBusy(false);
+      setDrafting(false);
+    }
+  }
+
   async function submit() {
     if (!workspaceId) return;
     setError(null);
+    setNotice(null);
     setProblems([]);
     const parsed = parseDefinition(definition);
     if ("error" in parsed) {
@@ -111,6 +150,11 @@ export function FlowsView() {
           <AlertDescription>{error}</AlertDescription>
         </Alert>
       ) : null}
+      {notice ? (
+        <Alert data-testid="flow-draft-notice">
+          <AlertDescription>{notice}</AlertDescription>
+        </Alert>
+      ) : null}
       {problems.length > 0 ? <ProblemList problems={problems} /> : null}
       {flows === null && !error ? <p className="text-sm text-muted-foreground">Yükleniyor…</p> : null}
       {flows !== null && flows.length === 0 ? (
@@ -125,6 +169,44 @@ export function FlowsView() {
           ))}
         </ul>
       ) : null}
+
+      <Card>
+        <CardHeader>
+          <CardTitle className="text-base">Friday&apos;e tarif et</CardTitle>
+          <p className="text-sm text-muted-foreground">
+            Ne olmasını istediğini kendi sözlerinle yaz; Friday bunu bir akış taslağına çevirip
+            aşağıdaki editöre koyar. Taslak kaydedilmez ve çalışmaz: kaydetmek ve onaylamak senin
+            elinde.
+          </p>
+        </CardHeader>
+        <CardContent>
+          <form
+            className="flex flex-col gap-2"
+            onSubmit={(event) => {
+              event.preventDefault();
+              void askDraft();
+            }}
+          >
+            <Label htmlFor="flow-describe" className="sr-only">
+              Akış tarifi
+            </Label>
+            <Textarea
+              id="flow-describe"
+              value={describe}
+              rows={3}
+              maxLength={DRAFT_REQUEST_MAX_CHARS}
+              placeholder="Örneğin: Her hafta içi sabah 9'da takvimimdeki toplantıları özetleyip bana bildir."
+              disabled={busy}
+              onChange={(event) => setDescribe(event.target.value)}
+            />
+            <div>
+              <Button type="submit" variant="outline" disabled={busy || !describe.trim()}>
+                {drafting ? "Friday yazıyor…" : "Taslak yaz"}
+              </Button>
+            </div>
+          </form>
+        </CardContent>
+      </Card>
 
       <Card>
         <CardHeader>
