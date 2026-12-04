@@ -165,6 +165,8 @@ def test_an_unknown_or_trashed_feed_is_target_missing(net, feed, owner, workspac
         "https://localhost/feed",
         "https://internal.example.net/feed",
         "ftp://x.example.org/",
+        "https://[abc/",
+        "https://\u212a.example.org/feed",
     ],
 )
 def test_bad_urls_are_refused_on_save(net, owner, workspace, url):

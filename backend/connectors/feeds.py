@@ -57,9 +57,12 @@ def require_feeds_owner_web(*, actor, workspace, channel, effect="feed_write"):
 
 def check_feed_url(url, *, resolve=True, resolver=None):
     """`(host, path_with_query)` of an acceptable feed URL, or FeedError."""
-    if not isinstance(url, str) or len(url) > FEED_URL_MAX_CHARS:
-        raise FeedError("Not a feed URL.")
-    parts = urlsplit(url.strip())
+    if not isinstance(url, str) or len(url) > FEED_URL_MAX_CHARS or not url.isascii():
+        raise FeedError("Not a feed URL (ASCII only; use the punycode form).")
+    try:
+        parts = urlsplit(url.strip())
+    except ValueError:
+        raise FeedError("Not a feed URL.") from None
     if parts.scheme != "https" or parts.username or parts.password or parts.fragment:
         raise FeedError("A feed URL is https without credentials or fragment.")
     try:

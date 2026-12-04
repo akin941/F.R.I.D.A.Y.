@@ -74,7 +74,8 @@ _OPERATION = http_bridge.HttpOperation(
 def _text(value, limit):
     if not value:
         return ""
-    plain = html.unescape(_TAG_RE.sub(" ", value))
+    # Bounded before the regex: a hostile feed cannot make it scan 1 MB.
+    plain = html.unescape(_TAG_RE.sub(" ", value[: limit * 8]))
     return _SPACE_RE.sub(" ", plain).strip()[:limit]
 
 
