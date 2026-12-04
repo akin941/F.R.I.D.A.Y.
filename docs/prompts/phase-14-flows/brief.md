@@ -1,6 +1,7 @@
 # Phase 14 — Flows (brief)
 
-Status: written 2026-12-04 with the Friday v2 plan
+Status: written 2026-12-04 with the Friday v2 plan; revised the same day
+after an independent review (REVISE)
 (`docs/research/2026-12-friday-v2-plan.md` §D Phase 14) and ADR-019
 (Proposed). Integration branch: `integ/phase-13` (the owner renames it).
 
@@ -27,52 +28,96 @@ ADR-019's per-version allowlist.
   bounded by `FLOWS_STEP_OUTPUT_MAX_BYTES`, error code, duration).
 - **D3 Definition schema v1** (strict; unknown keys refused):
   `{"schema": 1, "trigger": {"kind": "manual"}, "steps": [...]}`.
-  Every step has `id` (`[a-z][a-z0-9_]{0,31}`, unique across the
-  definition), `kind`, optional `when` (a condition; false → `skipped`).
-  Kinds in branch 1:
-  - `read` — `tool` (a registered read tool name), `args` (object whose
+  Every step has `id` (`[a-z][a-z0-9_]{0,31}`, unique across the whole
+  definition including nested steps, not a template root name), `kind`,
+  optional `when` (a condition; false → the step is `skipped`). Kinds in
+  branch 1:
+  - `read` — `tool` (a registered, **sync**, context-free read tool:
+    `mode="async"` and `accepts_context` tools are refused in v1),
+    `args` (an object; nested objects and lists are rendered recursively;
     string values may be templates);
   - `transform` — `set` (object of field → template or literal);
-  - `foreach` — `items` (template resolving to a list), `as` (name),
-    `steps` (nested, depth ≤ 2), at most `FLOWS_FOREACH_MAX_ITEMS`;
-  - `notify` — `text` (template ≤ 500 chars after rendering), recorded
-    on the run's messages.
+  - `foreach` — `items` (a template resolving to a list), `as` (the loop
+    variable name, default `item`; may not be `input`, `steps`, `now`),
+    `steps` (nested; foreach depth ≤ 2); at most
+    `FLOWS_FOREACH_MAX_ITEMS` iterations, the rest refused as
+    `limit_exceeded`;
+  - `notify` — `text` (template, ≤ 500 chars after rendering), recorded on
+    the run's `messages` as plain text (branch 3 bridges it to notices).
   Conditions: `{"left": tmpl, "op": eq|ne|gt|ge|lt|le|contains|empty|
-  not_empty, "right": tmpl|literal}`. Limits: ≤ `FLOWS_MAX_STEPS` steps
-  in total, definition ≤ 32 KB.
-- **D4 Templates.** `{{ path | filter ... }}` only. Paths start at
-  `input`, `steps.<id>` (a step's output), `item` / the `as` name inside
-  `foreach`, `now`. Filters (closed): `length`, `upper`, `lower`,
-  `trim`, `first`, `last`, `join:<sep>`, `default:<value>`,
-  `truncate:<n>`, `json`, `keys`. No attribute access to Python objects,
-  no calls, no `eval`; outputs are JSON values. A missing path is
-  `null`. A whole-string template keeps the value's type; a mixed
-  string renders to text.
-- **D5 Execution (branch 1: manual only).** `POST
-  /api/v1/flows/<id>/runs` by the owner over the web runs the flow's
-  latest version — in branch 1 a draft may be run manually (attended)
-  for testing; branch 2 restricts unattended runs to approved versions.
-  The run executes in a Celery task as the owner, channel web; read
-  steps go through `tools.registry.run_read_tool` (the only sanctioned
-  call site), so their audit rows, data classes and refusals are the
-  read tool's own. A refusal or error fails the step and the run with a
-  closed code (`read_refused`, `read_failed`, `template_error`,
-  `limit_exceeded`, `invalid_definition`, `timeout`, `internal`); no
-  exception text is stored. Each step's output is scrubbed and bounded.
-- **D6 API (owner, web only, `for_actor()`).** `GET/POST /api/v1/flows`,
-  `GET/PATCH/DELETE /api/v1/flows/<id>`, `POST /api/v1/flows/<id>/versions`
-  (a new draft from a definition; validated), `GET
-  /api/v1/flows/<id>/versions`, `POST /api/v1/flows/<id>/runs`, `GET
-  /api/v1/flows/<id>/runs`, `GET /api/v1/flows/runs/<run_id>` (with step
-  runs). Deleting a flow is a trash move like other owner deletes
-  (ADR-009) — branch 1 may disable instead and leave trash to branch 4.
-- **D7 Audit.** `flow.created`, `flow.version_created`,
-  `flow.run_started`, `flow.run_finished` (status, error code, step
-  count — no content).
+  not_empty, "right": tmpl|literal}` (`right` omitted for the unary ops).
+  `eq`/`ne` compare JSON values; `gt/ge/lt/le` compare two numbers or two
+  strings, any other pair is `false`; `contains` is substring for
+  strings and membership for lists; `empty` is `null`, `""`, `[]` or
+  `{}`. Static limits: ≤ `FLOWS_MAX_STEPS` steps in the definition,
+  definition ≤ 32 KB. The version's sha256 is over canonical JSON
+  (sorted keys, `(",", ":")` separators, UTF-8).
+- **D4 Templates.** `{{ path | filter | filter:arg }}` only. Paths start at
+  `input` (the run's input object), `steps.<id>` (a step's output), the
+  foreach variable, or `now` (the run's start as an ISO 8601 string in
+  `TIME_ZONE`). Segments are names or list indexes (`steps.prs.data.0`).
+  Filters (closed): `length`, `upper`, `lower`, `trim`, `first`, `last`,
+  `join:<sep>`, `default:<value>`, `truncate:<n>`, `json`, `keys`; an
+  argument may be double-quoted (`join:", "`). No attribute access on
+  Python objects, no calls, no `eval`. A missing path is `null`. A string
+  that is exactly one template keeps the value's JSON type; a mixed
+  string renders each template to text (`null` → empty). Step outputs:
+  `read` → `{"text", "data", "truncated"}`; `transform` → the `set`
+  object; `foreach` → `{"count", "results"}` where `results` is a list
+  of each iteration's last step output; `notify` → `{"text"}`. A skipped
+  step's output is `null`. Inside a `foreach`, `steps.<id>` of an inner
+  step is the current iteration's output.
+- **D5 Execution (branch 1: manual, attended).** `POST
+  /api/v1/flows/<id>/runs` (owner, web) runs the flow's latest version —
+  a draft may run manually while the owner is present; branch 2 restricts
+  unattended runs to approved versions. The run executes in the Celery
+  task `flows.tasks.execute_run` (payload: the run id only), as the
+  owner; read steps use the web channel (an attended run, like a chat
+  turn) and go through `tools.registry.run_read_tool` (the only sanctioned
+  call site), so their audit rows, data classes and refusals are the read
+  tool's own; each step runs inside an audit-correlation scope with the
+  run id (ADR-019 decision 9). A refusal or error fails the step and the
+  run with a closed code: `read_refused`, `read_failed`,
+  `template_error`, `limit_exceeded`, `invalid_definition`, `timeout`,
+  `unattended_denied` (an `UnattendedDenied` — a `BaseException` — caught
+  by name per step and never swallowed by `except Exception`),
+  `internal`. No exception text is stored. Each step's output is
+  scrubbed (`memory.ingestion.scrubber.scrub_value`) and bounded by
+  `FLOWS_STEP_OUTPUT_MAX_BYTES` (a `read` output drops `data` and cuts
+  `text` first; any other oversized output fails as `limit_exceeded`).
+  Runtime limits: `FLOWS_MAX_EXECUTED_STEPS` executed steps per run
+  (every loop iteration counts) and `FLOWS_RUN_TIMEOUT_S` wall time,
+  checked between steps; the Celery task has a hard time limit slightly
+  above it, and a beat-free reaper on the next run request marks runs
+  stuck in `running` past twice the timeout as `failed`/`timeout`.
+  `FLOWS_RUNS_PER_DAY` per workspace: the run request is refused with
+  429 (`throttled`) before a row is created.
+- **D6 API (owner, web only; workspaces through `for_actor()`).**
+  `GET/POST /api/v1/flows`, `GET/PATCH /api/v1/flows/<id>` (name,
+  description, enabled), `POST /api/v1/flows/<id>/versions` (a new draft
+  from a definition; validated; numbered under a row lock on the flow),
+  `GET /api/v1/flows/<id>/versions`, `POST /api/v1/flows/<id>/runs`
+  (`{"input": {...}}` optional, ≤ 8 KB), `GET /api/v1/flows/<id>/runs`,
+  `GET /api/v1/flows/runs/<run_id>` (with step runs), `POST
+  /api/v1/flows/runs/<run_id>/cancel` (queued/running → `cancelled`,
+  checked between steps). Deleting a flow is ADR-009's trash move and
+  lands with the UI (branch 4); branch 1 disables. Permission matrix
+  (tests): owner web 200 (also in an owned firm workspace); `cli`,
+  `openai`, `hook` PATs, node secret, node voice token 401; non-owner
+  member, firm member, agent 403; anonymous 401; another user's
+  workspace or flow 404.
+- **D7 Audit.** `flow.created`, `flow.updated`, `flow.version_created`,
+  `flow.run_requested`, `flow.run_finished` (status, error code, step
+  count, executed steps — no content), `flow.run_cancelled`.
 - **D8 Settings.** `FLOWS_MAX_STEPS` (50), `FLOWS_FOREACH_MAX_ITEMS`
-  (100), `FLOWS_STEP_OUTPUT_MAX_BYTES` (16384), `FLOWS_RUN_TIMEOUT_S`
+  (100), `FLOWS_MAX_EXECUTED_STEPS` (500), `FLOWS_STEP_OUTPUT_MAX_BYTES`
+  (16384), `FLOWS_RUN_OUTPUT_MAX_BYTES` (262144), `FLOWS_RUN_TIMEOUT_S`
   (300), `FLOWS_RUNS_PER_DAY` (200 per workspace); documented in
   `.env.example`.
+- **D9 Later branches carry ADR-019 decisions 2–10** (allowlist with spec
+  fingerprints, scope/destination pinning, card caps and the decision
+  listener, the `flow` channel, context opened inside the task, subflow
+  and error-flow pinning, event depth, webhook controls).
 
 ## Branches
 1. `feat/p14-flows-core` — D1–D8, tests (schema, templates, engine,

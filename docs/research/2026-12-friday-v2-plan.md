@@ -196,6 +196,8 @@ Legend: **have** = shipped on `integ/phase-13`; **partial**; **gap**;
 | Skill marketplace auto-install | — | ClawHub | hub | — | **reject** (supply chain) |
 | WhatsApp (unofficial libraries) | Cloud API | Baileys | yes | — | **reject for now** (ToS, ban risk); Cloud API later |
 | RL / trajectory generation | — | — | Atropos | — | **reject** (not a personal-assistant need) |
+| Community node / package auto-install | community nodes | plugins | plugins | — | **reject** (supply chain; reviewed manifests only) |
+| Host exec / elevated exec (`system.run`) | Execute Command | yes | terminal | node `repo.command.run` allowlist | **reject** beyond the ADR-014 allowlist |
 | Hosted multi-user deployment | cloud | — | — | — | out of scope (personal-first) |
 
 ## D. Phases
@@ -226,13 +228,17 @@ amends ADR-016 D2.
   (if/else on a typed comparison), `foreach` (bounded loop), `wait`
   (duration), `approval` (propose a gated tool with arguments; the run
   pauses until the owner decides; rejection ends the branch), `notify`
-  (a Friday notice), `subflow` (another approved flow, depth ≤ 3).
+  (branch 1: recorded on the run; branch 3: also a Friday notice through
+  a registered bridge), `subflow` (another approved flow, depth ≤ 3).
 - **Triggers.** `manual` (web button, or a chat/voice proposal the owner
   confirms), `schedule` (cron expression or interval, owner-made only),
   `webhook` (loopback `POST /api/flows/hooks/<id>` with a per-flow secret
   and HMAC), `event` (an internal event: a new notice, a task due, a
   connector poll delta — P15 adds app events).
-- **ADR-019 rules.** Only an *approved* version runs. Approval is
+- **ADR-019 rules** (revised after review: argument scope/destination
+  pinning, card caps, a `flow` channel, the context opened inside the run
+  task, audit correlation by run id). Only an *approved* version runs
+  unattended. Approval is
   per-version in the web UI by the owner (like SKILL.md versions); any
   edit makes a new draft. An unattended run may execute exactly the read
   tools and LLM purposes listed in its approved version (an allowlist
@@ -391,4 +397,6 @@ on the audit view.
 ## G. Implementation status
 
 - 2026-12-04: this plan written (branch `docs/v2-plan`). Phase 14 brief
-  and ADR-019 (Proposed) added with it. Next: `feat/p14-flows-core`.
+  and ADR-019 (Proposed) added with it; revised after an independent
+  review (REVISE, 15 points: ADR-019 decisions 3-10, brief D3-D9, two
+  more rejects, the ADR-016 amendment note). Next: `feat/p14-flows-core`.
