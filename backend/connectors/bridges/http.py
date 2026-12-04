@@ -1,0 +1,459 @@
+"""Declarative HTTP bridges (Phase 15 D3, ADR-010 amendment 2026-12-04).
+
+A keyless or vault-keyed public REST API becomes a connector by a
+reviewed manifest module that lists `HttpOperation`s and exports
+`BRIDGE = HttpBridge(OPERATIONS)` -- no new Python per API. The manifest
+is an ordinary `native` manifest: the read pipeline (serializer, scope
+check, per-call class, scrub, size cap, fence, `connector.read` audit) is
+unchanged; only the last hop is this executor.
+
+An operation declares: one host (a fixed DNS name, or a template whose
+only parameter is a closed enum, e.g. `{lang}.wikipedia.org`), a path
+template (segments typed by the serializer, percent-encoded, never `.`
+or `..`), a query mapping (argument -> parameter, or a literal), a
+response **projection** (only declared fields survive; lists capped), a
+byte cap, a cache TTL, an optional vault credential and an optional count
+of same-host https redirects. Its pin is the sha256 of that declared
+shape, so widening an operation is a reviewed manifest change.
+
+The executor (`fetch_json`) never trusts the network:
+- the SSRF guard (`connectors.http_guard`): a DNS name only, every
+  resolved address public; the connection goes to that validated IP
+  literal with the `Host` header and TLS SNI/verification set to the
+  hostname (no DNS rebinding between check and connect), a fresh client
+  per request (no pooled connection reused across hosts);
+- `trust_env=False` (no proxy env), `Accept-Encoding: identity` (a
+  compressed body is refused), redirects not followed except declared
+  same-host https ones (the guard re-run on each hop, the credential
+  never re-sent across hosts);
+- a total deadline, a streamed byte cap, a content-type allowlist and a
+  JSON depth cap;
+- a per-manifest fixed-window rate limit (shared across workspaces) that
+  fails `rate_limited`, an upstream 429 / `Retry-After` honoured the
+  same way, and a short cache of public (credential-less) results keyed
+  on the operation and the argument hash.
+No error text from upstream ever leaves: closed codes only.
+"""
+
+import hashlib
+import json
+import re
+import time
+from dataclasses import dataclass, field
+from typing import Any
+from urllib.parse import quote, urljoin, urlsplit
+
+import httpx
+from django.conf import settings
+from django.core.cache import cache
+
+from connectors import http_guard
+from connectors.bridges import NativeHealth
+from connectors.mcp_client import CallResult, ConnectorError
+
+JSON_TYPES = ("application/json",)
+MAX_JSON_DEPTH = 32
+MAX_FANOUT = 30
+_PLACEHOLDER = re.compile(r"\{([a-z][a-z0-9_]{0,31})\}")
+_RESERVED_HEADERS = frozenset(
+    {
+        "host",
+        "user-agent",
+        "accept",
+        "accept-encoding",
+        "content-length",
+        "content-type",
+        "transfer-encoding",
+        "connection",
+        "cookie",
+        "referer",
+    }
+)
+_HOST_TEMPLATE = re.compile(r"\A[a-z0-9.\-{}_]+\Z")
+
+# Tests swap this for an `httpx.MockTransport`; production uses the default.
+_transport = None
+_resolver = None
+
+
+@dataclass(frozen=True)
+class HttpOperation:
+    """One declared GET. See the module docstring."""
+
+    server_tool: str
+    host: str
+    path: str
+    query: dict = field(default_factory=dict)  # param -> "arg:<name>" | literal
+    host_params: dict = field(default_factory=dict)  # name -> tuple of allowed values
+    projection: Any = None  # see `project`
+    list_cap: int = 20
+    max_bytes: int = 262_144
+    cache_seconds: int = 300
+    same_host_redirects: int = 0
+    credential: str = ""  # a vault name bound to this manifest
+    auth: str = ""  # "" | "bearer" | "header:<Name>"
+    accept: tuple = JSON_TYPES
+
+    def shape(self) -> dict:
+        return {
+            "server_tool": self.server_tool,
+            "host": self.host,
+            "path": self.path,
+            "query": dict(sorted(self.query.items())),
+            "host_params": {k: list(v) for k, v in sorted(self.host_params.items())},
+            "projection": self.projection,
+            "list_cap": self.list_cap,
+            "max_bytes": self.max_bytes,
+            "same_host_redirects": self.same_host_redirects,
+            "credential": self.credential,
+            "auth": self.auth,
+            "accept": list(self.accept),
+        }
+
+    def pin(self) -> str:
+        material = json.dumps(self.shape(), sort_keys=True, separators=(",", ":"), default=str)
+        return hashlib.sha256(material.encode()).hexdigest()
+
+
+def validate_operation(op: HttpOperation) -> None:
+    """Boot-time check (a programming error in a reviewed commit)."""
+    if not _HOST_TEMPLATE.match(op.host):
+        raise ValueError(f"{op.server_tool}: bad host {op.host!r}")
+    host_names = set(_PLACEHOLDER.findall(op.host))
+    if host_names != set(op.host_params):
+        raise ValueError(f"{op.server_tool}: host parameters must be declared enums")
+    for values in op.host_params.values():
+        if not values or not all(re.match(r"\A[a-z0-9-]{1,20}\Z", v) for v in values):
+            raise ValueError(f"{op.server_tool}: host parameter values must be short labels")
+    if host_names:
+        sample = op.host
+        for name in host_names:
+            sample = sample.replace("{" + name + "}", op.host_params[name][0])
+        http_guard.check_host(sample)
+    else:
+        http_guard.check_host(op.host)
+    if not op.path.startswith("/") or "?" in op.path or "#" in op.path:
+        raise ValueError(f"{op.server_tool}: path must be absolute without query")
+    if op.auth and not op.credential:
+        raise ValueError(f"{op.server_tool}: auth needs a credential name")
+    if op.auth not in ("", "bearer") and not re.match(r"\Aheader:[A-Za-z0-9-]{1,40}\Z", op.auth):
+        raise ValueError(f"{op.server_tool}: unknown auth {op.auth!r}")
+    if op.auth.startswith("header:") and op.auth[7:].lower() in _RESERVED_HEADERS:
+        raise ValueError(f"{op.server_tool}: {op.auth[7:]} cannot carry a credential")
+    if not 0 <= op.same_host_redirects <= 2 or not 1 <= op.list_cap <= 100:
+        raise ValueError(f"{op.server_tool}: bounds out of range")
+
+
+# --- request building ---
+
+
+def _segment(value) -> str:
+    text = str(value)
+    if text in ("", ".", "..") or "/" in text or "\\" in text:
+        raise ConnectorError("not_allowed")
+    return quote(text, safe="")
+
+
+def build_target(op: HttpOperation, arguments: dict) -> tuple[str, str, dict]:
+    """`(host, path, params)` for the call. Host parameters must be one of
+    the declared values; path parameters are single encoded segments."""
+    host = op.host
+    for name, allowed in op.host_params.items():
+        value = arguments.get(name)
+        if value not in allowed:
+            raise ConnectorError("not_allowed")
+        host = host.replace("{" + name + "}", value)
+    path = _PLACEHOLDER.sub(lambda m: _segment(arguments.get(m.group(1), "")), op.path)
+    params = {}
+    for param, source in op.query.items():
+        if isinstance(source, str) and source.startswith("arg:"):
+            value = arguments.get(source[4:])
+            if value is None or value == "":
+                continue
+            params[param] = str(value).lower() if isinstance(value, bool) else str(value)
+        else:
+            params[param] = str(source)
+    return host, path, params
+
+
+# --- the guarded fetch ---
+
+
+def _deadline_left(deadline: float) -> float:
+    left = deadline - time.monotonic()
+    if left <= 0:
+        raise ConnectorError("timeout")
+    return left
+
+
+def _check_depth(value, depth=0):
+    if depth > MAX_JSON_DEPTH:
+        raise ConnectorError("protocol_error")
+    if isinstance(value, dict):
+        for item in value.values():
+            _check_depth(item, depth + 1)
+    elif isinstance(value, list):
+        for item in value:
+            _check_depth(item, depth + 1)
+
+
+def _redirect_target(host: str, path: str, location):
+    """A declared same-host https redirect: `(path, params)`, or refused.
+    Relative, absolute and scheme-relative forms resolve against the
+    current URL; the result must stay https on the same host and port."""
+    if not location or "\\" in location or any(ch in location for ch in "\r\n"):
+        raise ConnectorError("not_allowed")
+    target = urlsplit(urljoin(f"https://{host}{path}", location))
+    if target.scheme != "https" or (target.hostname or "") != host:
+        raise ConnectorError("not_allowed")
+    if target.port not in (None, 443) or target.username or target.password:
+        raise ConnectorError("not_allowed")
+    if not target.path.startswith("/"):
+        raise ConnectorError("not_allowed")
+    return target.path, httpx.QueryParams(target.query)
+
+
+def fetch(op: HttpOperation, host: str, path: str, params: dict, *, headers: dict, deadline):
+    """One guarded GET (+ declared same-host redirects). Returns
+    `(content_type, body_bytes)`; raises `ConnectorError` with a closed code."""
+    redirects_left = op.same_host_redirects
+    while True:
+        try:
+            address = http_guard.resolve_public(
+                host, **({"resolver": _resolver} if _resolver else {})
+            )
+        except http_guard.GuardRefused as exc:
+            raise ConnectorError("not_allowed") from exc
+        # httpx timeouts are per phase (connect, write, each read); the total
+        # deadline is re-checked between chunks, so one call may overshoot
+        # it by at most one phase timeout.
+        timeout = min(_deadline_left(deadline), float(settings.CONNECTOR_READ_TIMEOUT_SECONDS))
+        try:
+            url = httpx.URL(scheme="https", host=address, port=443, path=path, params=params)
+        except (httpx.InvalidURL, ValueError):
+            raise ConnectorError("protocol_error") from None
+        request_headers = {
+            "Host": host,
+            "User-Agent": settings.FRIDAY_HTTP_USER_AGENT,
+            "Accept": ", ".join(op.accept),
+            "Accept-Encoding": "identity",
+            **headers,
+        }
+        with httpx.Client(
+            transport=_transport, timeout=timeout, follow_redirects=False, trust_env=False
+        ) as client:
+            request = client.build_request(
+                "GET", url, headers=request_headers, extensions={"sni_hostname": host}
+            )
+            try:
+                response = client.send(request, stream=True)
+            except httpx.TimeoutException:
+                raise ConnectorError("timeout") from None
+            except httpx.HTTPError:
+                raise ConnectorError("transport_error") from None
+            try:
+                if response.status_code in (301, 302, 303, 307, 308) and redirects_left > 0:
+                    path, params = _redirect_target(host, path, response.headers.get("location"))
+                    redirects_left -= 1
+                    continue
+                if response.status_code == 429:
+                    raise ConnectorError("rate_limited")
+                if response.status_code == 404:
+                    raise ConnectorError("target_missing")
+                if response.status_code != 200:
+                    raise ConnectorError("protocol_error")
+                encoding = response.headers.get("content-encoding", "identity").lower()
+                if encoding not in ("", "identity"):
+                    raise ConnectorError("protocol_error")
+                content_type = (
+                    response.headers.get("content-type", "").split(";")[0].strip().lower()
+                )
+                json_ok = "application/json" in op.accept and content_type.endswith("+json")
+                if content_type not in op.accept and not json_ok:
+                    raise ConnectorError("protocol_error")
+                body = bytearray()
+                for chunk in response.iter_raw():
+                    body.extend(chunk)
+                    if len(body) > op.max_bytes:
+                        raise ConnectorError("protocol_error")
+                    _deadline_left(deadline)
+                return content_type, bytes(body)
+            except httpx.TimeoutException:
+                raise ConnectorError("timeout") from None
+            except httpx.HTTPError:
+                raise ConnectorError("transport_error") from None
+            finally:
+                response.close()
+
+
+def parse_json(body: bytes):
+    def refuse_constant(name):
+        raise ValueError(name)  # NaN / Infinity are not JSON
+
+    try:
+        value = json.loads(body.decode("utf-8"), parse_constant=refuse_constant)
+    except (UnicodeDecodeError, ValueError, RecursionError, MemoryError):
+        raise ConnectorError("protocol_error") from None
+    _check_depth(value)
+    return value
+
+
+# --- projection ---
+
+
+def _get(value, path: str):
+    for part in path.split(".") if path else []:
+        if isinstance(value, dict):
+            value = value.get(part)
+        elif isinstance(value, list) and part.isdigit():
+            index = int(part)
+            value = value[index] if index < len(value) else None
+        else:
+            return None
+    return value
+
+
+def _scalar(value):
+    if isinstance(value, (str, int, float, bool)) or value is None:
+        return value[:2000] if isinstance(value, str) else value
+    return None
+
+
+def project(data, spec, list_cap):
+    """Keep only what the spec names. A spec is `{out: "dotted.path"}`
+    (a scalar), `{out: ("list.path", {sub spec})}` (a list of projected
+    items, capped) or `{out: ("list.path", "item.path")}` (a list of
+    scalars, capped). Anything not named never leaves."""
+    out = {}
+    for key, rule in spec.items():
+        if isinstance(rule, str):
+            out[key] = _scalar(_get(data, rule))
+        else:
+            path, inner = rule
+            items = _get(data, path)
+            if not isinstance(items, list):
+                out[key] = []
+                continue
+            items = items[:list_cap]
+            if isinstance(inner, dict):
+                out[key] = [project(item, inner, list_cap) for item in items]
+            else:
+                out[key] = [_scalar(_get(item, inner)) for item in items]
+    return out
+
+
+# --- rate limit and cache ---
+
+
+def _take_rate_slot(manifest_name: str) -> None:
+    window = int(time.time() // 60)
+    key = f"connectors:http:rate:{manifest_name}:{window}"
+    limit = int(getattr(settings, "CONNECTOR_HTTP_PER_MINUTE", 30))
+    try:
+        cache.add(key, 0, 120)
+        used = cache.incr(key)
+    except Exception:  # noqa: BLE001 -- a cache outage fails closed
+        raise ConnectorError("rate_limited") from None
+    if used > limit:
+        raise ConnectorError("rate_limited")
+
+
+def _cache_key(manifest_name, op, arguments):
+    material = json.dumps(arguments, sort_keys=True, default=str)
+    digest = hashlib.sha256(f"{op.pin()}:{material}".encode()).hexdigest()
+    return f"connectors:http:cache:{manifest_name}:{digest}"
+
+
+def _secrets(headers: dict) -> list[str]:
+    values = []
+    for value in headers.values():
+        values.append(value)
+        if value.startswith("Bearer "):
+            values.append(value[len("Bearer ") :])
+    return values
+
+
+# --- the bridge ---
+
+
+@dataclass(frozen=True)
+class HttpBridge:
+    """The `BRIDGE` of a declarative HTTP manifest module."""
+
+    operations: tuple
+    server_name: str = "http"
+    needs_workspace: bool = True
+
+    def __post_init__(self):
+        names = [op.server_tool for op in self.operations]
+        if len(names) != len(set(names)):
+            raise ValueError("duplicate operation")
+        for op in self.operations:
+            validate_operation(op)
+
+    def operation(self, server_tool):
+        return next((op for op in self.operations if op.server_tool == server_tool), None)
+
+    def pins(self) -> dict:
+        return {op.server_tool: op.pin() for op in self.operations}
+
+    def _auth_headers(self, manifest, op, workspace):
+        if not op.credential:
+            return {}
+        from connectors.credentials import CredentialUnavailable, credential_value
+
+        try:
+            _kind, value = credential_value(workspace, manifest.name, op.credential)
+        except CredentialUnavailable:
+            raise ConnectorError("not_configured") from None
+        if op.auth == "bearer":
+            return {"Authorization": f"Bearer {value}"}
+        return {op.auth.split(":", 1)[1]: value}
+
+    def call_tool(
+        self, manifest, *, server_tool, arguments, schema_sha256, timeout, workspace=None
+    ):
+        op = self.operation(server_tool)
+        if op is None:
+            raise ConnectorError("tool_missing")
+        if op.pin() != schema_sha256:
+            raise ConnectorError("pin_mismatch")
+        cacheable = not op.credential and op.cache_seconds > 0
+        key = _cache_key(manifest.name, op, arguments) if cacheable else None
+        if key is not None:
+            cached = cache.get(key)
+            if cached is not None:
+                return CallResult(
+                    texts=(), structured=cached, is_error=False, dropped_blocks=0, listing=None
+                )
+        _take_rate_slot(manifest.name)
+        deadline = time.monotonic() + max(1.0, float(timeout))
+        host, path, params = build_target(op, arguments)
+        headers = self._auth_headers(manifest, op, workspace)
+        _content_type, body = fetch(op, host, path, params, headers=headers, deadline=deadline)
+        data = parse_json(body)
+        structured = project(data, op.projection, op.list_cap) if op.projection else None
+        if structured is None:
+            raise ConnectorError("protocol_error")
+        if headers:
+            # A response that echoes the credential never leaves the bridge.
+            dumped = json.dumps(structured, ensure_ascii=False)
+            if any(secret and secret in dumped for secret in _secrets(headers)):
+                raise ConnectorError("protocol_error")
+        if key is not None:
+            cache.set(key, structured, op.cache_seconds)
+        return CallResult(
+            texts=(), structured=structured, is_error=False, dropped_blocks=0, listing=None
+        )
+
+    def check_health(self, manifest, *, timeout):
+        """No network call: an operation is `ok` when its manifest pin still
+        matches its declared shape."""
+        pins = self.pins()
+        tools = {
+            policy.name: (
+                "ok" if pins.get(policy.server_tool) == policy.schema_sha256 else "mismatch"
+            )
+            for policy in manifest.tools
+        }
+        return NativeHealth(self.server_name, "1", tools=tools)

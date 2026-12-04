@@ -81,6 +81,9 @@ class ConnectorError(Exception):
             # allowlist no longer admits at execution time.
             "target_missing",
             "not_allowed",
+            # Phase 15 D3 (declarative HTTP bridges): the per-manifest rate
+            # limit or an upstream 429 refused the call.
+            "rate_limited",
         }
     )
 

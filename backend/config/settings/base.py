@@ -1488,6 +1488,14 @@ FRIDAY_CREDENTIAL_KEY = env("FRIDAY_CREDENTIAL_KEY", default="")
 # Phase 15 D2: the previous key during a rotation (values made with it still
 # decrypt until `manage.py rotate_credential_key` re-encrypts them).
 FRIDAY_CREDENTIAL_KEY_PREVIOUS = env("FRIDAY_CREDENTIAL_KEY_PREVIOUS", default="")
+# Phase 15 D3: declarative HTTP connectors. The User-Agent every request
+# sends (public APIs such as Wikimedia ask for a descriptive one; add a
+# contact if you like -- never set by Friday to the owner's name or email)
+# and calls per connector per minute (shared across workspaces).
+FRIDAY_HTTP_USER_AGENT = env(
+    "FRIDAY_HTTP_USER_AGENT", default="FridayOS/1.0 (self-hosted personal assistant)"
+)
+CONNECTOR_HTTP_PER_MINUTE = env.int("CONNECTOR_HTTP_PER_MINUTE", default=30)
 # Branch 5: drafts the assistant may write per workspace per day (each is
 # one `flows.draft` gateway call); more is refused with 429.
 FLOWS_DRAFTS_PER_DAY = env.int("FLOWS_DRAFTS_PER_DAY", default=20)

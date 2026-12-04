@@ -88,6 +88,10 @@ reach a prompt, a payload, an audit row, a URL or a log line.
   decrypts) ships in this branch.
 
 ### D3 Declarative HTTP connector — branch 3
+- **Implemented as** a declarative bridge for `native` manifests
+  (`connectors/bridges/http.py`, `HttpBridge(OPERATIONS)`) rather than a
+  separate manifest kind: the native dispatch, pin beat and read pipeline
+  are reused unchanged (ADR-010 amendment 2026-12-04).
 - **Governance.** A new manifest kind `http` (an ADR-010 amendment and a
   `mcp-governance.md` section in this branch; the twin template gains:
   hosts, outbound fields, User-Agent, licence/terms, rate limit,
