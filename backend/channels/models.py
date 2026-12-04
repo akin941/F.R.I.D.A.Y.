@@ -122,6 +122,8 @@ class InboundMessage(WorkspaceScopedModel, TimestampedModel):
         ANSWERED = "answered"
         NOT_DIRECT = "not_direct"
         PAIRING = "pairing"
+        # A chat command (Telegram `/link <code>`) answered instead of a turn.
+        COMMAND = "command"
         UNKNOWN_SENDER = "unknown_sender"
         REVOKED = "revoked"
         DISABLED = "disabled"

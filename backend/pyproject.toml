@@ -574,6 +574,11 @@ ignore_imports = [
     "assistant.tests.** -> connectors.**",
     # Branch 6: the curator's D2 test calls a connector read inside its run.
     "skills.tests.test_curator_unattended -> connectors.**",
+    # Phase 16 D3: `integrations` routes Telegram into `channels`, whose
+    # Telegram adapter reads its bot token from the credential vault
+    # (`channels` may import `connectors.credentials`, D1). That edge is
+    # channels' own; integrations still never imports `connectors`.
+    "channels.adapters.telegram -> connectors.credentials",
 ]
 
 # harness may import connectors (the `github_open_pr` gate, PR/CI reads)
@@ -856,8 +861,12 @@ forbidden_modules = ["config", "assistant", "knowledge", "tasks", "approvals.vie
 # Phase 16 (ADR-020 Proposed, brief D1): `channels` may import core,
 # workspaces, accounts, audit, assistant, tools (to register `channel_send`,
 # D7) and the credential vault (`connectors.credentials`); it never imports
-# approvals (a channel turn creates no card), agents or flows. Only ops and
-# hud may import `channels`; the kernel apps below never do.
+# approvals (a channel turn creates no card), agents or flows. Only ops,
+# hud and integrations may import `channels`; the kernel apps below never do.
+# Phase 16 D3: Telegram moved onto `channels`, so `integrations` (which owns
+# the web-minted `/link` code and the webhook-mode view) imports `channels`
+# and registers `/link` as a channel command -- one-way: `channels` never
+# imports `integrations`.
 [[tool.importlinter.contracts]]
 name = "assistant, approvals, agents, tools, connectors, flows must not import channels (Phase 16 D1)"
 type = "forbidden"
@@ -865,10 +874,10 @@ source_modules = ["assistant", "approvals", "agents", "tools", "connectors", "fl
 forbidden_modules = ["channels"]
 
 [[tool.importlinter.contracts]]
-name = "channels must not import approvals, agents, flows (Phase 16 D1)"
+name = "channels must not import approvals, agents, flows, integrations (Phase 16 D1/D3)"
 type = "forbidden"
 source_modules = ["channels"]
-forbidden_modules = ["approvals", "agents", "flows"]
+forbidden_modules = ["approvals", "agents", "flows", "integrations"]
 # Tests assert the service-level refusal of every channel constant and that
 # a channel turn leaves no ApprovalRequest row (brief D1 "Cards").
 ignore_imports = [
