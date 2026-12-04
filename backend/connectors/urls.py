@@ -8,6 +8,9 @@ from connectors.views import (
     CredentialListView,
     CredentialRestoreView,
     CredentialRotateView,
+    FeedDetailView,
+    FeedListView,
+    FeedRestoreView,
     HomeDirectCallsView,
     HomeDirectSettingsView,
     HomeEntityCandidatesView,
@@ -18,6 +21,14 @@ from connectors.views import (
 urlpatterns = [
     path("connectors/bindings", ConnectorBindingListView.as_view(), name="connector-binding-list"),
     path("connectors/reads", ConnectorRecentReadsView.as_view(), name="connector-recent-reads"),
+    # Phase 15 D4: the owner's feed list.
+    path("connectors/feeds", FeedListView.as_view(), name="connector-feeds"),
+    path("connectors/feeds/<uuid:feed_id>", FeedDetailView.as_view(), name="connector-feed-detail"),
+    path(
+        "connectors/feeds/<uuid:feed_id>/restore",
+        FeedRestoreView.as_view(),
+        name="connector-feed-restore",
+    ),
     # Phase 15 D2: the credential vault.
     path("connectors/credentials", CredentialListView.as_view(), name="connector-credentials"),
     path(

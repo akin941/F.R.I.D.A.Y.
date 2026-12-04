@@ -200,26 +200,47 @@ def _check_depth(value, depth=0):
             _check_depth(item, depth + 1)
 
 
-def _redirect_target(host: str, path: str, location):
-    """A declared same-host https redirect: `(path, params)`, or refused.
+def _redirect_target(host: str, path: str, location, *, cross_host=False):
+    """A declared https redirect: `(host, path, params)`, or refused.
     Relative, absolute and scheme-relative forms resolve against the
-    current URL; the result must stay https on the same host and port."""
+    current URL; the result must stay https on port 443, on the same host
+    unless `cross_host` (feeds only: the new host goes through the guard
+    again, and no credential is ever attached to a feed)."""
     if not location or "\\" in location or any(ch in location for ch in "\r\n"):
         raise ConnectorError("not_allowed")
     target = urlsplit(urljoin(f"https://{host}{path}", location))
-    if target.scheme != "https" or (target.hostname or "") != host:
+    if target.scheme != "https" or not target.hostname:
         raise ConnectorError("not_allowed")
+    if not cross_host and target.hostname != host:
+        raise ConnectorError("not_allowed")
+    try:
+        new_host = http_guard.check_host(target.hostname)
+    except http_guard.GuardRefused:
+        raise ConnectorError("not_allowed") from None
     if target.port not in (None, 443) or target.username or target.password:
         raise ConnectorError("not_allowed")
     if not target.path.startswith("/"):
         raise ConnectorError("not_allowed")
-    return target.path, httpx.QueryParams(target.query)
+    return new_host, target.path, httpx.QueryParams(target.query)
 
 
-def fetch(op: HttpOperation, host: str, path: str, params: dict, *, headers: dict, deadline):
-    """One guarded GET (+ declared same-host redirects). Returns
-    `(content_type, body_bytes)`; raises `ConnectorError` with a closed code."""
-    redirects_left = op.same_host_redirects
+def fetch(
+    op: HttpOperation,
+    host: str,
+    path: str,
+    params: dict,
+    *,
+    headers: dict,
+    deadline,
+    cross_host_redirects: int = 0,
+):
+    """One guarded GET (+ declared redirects). Returns `(content_type,
+    body_bytes)`; raises `ConnectorError` with a closed code. Cross-host
+    redirects are for credential-less feeds only."""
+    if cross_host_redirects and headers:
+        raise ConnectorError("not_allowed")
+    cross_host = cross_host_redirects > 0
+    redirects_left = cross_host_redirects if cross_host else op.same_host_redirects
     while True:
         try:
             address = http_guard.resolve_public(
@@ -256,7 +277,9 @@ def fetch(op: HttpOperation, host: str, path: str, params: dict, *, headers: dic
                 raise ConnectorError("transport_error") from None
             try:
                 if response.status_code in (301, 302, 303, 307, 308) and redirects_left > 0:
-                    path, params = _redirect_target(host, path, response.headers.get("location"))
+                    host, path, params = _redirect_target(
+                        host, path, response.headers.get("location"), cross_host=cross_host
+                    )
                     redirects_left -= 1
                     continue
                 if response.status_code == 429:

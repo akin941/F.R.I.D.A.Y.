@@ -10,7 +10,7 @@ from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
-from connectors import credentials, home_direct, home_entities
+from connectors import credentials, feeds, home_direct, home_entities
 from connectors.manifest import get_manifest
 from connectors.models import (
     HOME_ENTITY_LABEL_MAX_CHARS,
@@ -504,3 +504,90 @@ class CredentialRestoreView(APIView):
         if credential is None:
             return Response(status=status.HTTP_404_NOT_FOUND)
         return Response(_credential_body(credential))
+
+
+# --- Phase 15 D4: the owner's feed list (owner, web, personal workspace) ---
+
+
+def _feed_body(feed):
+    return {
+        "id": str(feed.pk),
+        "workspace": str(feed.workspace_id),
+        "name": feed.name,
+        "url": feed.url,
+        "created_at": feed.created_at.isoformat(),
+        "deleted_at": feed.deleted_at.isoformat() if feed.deleted_at else None,
+    }
+
+
+class FeedListView(APIView):
+    """`GET /api/v1/connectors/feeds?workspace=<id>[&trashed=1]`; `POST`
+    adds one (`name`, `url`)."""
+
+    permission_classes = [IsAuthenticated, IsWebChannel]
+
+    def get(self, request):
+        workspace = _credential_workspace(request)
+        if workspace is None:
+            return Response(status=status.HTTP_404_NOT_FOUND)
+        try:
+            rows = feeds.list_feeds(
+                actor=request.user,
+                workspace=workspace,
+                channel=request_channel(request),
+                trashed=request.query_params.get("trashed") == "1",
+            )
+        except ConnectorServiceError as exc:
+            return _credential_refusal(exc)
+        return Response({"results": [_feed_body(row) for row in rows]})
+
+    def post(self, request):
+        workspace = _credential_workspace(request)
+        if workspace is None:
+            return Response(status=status.HTTP_404_NOT_FOUND)
+        body = request.data if isinstance(request.data, dict) else {}
+        try:
+            feed = feeds.add_feed(
+                actor=request.user,
+                workspace=workspace,
+                channel=request_channel(request),
+                name=body.get("name"),
+                url=body.get("url"),
+            )
+        except ConnectorServiceError as exc:
+            return _credential_refusal(exc)
+        return Response(_feed_body(feed), status=status.HTTP_201_CREATED)
+
+
+class FeedDetailView(APIView):
+    """`DELETE /api/v1/connectors/feeds/<id>` moves it to the trash."""
+
+    permission_classes = [IsAuthenticated, IsWebChannel]
+
+    def delete(self, request, feed_id):
+        try:
+            feed = feeds.trash_feed(
+                actor=request.user, channel=request_channel(request), feed_id=feed_id
+            )
+        except ConnectorServiceError as exc:
+            return _credential_refusal(exc)
+        if feed is None:
+            return Response(status=status.HTTP_404_NOT_FOUND)
+        return Response(status=status.HTTP_204_NO_CONTENT)
+
+
+class FeedRestoreView(APIView):
+    """`POST /api/v1/connectors/feeds/<id>/restore` (ADR-009)."""
+
+    permission_classes = [IsAuthenticated, IsWebChannel]
+
+    def post(self, request, feed_id):
+        try:
+            feed = feeds.restore_feed(
+                actor=request.user, channel=request_channel(request), feed_id=feed_id
+            )
+        except ConnectorServiceError as exc:
+            return _credential_refusal(exc)
+        if feed is None:
+            return Response(status=status.HTTP_404_NOT_FOUND)
+        return Response(_feed_body(feed))

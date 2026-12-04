@@ -13,6 +13,7 @@ from connectors.manifest import get_manifest, register_manifest
 
 BUILTIN = (
     "external_installation",
+    "feeds",
     "github",
     "google",
     "hacker_news",

@@ -5,6 +5,7 @@ import { Plug } from "lucide-react";
 import { useState } from "react";
 import { HomeDirectSettings } from "@/components/connectors/HomeDirectSettings";
 import { CredentialsPanel } from "@/components/connectors/CredentialsPanel";
+import { FeedsPanel } from "@/components/connectors/FeedsPanel";
 import { HomeEntitiesEditor } from "@/components/connectors/HomeEntitiesEditor";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -262,6 +263,9 @@ function ConnectorsForWorkspace({ workspaceId, personal = false }: { workspaceId
           <HomeEntitiesEditor workspaceId={workspaceId} onDirectChanged={() => setDirectVersion((v) => v + 1)} />
           <HomeDirectSettings workspaceId={workspaceId} refreshKey={directVersion} />
         </>
+      ) : null}
+      {personal && query.data?.some((b) => b.connector === "feeds" && b.bindable) ? (
+        <FeedsPanel workspaceId={workspaceId} />
       ) : null}
       {personal ? <CredentialsPanel workspaceId={workspaceId} /> : null}
       <RecentReads workspaceId={workspaceId} />

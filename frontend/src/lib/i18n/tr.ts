@@ -875,6 +875,9 @@ export const tr = {
     noDocuments: "Çöp kutusunda belge yok.",
     flows: "Akışlar",
     noFlows: "Çöp kutusunda akış yok.",
+    feeds: "Beslemeler",
+    noFeeds: "Çöp kutusunda besleme yok.",
+    feedsNote: "Silinen beslemeler okunmaz; geri yükleyebilirsin. Süre dolunca kalıcı olarak silinirler.",
     credentials: "Kimlik bilgileri",
     noCredentials: "Çöp kutusunda kimlik bilgisi yok.",
     credentialsNote:
