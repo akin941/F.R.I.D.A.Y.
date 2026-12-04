@@ -669,7 +669,7 @@ class HttpBridge:
         if op.reducer:
             try:
                 data = self.reducers[op.reducer](data)
-            except (TypeError, ValueError, KeyError, AttributeError):
+            except Exception:  # noqa: BLE001 -- any reducer failure fails closed
                 raise ConnectorError("protocol_error") from None
         structured = project(data, op.projection, op.list_cap) if op.projection else None
         if structured is None:

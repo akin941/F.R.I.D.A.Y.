@@ -323,6 +323,27 @@ def test_a_notion_page_is_created_only_after_approval_with_the_card_body(
     assert execution.status == "succeeded"
 
 
+def test_drafted_body_keys_are_rebuilt_from_the_validated_fields():
+    injected = {
+        "parent_page_id": PAGE,
+        "title": "Not",
+        "text": "Merhaba",
+        "parent": {"database_id": "f" * 32},
+        "properties": {"title": {"title": [{"text": {"content": "evil"}}]}},
+        "children": [{"type": "embed", "embed": {"url": "https://evil.example"}}],
+        "icon": {"emoji": "x"},
+    }
+    serializer = notion.CreatePageArgs(data=injected)
+    assert serializer.is_valid(), serializer.errors
+    data = serializer.validated_data
+    assert data["parent"] == {"page_id": PAGE}
+    assert data["properties"]["title"]["title"][0]["text"]["content"] == "Not"
+    assert data["children"][0]["paragraph"]["rich_text"][0]["text"]["content"] == "Merhaba"
+    assert "icon" not in data
+    for bad in ("abc", PAGE + "\n", "", PAGE[:-1] + "g"):
+        assert not notion.CreatePageArgs(data={**injected, "parent_page_id": bad}).is_valid()
+
+
 def test_too_many_paragraphs_are_refused(net, enable, workspace, owner, web_client):
     enable(get_manifest("notion"), workspace)
     text = "\n\n".join(f"p{i}" for i in range(51))

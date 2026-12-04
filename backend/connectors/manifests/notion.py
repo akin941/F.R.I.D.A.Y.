@@ -270,7 +270,7 @@ MANIFEST = ConnectorManifest(
             description=(
                 "The plain text of a shared Notion page's top-level blocks (paragraphs, "
                 "headings, list items, to-dos with their checkbox, quotes, code, child-page "
-                "titles), up to 100 blocks."
+                "titles) -- only the first 100 top-level blocks; nested blocks are not read."
             ),
             argument_serializer=PageTextArgs,
             schema_sha256=PAGE_TEXT_PIN,
