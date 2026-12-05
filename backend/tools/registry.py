@@ -331,13 +331,21 @@ class ToolCallContext:
     In a flow run (Phase 17 D3) a spec with `flow_context` gets a context
     whose `source_text` is the step's **literal** argument text -- what the
     owner saved (and, unattended, approved), never a value a template
-    rendered from an earlier step's output -- and nothing else."""
+    rendered from an earlier step's output -- and nothing else.
+
+    `result_max_chars` (Phase 18 D4): 0 (the default) is the normal read.
+    Only the `/öğren` learn path sets it (<= `SKILLS_LEARN_SOURCE_MAX_CHARS`,
+    40 000): `web_fetch` then fits its result to that size instead of
+    `CONNECTOR_RESULT_MAX_CHARS`, and `connectors.reads.perform_read`
+    returns the structured result uncut (`ReadResult.structured`, never a
+    text for a chat prompt)."""
 
     source_text: str = ""
     origin_node_id: str | None = None
     input_mode: str = ""
     conversation_id: str = ""
     message_id: str = ""
+    result_max_chars: int = 0
 
 
 @dataclass(frozen=True)

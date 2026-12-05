@@ -401,7 +401,9 @@ ignore_imports = [
 name = "assistant reaches experience only through skills.ports (Phase 18 D3)"
 type = "forbidden"
 source_modules = ["assistant"]
-forbidden_modules = ["skills.experience", "skills.models", "skills.tasks"]
+# Phase 18 D4 (branch 3): `/öğren` hands the extracted text to
+# `skills.ports.start_learn`; the chat side never runs the learn build.
+forbidden_modules = ["skills.experience", "skills.learn", "skills.models", "skills.tasks"]
 allow_indirect_imports = true
 ignore_imports = [
     "assistant.tests.** -> skills.**",
@@ -575,6 +577,9 @@ ignore_imports = [
     "connectors.tests.** -> approvals.**",
     "connectors.tests.** -> assistant.**",
     "connectors.tests.** -> integrations.**",
+    # Phase 18 D4: the `/öğren` end-to-end test checks the learn job the
+    # chat turn started (production connectors code never imports skills).
+    "connectors.tests.test_web_fetch_learn -> skills.**",
 ]
 
 # deploys may import the same set plus connectors (GitHub title/CI reads

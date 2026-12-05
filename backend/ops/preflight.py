@@ -99,7 +99,10 @@ D2 adds the `skills.tasks.scan_usable` beat to `skills_beat` and
 `skills_scan` (no usable current version is `dangerous` under the current
 scanner rules; a missing scan is computed in memory and reported WARN);
 Phase 18 D3 adds `skills.propose` to `skills_ai` and the experience
-collector, review and prune beats to `skills_beat`.
+collector, review and prune beats to `skills_beat`; Phase 18 D4 adds
+`skills.learn` (prompt, tier, budget) to `skills_ai` (the learn job is
+enqueued per `/öğren`, not a beat; its text retention rides the existing
+`skills.tasks.prune` beat).
 
 Phase 13 branch 7 adds the home-server checks (`check_home`, read-only, no
 model call, nothing sent to a node, no backup started or read): `home_lan_only`
@@ -2779,6 +2782,8 @@ SKILLS_PURPOSE_PROMPTS = (
     ("skills.playbook_distill", "friday_skills_playbook_distill"),
     # Phase 18 D3 (ai_core 0017): the daily experience review.
     ("skills.propose", "friday_skills_propose"),
+    # Phase 18 D4 (ai_core 0018): the `/öğren` learn job's index call.
+    ("skills.learn", "friday_skills_learn"),
 )
 # An enabled schedule whose `next_run_at` is further in the past than this
 # was not claimed by the heartbeat (which runs every 60 s): the beat or the

@@ -13,7 +13,7 @@ import { apiGetJson, apiPostForm, apiPostJson } from "@/lib/api-client";
 
 export type SkillStatus = "proposed" | "active" | "stale" | "rejected" | "archived";
 export type VersionDecision = "pending" | "approved" | "rejected" | "superseded";
-export type ProposedBy = "owner" | "curator" | "playbook" | "experience";
+export type ProposedBy = "owner" | "curator" | "playbook" | "experience" | "learn";
 
 export interface SkillVersionSummary {
   id: string;
@@ -60,6 +60,12 @@ export interface SkillVersion extends SkillVersionSummary {
   text: string;
   provenance: Record<string, unknown>;
   scan: SkillScan | null;
+  /**
+   * Phase 18 D4: reference files that are third-party text (a learned
+   * skill's page or file). Decided by the server from the skill's origin;
+   * Friday uses them only as untrusted data, never as instructions.
+   */
+  untrusted_references?: string[];
 }
 
 export const VERDICT_LABELS: Record<ScanVerdict, string> = {
@@ -100,7 +106,7 @@ export interface SkillSummary {
   workspace: string;
   name: string;
   status: SkillStatus;
-  origin: "owner" | "upload" | "curator" | "playbook" | "experience";
+  origin: "owner" | "upload" | "curator" | "playbook" | "experience" | "learn";
   use_count: number;
   last_used_at: string | null;
   current_version: SkillVersionSummary | null;
@@ -138,6 +144,7 @@ export const PROPOSER_LABELS: Record<ProposedBy, string> = {
   curator: "Küratör önerisi",
   playbook: "Harness oyun kitabı önerisi",
   experience: "Deneyimden öneri",
+  learn: "Öğrenilen kaynaktan öneri",
 };
 
 const ws = (workspaceId: string) => `workspace=${encodeURIComponent(workspaceId)}`;
@@ -281,4 +288,110 @@ export function experienceNote(provenance: Record<string, unknown> | null | unde
   const count = Array.isArray(provenance.sources) ? provenance.sources.length : 0;
   const kind = provenance.action === "patch" ? "düzeltme önerisi" : "yeni beceri önerisi";
   return `Deneyimden ${kind} · ${count} konuşmadan`;
+}
+
+/**
+ * Phase 18 D4: knowledge skills from a page (`/öğren <url>` in chat) or a
+ * file ("Dosyadan öğren" here). Friday stores the source text word for word
+ * as references (always untrusted data) and writes only the index; the
+ * result is a pending version the owner approves like any other.
+ */
+export type LearnStatus = "queued" | "running" | "done" | "failed";
+
+export interface LearnJobSource {
+  label: string;
+  url: string;
+  sha256: string;
+  chars: number;
+  fetched_at: string;
+}
+
+export interface LearnJob {
+  id: string;
+  kind: "web" | "file";
+  status: LearnStatus;
+  outcome: string;
+  reason: string;
+  sources: LearnJobSource[];
+  references: number;
+  truncated: boolean;
+  text_deleted: boolean;
+  version_id: string | null;
+  skill_id: string | null;
+  created_at: string;
+  finished_at: string | null;
+}
+
+export interface LearnJobList {
+  workspace: string;
+  limits: { per_day: number; file_max_bytes: number };
+  jobs: LearnJob[];
+}
+
+/** Each closed learn outcome in Friday's words (`SkillLearnJob.Outcome`). */
+export const LEARN_OUTCOME_LABELS: Record<string, string> = {
+  pending: "Sırada",
+  proposed: "Taslak hazır, onayını bekliyor",
+  skipped_cap: "Bekleyen öğrenme taslakları dolu; önce onlara karar ver",
+  skipped_budget: "Bütçe sınırı: bugün öğrenilemedi",
+  no_prompt: "Öğrenme komutu kurulmamış",
+  no_provider: "Uygun model yok",
+  gateway_error: "Model yanıt vermedi",
+  parse_error: "Model yanıtı okunamadı",
+  dropped: "Taslak reddedildi",
+  empty: "Kaynakta metin yok",
+  expired: "Süresi doldu (metin silindi)",
+  denied: "Güvenlik kuralı engelledi",
+  failed: "Başarısız",
+};
+
+/** Closed drop reasons that deserve their own words. */
+export const LEARN_REASON_LABELS: Record<string, string> = {
+  scan_dangerous: "güvenlik taraması tehlikeli bir kalıp buldu",
+  invalid_name: "geçersiz ad",
+  invalid_description: "geçersiz açıklama",
+  index_too_long: "dizin çok uzun",
+  name_taken: "uygun ad bulunamadı",
+};
+
+export function learnOutcomeLabel(job: Pick<LearnJob, "status" | "outcome" | "reason">): string {
+  if (job.status === "queued" || job.status === "running") return "Okunuyor, taslak hazırlanıyor…";
+  const base = LEARN_OUTCOME_LABELS[job.outcome] ?? job.outcome;
+  const reason = job.reason ? (LEARN_REASON_LABELS[job.reason] ?? job.reason) : "";
+  return reason ? `${base} (${reason})` : base;
+}
+
+export function fetchLearnJobs(workspaceId: string): Promise<LearnJobList> {
+  return apiGetJson(`/api/skills/learn?${ws(workspaceId)}`);
+}
+
+export function learnFromFile(workspaceId: string, file: File): Promise<LearnJob> {
+  const form = new FormData();
+  form.set("file", file, file.name);
+  return apiPostForm(`/api/skills/learn?${ws(workspaceId)}`, form);
+}
+
+/** The file types "Dosyadan öğren" accepts (the server checks again). */
+export function isLearnableFile(name: string): boolean {
+  const lower = name.toLowerCase();
+  return lower.endsWith(".md") || lower.endsWith(".txt");
+}
+
+/**
+ * A learned version's provenance, in Friday's words: where it came from
+ * (the owner's own URLs or file name), never model text.
+ */
+export function learnNote(provenance: Record<string, unknown> | null | undefined): string | null {
+  if (!provenance || provenance.kind !== "learn") return null;
+  const sources = Array.isArray(provenance.sources) ? provenance.sources : [];
+  const labels = sources
+    .map((s) => (s && typeof s === "object" ? String((s as Record<string, unknown>).label ?? "") : ""))
+    .filter(Boolean);
+  const kind = provenance.learn_source === "file" ? "dosyadan" : "web sayfasından";
+  return labels.length ? `Öğrenilen ${kind}: ${labels.join(", ")}` : `Öğrenilen ${kind}`;
+}
+
+/** True when the chat draft is a `/öğren` command (the composer's hint). */
+export function isLearnCommand(text: string): boolean {
+  return /^\s*\/(öğren|ogren|learn)(\s|$)/i.test(text);
 }

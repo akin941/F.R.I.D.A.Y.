@@ -43,6 +43,11 @@ class InstructionSkill(WorkspaceScopedModel, TimestampedModel):
         PLAYBOOK = "playbook"
         # Phase 18 D3: proposed by the daily experience review.
         EXPERIENCE = "experience"
+        # Phase 18 D4: a knowledge skill built by `/öğren` from a page or a
+        # file. Set at creation and never changed by any service: every
+        # reference of such a skill renders as untrusted data forever
+        # (ADR-022 decision 3), whatever its metadata says.
+        LEARN = "learn"
 
     name = models.CharField(max_length=64)
     status = models.CharField(max_length=16, choices=Status.choices, default=Status.PROPOSED)
@@ -87,6 +92,8 @@ class InstructionSkillVersion(WorkspaceScopedModel, TimestampedModel):
         PLAYBOOK = "playbook"
         # Phase 18 D3: the daily experience review (`skills.experience`).
         EXPERIENCE = "experience"
+        # Phase 18 D4: a `/öğren` learn job (`skills.learn`).
+        LEARN = "learn"
 
     class Decision(models.TextChoices):
         PENDING = "pending"
@@ -446,3 +453,83 @@ class ExperienceSource(WorkspaceScopedModel, TimestampedModel):
 
     def __str__(self):
         return f"experience {self.conversation_ref}"
+
+
+class SkillLearnJob(WorkspaceScopedModel, TimestampedModel):
+    """One `/öğren` request (Phase 18 D4, ADR-022 decision 3): the owner
+    named one to three pages in chat, or uploaded one `.md`/`.txt` file on
+    `/skills`, and Friday builds a knowledge skill from it -- the source text
+    verbatim as references, one `skills.learn` call for the index only.
+
+    `sources` keeps, per source, the label (a URL's display form as the
+    owner typed it, or the file name), the URL (web only), the fetch time,
+    the extracted text's sha256 and its length (ADR-022 amends ADR-021
+    decision 5 for this one owner-typed case). `source_texts` holds the
+    extracted texts themselves only while the job runs: they are deleted
+    when the job ends, and by `skills.tasks.prune` after
+    `SKILLS_LEARN_TEXT_RETENTION_HOURS` (24 h) whatever its state.
+
+    `outcome` is a closed code; `version` is the pending version the job
+    proposed (decided by the owner on `/skills`, like any other)."""
+
+    class Kind(models.TextChoices):
+        WEB = "web"
+        FILE = "file"
+
+    class Status(models.TextChoices):
+        QUEUED = "queued"
+        RUNNING = "running"
+        DONE = "done"
+        FAILED = "failed"
+
+    class Outcome(models.TextChoices):
+        PENDING = "pending"
+        PROPOSED = "proposed"
+        SKIPPED_CAP = "skipped_cap"
+        SKIPPED_BUDGET = "skipped_budget"
+        NO_PROMPT = "no_prompt"
+        NO_PROVIDER = "no_provider"
+        GATEWAY_ERROR = "gateway_error"
+        PARSE_ERROR = "parse_error"
+        DROPPED = "dropped"
+        EMPTY = "empty"
+        EXPIRED = "expired"
+        DENIED = "denied"
+        FAILED = "failed"
+
+    kind = models.CharField(max_length=8, choices=Kind.choices)
+    status = models.CharField(max_length=16, choices=Status.choices, default=Status.QUEUED)
+    outcome = models.CharField(max_length=20, choices=Outcome.choices, default=Outcome.PENDING)
+    # A closed parser/scanner/proposal token when `outcome` is `dropped`.
+    reason = models.CharField(max_length=40, blank=True, default="")
+    sources = models.JSONField(default=list, blank=True)
+    source_texts = models.JSONField(default=list, blank=True)
+    text_deleted_at = models.DateTimeField(null=True, blank=True)
+    references_count = models.PositiveIntegerField(default=0)
+    # The source text did not fit the reference chunks (counted, not kept).
+    truncated = models.BooleanField(default=False)
+    started_at = models.DateTimeField(null=True, blank=True)
+    finished_at = models.DateTimeField(null=True, blank=True)
+    denials = models.PositiveIntegerField(default=0)
+    model_usage_id = models.UUIDField(null=True, blank=True)
+    version = models.ForeignKey(
+        InstructionSkillVersion,
+        null=True,
+        blank=True,
+        on_delete=models.PROTECT,
+        related_name="+",
+    )
+    created_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        null=True,
+        blank=True,
+        on_delete=models.PROTECT,
+        related_name="+",
+    )
+
+    class Meta:
+        ordering = ["-created_at"]
+        indexes = [models.Index(fields=["workspace", "created_at"])]
+
+    def __str__(self):
+        return f"learn {self.kind} {self.workspace_id} {self.status}/{self.outcome}"

@@ -10,6 +10,7 @@ import { PageHeader } from "@/components/ui/page-header";
 import { Textarea } from "@/components/ui/textarea";
 import { VIEW_SCROLL_ROOT } from "@/components/shell/view-scroll";
 import { CuratorPanel } from "@/components/skills/CuratorPanel";
+import { LearnPanel } from "@/components/skills/LearnPanel";
 import { ScanFindings } from "@/components/skills/ScanFindings";
 import { useWorkspace } from "@/contexts/workspace-context";
 import { errorMessage } from "@/lib/api-client";
@@ -141,6 +142,8 @@ export function SkillsView() {
           </ul>
         </section>
       ))}
+
+      <LearnPanel workspaceId={workspaceId} onChanged={() => void load(workspaceId)} />
 
       <Card>
         <CardHeader>

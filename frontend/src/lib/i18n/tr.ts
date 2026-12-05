@@ -159,6 +159,12 @@ export const ERROR_MESSAGES = {
       "Seçilen becerilerden biri eklenemez: yalnızca bu çalışma alanının onaylı, etkin beceri sürümleri eklenebilir.",
     specific: true,
   },
+  // Phase 18 D4: a learned skill's references are third-party page text.
+  "harness.knowledge_skill_not_attachable": {
+    message:
+      "Öğrenilen (bilgi) becerileri bir harness işine eklenemez: kaynak metinleri güvenilmeyen veridir.",
+    specific: true,
+  },
   "harness.pull_request_not_ready": {
     message: "Bu iş için PR açılamaz: yalnızca başarıyla tamamlanıp dalı gönderilmiş işler PR alabilir.",
     specific: true,
@@ -307,6 +313,20 @@ export const ERROR_MESSAGES = {
   },
   "skill.scan_unacknowledged": {
     message: "Bu sürümün tarama uyarıları var. Uyarıları okuyup onaylamadan onaylanamaz.",
+    specific: true,
+  },
+  // Knowledge skills from /öğren (Phase 18 D4).
+  "skill.knowledge_reference_changed": {
+    message:
+      "Öğrenilen kaynak metinleri (references) değiştirilemez ya da çıkarılamaz; yalnızca dizin metnini düzenleyebilirsin.",
+    specific: true,
+  },
+  "skill.learn_limit": {
+    message: "Bugünlük öğrenme sınırına ulaşıldı. Yarın yeniden dene.",
+    specific: true,
+  },
+  "skill.learn_unsupported_file": {
+    message: "Yalnızca en fazla 1 MB'lık UTF-8 .md ya da .txt dosyasından öğrenebilirim.",
     specific: true,
   },
   // Wake-route aliases (Phase 12 D8).
@@ -1251,6 +1271,7 @@ export const tr = {
       no_changes: "Ajan hiçbir değişiklik üretmedi",
       secret_leak: "Değişikliklerde gizli bilgi sızıntısı tespit edildi",
       skill_version_unavailable: "Eklenen beceri sürümü artık kullanılamıyor",
+      knowledge_skill_refused: "Öğrenilen (bilgi) becerileri bir ajana eklenemez",
       skill_path_in_commit: "Değişiklikler eklenen becerilerin dosyalarına dokundu",
     } satisfies Record<Exclude<ImplFailureReason, "">, string>,
     // The routed console (Phase 4 branch 5).

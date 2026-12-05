@@ -19,6 +19,7 @@ import {
   curatorNote,
   experienceNote,
   editAndApprove,
+  learnNote,
   fetchSkill,
   proposeVersion,
   rejectVersion,
@@ -171,6 +172,7 @@ export function SkillDetailView({ skillId }: { skillId: string }) {
               </p>
             ) : null}
             <PlaybookProvenance provenance={current.provenance} />
+            <UntrustedReferencesNote version={current} />
             {skill.status !== "archived" ? (
               <NewVersionForm
                 initial={current.text}
@@ -243,6 +245,12 @@ function PendingVersion({
             {experienceNote(version.provenance)}. Sen onaylayana kadar kullanılmaz; farkı aşağıda.
           </p>
         ) : null}
+        {version.proposed_by === "learn" && learnNote(version.provenance) ? (
+          <p className="text-xs text-muted-foreground" data-testid="learn-note">
+            {learnNote(version.provenance)}. Dizini Friday yazdı; kaynak metni olduğu gibi saklandı. Sen
+            onaylayana kadar kullanılmaz.
+          </p>
+        ) : null}
         {version.proposed_by === "curator" && curatorNote(version.provenance) ? (
           <p className="text-xs text-muted-foreground" data-testid="curator-note">
             {curatorNote(version.provenance)}. Sen onaylayana kadar kullanılmaz; farkı aşağıda.
@@ -267,6 +275,7 @@ function PendingVersion({
         {references.length > 0 ? (
           <p className="text-xs text-muted-foreground">Ekler: {references.join(", ")}</p>
         ) : null}
+        <UntrustedReferencesNote version={version} />
         <PlaybookProvenance provenance={version.provenance} />
         <ScanFindings scan={scan} testId={`scan-${version.version}`} />
         {needsAck && !editing ? (
@@ -332,6 +341,23 @@ interface PlaybookStep {
   field: string;
   quote: string;
   paths: string[];
+}
+
+/**
+ * Phase 18 D4: a learned skill's reference files are third-party text. The
+ * server decides which (from the skill's origin); Friday shows them to the
+ * model only as untrusted data, even after approval, and they cannot be
+ * changed by an edit (only the index can).
+ */
+export function UntrustedReferencesNote({ version }: { version: Pick<SkillVersion, "untrusted_references"> }) {
+  const paths = version.untrusted_references ?? [];
+  if (paths.length === 0) return null;
+  return (
+    <p className="text-xs text-muted-foreground" data-testid="untrusted-references">
+      Güvenilmeyen kaynak metni ({paths.join(", ")}): Friday bunları yalnızca veri olarak okur, talimat
+      olarak asla; onaylasan da öyle kalır. Düzenlerken yalnızca dizin metnini değiştirebilirsin.
+    </p>
+  );
 }
 
 function playbookSteps(provenance: Record<string, unknown> | undefined): PlaybookStep[] | null {

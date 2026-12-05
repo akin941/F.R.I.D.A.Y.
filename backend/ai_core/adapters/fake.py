@@ -218,6 +218,13 @@ FAKE_SKILLS_PLAYBOOK_DISTILL_RESPONSE = '{"playbook": null}'
 # Phase 18 D3: the experience review proposes nothing by default; tests
 # that need a proposal patch this text.
 FAKE_SKILLS_PROPOSE_RESPONSE = '{"proposals": []}'
+# Phase 18 D4: a learn job's index answer (strict JSON checked in code);
+# tests that need another answer patch this text.
+FAKE_SKILLS_LEARN_RESPONSE = (
+    '{"name": "ogrenilen-bilgi", "description": "Öğrenilen sayfa hakkındaki sorularda kullan.", '
+    '"index": "Bu beceri öğrenilen kaynağın özetidir. Ayrıntı için references/part-01.md '
+    'dosyasına bak."}'
+)
 FAKE_PROACTIVE_DIGEST_RESPONSE = (
     "Günaydın! Bugün seni bekleyen birkaç şey var; ayrıntılar Bugün sayfasında."
 )
@@ -346,6 +353,8 @@ class FakeAdapter(BaseAdapter):
             return FAKE_SKILLS_PLAYBOOK_DISTILL_RESPONSE
         if purpose == "skills.propose":
             return FAKE_SKILLS_PROPOSE_RESPONSE
+        if purpose == "skills.learn":
+            return FAKE_SKILLS_LEARN_RESPONSE
         if purpose == "agent.plan":
             latest = _latest_user_content(messages)
             if _AGENT_MULTI_STEP_PLAN_TRIGGER in latest:

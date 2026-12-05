@@ -51,6 +51,8 @@ from assistant.context import (
     CONTEXT_SCOPE_NONE,
     render_inbound_message_block,
 )
+from assistant.learn import REPLY_WEB_ONLY as LEARN_REPLY_WEB_ONLY
+from assistant.learn import split_learn_prefix
 from assistant.models import Conversation, Message
 from assistant.services import (
     build_gateway_stream,
@@ -316,6 +318,11 @@ def _run_turn(account, peer, row):
             mark_conversation_private(conversation=conversation, actor=user)
             conversation.refresh_from_db()
 
+    if kind != CHANNEL_EMAIL and split_learn_prefix(text)[0]:
+        # Phase 18 D4: `/öğren` is a web-only command -- answered with a
+        # Friday template; nothing is read and no model is called.
+        _send(account, peer.external_id, LEARN_REPLY_WEB_ONLY, kind_of_send="notice")
+        return
     if kind == CHANNEL_EMAIL:
         content, classification, inbound_block, reply_context = _email_turn(row)
     else:

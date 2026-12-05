@@ -17,6 +17,7 @@ const FAILURE_STAGE: Partial<Record<ImplFailureReason, ImplStatus>> = {
   no_changes: "implementing",
   secret_leak: "implementing",
   skill_version_unavailable: "implementing",
+  knowledge_skill_refused: "implementing",
   skill_path_in_commit: "implementing",
   review_changes_requested: "pending_review",
   review_unavailable: "pending_review",

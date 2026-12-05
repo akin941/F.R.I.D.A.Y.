@@ -125,6 +125,33 @@ class SkillScanUnacknowledged(SkillServiceError):
         self.scan = scan
 
 
+class SkillKnowledgeReferenceChanged(SkillServiceError):
+    """Phase 18 D4: a version of a learned (`origin=learn`) skill must carry
+    the learned reference files verbatim -- an owner text edit inherits
+    them; a bundle (or a machine proposal) that changes or drops one is
+    refused, nothing inserted."""
+
+    code = "skill.knowledge_reference_changed"
+
+    def __init__(self, message=""):
+        super().__init__(
+            message or "A learned skill's reference files cannot change; edit the index only.",
+            reason="knowledge_reference_changed",
+        )
+
+
+class SkillLearnLimit(SkillServiceError):
+    """Phase 18 D4: the workspace's daily learn-job cap is reached."""
+
+    code = "skill.learn_limit"
+
+
+class SkillLearnUnsupportedFile(SkillServiceError):
+    """Phase 18 D4: "Dosyadan öğren" takes one UTF-8 `.md`/`.txt` file."""
+
+    code = "skill.learn_unsupported_file"
+
+
 @dataclass(frozen=True)
 class ScanAcknowledgementRequired:
     """`edit_and_approve`'s answer for a `warn` edit: the new version was
@@ -189,6 +216,73 @@ def parse_text(text, *, references=None, third_party_refs=frozenset()) -> Parsed
         raise SkillInvalid(str(exc), reason=exc.code) from None
 
 
+# --- learned (knowledge) skills (Phase 18 D4, ADR-022 decision 3) -------------
+
+
+def untrusted_reference_paths(version, skill=None) -> frozenset:
+    """The reference paths of `version` that are third-party text and always
+    render (and re-scan) as untrusted data. **Decided in code, never from the
+    editable text**: every reference of a skill whose `origin` is `learn`
+    (set at creation, never changed by any service) -- whatever its
+    `friday-kind` metadata or the version's provenance says; for any other
+    skill, the paths its provenance marks `untrusted_references`."""
+    skill = skill if skill is not None else getattr(version, "skill", None)
+    references = version.references or {}
+    if skill is not None and skill.origin == InstructionSkill.Origin.LEARN:
+        return frozenset(references)
+    marked = (version.provenance or {}).get("untrusted_references") or []
+    return frozenset(p for p in marked if isinstance(p, str) and p in references)
+
+
+def knowledge_base_version(skill):
+    """The version a new version of a learned skill is compared with: the
+    approved one in use, else the newest version (a pending learn proposal)."""
+    if skill.current_version_id is not None:
+        return skill.current_version
+    return InstructionSkillVersion.objects.filter(skill=skill).order_by("-version").first()
+
+
+def learned_references(base) -> dict:
+    """`{path: text}` of the learned (third-party) reference files `base`
+    carries: its provenance's `untrusted_references` (the learn version's
+    reference paths, inherited by every later version), or every reference
+    when the provenance names none."""
+    if base is None:
+        return {}
+    references = base.references or {}
+    marked = (base.provenance or {}).get("untrusted_references")
+    if isinstance(marked, list) and marked:
+        return {p: references[p] for p in marked if isinstance(p, str) and p in references}
+    return dict(references)
+
+
+def parse_owner_edit(text, *, skill, base=None) -> ParsedSkill:
+    """Parse an owner-typed edit of `skill`. A learned skill's editor shows
+    the index (SKILL.md) only: its reference files are inherited verbatim
+    from `base` (the edited version, else the version in use) and stay
+    untrusted (third-party scanner rules). Any other skill: `parse_text`."""
+    if skill is None or skill.origin != InstructionSkill.Origin.LEARN:
+        return parse_text(text)
+    base = base if base is not None else knowledge_base_version(skill)
+    references = dict((base.references or {}) if base is not None else {})
+    return parse_text(
+        text,
+        references=references or None,
+        third_party_refs=frozenset(references),
+    )
+
+
+def _check_learned_references(skill, parsed):
+    """Raise `SkillKnowledgeReferenceChanged` when `parsed` changes or drops
+    a learned reference file of `skill` (an `origin=learn` skill)."""
+    learned = learned_references(knowledge_base_version(skill))
+    proposed = dict(parsed.references or {})
+    for path, content in learned.items():
+        if proposed.get(path) != content:
+            raise SkillKnowledgeReferenceChanged()
+    return learned
+
+
 def parse_upload(data, *, filename) -> ParsedSkill:
     try:
         return read_bundle(data, filename=filename)
@@ -212,11 +306,17 @@ def scan_stored(version) -> scanner.ScanReport:
     text is already stripped of invisible characters). Line numbers refer
     to the rendered SKILL.md the editor shows.
 
-    Seam (`feat/p18-learn`): an `origin=learn` version's untrusted reference
-    paths are to be passed as `third_party` here."""
+    Phase 18 D4: a learned skill's reference files (and any path a
+    version's provenance marks untrusted) are scanned under the
+    third-party rules (`untrusted_reference_paths`)."""
     files = {scanner.SKILL_FILE: render_skill_md(version.front_matter or {}, version.body or "")}
     files.update(version.references or {})
-    return scanner.scan(files, raw=False, max_lines=int(settings.SKILLS_SCAN_MAX_LINES))
+    return scanner.scan(
+        files,
+        raw=False,
+        max_lines=int(settings.SKILLS_SCAN_MAX_LINES),
+        third_party=untrusted_reference_paths(version),
+    )
 
 
 def _record_scan(version, report):
@@ -281,6 +381,21 @@ def scan_usable_versions():
     return counts
 
 
+def audit_learn_started(job):
+    """`skills.learn.started` (Phase 18 D4): ids, counts and text hashes only
+    -- never a URL, a label or the text."""
+    _audit(
+        "skills.learn.started",
+        actor=job.created_by,
+        workspace=job.workspace,
+        resource=job,
+        job_id=str(job.pk),
+        kind=job.kind,
+        sources=len(job.sources or []),
+        sha256=[s.get("sha256", "") for s in job.sources or [] if isinstance(s, dict)],
+    )
+
+
 def active_count(workspace):
     return InstructionSkill.objects.filter(
         workspace=workspace, status__in=[Status.ACTIVE, Status.STALE]
@@ -322,6 +437,21 @@ def create_version(
         raise SkillNameMismatch("A skill's name cannot change; propose a new skill.")
     if skill is not None and skill.status == Status.ARCHIVED:
         raise SkillInvalidState("Restore the archived skill before proposing a new version.")
+    provenance = dict(provenance or {})
+    if proposed_by == ProposedBy.LEARN:
+        # Phase 18 D4: a learn job always builds a new skill (the job picks
+        # a free name); it never adds a version to an existing one.
+        if skill is not None or origin != InstructionSkill.Origin.LEARN:
+            raise SkillInvalidState("A learned skill is always a new skill.")
+    elif skill is not None and skill.origin == InstructionSkill.Origin.LEARN:
+        # Phase 18 D4: the learned references travel verbatim and stay
+        # untrusted (the set and the source kind carried forward).
+        learned = _check_learned_references(skill, parsed)
+        base = knowledge_base_version(skill)
+        provenance.setdefault("untrusted_references", sorted(learned))
+        source_kind = (base.provenance or {}).get("learn_source") if base else None
+        if source_kind and "learn_source" not in provenance:
+            provenance["learn_source"] = source_kind
     created_skill = skill is None
     if created_skill:
         skill = InstructionSkill.objects.create(
@@ -358,7 +488,7 @@ def create_version(
         references=dict(parsed.references),
         content_sha256=sha,
         proposed_by=proposed_by,
-        provenance=dict(provenance or {}),
+        provenance=provenance,
         created_by=actor,
     )
     _record_scan(version, report)
@@ -526,7 +656,9 @@ def edit_and_approve(*, actor, channel, version, expected_sha256, text):
     owner then approves it with `acknowledged_scan`."""
     deny_if_unattended("skill_decision")
     _require_owner(actor=actor, workspace=version.workspace, channel=channel)
-    parsed = parse_text(text)
+    # Phase 18 D4: a learned skill's edit inherits the edited version's
+    # reference files verbatim (the editor shows the index only).
+    parsed = parse_owner_edit(text, skill=version.skill, base=version)
     if parsed.scan is not None and parsed.scan.dangerous:
         audit_scan_refused(
             workspace=version.workspace,

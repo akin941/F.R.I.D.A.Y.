@@ -1032,7 +1032,10 @@ export type ImplFailureReason =
   // Phase 12 D17: an attached skill version became unavailable before the
   // run, or the produced commit touched the mounted skills' prefix.
   | "skill_version_unavailable"
-  | "skill_path_in_commit";
+  | "skill_path_in_commit"
+  // Phase 18 D4: an attached skill turned out to be a learned (knowledge)
+  // skill, whose page-text references are never mounted for an agent.
+  | "knowledge_skill_refused";
 
 // Phase 12 D17: an instruction skill attached to an implementation job, as
 // Gate A snapshotted it (name + content hash, never the text).

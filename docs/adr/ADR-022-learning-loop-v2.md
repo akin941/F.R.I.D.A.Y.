@@ -188,6 +188,64 @@ which makes a content check before any insert a precondition.
    owner-typed case, the URL's display form, fetch time and the
    extracted-text sha256 may be stored in `SkillLearnJob` (text deleted
    when the job ends or after 24 h) and in the version's provenance.
+   **As landed** (`feat/p18-learn`): `/öğren <url> [<url> <url>]` (alias
+   `/learn`) is parsed in `assistant.learn` before any router call; web
+   text turns only (voice and channel turns answer "Bunu web'den yaz.",
+   channels through `channels.pipeline`). Each URL is read through
+   `run_read_tool` with a `ToolCallContext` whose `source_text` is the
+   message and whose `conversation_id` is **empty** -- so rule (b) can never
+   admit a URL and nothing is recorded in `WebSeenUrl` -- and whose
+   `result_max_chars` (Phase 18 opt-in, <= `SKILLS_LEARN_SOURCE_MAX_CHARS`
+   40 000) reaches the `web` bridge (`bridges.call_tool(context=...)` for a
+   bridge with `accepts_context`, `fetch` only) where `_fit` honours it;
+   `connectors.reads.perform_read` skips the 8000 cut for that opt-in only,
+   returns the structured result (`text` empty) and audits the real size
+   (`learn: true`). The turn takes only `structured["text"]`, makes **no**
+   gateway call at all (route `skills.learn`, no memory extraction), and
+   hands `{label, url, text, sha256}` to `skills.ports.start_learn`
+   (owner web only, never unattended, `SKILLS_LEARN_PER_DAY` per 24 h, the
+   hash re-checked). `/skills` "Dosyadan öğren" (`POST
+   /api/v1/skills/learn`, UTF-8 `.md`/`.txt`, <= 1 MB, cut to 40 000 chars)
+   reaches the same port; `GET` lists the jobs (never the text).
+   `skills.tasks.learn` runs `skills.learn.build` under
+   `unattended_run(allowed_purposes={"skills.learn"})`: references
+   `references/part-NN.md` are the text split at headings (<= 10 x 6000,
+   verbatim, a chunk never mixes sources); one `skills.learn` call (ai_core
+   0018 prompt, shared `skills` budget + `skills_learn_daily`) sees <= 24 000
+   chars JSON-escaped inside `<untrusted_source>` and answers `{name,
+   description, index}`; Friday renders the SKILL.md (informational
+   `friday-kind`/`friday-source`/label metadata; a taken name gets `-2`...)
+   and proposes it through `ports.propose_version(proposed_by=learn,
+   third_party_refs=<every reference>)`; the job's text is deleted when it
+   ends, and by `skills.tasks.prune` after 24 h. Trust:
+   `services.untrusted_reference_paths` returns **every** reference of an
+   `origin=learn` skill (else the provenance's `untrusted_references`);
+   `render_skill_block` keeps them out of `<skill>` and appends them as
+   `<skill_reference source="web|file" untrusted="true">` with every `<`/`>`
+   escaped, chosen by term overlap with the owner's message; the stored
+   re-scan uses the third-party rules for them. An owner text edit of a
+   learned skill inherits the edited version's references verbatim;
+   `create_version` refuses (`skill.knowledge_reference_changed`) any
+   non-learn version of a learned skill that changes or drops a learned
+   reference (a bundle upload, a curator text-only patch), and a learn
+   proposal never adds a version to an existing skill. **A learned skill is
+   never attached to a harness implementation job**: its references are
+   third-party page text a coding agent with repo write access would read
+   as its own skill files, so `skills.ports.get_attachable_versions` raises
+   `SkillVersionNotAttachable(..., "knowledge_skill")` for `origin=learn`;
+   the request (`skill_versions`) answers 400
+   `harness.knowledge_skill_not_attachable` with nothing created, a job that
+   still names one fails before the agent starts
+   (`knowledge_skill_refused`, nothing written), and the `/harness` skill
+   picker does not offer learned skills (review fix). Deviations: the
+   owner **cannot edit** a learned reference -- an owner text edit inherits
+   the references verbatim and a bundle that changes or drops one is
+   refused `knowledge_reference_changed` -- which is stricter than the
+   brief's "the owner may edit them; they stay untrusted" (the owner edits
+   the index; a changed source is a new `/öğren`); an owner-added reference
+   path on a learned skill also renders untrusted (stricter than the
+   brief); the learn call uses personal-data providers for a personal
+   workspace (the experience rule), even for a public page.
 4. **`core.events`** (branch 4, D5): an in-process registry like
    `core.probes` (no kernel-app import), dispatch on commit, each handler
    isolated and bounded; owning apps register kinds with `subjects` /

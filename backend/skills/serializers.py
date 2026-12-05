@@ -6,6 +6,7 @@ from rest_framework import serializers
 from skills.models import InstructionSkill, InstructionSkillVersion
 from skills.scanner import SCANNER_VERSION
 from skills.selectors import latest_scans
+from skills.services import untrusted_reference_paths
 from skills.skill_md import render_skill_md
 
 TEXT_MAX_CHARS = 200_000
@@ -127,6 +128,9 @@ def version_payload(version, scan=_LOOKUP):
         "text": render_skill_md(version.front_matter, version.body),
         "provenance": version.provenance,
         "scan": scan_payload(scan),
+        # Phase 18 D4: the references that are third-party text (a learned
+        # skill's), shown and used as untrusted data -- decided in code.
+        "untrusted_references": sorted(untrusted_reference_paths(version)),
     }
 
 
@@ -149,6 +153,8 @@ def skill_detail(skill):
     versions = list(InstructionSkillVersion.objects.filter(skill=skill).order_by("-version"))
     pending = sum(1 for v in versions if v.decision == InstructionSkillVersion.Decision.PENDING)
     scans = latest_scans([v.pk for v in versions])
+    for version in versions:
+        version.skill = skill
     return {
         **skill_summary(skill, pending=pending),
         "versions": [version_payload(version, scans.get(version.pk)) for version in versions],
@@ -156,3 +162,34 @@ def skill_detail(skill):
 
 
 STATUSES = [choice for choice, _ in InstructionSkill.Status.choices]
+
+
+def learn_job_payload(job):
+    """One `/öğren` job for `/skills` (Phase 18 D4): its state and closed
+    outcome, the sources' labels/URLs (the owner's own), fetch times and
+    hashes -- never the text."""
+    return {
+        "id": str(job.pk),
+        "kind": job.kind,
+        "status": job.status,
+        "outcome": job.outcome,
+        "reason": job.reason,
+        "sources": [
+            {
+                "label": source.get("label", ""),
+                "url": source.get("url", ""),
+                "sha256": source.get("sha256", ""),
+                "chars": source.get("chars", 0),
+                "fetched_at": source.get("fetched_at", ""),
+            }
+            for source in job.sources or []
+            if isinstance(source, dict)
+        ],
+        "references": job.references_count,
+        "truncated": job.truncated,
+        "text_deleted": job.text_deleted_at is not None,
+        "version_id": str(job.version_id) if job.version_id else None,
+        "skill_id": str(job.version.skill_id) if job.version_id else None,
+        "created_at": job.created_at.isoformat(),
+        "finished_at": job.finished_at.isoformat() if job.finished_at else None,
+    }

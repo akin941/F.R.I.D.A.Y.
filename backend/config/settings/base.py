@@ -595,6 +595,10 @@ AI_PURPOSE_TIERS = {
     # workspace (the `skills` budget plus `skills_propose_daily`; a refusal
     # skips the day and leaves the sources unused).
     "skills.propose": "mid",
+    # Phase 18 D4: one `/öğren` knowledge-skill build per learn job (the
+    # `skills` budget plus `skills_learn_daily`; the model writes only the
+    # index SKILL.md, the page text stays verbatim references).
+    "skills.learn": "mid",
     "agent.skill_match": "cheap",
     "harness.briefing": "cheap",
     "harness.diff_summary": "cheap",
@@ -726,6 +730,8 @@ AI_SKILLS_PURPOSES = (
     "skills.playbook_distill",
     # Phase 18 D3 (ai_core 0017).
     "skills.propose",
+    # Phase 18 D4 (ai_core 0018).
+    "skills.learn",
 )
 AI_BUDGET_SKILLS_MONTHLY_USD = env("AI_BUDGET_SKILLS_MONTHLY_USD", default="5")
 # Phase 12 D16/D18: the curator's own cap, 0.5 USD a week. The curator runs
@@ -743,6 +749,10 @@ AI_BUDGET_SKILLS_PLAYBOOK_DAILY_USD = env("AI_BUDGET_SKILLS_PLAYBOOK_DAILY_USD",
 # (the `skills_propose_daily` row, ai_core migration 0017). A refused call
 # skips that workspace's review for the day (counted on the run row).
 AI_BUDGET_SKILLS_PROPOSE_DAILY_USD = env("AI_BUDGET_SKILLS_PROPOSE_DAILY_USD", default="0.3")
+# Phase 18 D4: the `/öğren` learn jobs' own daily cap inside the `skills` cap
+# (the `skills_learn_daily` row, ai_core migration 0018). A refused call ends
+# that job `skipped_budget` (nothing proposed; the text is deleted).
+AI_BUDGET_SKILLS_LEARN_DAILY_USD = env("AI_BUDGET_SKILLS_LEARN_DAILY_USD", default="0.3")
 
 # --- Pre-send compression stage (Phase 8B branch 6, brief D11) ---
 # `ai_core/compression.py`: shortens long prior assistant replies through
@@ -1520,6 +1530,18 @@ SKILLS_EXPERIENCE_MAX_SOURCES = env.int("SKILLS_EXPERIENCE_MAX_SOURCES", default
 SKILLS_MAX_PENDING_EXPERIENCE = env.int("SKILLS_MAX_PENDING_EXPERIENCE", default=3)
 # Sources are deleted after this many days (`skills.tasks.prune`).
 SKILLS_EXPERIENCE_RETENTION_DAYS = env.int("SKILLS_EXPERIENCE_RETENTION_DAYS", default=30)
+# Phase 18 D4: `/öğren <url>` and "Dosyadan öğren" (knowledge skills). One
+# page's extracted text is read up to SKILLS_LEARN_SOURCE_MAX_CHARS (the
+# web_fetch opt-in cap, never a chat prompt); at most SKILLS_LEARN_PER_DAY
+# learn jobs per workspace in 24 h and SKILLS_MAX_PENDING_LEARN pending
+# learned versions. The job's source text is deleted when the job ends, or
+# after SKILLS_LEARN_TEXT_RETENTION_HOURS (`skills.tasks.prune`).
+SKILLS_LEARN_SOURCE_MAX_CHARS = env.int("SKILLS_LEARN_SOURCE_MAX_CHARS", default=40000)
+if not 1000 <= SKILLS_LEARN_SOURCE_MAX_CHARS <= 40000:
+    raise ImproperlyConfigured("SKILLS_LEARN_SOURCE_MAX_CHARS must be between 1000 and 40000.")
+SKILLS_LEARN_PER_DAY = env.int("SKILLS_LEARN_PER_DAY", default=5)
+SKILLS_MAX_PENDING_LEARN = env.int("SKILLS_MAX_PENDING_LEARN", default=3)
+SKILLS_LEARN_TEXT_RETENTION_HOURS = env.int("SKILLS_LEARN_TEXT_RETENTION_HOURS", default=24)
 
 # A value WE choose and register with Telegram via `setWebhook`
 # (`manage.py register_telegram_webhook`) -- Telegram echoes it back on

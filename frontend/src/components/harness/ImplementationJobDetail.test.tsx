@@ -178,8 +178,9 @@ describe("ImplementationJobDetail", () => {
     },
   );
 
-  it("covers all 18 non-empty failure reasons from the contract", () => {
-    expect(Object.keys(HARNESS_FAILURE_REASON_LABELS)).toHaveLength(18);
+  // Phase 18 D4 adds `knowledge_skill_refused`.
+  it("covers all 19 non-empty failure reasons from the contract", () => {
+    expect(Object.keys(HARNESS_FAILURE_REASON_LABELS)).toHaveLength(19);
   });
 
   it("polls silently while non-terminal and stops once terminal", async () => {

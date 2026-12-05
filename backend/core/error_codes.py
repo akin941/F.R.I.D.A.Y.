@@ -73,6 +73,8 @@ DOMAIN_ERROR_CODES = frozenset(
         "harness.permission_denied",
         "harness.invalid_transition",
         "harness.skill_not_attachable",
+        # Phase 18 D4: a learned (knowledge) skill is never mounted.
+        "harness.knowledge_skill_not_attachable",
         # `github_open_pr` from a pushed job (Phase 5 branch 5).
         "harness.pull_request_not_ready",
         "harness.pull_request_exists",
@@ -116,6 +118,10 @@ DOMAIN_ERROR_CODES = frozenset(
         # The static skill scanner (Phase 18 D2, ADR-022).
         "skill.scan_dangerous",
         "skill.scan_unacknowledged",
+        # Knowledge skills from `/öğren` (Phase 18 D4, ADR-022 decision 3).
+        "skill.knowledge_reference_changed",
+        "skill.learn_limit",
+        "skill.learn_unsupported_file",
         # Wake-route aliases (Phase 12 branch 3, D8).
         "wake_alias.unknown_route",
         "wake_alias.invalid_length",
