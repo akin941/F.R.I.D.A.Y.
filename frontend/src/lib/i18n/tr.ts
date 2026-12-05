@@ -119,6 +119,15 @@ export const ERROR_MESSAGES = {
     message: "Bu bağlantı bu çalışma alanında açılamaz (engelli ya da bu alan türüne uygun değil).",
     specific: true,
   },
+  // Phase 17 D4: the owner's browser allowlist.
+  "browser_host.invalid": {
+    message: "Bu adres tarayıcı izin listesine eklenemez (geçerli bir alan adı değil ya da liste dolu).",
+    specific: true,
+  },
+  "browser_host.conflict": {
+    message: "Bu alan adı tarayıcı izin listesinde zaten var (çöp kutusunda da olabilir).",
+    specific: true,
+  },
   // Agents
   "agent.permission_denied": { message: "Rolün bu ajan işlemine yetmiyor.", specific: true },
   "agent.invalid_transition": {

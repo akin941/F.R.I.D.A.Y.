@@ -44,7 +44,7 @@ function CodeRunSummary({ request }: { request: ApiApprovalRequest }) {
       <p className="text-sm font-medium">{copy.code(summary.code_lines)}</p>
       <pre
         data-testid="code-run-code"
-        className="max-h-96 overflow-y-auto rounded-md border bg-muted p-2 font-mono text-xs whitespace-pre-wrap break-all"
+        className="max-h-96 overflow-auto rounded-md border bg-muted p-2 font-mono text-xs whitespace-pre-wrap break-all"
       >
         {summary.code}
       </pre>
