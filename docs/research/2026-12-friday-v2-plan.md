@@ -430,3 +430,16 @@ on the audit view.
   `agent_delegate`, a gated network-less `code_run`, Friday as a loopback
   MCP server (read + propose, `mcp` PAT kind); ADR-021 (Proposed) lands
   with the web branch. Next: `feat/p17-session-search`.
+- 2026-12-05: **Phase 17 (Agent tools) complete** on `integ/phase-13`
+  (ADR-021): session search, SearXNG web search, guarded web fetch with
+  URL provenance, browser read/screenshot behind an allowlisting egress
+  proxy, gated `browser_act`, bounded `agent_delegate`, gated network-less
+  `code_run`, Friday as a loopback MCP server (read + propose); closeout
+  (agent-tools e2e, sandbox escape and browser egress live suites behind
+  their profile markers, runbook `docs/runbooks/agent-tools.md` with owner
+  steps, memory budget and preflight rows). Deferred: keyed search APIs,
+  screenshot vision, logged-in browsing, unattended `browser_act` /
+  `code_run`, sandbox packages, MCP stdio/SSE/resources and company
+  workspaces, delegates from channels and depth > 1, semantic session
+  search; live runs against the real sidecars are the owner's go/no-go.
+  Next: Phase 18.

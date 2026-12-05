@@ -19,6 +19,36 @@ no new published port; the only new listener is a path on the existing
 behind a compose **profile, off by default** (the Mac has 8 GB and Postgres
 already crashes under memory pressure).
 
+Status (2026-12-05): **Complete.** All nine branches are merged (or, for
+the closeout, proposed for merge) on `integ/phase-13` after independent
+review: 1 `feat/p17-session-search` (GIN index over `Message.content`,
+`session_search` read, `/chat` search box), 2 `feat/p17-web-search`
+(SearXNG sidecar, profile `search`, `web` manifest, ADR-021 Proposed), 3
+`feat/p17-web-fetch` (guarded arbitrary-URL GET, readability extraction,
+`WebSeenUrl` provenance), 4 `feat/p17-browser` (`browser` + `egress-proxy`
+sidecars, profile `browser`, owner allowlist, `browser_read`,
+`browser_screenshot`, `BrowserCapture`), 5 `feat/p17-browser-act` (gated
+`browser_act`, credential/payment refusals), 6 `feat/p17-delegate`
+(bounded depth-1 `agent_delegate`), 7 `feat/p17-code-sandbox` (`sandbox`
+app, `code-runner` sidecar, profile `sandbox`, gated `code_run`), 8
+`feat/p17-mcp-server` (`mcp_server` app, PAT kind/channel/origin `mcp`,
+read + propose tools) and 9 `chore/p17-closeout` (the cross-app e2e in
+`ops/tests/test_agent_tools_e2e.py`; the sandbox escape suite extended and
+the new browser egress suite `connectors/tests/test_browser_egress_live.py`,
+markers `sandbox_live` / `browser_live`, skipped unless pointed at the real
+sidecars; runbook `docs/runbooks/agent-tools.md` with owner steps, memory
+budget and preflight rows; the deferred review minors: session-search
+marker characters stripped before `ts_headline` and an empty-marker guard
+in the UI, the MCP body cap checked on `Content-Length` before reading).
+Deferred (unchanged, see Deferred below): keyed search APIs, vision on
+screenshots, persistent/logged-in browser profiles, `browser_act` from a
+flow without a card, sandbox packages/files/other languages, unattended
+`code_run`, MCP over stdio/SSE and resources/prompts, MCP in company
+workspaces, delegates from channels/voice and depth > 1, semantic session
+search, company-workspace `web`/`browser` bindings; and every live check
+against the real sidecars (the two live suites and the go/no-go are the
+owner's, with images pinned and profiles started).
+
 ## Goal
 Give Friday the working tools OpenClaw and Hermes agents have — search the
 web, read a page, drive a browser, look up past conversations, hand a
