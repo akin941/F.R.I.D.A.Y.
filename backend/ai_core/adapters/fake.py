@@ -247,6 +247,13 @@ FAKE_AGENT_MULTI_STEP_PLAN_RESPONSE = (
 # JSON (this purpose has no schema/parser, unlike the others above).
 FAKE_AGENT_READ_STEP_RESPONSE = "Fake read-step summary: nothing notable was retrieved."
 
+# Purpose-aware fixtures for the Phase 17 D7 delegate child: the planner
+# says "done" at once (no read -- the fake never reaches a web tool), and
+# the summary is fixed text. Tests that need reads patch the text per
+# purpose, like `skills.match`.
+FAKE_AGENT_DELEGATE_RESPONSE = '{"action": "done"}'
+FAKE_AGENT_DELEGATE_SUMMARY_RESPONSE = "Fake delegate summary: nothing was read."
+
 # Purpose-aware fixture for `agent.skill_match` (MVP 8 §3) -- mirrors
 # agents.skill_match's schema for the same ai_core-must-not-import-business-
 # apps reason as the fixtures above. Default is an explicit no-match; the
@@ -341,6 +348,10 @@ class FakeAdapter(BaseAdapter):
             return FAKE_AGENT_PLAN_RESPONSE
         if purpose == "agent.read_step":
             return FAKE_AGENT_READ_STEP_RESPONSE
+        if purpose == "agent.delegate":
+            return FAKE_AGENT_DELEGATE_RESPONSE
+        if purpose == "agent.delegate_summary":
+            return FAKE_AGENT_DELEGATE_SUMMARY_RESPONSE
         if purpose == "agent.skill_match":
             latest = _latest_user_content(messages)
             if _AGENT_SKILL_MATCH_TRIGGER in latest:

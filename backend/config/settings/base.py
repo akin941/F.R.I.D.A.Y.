@@ -593,6 +593,10 @@ AI_PURPOSE_TIERS = {
     "chat.followup": "mid",
     "memory.extraction": "mid",
     "agent.read_step": "mid",
+    # Phase 17 D7: the delegate child's next-read planner and its one
+    # summary (fenced untrusted pages in, no tools out).
+    "agent.delegate": "mid",
+    "agent.delegate_summary": "mid",
     # Phase 8A learning loop (brief D9/D10): owner-text episode extraction is
     # a short structured pass; consolidation dedupes, merges and ranks.
     "memory.episode_extraction": "cheap",
@@ -1099,6 +1103,22 @@ AGENT_DISPATCH_RECOVERY_GRACE_SECONDS = env.int("AGENT_DISPATCH_RECOVERY_GRACE_S
 AGENT_APPROVAL_RESUME_RECOVERY_GRACE_SECONDS = env.int(
     "AGENT_APPROVAL_RESUME_RECOVERY_GRACE_SECONDS", default=60
 )
+
+# --- Delegate sub-agent (Phase 17 D7, ADR-021 decision 8) ---
+# `agent_delegate(task)`: a bounded child run (depth 1) that may call only
+# web_search / web_fetch / browser_read. At most this many reads, this many
+# gateway calls in total (planner calls + the one summary), this wall clock
+# in seconds before the summary, and this many prompt+completion tokens in
+# total (the cost budget: reads stop once it is spent). At most this many
+# delegates per workspace per day (one running per conversation, always).
+AGENT_DELEGATE_MAX_STEPS = env.int("AGENT_DELEGATE_MAX_STEPS", default=6)
+AGENT_DELEGATE_MAX_GATEWAY_CALLS = env.int("AGENT_DELEGATE_MAX_GATEWAY_CALLS", default=8)
+AGENT_DELEGATE_WALL_SECONDS = env.int("AGENT_DELEGATE_WALL_SECONDS", default=120)
+AGENT_DELEGATE_MAX_TOKENS = env.int("AGENT_DELEGATE_MAX_TOKENS", default=60000)
+AGENT_DELEGATE_PER_DAY = env.int("AGENT_DELEGATE_PER_DAY", default=20)
+# Each read result is cut to this many characters before it enters the
+# child's prompt (fenced), so six reads cannot blow the context window.
+AGENT_DELEGATE_READ_MAX_CHARS = env.int("AGENT_DELEGATE_READ_MAX_CHARS", default=4000)
 
 # --- Harness runner (Phase 2 branch 2, brief §2) ---
 

@@ -32,6 +32,8 @@ class AgentSerializer(serializers.ModelSerializer):
             "id",
             "workspace",
             "goal",
+            "kind",
+            "depth",
             "status",
             "failure_reason",
             "created_by",
