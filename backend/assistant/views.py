@@ -383,10 +383,13 @@ class ConversationMessageListView(APIView):
         # owner's own words of this turn and, for a `node_voice` turn, the
         # node the owner spoke to (the token's device). Never connector,
         # transcript or node text.
+        # Phase 17 D3: the conversation scopes the web tools' URL provenance
+        # (a URL a `web_search`/`web_fetch` returned in THIS conversation).
         call_context = ToolCallContext(
             source_text=turn_content,
             origin_node_id=origin_node_id,
             input_mode=input_mode,
+            conversation_id=str(conversation.id),
         )
         if routed is not None and routed.classification is not None:
             classification = dict(routed.classification)

@@ -878,6 +878,7 @@ def prepare_connector_read(
                 actor=actor,
                 args=arguments,
                 channel=channel,
+                context=call_context,
             )
         else:
             result = run_read_tool(

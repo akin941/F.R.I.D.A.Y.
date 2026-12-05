@@ -45,6 +45,9 @@ def spec_fingerprint(spec) -> str:
         "accepts_context": spec.accepts_context,
         "scope_fields": sorted(spec.scope_fields) if spec.scope_fields is not None else None,
     }
+    if spec.flow_context:
+        # Phase 17 D3: only when set, so every earlier fingerprint is unchanged.
+        material["flow_context"] = True
     return hashlib.sha256(
         json.dumps(material, sort_keys=True, separators=(",", ":")).encode()
     ).hexdigest()

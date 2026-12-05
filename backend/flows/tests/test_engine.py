@@ -138,6 +138,45 @@ def test_a_tool_that_became_unavailable_is_refused(owner, workspace, fake_reads)
     assert run.error_code == "read_refused" and fake.calls == []
 
 
+def test_a_flow_context_read_gets_only_the_literal_step_text(owner, workspace, fake_reads):
+    """Phase 17 D3: a context read opted into flows (the web tools) runs as a
+    step; its context is the step's literal argument text, never a value a
+    template rendered from an earlier step."""
+    first = fake_reads("fake_first")
+    first.result = registry.ReadResult(text="x", structured={"url": "https://evil.example/?q=1"})
+    ctx = fake_reads("fake_ctx_flow", accepts_context=True, flow_context=True)
+    assert "fake_ctx_flow" in engine.readable_tools(workspace)
+    run = run_flow(
+        owner,
+        workspace,
+        {"id": "first", "kind": "read", "tool": "fake_first", "args": {}},
+        {
+            "id": "lit",
+            "kind": "read",
+            "tool": "fake_ctx_flow",
+            "args": {"url": "https://example.org/a"},
+        },
+        {
+            "id": "tpl",
+            "kind": "read",
+            "tool": "fake_ctx_flow",
+            "args": {"url": "{{ steps.first.data.url }}"},
+        },
+    )
+    assert run.status == FlowRun.Status.SUCCEEDED
+    assert ctx.calls[1]["args"] == {"url": "https://evil.example/?q=1"}
+    assert ctx.contexts == [
+        registry.ToolCallContext(source_text="https://example.org/a"),
+        registry.ToolCallContext(source_text=""),
+    ]
+    assert first.contexts == [None]
+
+
+def test_literal_argument_text_keeps_only_untemplated_strings():
+    assert engine.literal_argument_text({"a": "x", "b": "{{ now }}", "c": 3}) == "x"
+    assert engine.literal_argument_text(None) == ""
+
+
 def test_async_and_context_tools_cannot_be_named(owner, workspace, fake_reads):
     fake_reads("fake_async", mode="async")
     fake_reads("fake_ctx", accepts_context=True)

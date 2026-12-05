@@ -161,11 +161,16 @@ def read_timeout(policy, default_setting="CONNECTOR_READ_TIMEOUT_SECONDS"):
     return int(getattr(settings, name, settings.CONNECTOR_READ_TIMEOUT_SECONDS))
 
 
-def perform_read(manifest, policy, *, workspace, actor, args, channel, as_data=False):
+def perform_read(manifest, policy, *, workspace, actor, args, channel, as_data=False, context=None):
     """One audited read. `as_data=True` (Friday-internal callers: the
     harness PR panel, the deploy snapshot) returns the parsed JSON in
     `ReadResult.structured` instead of bounded text; the same refusals,
-    pin check and audit row apply."""
+    pin check and audit row apply.
+
+    `context` (Phase 17 D3, a `tools.registry.ToolCallContext` or None)
+    reaches a policy with `accepts_context` only: its `context_check` runs
+    after the serializer and before the network, its `remember` on an ok
+    result."""
     # ADR-019: allowed only for a read an approved flow version names
     # (`flows.approval.allowlist_effects` derives this pair).
     deny_if_unattended("connector_read", subject=getattr(policy, "name", None))
@@ -196,6 +201,10 @@ def perform_read(manifest, policy, *, workspace, actor, args, channel, as_data=F
             channel=channel,
             audit=audit,
         )
+        if policy.accepts_context and policy.context_check is not None:
+            # Refused here, nothing reaches the network (e.g. a URL the
+            # owner never wrote and no result of this conversation listed).
+            policy.context_check(workspace, actor, clean, context)
         try:
             result = bridges.call_tool(
                 manifest,
@@ -217,6 +226,8 @@ def perform_read(manifest, policy, *, workspace, actor, args, channel, as_data=F
             result = dataclasses.replace(
                 result, structured=policy.annotate(workspace, result.structured)
             )
+        if policy.accepts_context and policy.remember is not None and result.structured is not None:
+            policy.remember(workspace, actor, result.structured, context)
         if as_data:
             data = parse_json_result(result)
             audit["size"] = len(canonical_json(data)) if data is not None else 0
@@ -249,6 +260,21 @@ def perform_read(manifest, policy, *, workspace, actor, args, channel, as_data=F
 
 
 def _executor(manifest, policy):
+    if policy.accepts_context:
+
+        def execute_with_context(*, workspace, actor, args, channel, context=None):
+            return perform_read(
+                manifest,
+                policy,
+                workspace=workspace,
+                actor=actor,
+                args=args,
+                channel=channel,
+                context=context,
+            )
+
+        return execute_with_context
+
     def execute(*, workspace, actor, args, channel):
         return perform_read(
             manifest, policy, workspace=workspace, actor=actor, args=args, channel=channel
@@ -258,6 +284,13 @@ def _executor(manifest, policy):
 
 
 def _availability(manifest, policy):
+    if policy.accepts_context:
+
+        def is_available_with_context(workspace, context=None):
+            return tool_available(enabled_binding(workspace, manifest.name), policy)
+
+        return is_available_with_context
+
     def is_available(workspace):
         return tool_available(enabled_binding(workspace, manifest.name), policy)
 
@@ -303,6 +336,10 @@ def register_reads(manifest):
                 start_async=_async_starter(manifest, policy) if is_async else None,
                 fetch_async=_async_fetcher() if is_async else None,
                 label=policy.label,
+                accepts_context=policy.accepts_context,
+                # A context read opted into flows gets the step's literal
+                # argument text as its context (Phase 17 D3).
+                flow_context=policy.accepts_context and policy.flow_read,
             )
         )
 

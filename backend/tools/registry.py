@@ -305,11 +305,20 @@ class ToolCallContext:
       transcript or node text (those are fenced data);
     - `origin_node_id`: the node a `node_voice` turn was spoken to (the
       token's `node_device_id`), else None;
-    - `input_mode`: `text` / `voice` / "" (unknown)."""
+    - `input_mode`: `text` / `voice` / "" (unknown);
+    - `conversation_id` (Phase 17 D3): the chat turn's conversation, an
+      opaque string; "" outside a chat turn (a flow run, a CLI read). Web
+      reads scope their URL provenance by it (`connectors.web_provenance`).
+
+    In a flow run (Phase 17 D3) a spec with `flow_context` gets a context
+    whose `source_text` is the step's **literal** argument text -- what the
+    owner saved (and, unattended, approved), never a value a template
+    rendered from an earlier step's output -- and nothing else."""
 
     source_text: str = ""
     origin_node_id: str | None = None
     input_mode: str = ""
+    conversation_id: str = ""
 
 
 @dataclass(frozen=True)
@@ -388,6 +397,11 @@ class ReadToolSpec:
     # keyword `context=` (a `ToolCallContext` or None). Off by default, so
     # every other read tool's callables are called exactly as before.
     accepts_context: bool = False
+    # Phase 17 D3: with `accepts_context`, the read may also run as a flow
+    # step; the flow engine then hands it the step's literal argument text
+    # as `ToolCallContext.source_text` (see `ToolCallContext`). Off: a
+    # context read is never offered to a flow (it needs a chat turn).
+    flow_context: bool = False
     # ADR-019 decision 3: the argument names that choose *what* is read (a
     # repository, a mailbox, a path). A flow may fill them only with
     # literals. `None` (default) fails closed: every argument is a scope
@@ -470,6 +484,8 @@ def register_read_tool(spec: ReadToolSpec) -> None:
         callable(spec.start_async) and callable(spec.fetch_async)
     ):
         raise ValueError(f"{spec.name!r}: an async read needs start_async and fetch_async.")
+    if spec.flow_context and not spec.accepts_context:
+        raise ValueError(f"{spec.name!r}: flow_context needs accepts_context.")
     _READ_REGISTRY[spec.name] = spec
 
 
@@ -550,13 +566,20 @@ def run_read_tool(
 _ASYNC_LISTENERS: list[Callable[[AsyncReadHandle], None]] = []
 
 
-def start_async_read(spec: ReadToolSpec, *, workspace, actor, args, channel) -> AsyncReadHandle:
+def start_async_read(
+    spec: ReadToolSpec, *, workspace, actor, args, channel, context=None
+) -> AsyncReadHandle:
     """Start one async read (Phase 12 D11). Like `run_read_tool`, the only
     sanctioned call site of `ReadToolSpec.start_async`: inside an unattended
-    run it is denied before the spec is touched (no row, no dispatch)."""
+    run it is denied before the spec is touched (no row, no dispatch).
+    `context=` reaches only a spec with `accepts_context` (Phase 17 D3)."""
     deny_if_unattended("read_tool")
     if spec.mode != READ_MODE_ASYNC or spec.start_async is None:
         raise ReadToolError("not_available")
+    if spec.accepts_context:
+        return spec.start_async(
+            workspace=workspace, actor=actor, args=args, channel=channel, context=context
+        )
     return spec.start_async(workspace=workspace, actor=actor, args=args, channel=channel)
 
 
