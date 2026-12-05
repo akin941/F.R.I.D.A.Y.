@@ -27,7 +27,7 @@ from dataclasses import dataclass
 from django.conf import settings
 from django.db import IntegrityError, transaction
 
-from skills import services
+from skills import selectors, services
 from skills.models import InstructionSkill, InstructionSkillVersion, PlaybookSource
 from skills.skill_md import render_skill_md, strip_invisible
 
@@ -59,6 +59,25 @@ def propose_version(*, workspace, text, proposed_by, provenance=None):
         parsed = services.parse_text(text)
     except services.SkillServiceError as exc:
         raise SkillProposalRefused(exc.reason or "invalid") from None
+    # Phase 18 D2: the scanner's verdict is checked before the lock and the
+    # cap; `create_version` checks it again as its first statement. A
+    # dangerous proposal is dropped (`scan_dangerous`, counted by the
+    # proposer) and audited; nothing is inserted.
+    #
+    # Seam (`feat/p18-learn`, D4): the learn proposer will hand its
+    # deterministic `references` and the `third_party_refs` set through
+    # here to the parser, so the scanner's third-party rules apply to those
+    # reference files only (`skill_md.parse_skill_md(third_party_refs=...)`
+    # already supports it); no current proposer passes references.
+    if parsed.scan is not None and parsed.scan.dangerous:
+        services.audit_scan_refused(
+            workspace=workspace,
+            actor=None,
+            report=parsed.scan,
+            proposed_by=proposed_by,
+            skill_name=parsed.name,
+        )
+        raise SkillProposalRefused("scan_dangerous")
     with transaction.atomic():
         services.lock_workspace(workspace)
         pending = InstructionSkillVersion.objects.filter(
@@ -216,11 +235,16 @@ def get_attachable_versions(*, workspace, version_ids):
             workspace=workspace, pk__in=ordered
         ).select_related("skill")
     }
+    # Phase 18 D2: a version whose latest stored scan is dangerous is never
+    # mounted (read only; nothing is scanned here).
+    blocked = selectors.scan_blocked_version_ids(list(rows))
     result = []
     for version_id in ordered:
         row = rows.get(version_id)
         if row is None:
             raise SkillVersionNotAttachable(version_id, "unknown")
+        if row.pk in blocked:
+            raise SkillVersionNotAttachable(version_id, "scan_blocked")
         skill = row.skill
         if (
             row.decision != InstructionSkillVersion.Decision.APPROVED

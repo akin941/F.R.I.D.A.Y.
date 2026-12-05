@@ -152,6 +152,7 @@ def test_a_fresh_stack_passes_with_only_the_documented_warnings(owner):
         "skills_ai": PASS,
         "skills_beat": PASS,
         "skills_parser": PASS,
+        "skills_scan": PASS,
     }
     assert not ModelUsage.objects.exists()
     text = " ".join(r.detail for r in results)
@@ -534,7 +535,10 @@ def test_skills_ai_fails_on_a_missing_budget():
     assert row.status == FAIL and "no active budget covers skills.match" in row.detail
 
 
-@pytest.mark.parametrize("task", ["skills.tasks.curate", "skills.tasks.distill_playbooks"])
+@pytest.mark.parametrize(
+    "task",
+    ["skills.tasks.curate", "skills.tasks.distill_playbooks", "skills.tasks.scan_usable"],
+)
 def test_skills_beat_fails_without_an_entry(monkeypatch, task):
     schedules, registered = preflight.beat_schedules()
     worker = {k: v for k, v in schedules["worker"].items() if v["task"] != task}

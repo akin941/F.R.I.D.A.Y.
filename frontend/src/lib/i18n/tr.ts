@@ -300,6 +300,15 @@ export const ERROR_MESSAGES = {
     message: "Bir becerinin adı değiştirilemez; yeni bir ad için yeni beceri yükle.",
     specific: true,
   },
+  // The static skill scanner (Phase 18 D2).
+  "skill.scan_dangerous": {
+    message: "Güvenlik taraması bu metinde tehlikeli bir kalıp buldu; kaydedilmedi. Metni düzeltip yeniden dene.",
+    specific: true,
+  },
+  "skill.scan_unacknowledged": {
+    message: "Bu sürümün tarama uyarıları var. Uyarıları okuyup onaylamadan onaylanamaz.",
+    specific: true,
+  },
   // Wake-route aliases (Phase 12 D8).
   "wake_alias.unknown_route": { message: "Böyle bir sesli komut yok.", specific: true },
   "wake_alias.invalid_length": {

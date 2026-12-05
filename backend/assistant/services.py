@@ -1440,6 +1440,19 @@ class TurnSkill:
     block: str = ""
     entries: list = field(default_factory=list)
     outcome: dict = field(default_factory=dict)
+    # Phase 18 D2: a forced `/skill <name>` (or a `skill.<name>` route)
+    # whose current version's latest scan is `dangerous` -- the turn answers
+    # with this Friday template instead of a completion.
+    blocked_reply: str = ""
+
+
+def skill_blocked_reply(skill):
+    """Friday's fixed reply for a forced skill blocked by its scan: the
+    owner-approved name and a link to the skill's page, nothing else."""
+    return (
+        f"“{skill.name}” becerisi güvenlik taramasında tehlikeli bulundu; "
+        f"kullanmıyorum. İncelemek için: /skills/{skill.pk}"
+    )
 
 
 def select_turn_skill(
@@ -1477,6 +1490,10 @@ def select_turn_skill(
             voice=input_mode == Message.InputMode.VOICE,
             personal_data=conversation_has_personal_data(conversation),
             context_report=context_report,
+        )
+    if forced_name and selection.outcome == skill_match.OUTCOME_SCAN_BLOCKED:
+        return TurnSkill(
+            outcome=dict(selection.report), blocked_reply=skill_blocked_reply(selection.skill)
         )
     if selection.version is None:
         return TurnSkill(outcome=dict(selection.report))

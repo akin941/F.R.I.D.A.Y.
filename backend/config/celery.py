@@ -247,6 +247,13 @@ _BEAT_SCHEDULE = {
         "task": "skills.tasks.distill_playbooks",
         "schedule": crontab(minute=45, hour=4),
     },
+    # Phase 18 D2 (ADR-022): the static skill scanner fills a scan row for
+    # every usable current version lacking one under the current rules (a
+    # rule bump); static, no model call, changes no skill.
+    "skills-scan-usable-daily": {
+        "task": "skills.tasks.scan_usable",
+        "schedule": crontab(minute=5, hour=4),
+    },
     # Phase 14 branch 3 (ADR-019 decision 5): the one runner of approved
     # flow schedules, outside any proactive context; and the run prune.
     "flows-tick": {

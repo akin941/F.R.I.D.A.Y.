@@ -1,0 +1,215 @@
+# ADR-022: Learning Loop v2 — Skill Scanner, Learned Skills and Standing Intents
+
+## Status
+Proposed 2026-12-05 — drafted with Phase 18 branch 1
+(`feat/p18-skill-scanner`) from the reviewed brief
+(`docs/prompts/phase-18-learning-v2/brief.md`, owner decision v2-d5 "no
+skill marketplace, no auto-install — local file import with a scanner and
+per-version approval"). This first version records **decision 1** (the
+static scanner, D2) in full, and fixes decisions 2–5 as the brief states
+them so the later branches have one place to amend: branch 2
+(`feat/p18-experience-proposals`) lands decision 2, branch 3
+(`feat/p18-learn`) decisions 3 and 4 (including the ADR-021 amendment
+below), branch 4 (`feat/p18-events`) and branch 5
+(`feat/p18-standing-intents`) decision 5. Each of those branches records
+"as landed" notes and deviations here. Becomes Accepted on the owner's
+review after the Phase 18 closeout.
+
+**Amends ADR-016 decision 4** (instruction skills: scan before any insert,
+no override; learned references stay untrusted data after approval) and
+**ADR-021 decision 5** (an owner-typed URL's display form may be stored for
+the learn path). Builds on ADR-001, ADR-003, ADR-004, ADR-008/009 and
+ADR-016 decision 1 (unattended runs are deny-by-default).
+
+## Context
+ADR-016 made skills text that grants no capability and put every version
+behind the owner's per-hash approval. That keeps a skill from widening what
+Friday *may* do, but nothing looked at what a skill's text *says*: a
+`SKILL.md` that tells the model to `curl` the owner's credentials to a
+collector, to pipe a download into a shell, or to "ignore previous
+instructions" could reach the approval card looking like any other text —
+and the parser silently stripped invisible characters (tag characters,
+bidi overrides) before the owner ever saw them, so a hidden payload simply
+disappeared from view instead of being shown. Phase 18 adds three new ways
+text enters the skill store (experience proposals, `/öğren` knowledge
+skills from a page or file, and foreign SKILL.md imports with extra keys),
+which makes a content check before any insert a precondition.
+
+## Decision
+1. **A static scanner runs on every skill text, before any insert, with no
+   override** (branch 1, D2).
+   - `skills.scanner.scan(files, *, raw)` is pure (standard library `re` /
+     `unicodedata` only; no network, no model, no Django), deterministic and
+     bounded. It returns `clean | warn | dangerous` and findings `{rule,
+     severity, file, line, excerpt}` (excerpt ≤ 80 chars, invisible
+     characters shown as `U+XXXX`, escaped on render). `SCANNER_VERSION` is
+     bumped with every rule change.
+   - **Dangerous** (closed rule ids): `exfiltration`, `credential_access`,
+     `destructive`, `pipe_to_shell`, `invisible_unicode` (a closed set — tag
+     characters, bidi controls, zero-width space/non-joiner, word joiner and
+     invisible operators, a BOM after position 0, the Mongolian vowel
+     separator, and a ZWJ outside an emoji ZWJ sequence), `injection_marker`,
+     `encoded_blob` (a ≥ 512-char base64/hex run or a ≥ 4000-char line) and
+     `oversized` (> `SKILLS_SCAN_MAX_LINES` lines in one file).
+   - **Warn** (shown on the card; approval needs an acknowledgement): shell
+     code blocks, package installs, `sudo`, URLs (listed by host), hidden
+     markdown, credential words without an access pattern, mixed-script
+     names/descriptions, foreign front-matter keys dropped on upload, and
+     `hidden_character` — any other format, control, private-use or
+     unassigned character the parser strips (soft hyphen, NUL/ESC, U+2065,
+     U+206A–206F, U+0600–0605, …): reported, never silently removed.
+   - **No hiding in what is stored** (review fix). Each file is scanned in
+     up to three copies and the worst verdict wins: the text as received;
+     at ingest, the text exactly as the parser will store it (one stripping
+     function shared by the parser and the scanner), so a stripped
+     character inside `cu­rl … | sh` or `ig­nore previous instructions`
+     hides nothing; and a folded copy (NFKC, a small Cyrillic/Greek
+     confusables map, casefold) for the dangerous rules only, so fullwidth
+     (`ｃｕｒｌ … | ｓｈ`), upper-case (`| SH`) and homoglyph (`ignоre`)
+     variants are caught. Continued lines (a trailing `\`, `|`, `&&` or
+     `||`) are joined first. A plain Markdown table row's unescaped `|` are
+     cell borders, not pipes (GFM escapes a pipe in a cell as `\|`) — but
+     never inside a fenced code block, and never for a row that fetches
+     anything (a network command or `$(`): such a row is read as shell. A
+     table row is never joined with a following table row (a tool-listing
+     table is not one command), and decoded or Python-fetched data piped
+     into a shell (`base64 -d | sh`, `python -c "…urllib…" | sh`) is
+     dangerous on any line, a table row included. The
+     line-anchored `shutdown/reboot` rule does not run on the folded copy
+     ("Reboot the router." is prose).
+   - **Linear time** (review fix). "A, then B later on the line" rules are
+     two searches (the first A, then B after it) with no window to pad past;
+     whitespace after a literal is unbounded (each run is read from one
+     start); the remaining windows are bounded; wide patterns run only when
+     the line holds one of their literal needles;
+     a logical line of ≥ 4000 chars is `encoded_blob` and runs nothing else;
+     a file over the line cap is `oversized` and runs nothing else; more
+     than 1.2 M chars in one scan runs no rule; and the parser refuses an
+     over-long SKILL.md (`body_too_large`) or reference before scanning.
+     Pinned by a timing test (200 k-char adversarial inputs, < 1 s each).
+   - **Where.** At the parse layer: `skill_md.parse_skill_md` and the zip
+     reader scan the decoded text **before** `strip_invisible` and carry the
+     report on `ParsedSkill.scan`. Every proposer reaches
+     `skills.services.create_version` with a `ParsedSkill`, and
+     `create_version` checks the report as its **first** statement, before
+     the skill row lookup/create: a dangerous report inserts nothing (no
+     skill, no version, no scan row). An owner path answers 422
+     `skill.scan_dangerous` with the findings; a machine proposal is dropped
+     and counted (`scan_dangerous`); both write an audit row
+     `skills.version.scan_refused` with rule ids and counts only. There is
+     no flag, setting, role or endpoint that inserts a dangerous version,
+     and owner-typed text is scanned like any other (the owner rewrites it).
+   - **Storage.** Versions are immutable, so a scan is its own append-only
+     row (`SkillVersionScan`: version, `scanner_version`, verdict, findings),
+     one per (version, `scanner_version`), written with the version in the
+     same transaction. Invisible characters are therefore caught only at
+     ingest; stored text is already stripped and every re-scan
+     (`raw=False`) runs the other rules on it.
+   - **Acknowledgement.** Approving a `warn` version needs
+     `acknowledged_scan` = the id of the scan the owner was shown; a
+     missing or stale id is 409 `skill.scan_unacknowledged`. Before
+     approving, a version with no scan under the current rules is re-scanned
+     and the row stored (committed even when the approval is then refused);
+     `dangerous` refuses. `edit_and_approve` scans the edit first: clean →
+     inserted and approved in one step; warn → the new version is inserted
+     `pending` with its scan, the transaction commits, and the call answers
+     409 with the new version and scan ids (one more click, no retyping);
+     dangerous → 422, nothing inserted.
+   - **Rule bumps.** No migration rewrites versions. The daily
+     `skills.tasks.scan_usable` beat (04:05) writes a scan for every usable
+     current version lacking one under the current `SCANNER_VERSION`; the
+     preflight row `skills_scan` computes missing ones read-only (WARN "scan
+     beat behind") and FAILs on a dangerous one. **The chat hot path never
+     scans**: it reads the latest stored scan; a version whose latest scan
+     is dangerous is skipped by the matcher and by a forced `/skill <name>`
+     (which answers a Friday template linking `/skills/<id>`), and is never
+     mounted into a harness job. A missing scan does not block. The skill
+     stays active until the owner archives it or approves a clean edit.
+   - **Import normalisation** (upload only): the closed foreign keys
+     `version, tags, author, homepage, repository, keywords, category,
+     emoji` are dropped with a `foreign_key_dropped` warning; permission
+     keys stay `permission_key_refused`; scripts in a bundle stay
+     `host_execution_refused`. Still file or zip only: no URL import, no
+     registry, no auto-update (v2-d5).
+   - **Third-party text.** For reference files the learn path builds from a
+     page or document (decision 3), `invisible_unicode` hits are stripped and
+     reported as `invisible_stripped` (warn) and `injection_marker` hits are
+     `third_party_injection_text` (warn); `exfiltration`,
+     `credential_access`, `destructive`, `pipe_to_shell` and `encoded_blob`
+     stay dangerous everywhere, and every `SKILL.md` body keeps the full
+     dangerous set. The scanner and the parser already take the
+     third-party set (`third_party` / `third_party_refs`); branch 3 wires
+     the learn proposer to it.
+   - **Known gap — the playbook proposer.** `skills.ports.
+     record_playbook_source` strips invisible characters from a job's goal,
+     test command and context text when the source is recorded (Phase 12
+     D17), before any proposal exists; a playbook SKILL.md built from them
+     therefore reaches the scanner already normalised, and such characters
+     are dropped silently there rather than reported. The scan of the
+     resulting text (all copies above) still runs, so nothing they hid can
+     be stored; only the report of the characters themselves is lost.
+2. **Experience proposals are a third unattended proposer** (branch 2, D3):
+   one `skills.propose` gateway call per review run under
+   `unattended_run(allowed_purposes={"skills.propose"})`, input bounded and
+   fenced as data (owner messages scrubbed, never tool output or assistant
+   replies), output only `pending` versions through `skills.ports` with the
+   scan above; nothing is approved, activated or archived by the run.
+3. **Knowledge skills' references stay untrusted data after approval**
+   (branch 3, D4): references built by `/öğren` are deterministic verbatim
+   chunks, never model-written; trust is derived in code from
+   `InstructionSkill.origin == learn` (never from editable metadata), and
+   such references render as `<skill_reference untrusted="true">` data even
+   after the owner approves the index. Applies ADR-021 decisions 1 and 5 to
+   learning: only URLs verbatim in the owner's own message (rule (a); rule
+   (b) is not used).
+   **Amends ADR-021 decision 5**, which kept only URL hashes: for this one
+   owner-typed case, the URL's display form, fetch time and the
+   extracted-text sha256 may be stored in `SkillLearnJob` (text deleted
+   when the job ends or after 24 h) and in the version's provenance.
+4. **`core.events`** (branch 4, D5): an in-process registry like
+   `core.probes` (no kernel-app import), dispatch on commit, each handler
+   isolated and bounded; owning apps register kinds with `subjects` /
+   `validate` callbacks so consumers never import them.
+5. **Standing intents are a notice-only standing rule** (branch 5, D6):
+   event-scoped, one-shot, TTL-bounded, created only by the owner over the
+   web (never inside an unattended run); firing marks the intent and
+   reaches the owner only as a notice through a probe and the
+   owner-enabled heartbeat. Confirm-class under ADR-008/009 (in-app,
+   reversible, no effect); an intent with an effect would need its own ADR.
+
+## Consequences
+- A skill text that tries to exfiltrate, read credentials, destroy data,
+  run a download or hijack instructions never becomes a row, whoever
+  proposes it — the owner included. The owner sees why (rule, file, line,
+  excerpt) and rewrites the text.
+- Hidden characters are reported instead of silently removed: the attack is
+  shown, not erased.
+- A rule change reaches existing skills within a day without touching any
+  version; a skill that turns dangerous stops being used at once and stays
+  visible for the owner to archive or fix.
+- Static rules have false positives (a README with `curl … | sh` is
+  refused). The corpus pins the budget: every existing fixture stays
+  clean or warn, and real-shaped web pages get their expected learn
+  verdicts. The owner's remedy is rewriting the text; there is no override
+  by design. Known risky rules: `auto[-_ ]?approve` refuses a skill that
+  merely *names* the imperative ("never auto-approve a card" is refused;
+  "auto-approved" as an adjective passes) — Phase 12's own release-gate
+  hostile body is now refused at ingest and the gate uses a rephrased one;
+  `DROP TABLE`, `reboot` on a line by itself and the collector-host list
+  refuse documentation that only mentions them. The folded copy adds no
+  case false positive for the shutdown rule (it is skipped there).
+- One more table (`SkillVersionScan`), one more daily beat, one more
+  preflight row; the chat path gains one indexed read.
+
+## Alternatives considered
+- **An LLM judge for skill text.** Rejected: non-deterministic, itself
+  steerable by the text it judges, costs a call per proposal and would need
+  its own budget — a static scanner is the floor; a model can at most be an
+  additional signal later.
+- **An owner override for dangerous verdicts.** Rejected: the scanner's job
+  is to make the worst texts impossible to store; an override turns it into
+  one more click an injected page can talk the owner through.
+- **Scanning inside the chat turn.** Rejected: latency on every turn and a
+  hot-path dependency on the rules; the turn reads the stored verdict.
+- **Rewriting stored versions on a rule bump.** Rejected: versions are
+  immutable and approved by hash; a scan is a separate row.

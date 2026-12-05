@@ -94,7 +94,10 @@ step), `proactive_last_run` (no schedule's last run `failed`),
 all three `warn` while no binding is enabled, owner step); `check_skills`
 -- `skills_ai` (the three skills purposes' tiers, budgets and prompts),
 `skills_beat` (curator and distiller scheduled) and `skills_parser` (every
-usable skill's current version passes the current SKILL.md parser).
+usable skill's current version passes the current SKILL.md parser); Phase 18
+D2 adds the `skills.tasks.scan_usable` beat to `skills_beat` and
+`skills_scan` (no usable current version is `dangerous` under the current
+scanner rules; a missing scan is computed in memory and reported WARN).
 
 Phase 13 branch 7 adds the home-server checks (`check_home`, read-only, no
 model call, nothing sent to a node, no backup started or read): `home_lan_only`
@@ -2757,6 +2760,8 @@ PROACTIVE_BEAT_TASKS = (
 SKILLS_BEAT_TASKS = (
     ("skills.tasks.curate", None),
     ("skills.tasks.distill_playbooks", None),
+    # Phase 18 D2: the daily scan of usable versions under the current rules.
+    ("skills.tasks.scan_usable", None),
 )
 PROACTIVE_DIGEST_PURPOSE = "proactive.digest"
 PROACTIVE_DIGEST_PROMPT = "friday_proactive_digest"
@@ -3147,7 +3152,9 @@ def _check_skills_beat():
     if problems:
         return CheckResult("skills_beat", FAIL, "; ".join(problems))
     return CheckResult(
-        "skills_beat", PASS, "the weekly curator and the nightly playbook distiller are scheduled"
+        "skills_beat",
+        PASS,
+        "the weekly curator, the nightly playbook distiller and the daily skill scan are scheduled",
     )
 
 
@@ -3192,15 +3199,84 @@ def _check_skills_parser():
     )
 
 
+def _check_skills_scan():
+    """Phase 18 D2 (ADR-022): every usable (active or stale) skill's current
+    version's scan under the current `SCANNER_VERSION` is not `dangerous`.
+    Read-only: a missing scan is computed in memory (never stored) and the
+    row is a WARN "scan beat behind". Details carry skill names and rule
+    ids -- never a body or an excerpt."""
+    from skills.models import InstructionSkill, SkillVersionScan
+    from skills.scanner import SCANNER_VERSION
+    from skills.services import scan_stored
+
+    usable = list(
+        InstructionSkill.objects.filter(
+            status__in=[InstructionSkill.Status.ACTIVE, InstructionSkill.Status.STALE],
+            current_version__isnull=False,
+        )
+        .select_related("current_version")
+        .order_by("workspace_id", "name")
+    )
+    if not usable:
+        return CheckResult("skills_scan", PASS, "no active skill")
+    stored = {
+        row.version_id: row
+        for row in SkillVersionScan.objects.filter(
+            version_id__in=[skill.current_version_id for skill in usable],
+            scanner_version=SCANNER_VERSION,
+        )
+    }
+    dangerous, missing = [], []
+    for skill in usable:
+        row = stored.get(skill.current_version_id)
+        if row is not None:
+            verdict = row.verdict
+            rules = sorted({f.get("rule", "") for f in row.findings or [] if isinstance(f, dict)})
+            severities = {
+                f.get("rule"): f.get("severity") for f in row.findings or [] if isinstance(f, dict)
+            }
+        else:
+            missing.append(skill.name)
+            report = scan_stored(skill.current_version)
+            verdict = report.verdict
+            rules = sorted({f.rule for f in report.findings})
+            severities = {f.rule: f.severity for f in report.findings}
+        if verdict == "dangerous":
+            bad = [rule for rule in rules if severities.get(rule) == "dangerous"]
+            dangerous.append(f"{skill.name}={'+'.join(bad)}")
+    if dangerous:
+        return CheckResult(
+            "skills_scan",
+            FAIL,
+            f"{len(dangerous)} of {len(usable)} usable skill(s) are dangerous under scanner "
+            f"v{SCANNER_VERSION} and are skipped by every turn (archive, or approve a clean "
+            f"edit): {', '.join(dangerous)}",
+        )
+    if missing:
+        return CheckResult(
+            "skills_scan",
+            WARN,
+            f"scan beat behind: {len(missing)} usable skill(s) have no scan under scanner "
+            f"v{SCANNER_VERSION} (computed here, none dangerous): {', '.join(missing)}",
+        )
+    return CheckResult(
+        "skills_scan",
+        PASS,
+        f"{len(usable)} usable skill(s) scanned under scanner v{SCANNER_VERSION}, none dangerous",
+    )
+
+
 def check_skills():
     """Phase 12 D13-D18, read-only (no model call): `skills_ai` (the three
-    purposes' tiers, budgets and prompts), `skills_beat` (curator and
-    distiller scheduled) and `skills_parser`. Details carry purposes, budget
-    names, skill names and closed codes -- never a body."""
+    purposes' tiers, budgets and prompts), `skills_beat` (curator,
+    distiller and the Phase 18 scan beat scheduled), `skills_parser` and
+    `skills_scan` (Phase 18 D2). Details carry purposes, budget names, skill
+    names and closed codes -- never a body."""
     return [
         _guarded("skills_ai", _check_skills_ai),
         _guarded("skills_beat", _check_skills_beat),
         _guarded("skills_parser", _check_skills_parser),
+        _guarded("skills_scan", _check_skills_scan),
     ]
 
 

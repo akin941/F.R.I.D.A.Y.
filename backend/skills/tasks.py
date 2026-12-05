@@ -8,11 +8,13 @@ never owner schedules; nothing creates or edits them at run time.
   (`skills.curator`).
 - `distill_playbooks` (D17): the nightly playbook distiller. Each repo's call
   runs inside its own unattended context (`skills.playbooks.distill_repo`).
+- `skills.tasks.scan_usable` (Phase 18 D2): daily 04:05, the static scanner
+  over every usable current version without a scan under the current rules.
 """
 
 from celery import shared_task
 
-from skills import curator, playbooks
+from skills import curator, playbooks, services
 
 
 @shared_task(name="skills.tasks.curate")
@@ -25,3 +27,11 @@ def curate():
 @shared_task
 def distill_playbooks():
     return playbooks.distill_playbooks()
+
+
+@shared_task(name="skills.tasks.scan_usable")
+def scan_usable():
+    """Phase 18 D2: a scan row under the current `SCANNER_VERSION` for every
+    usable current version lacking one (static rules, no model call). The
+    chat path only reads these rows; it never scans."""
+    return services.scan_usable_versions()
