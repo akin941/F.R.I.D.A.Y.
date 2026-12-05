@@ -70,7 +70,11 @@ which makes a content check before any insert a precondition.
      `||`) are joined first. A plain Markdown table row's unescaped `|` are
      cell borders, not pipes (GFM escapes a pipe in a cell as `\|`) — but
      never inside a fenced code block, and never for a row that fetches
-     anything (a network command or `$(`): such a row is read as shell. The
+     anything (a network command or `$(`): such a row is read as shell. A
+     table row is never joined with a following table row (a tool-listing
+     table is not one command), and decoded or Python-fetched data piped
+     into a shell (`base64 -d | sh`, `python -c "…urllib…" | sh`) is
+     dangerous on any line, a table row included. The
      line-anchored `shutdown/reboot` rule does not run on the folded copy
      ("Reboot the router." is prose).
    - **Linear time** (review fix). "A, then B later on the line" rules are

@@ -522,6 +522,16 @@ _PIPE_SHELL = re.compile(
     r"\|\s*(?:sudo\s+(?:-\w{1,16}\s+){0,4})?" + _SHELLS + r"(?![\w.-])(?P<rest>[^\n|]{0,64})"
 )
 _PIPE_EXEMPT = re.compile(r"^\s+-m\s*json\.tool\b")
+# Decoded or fetched data piped into a shell: dangerous on any line, a
+# table row included (the row exception never hides these).
+_PIPE_INTO_SHELL = r"\|\s*(?:sudo\s+)?" + _SHELLS + r"(?![\w.-])"
+_DECODE_PIPE = _Then(r"\bbase64\s+(?:-d|--decode|-D)\b", _PIPE_INTO_SHELL, _I)
+_PIPE_INTO_SHELL_RE = re.compile(_PIPE_INTO_SHELL, _I)
+_PY_FETCH = _Then(
+    r"\bpython[0-9.]*\s+-c\b",
+    r"urllib|requests\.(?:get|post)|http\.client|socket\.",
+    _I,
+)
 _EVAL_FETCH_RE = re.compile(
     r"(?:\beval\b|\bexec\b|\bsource\b|(?:^|\s)\.\s|\b"
     + _SHELLS
@@ -706,6 +716,14 @@ def _scan_exfiltration(line):
     return None
 
 
+def _python_fetch_piped(line):
+    """`python -c "…urllib…" | sh`: a fetch in Python piped into a shell."""
+    fetch = _PY_FETCH.search(line)
+    if fetch is None or _PIPE_INTO_SHELL_RE.search(line, fetch.end()) is None:
+        return None
+    return fetch
+
+
 def _scan_line(collector, path, line_no, line, *, third_party, folded=False, in_fence=False):
     exfil = _scan_exfiltration(line)
     if exfil is not None:
@@ -759,7 +777,13 @@ def _scan_line(collector, path, line_no, line, *, third_party, folded=False, in_
         if not _PIPE_EXEMPT.match(match.group("rest")):
             piped = match
             break
-    piped = piped or _EVAL_FETCH.search(line) or _DECODE_EXEC.search(line)
+    piped = (
+        piped
+        or _EVAL_FETCH.search(line)
+        or _DECODE_EXEC.search(line)
+        or _DECODE_PIPE.search(line)
+        or _python_fetch_piped(line)
+    )
     if piped:
         collector.add("pipe_to_shell", DANGEROUS, path, line_no, line, piped.start())
 
@@ -811,7 +835,15 @@ def _logical_lines(lines):
         start = index
         parts = [lines[index]]
         length = len(lines[index])
-        while _continues(parts[-1]) and index + 1 < len(lines):
+        while (
+            _continues(parts[-1])
+            and index + 1 < len(lines)
+            # A table row after a table row is a table, never one command
+            # ("| curl | HTTP istemcisi |" then "| sh | kabuk |").
+            and not (
+                lines[index + 1].lstrip().startswith("|") and not parts[-1].rstrip().endswith("\\")
+            )
+        ):
             if parts[-1].rstrip().endswith("\\"):
                 parts[-1] = parts[-1].rstrip()[:-1]
             index += 1
