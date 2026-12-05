@@ -443,6 +443,29 @@ export interface ApiConversation {
 }
 
 export type MessageRole = "user" | "assistant" | "system";
+
+/**
+ * Phase 17 D6: one hit of `GET /api/assistant/search` -- a message of one of
+ * the caller's own conversations. `snippet` is plain text with highlight
+ * spans delimited by `ApiSessionSearchResponse.highlight` markers (never
+ * markup).
+ */
+export interface ApiSessionSearchHit {
+  message_id: string;
+  conversation_id: string;
+  conversation_title: string;
+  role: MessageRole;
+  input_mode: string;
+  channel: string;
+  created_at: string;
+  snippet: string;
+}
+
+export interface ApiSessionSearchResponse {
+  workspace: string;
+  highlight: { start: string; stop: string };
+  results: ApiSessionSearchHit[];
+}
 export type MessageStatus = "complete" | "partial" | "failed";
 
 export interface ApiMessage {
