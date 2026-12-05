@@ -346,6 +346,43 @@ which makes a content check before any insert a precondition.
    API (`/api/v1/intents`, kinds/subjects, edit, cancel, restore) lands here;
    the `/journey` page, its form and the trash view rows for intents land
    with branch 6.
+6. **One learning timeline, actions delegated** (branch 6, D7). **As
+   landed** (`feat/p18-journey`): a new kernel app `journey` with no model
+   (imports core, workspaces, accounts, audit, skills, memory, intents --
+   direct imports only, since `skills` and `memory` reach the gateway on
+   their own; only `ops` may import it; it joined every kernel-wide list).
+   `GET /api/v1/journey?kind=&q=&before=` (owner, web, personal workspace,
+   `for_actor()` per kind, page 50, cursor `(happened_at, kind, id)` so a
+   page boundary inside equal timestamps loses nothing) lists approved
+   versions of active/stale/archived skills (origin and proposer), approved
+   and forgotten memories (learned or owner-made; never
+   `Sensitivity.PRIVATE`, never `privacy_locked`, never a system work log),
+   current approved learned facts (live or trashed; never `private`, never a
+   Graphify row) and standing intents (created/fired/expired, live or
+   trashed), each `{kind, id, title, happened_at, event, origin, link,
+   state, personal, actions}` -- titles only, never content. `personal` is
+   the "kişisel" badge: a memory whose source conversation is
+   `personal_data`, or an experience proposal citing a source recorded from
+   one (`skills.selectors.personal_source_version_ids`; a pruned source no
+   longer counts). `GET/PATCH /api/v1/journey/<kind>/<id>` and `POST
+   .../forget|restore` delegate one item at a time: skill = `archive_skill`
+   / `restore_skill` (edit stays the `/skills` editor, `journey.invalid`
+   `edit_in_skills`), memory = `edit_memory` / `forget_memory` (archive) /
+   `restore_memory` (a personal memory's content is neither shown nor
+   editable here), fact = `edit_fact` (a new version) / `trash_fact` /
+   `restore_fact`, intent = `update_intent` / `cancel_intent` (trash) /
+   `restore_intent`; no delete, no bulk. Each action checks the owner over
+   the web in the personal workspace (`journey.permission_denied`) and
+   refuses inside an unattended run (effect `journey_write`) before the
+   owning service checks again. The `/journey` page (kind chips, title
+   search, AlertDialog per action, the intent create/edit form fed by
+   `/api/v1/intents/kinds`) and `/journey/<id>` (one intent) are web-only;
+   trashed intents are listed on the trash view (restore, and selectable
+   for the gate-class `purge_trash` `intent_ids`). Deviations: one timeline
+   item per intent showing its latest event (created, fired or expired)
+   rather than one row per event; a memory's `happened_at` is its creation
+   time (memories carry no approval instant). No preflight row (D8 names
+   none for this branch).
 
 ## Consequences
 - A skill text that tries to exfiltrate, read credentials, destroy data,

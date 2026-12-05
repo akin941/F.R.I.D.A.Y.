@@ -66,6 +66,8 @@ urlpatterns = [
     path("api/v1/", include("skills.urls")),
     # Phase 18 D6 (ADR-022 decision 5): standing intents (owner, web).
     path("api/v1/", include("intents.urls")),
+    # Phase 18 D7: the learning timeline (owner, web).
+    path("api/v1/", include("journey.urls")),
     # Phase 17 D9 (ADR-021 decision 10): Friday as an MCP server for a local
     # coding agent (`mcp` tokens only; off unless MCP_SERVER_ENABLED).
     path("api/v1/", include("mcp_server.urls")),

@@ -42,6 +42,7 @@ from core.throttling import ThrottleBackendUnavailable
 from deploys.services import DeployServiceError
 from harness.services import HarnessServiceError
 from intents.services import IntentServiceError
+from journey.services import JourneyError
 from knowledge.services import KnowledgeServiceError
 from memory.services import MemoryServiceError
 from skills.services import SkillServiceError
@@ -62,6 +63,7 @@ _DOMAIN_BASES = [
     DeployServiceError,
     HarnessServiceError,
     IntentServiceError,
+    JourneyError,
     KnowledgeServiceError,
     MemoryServiceError,
     SkillServiceError,
