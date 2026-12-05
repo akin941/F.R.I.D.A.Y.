@@ -132,6 +132,12 @@ export function TaskCard({
           <span>{TASK_STATUS_LABELS[task.status]}</span>
           <span>&middot;</span>
           <span>{TASK_PRIORITY_LABELS[task.priority]}</span>
+          {task.source === "mcp" ? (
+            <>
+              <span>&middot;</span>
+              <span data-testid="task-source-mcp">{tr.task.sourceMcp}</span>
+            </>
+          ) : null}
           {task.due_date ? (
             <>
               <span>&middot;</span>

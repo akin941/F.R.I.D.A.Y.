@@ -42,6 +42,14 @@ CHANNEL_NODE = "node"
 # applies), the three voice endpoints, the live-sessions endpoint and the
 # voice-policy read. Never decides, confirms or approves anything.
 CHANNEL_NODE_VOICE = "node_voice"
+# Low-trust: a PAT of kind `mcp` (Phase 17 D9, ADR-021 decision 10), used
+# only by Friday's own MCP endpoint (`POST /api/v1/mcp`) for a local coding
+# agent (Claude Code, Codex). Produced only by
+# `accounts.authentication.McpTokenAuthentication`. It may read a closed set
+# of the owner's data and PROPOSE a card (origin and channel `mcp`); it never
+# runs a connector read (`tools.registry.NO_READ_CHANNELS`), never decides,
+# confirms or approves anything, and is refused on every other surface.
+CHANNEL_MCP = "mcp"
 CHANNEL_TELEGRAM = "telegram"  # low-trust: relayed, no direct request at all
 # Low-trust chat kinds of the `channels` app (Phase 16 D1, ADR-020): like
 # Telegram, a turn over them is relayed by an outbound-only adapter, never a
@@ -109,6 +117,10 @@ class ChannelPrincipal:
     channel: str
     bound_workspace_id: str
     token_id: str | None = None
+    # Phase 17 D9: an `mcp` token's data scopes (`("firm",)` or
+    # `("firm", "personal")`, set by the owner at mint). Empty for every
+    # other principal.
+    scopes: tuple = ()
     # Phase 13 D6: for a `node_voice` token, the node device that minted it
     # (`PersonalAccessToken.node_device_id`): the node the owner spoke to.
     # None for every other principal.

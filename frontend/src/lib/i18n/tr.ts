@@ -1328,7 +1328,20 @@ export const tr = {
       channel_send: "Kanal mesajı onayı",
       browser_act: "Tarayıcıda işlem onayı",
       code_run: "Kod çalıştırma onayı",
+      task_create: "Görev oluşturma onayı",
     } as Record<string, string>,
+    // Phase 17 D9: a task proposed over Friday's MCP endpoint.
+    taskCreate: {
+      proposedBy: "Claude Code önerdi",
+      proposedHint:
+        "Bu öneri Friday'in MCP uç noktası üzerinden bir kodlama ajanından geldi. O istemci yalnızca önerebilir; kararı yalnızca sen web'de verirsin.",
+      title: "Görev",
+      notes: "Notlar",
+      noNotes: "Not yok",
+      created: "Görev oluşturuldu.",
+      trashed: "Oluşturulan görev çöp kutusunda.",
+      openTask: "Görevlere git",
+    },
     // Phase 17 D8: the gated code run's card.
     codeRun: {
       language: "Dil",
@@ -1512,6 +1525,11 @@ export const tr = {
           "Onaylarsan Friday bu mesajı yukarıdaki kanaldan, yukarıdaki kişiye tam olarak bu metinle bir kez gönderir. Gönderilen mesaj geri alınamaz.",
         reject: "Reddedersen hiçbir mesaj gönderilmez.",
       },
+      // Phase 17 D9: a task proposed over MCP.
+      task_create: {
+        approve: "Onaylarsan bu görev tam olarak yukarıdaki başlık ve notlarla görev listene eklenir.",
+        reject: "Reddedersen hiçbir görev oluşturulmaz.",
+      },
       // Phase 17 D8: the gated code run.
       code_run: {
         approve:
@@ -1544,11 +1562,13 @@ export const tr = {
       agent: "Ajan",
       harness: "Harness",
       flow: "Akış",
+      mcp: "Claude Code (MCP)",
     } satisfies Record<ApprovalOrigin, string> as Record<string, string>,
     channel: {
       web: "Web",
       cli: "CLI",
       telegram: "Telegram",
+      mcp: "MCP",
       system: "Sistem",
       unknown: "Bilinmiyor",
     } satisfies Record<ApprovalRequestedChannel, string> as Record<string, string>,
@@ -2020,19 +2040,33 @@ export const tr = {
       normal: "Normal",
       high: "Yüksek",
     } satisfies Record<TaskPriority, string>,
+    // Phase 17 D9: a task proposed over MCP and approved on the web.
+    sourceMcp: "Claude Code önerdi",
   },
   token: {
     kind: {
       cli: "CLI",
       openai: "OpenAI uyumlu istemci",
       hook: "Claude Code kancası",
+      mcp: "MCP istemcisi (Claude Code / Codex)",
     } satisfies Record<PatKind, string>,
     kindHint: {
       cli: "Friday komut satırı (friday CLI) için.",
       openai:
         "Open WebUI gibi OpenAI uyumlu istemciler için: yalnızca sohbet, araç ve onay yok. CLI uç noktalarında çalışmaz.",
       hook: "friday-hook için (Claude Code oturum olayları): yalnızca olay gönderir, hiçbir şey okuyamaz. Yalnızca kişisel çalışma alanına bağlanır; token'ı macOS Anahtar Zinciri'ne kaydet.",
+      mcp: "Friday'in MCP uç noktası için (Claude Code, Codex): görevleri, bildirimleri ve bekleyen onayları okur, yalnızca onay kartı önerebilir; hiçbir kararı veremez. Yalnızca kişisel çalışma alanına bağlanır, en fazla 90 gün geçerlidir.",
     } satisfies Record<PatKind, string>,
+    // Phase 17 D9: the `mcp` token's optional personal scope.
+    scope: {
+      firm: "Temel",
+      personal: "Kişisel veri",
+      personalLabel: "Kişisel verilere erişim (hafıza ve geçmiş sohbet araması)",
+      personalWarning:
+        "Dikkat: bu kutuyu işaretlersen hafızandaki kayıtlar ve geçmiş sohbetlerinden parçalar dışarıdaki bir modele (Claude Code, Codex ve onların sağlayıcısı) gönderilebilir. Yalnızca gerçekten gerekiyorsa işaretle; istediğin zaman token'ı iptal edebilirsin.",
+      personalBadge: "Kişisel veri erişimi",
+    },
+    mcpExpiryHint: "MCP token'ları en fazla 90 gün geçerlidir.",
   },
   // Settings → "Bağlantılar" (Phase 5 branch 9).
   connectors: {

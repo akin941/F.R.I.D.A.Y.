@@ -134,7 +134,22 @@ class TestService:
                 channel=CHANNEL_SYSTEM,
             )
 
-    @pytest.mark.parametrize("origin", ApprovalRequest.Origin.values)
+    def test_system_created_never_opens_the_mcp_origin(self, workspace, owner):
+        """Phase 17 D9: an `mcp` card exists only for a tool that names
+        `mcp` itself -- `system_created` does not change that."""
+        with pytest.raises(InvalidTransition):
+            create_request(
+                workspace=workspace,
+                actor=owner,
+                tool_name="system_only_gate",
+                origin=ApprovalRequest.Origin.MCP,
+                channel=CHANNEL_WEB,
+                system_created=True,
+            )
+
+    @pytest.mark.parametrize(
+        "origin", [o for o in ApprovalRequest.Origin.values if o != ApprovalRequest.Origin.MCP]
+    )
     def test_system_created_mints_independently_of_origin(self, workspace, owner, origin):
         """`origin` keeps meaning "who produced the request": the owner
         clicking "Deploy" (Phase 5 branch 6) is a HUMAN-origin request for

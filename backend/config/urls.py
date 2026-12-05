@@ -64,6 +64,9 @@ urlpatterns = [
     path("api/v1/", include("channels.urls")),
     # Phase 12 D14/D20: SKILL.md instruction skills (owner, web).
     path("api/v1/", include("skills.urls")),
+    # Phase 17 D9 (ADR-021 decision 10): Friday as an MCP server for a local
+    # coding agent (`mcp` tokens only; off unless MCP_SERVER_ENABLED).
+    path("api/v1/", include("mcp_server.urls")),
     # Phase 5 branch 6: `deploys` may not import `accounts` (ADR-010), so the
     # PAT authenticator (which must precede the device session, see
     # accounts/authentication.py) is injected here, in the composition root.

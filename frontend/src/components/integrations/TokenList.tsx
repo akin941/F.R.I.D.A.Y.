@@ -35,6 +35,11 @@ function TokenRow({
         <CardTitle className="flex flex-wrap items-center gap-2 text-base">
           {token.name}
           <Badge variant="outline">{tr.token.kind[token.kind] ?? token.kind}</Badge>
+          {token.scopes?.includes("personal") ? (
+            <Badge variant="destructive" data-testid="token-personal-scope">
+              {tr.token.scope.personalBadge}
+            </Badge>
+          ) : null}
         </CardTitle>
       </CardHeader>
       <CardContent className="flex flex-col gap-2">

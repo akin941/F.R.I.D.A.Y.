@@ -391,3 +391,17 @@ REST API, `Notion-Version: 2026-03-11`), personal workspaces only, the
 owner's token in the vault as `<connector>/api_token`, reads opted into
 flows, one gated write each (`todoist_add_task`, `notion_create_page`).
 GitHub notifications (brief D5) stay with the existing `github` connector.
+
+## Amendment — Phase 17 D9: the `mcp` no-read channel (2026-12-05, Proposed with ADR-021 decision 10)
+
+Friday gains a **server** side (`mcp_server`, `POST /api/v1/mcp`) for a
+local coding agent; this amends decision 4 only. The new request channel
+`mcp` (`core.channels.CHANNEL_MCP`, an `mcp` PAT) joins
+`tools.registry.NO_READ_CHANNELS` next to `openai`, `hook`, `node` and every
+`channels` kind: no connector read and no registered read tool can ever run
+over it, whatever a manifest or `ReadToolSpec` declares (checked at
+registration). The MCP endpoint answers only from its own closed,
+`for_actor()`-scoped tools (ADR-021 decision 10). Friday's MCP **client**
+side (decisions 1-3) is unchanged; `mcp_server` uses no MCP SDK server code
+(the "production code imports only the MCP client side" contract now lists
+it).

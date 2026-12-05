@@ -20,6 +20,7 @@ from accounts.authentication import (
     DeviceJWTAuthentication,
     FacadeTokenAuthentication,
     HookTokenAuthentication,
+    McpTokenAuthentication,
     NodeCredentialAuthentication,
     NodeVoicePolicyAuthentication,
     NodeVoiceTokenAuthentication,
@@ -38,6 +39,7 @@ from approvals.models import ApprovalRequest
 from core.channels import (
     CHANNEL_CLI,
     CHANNEL_HOOK,
+    CHANNEL_MCP,
     CHANNEL_NODE,
     CHANNEL_NODE_VOICE,
     CHANNEL_OPENAI,
@@ -64,6 +66,8 @@ KNOWN_AUTHENTICATORS = {
     # routes, `cli` PATs as CHANNEL_CLI exactly as before).
     NodeVoiceTokenAuthentication: CHANNEL_NODE_VOICE,
     NodeVoicePolicyAuthentication: CHANNEL_NODE_VOICE,
+    # Phase 17 D9: `mcp` tokens, on Friday's MCP endpoint only.
+    McpTokenAuthentication: CHANNEL_MCP,
 }
 
 
@@ -165,6 +169,29 @@ def test_openai_pat_yields_openai_on_the_facade_only(owner, workspace):
     assert request_channel(request) == CHANNEL_OPENAI
     with pytest.raises(PermissionDenied):
         _authenticate(PersonalAccessTokenAuthentication, f"Bearer {raw}")
+
+
+def test_mcp_token_yields_mcp_on_the_mcp_endpoint_only(owner, workspace):
+    raw = TOKEN_PREFIX + secrets.token_urlsafe(32)
+    PersonalAccessToken.objects.create(
+        workspace=workspace,
+        user=owner,
+        name="claude code",
+        kind=PersonalAccessToken.Kind.MCP,
+        token_hash=hash_token(raw),
+    )
+    request = _authenticate(McpTokenAuthentication, f"Bearer {raw}")
+    assert request_channel(request) == CHANNEL_MCP
+    assert request.auth.scopes == ("firm",)
+    for other in (
+        PersonalAccessTokenAuthentication,
+        FacadeTokenAuthentication,
+        HookTokenAuthentication,
+        NodeVoiceTokenAuthentication,
+        NodeVoicePolicyAuthentication,
+    ):
+        with pytest.raises(PermissionDenied):
+            _authenticate(other, f"Bearer {raw}")
 
 
 def test_cli_pat_is_refused_by_the_facade_authenticator(owner, workspace):

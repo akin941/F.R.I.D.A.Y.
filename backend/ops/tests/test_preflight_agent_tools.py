@@ -23,6 +23,7 @@ def test_the_group_has_its_rows():
         "browser_sidecar",
         "browser_egress",
         "code_sandbox",
+        "mcp_tokens",
     ]
 
 

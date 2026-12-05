@@ -121,6 +121,9 @@ INSTALLED_APPS = [
     # Phase 17 D8 (ADR-021 decision 9): the gated `code_run` and its
     # network-less runner sidecar. Nothing but ops imports it (import-linter).
     "sandbox",
+    # Phase 17 D9 (ADR-021 decision 10): Friday as an MCP server for a local
+    # coding agent. Nothing imports it; config routes it (import-linter).
+    "mcp_server",
 ]
 
 AUTH_USER_MODEL = "accounts.User"
@@ -537,6 +540,10 @@ MEMORY_EVAL_RESULTS_DIR = env("MEMORY_EVAL_RESULTS_DIR", default="~/friday-evals
 CORS_ALLOWED_ORIGINS = [o for o in env.list("CORS_ALLOWED_ORIGINS", default=[]) if o] or [
     "http://localhost:3001"
 ]
+# Phase 17 D9: the MCP endpoint sends no CORS headers, whatever the Origin
+# (it also refuses any request carrying an Origin header): CORS applies to
+# every path except `/api/v1/mcp`.
+CORS_URLS_REGEX = r"^(?!/api/v1/mcp(?:/|$)).*$"
 
 # --- AI gateway (ADR-003) ---
 
@@ -1646,3 +1653,17 @@ except SidecarUrlRefused as exc:
 # sidecar only (compose). Empty -> `code_run` cards are refused
 # `not_configured` and the preflight row reports the sandbox off.
 CODE_RUNNER_TOKEN = env("CODE_RUNNER_TOKEN", default="")
+
+# --- Friday as an MCP server (Phase 17 D9, ADR-021 decision 10) ---
+# One Streamable HTTP endpoint, `POST /api/v1/mcp`, on the existing web port
+# (127.0.0.1:8001 only), for a local coding agent (Claude Code, Codex).
+# Off by default: the route answers 404 until the owner turns it on.
+MCP_SERVER_ENABLED = env.bool("MCP_SERVER_ENABLED", default=False)
+# Per `mcp` token, fail-closed (`parse_rate` format).
+MCP_RATE = env("MCP_RATE", default="60/min")
+# Hard lifetime cap of an `mcp` token (also its default lifetime).
+MCP_TOKEN_MAX_TTL_DAYS = env.int("MCP_TOKEN_MAX_TTL_DAYS", default=90)
+# Size cap of one tool result's text handed back to the MCP client.
+MCP_RESULT_MAX_CHARS = env.int("MCP_RESULT_MAX_CHARS", default=16000)
+# At most this many pending `mcp`-origin cards per workspace.
+MCP_MAX_PENDING_CARDS = env.int("MCP_MAX_PENDING_CARDS", default=10)

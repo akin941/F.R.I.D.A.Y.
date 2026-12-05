@@ -4872,13 +4872,66 @@ def _check_code_sandbox():
     )
 
 
+MCP_TOKEN_EXPIRY_WARN_DAYS = 14
+
+
+def _check_mcp_tokens(now=None):
+    """Phase 17 D9/D10: Friday's MCP endpoint. Off (MCP_SERVER_ENABLED
+    false) -> PASS "not enabled". On -> the active `mcp` tokens: none ->
+    WARN (nothing can connect); one expiring within 14 days -> WARN; any
+    token carrying the `personal` scope -> WARN (an external model can read
+    memory and past conversations). Token names and counts only, never a
+    hash or a prefix."""
+    from datetime import timedelta
+
+    from django.utils import timezone
+
+    from accounts.models import PAT_SCOPE_PERSONAL, PersonalAccessToken
+
+    name = "mcp_tokens"
+    if not settings.MCP_SERVER_ENABLED:
+        return CheckResult(name, PASS, "not enabled (MCP_SERVER_ENABLED=false)")
+    now = now or timezone.now()
+    active = list(
+        PersonalAccessToken.objects.filter(
+            kind=PersonalAccessToken.Kind.MCP, revoked_at__isnull=True, expires_at__gt=now
+        ).order_by("expires_at")
+    )
+    if not active:
+        return CheckResult(
+            name, WARN, "enabled but no active mcp token (mint one on /integrations)"
+        )
+    problems = []
+    soon = [
+        token
+        for token in active
+        if token.expires_at - now < timedelta(days=MCP_TOKEN_EXPIRY_WARN_DAYS)
+    ]
+    if soon:
+        problems.append(
+            f"{len(soon)} token(s) expire within {MCP_TOKEN_EXPIRY_WARN_DAYS} days "
+            f"({', '.join(token.name[:40] for token in soon[:3])})"
+        )
+    personal = [token for token in active if PAT_SCOPE_PERSONAL in (token.scopes or [])]
+    if personal:
+        problems.append(
+            f"{len(personal)} token(s) carry the personal scope (memory and past "
+            "conversations reach an external model)"
+        )
+    if problems:
+        return CheckResult(name, WARN, f"{len(active)} active; " + "; ".join(problems))
+    return CheckResult(name, PASS, f"{len(active)} active mcp token(s), firm scope only")
+
+
 def check_agent_tools():
     """Phase 17 D10 (agent tools), read-only: `session_search_index`
     (database only), `web_search` (one probe query to the local SearXNG
     sidecar when a `web` binding is on), `browser_sidecar` and
     `browser_egress` (one worker-side probe of the browser sidecars when a
     `browser` binding is on), `code_sandbox` (the code runner's isolation
-    self-check, asked by the worker when CODE_RUNNER_TOKEN is set)."""
+    self-check, asked by the worker when CODE_RUNNER_TOKEN is set),
+    `mcp_tokens` (database only: the MCP endpoint's active tokens, expiry
+    and the `personal` scope)."""
     cache = {}
     return [
         _guarded("session_search_index", _check_session_search_index),
@@ -4886,6 +4939,7 @@ def check_agent_tools():
         _guarded("browser_sidecar", lambda: _check_browser_sidecar(cache)),
         _guarded("browser_egress", lambda: _check_browser_egress(cache)),
         _guarded("code_sandbox", _check_code_sandbox),
+        _guarded("mcp_tokens", _check_mcp_tokens),
     ]
 
 

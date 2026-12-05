@@ -38,6 +38,12 @@ class ApprovalRequest(WorkspaceScopedModel, TimestampedModel):
         # owner-approved flow proposed this card; the owner decides it here
         # like any other, and the flow resumes only after that.
         FLOW = "flow"
+        # Phase 17 D9 (ADR-021 decision 10, amending ADR-004): a local coding
+        # agent (Claude Code, Codex) proposed this card over Friday's MCP
+        # endpoint. A new origin, no new decider: the owner decides on the
+        # web like any other card ("Claude Code önerdi"); only tools that
+        # name `mcp` in their `request_origins` may be proposed this way.
+        MCP = "mcp"
 
     class RequestedChannel(models.TextChoices):
         # The channel the request arrived over (Phase 4 branch 1) -- the
@@ -53,6 +59,9 @@ class ApprovalRequest(WorkspaceScopedModel, TimestampedModel):
         SLACK = "slack"
         SIGNAL = "signal"
         EMAIL = "email"
+        # Phase 17 D9: Friday's MCP endpoint (an `mcp` token). Never a
+        # decision channel (`approvals.services._check_channel_is_web`).
+        MCP = "mcp"
         SYSTEM = "system"
         UNKNOWN = "unknown"
 

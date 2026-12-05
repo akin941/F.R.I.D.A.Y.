@@ -173,6 +173,14 @@ services:
       # default network through the SSRF guard (public addresses only, no
       # proxy env); per-workspace hourly cap.
       WEB_FETCH_PER_HOUR: "${WEB_FETCH_PER_HOUR:-60}"
+      # Friday as an MCP server (Phase 17 D9, ADR-021 decision 10,
+      # docs/mcp/friday-server.md): `POST /api/v1/mcp` on this service's
+      # existing 127.0.0.1:8001 port, `mcp` tokens only. Off by default.
+      MCP_SERVER_ENABLED: "${MCP_SERVER_ENABLED:-false}"
+      MCP_RATE: "${MCP_RATE:-60/min}"
+      MCP_TOKEN_MAX_TTL_DAYS: "${MCP_TOKEN_MAX_TTL_DAYS:-90}"
+      MCP_RESULT_MAX_CHARS: "${MCP_RESULT_MAX_CHARS:-16000}"
+      MCP_MAX_PENDING_CARDS: "${MCP_MAX_PENDING_CARDS:-10}"
     # `connectors`: the internal network the MCP sidecars listen on (web
     # runs connector reads in the chat request thread). `compression`: the
     # internal network of the `compressor` sidecar (gateway stage, D11).
