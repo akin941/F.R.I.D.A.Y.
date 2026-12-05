@@ -71,6 +71,10 @@ DJANGO_SETTINGS_MODULE = "config.settings.test"
 # sandbox on Linux (skipped when srt is absent); local evidence only.
 markers = [
     "srt: runs commands under the real srt sandbox (opt-in, skipped without srt)",
+    # Phase 17 D8: the code sandbox escape suite against the real
+    # `code-runner` sidecar (profile `sandbox`); skipped unless
+    # CODE_RUNNER_LIVE_URL and CODE_RUNNER_LIVE_TOKEN point at it.
+    "sandbox_live: runs against the real code-runner sidecar (opt-in, skipped without it)",
 ]
 python_files = ["test_*.py"]
 testpaths = [
@@ -97,6 +101,8 @@ testpaths = [
     "nodes",
     "proactive",
     "flows",
+    # Phase 17 D8.
+    "sandbox",
 ]
 
 [tool.importlinter]
@@ -130,6 +136,8 @@ root_packages = [
     "flows",
     # Phase 16 (ADR-020 Proposed): outbound-only chat channels.
     "channels",
+    # Phase 17 D8 (ADR-021 decision 9): owner-approved code runs.
+    "sandbox",
     # The MCP SDK (Phase 5 branch 4, ADR-010 decision 3) is analysed as a
     # root package only so the contract below can name its `mcp.server`
     # subpackage -- import-linter cannot forbid a subpackage of an external
@@ -152,12 +160,12 @@ forbidden_modules = ["config"]
 name = "core must stay independent of kernel apps"
 type = "forbidden"
 source_modules = ["core"]
-forbidden_modules = ["accounts", "workspaces", "audit", "ai_core", "assistant", "memory", "knowledge", "tasks", "approvals", "tools", "agents", "skills", "integrations", "harness", "connectors", "deploys", "voice", "hud", "nodes", "proactive", "flows", "channels"]
+forbidden_modules = ["accounts", "workspaces", "audit", "ai_core", "assistant", "memory", "knowledge", "tasks", "approvals", "tools", "agents", "skills", "integrations", "harness", "connectors", "deploys", "voice", "hud", "nodes", "proactive", "flows", "channels", "sandbox"]
 
 [[tool.importlinter.contracts]]
 name = "kernel apps must not import the Django project config"
 type = "forbidden"
-source_modules = ["accounts", "workspaces", "audit", "ai_core", "assistant", "memory", "knowledge", "tasks", "approvals", "tools", "agents", "skills", "integrations", "harness", "connectors", "deploys", "ops", "voice", "hud", "nodes", "proactive", "flows", "channels"]
+source_modules = ["accounts", "workspaces", "audit", "ai_core", "assistant", "memory", "knowledge", "tasks", "approvals", "tools", "agents", "skills", "integrations", "harness", "connectors", "deploys", "ops", "voice", "hud", "nodes", "proactive", "flows", "channels", "sandbox"]
 forbidden_modules = ["config"]
 ignore_imports = [
     "proactive.tests.** -> config.**",
@@ -177,7 +185,7 @@ ignore_imports = [
 name = "ai_core must not import business apps"
 type = "forbidden"
 source_modules = ["ai_core"]
-forbidden_modules = ["accounts", "workspaces", "audit", "assistant", "memory", "knowledge", "tasks", "approvals", "tools", "agents", "skills", "integrations", "harness", "connectors", "deploys", "voice", "hud", "nodes", "proactive", "flows"]
+forbidden_modules = ["accounts", "workspaces", "audit", "assistant", "memory", "knowledge", "tasks", "approvals", "tools", "agents", "skills", "integrations", "harness", "connectors", "deploys", "voice", "hud", "nodes", "proactive", "flows", "sandbox"]
 ignore_imports = [
     "ai_core.tests.* -> accounts.*",
     # D5 (Phase 5 branch 2): flipping `personal_data_allowed` must be
@@ -194,7 +202,7 @@ ignore_imports = [
 name = "audit must not depend on business apps (one-way: apps call audit)"
 type = "forbidden"
 source_modules = ["audit"]
-forbidden_modules = ["accounts", "workspaces", "assistant", "memory", "knowledge", "tasks", "approvals", "tools", "agents", "harness", "connectors", "deploys", "voice", "hud", "nodes", "proactive", "flows"]
+forbidden_modules = ["accounts", "workspaces", "assistant", "memory", "knowledge", "tasks", "approvals", "tools", "agents", "harness", "connectors", "deploys", "voice", "hud", "nodes", "proactive", "flows", "sandbox"]
 # Tests exercise the wired flows end-to-end; the contract targets production code.
 ignore_imports = [
     "audit.tests.* -> accounts.*",
@@ -571,7 +579,7 @@ ignore_imports = [
 [[tool.importlinter.contracts]]
 name = "kernel apps must not import connectors or deploys (ADR-010)"
 type = "forbidden"
-source_modules = ["accounts", "workspaces", "assistant", "memory", "knowledge", "tasks", "approvals", "tools", "agents", "skills", "integrations", "nodes", "proactive"]
+source_modules = ["accounts", "workspaces", "assistant", "memory", "knowledge", "tasks", "approvals", "tools", "agents", "skills", "integrations", "nodes", "proactive", "sandbox"]
 forbidden_modules = ["connectors", "deploys"]
 ignore_imports = [
     "proactive.tests.** -> connectors.**",
@@ -621,7 +629,7 @@ allow_indirect_imports = true
 [[tool.importlinter.contracts]]
 name = "no app may import ops (ops is a leaf: operations tooling only)"
 type = "forbidden"
-source_modules = ["core", "accounts", "workspaces", "audit", "ai_core", "assistant", "memory", "knowledge", "tasks", "approvals", "tools", "agents", "skills", "integrations", "harness", "connectors", "deploys", "voice", "hud", "nodes", "proactive", "channels"]
+source_modules = ["core", "accounts", "workspaces", "audit", "ai_core", "assistant", "memory", "knowledge", "tasks", "approvals", "tools", "agents", "skills", "integrations", "harness", "connectors", "deploys", "voice", "hud", "nodes", "proactive", "channels", "sandbox"]
 forbidden_modules = ["ops"]
 
 # The MCP SDK (ADR-010 decision 3, brief D2) ships server-side code
@@ -728,7 +736,7 @@ ignore_imports = [
 [[tool.importlinter.contracts]]
 name = "no app may import hud (hud is a leaf, Phase 6 A8)"
 type = "forbidden"
-source_modules = ["core", "accounts", "workspaces", "audit", "ai_core", "assistant", "memory", "knowledge", "tasks", "approvals", "tools", "agents", "skills", "integrations", "harness", "connectors", "deploys", "ops", "voice", "nodes", "proactive", "channels"]
+source_modules = ["core", "accounts", "workspaces", "audit", "ai_core", "assistant", "memory", "knowledge", "tasks", "approvals", "tools", "agents", "skills", "integrations", "harness", "connectors", "deploys", "ops", "voice", "nodes", "proactive", "channels", "sandbox"]
 forbidden_modules = ["hud"]
 
 # Phase 9 (ADR-013 decision 9, brief D2): `nodes` may import `approvals`,
@@ -758,7 +766,7 @@ ignore_imports = [
 [[tool.importlinter.contracts]]
 name = "only tools, hud, ops may import nodes (ADR-013, Phase 9 D2)"
 type = "forbidden"
-source_modules = ["core", "accounts", "workspaces", "audit", "ai_core", "assistant", "memory", "knowledge", "tasks", "approvals", "agents", "skills", "integrations", "harness", "connectors", "deploys", "voice", "proactive", "channels"]
+source_modules = ["core", "accounts", "workspaces", "audit", "ai_core", "assistant", "memory", "knowledge", "tasks", "approvals", "agents", "skills", "integrations", "harness", "connectors", "deploys", "voice", "proactive", "channels", "sandbox"]
 forbidden_modules = ["nodes"]
 ignore_imports = [
     "proactive.tests.** -> nodes.**",
@@ -861,7 +869,7 @@ ignore_imports = [
 [[tool.importlinter.contracts]]
 name = "only assistant, hud, ops may import flows (Phase 14 D1)"
 type = "forbidden"
-source_modules = ["core", "accounts", "workspaces", "audit", "ai_core", "memory", "knowledge", "tasks", "approvals", "tools", "agents", "skills", "integrations", "harness", "connectors", "deploys", "voice", "nodes", "proactive", "channels"]
+source_modules = ["core", "accounts", "workspaces", "audit", "ai_core", "memory", "knowledge", "tasks", "approvals", "tools", "agents", "skills", "integrations", "harness", "connectors", "deploys", "voice", "nodes", "proactive", "channels", "sandbox"]
 forbidden_modules = ["flows"]
 
 [[tool.importlinter.contracts]]
@@ -895,3 +903,39 @@ forbidden_modules = ["approvals", "agents", "flows", "integrations"]
 ignore_imports = [
     "channels.tests.** -> approvals.**",
 ]
+
+# Phase 17 D8 (ADR-021 decision 9, brief D1): `sandbox` (the gated
+# `code_run` and the client of the `code-runner` sidecar) may import core,
+# workspaces, accounts, audit and tools -- never assistant (no model text
+# from a run), approvals (it is reached only through `tools.registry`),
+# agents (a delegate child never reaches it), flows, connectors or any other
+# app. Direct imports only: `tools` itself reaches further.
+[[tool.importlinter.contracts]]
+name = "sandbox may import only core, workspaces, accounts, audit, tools (Phase 17 D8)"
+type = "forbidden"
+source_modules = ["sandbox"]
+forbidden_modules = ["config", "ai_core", "assistant", "memory", "knowledge", "tasks", "approvals", "agents", "skills", "integrations", "harness", "connectors", "deploys", "ops", "voice", "hud", "nodes", "proactive", "flows", "channels", "mcp"]
+allow_indirect_imports = true
+# The tests drive the real approval path and the chat router's draft end to
+# end, and check no gateway call happened.
+ignore_imports = [
+    "sandbox.tests.** -> approvals.**",
+    "sandbox.tests.** -> assistant.**",
+    "sandbox.tests.** -> ai_core.**",
+]
+
+# ...and nothing but `ops` (the preflight row) imports `sandbox`: the
+# registry is the only way any app reaches `code_run`.
+[[tool.importlinter.contracts]]
+name = "no app imports sandbox but ops (Phase 17 D8)"
+type = "forbidden"
+source_modules = ["core", "accounts", "workspaces", "audit", "ai_core", "assistant", "memory", "knowledge", "tasks", "approvals", "tools", "agents", "skills", "integrations", "harness", "connectors", "deploys", "voice", "hud", "nodes", "proactive", "flows", "channels"]
+forbidden_modules = ["sandbox"]
+
+# The runner runs alone in its sidecar image (one file, the stdlib): it
+# imports no project package at all.
+[[tool.importlinter.contracts]]
+name = "the code runner imports no project package (Phase 17 D8)"
+type = "forbidden"
+source_modules = ["sandbox.docker.code_runner"]
+forbidden_modules = ["config", "core", "accounts", "workspaces", "audit", "ai_core", "assistant", "memory", "knowledge", "tasks", "approvals", "tools", "agents", "skills", "integrations", "harness", "connectors", "deploys", "ops", "voice", "hud", "nodes", "proactive", "flows", "channels", "mcp", "sandbox.code_run", "sandbox.runner", "sandbox.models", "sandbox.tasks", "sandbox.apps"]

@@ -253,8 +253,12 @@ def test_the_channels_poller_publishes_nothing_and_stays_small():
     assert channels.get("network_mode") is None
     assert channels["build"] == worker["build"]
     # The worker's env, minus the browser settings and bearers only the
-    # worker holds (Phase 17 D4).
-    worker_env = {k: v for k, v in worker["environment"].items() if not k.startswith("BROWSER_")}
+    # worker holds (Phase 17 D4) and the code runner's (Phase 17 D8).
+    worker_env = {
+        k: v
+        for k, v in worker["environment"].items()
+        if not k.startswith(("BROWSER_", "CODE_RUNNER_"))
+    }
     assert channels["environment"] == worker_env
     assert channels["command"] == "uv run python manage.py run_channels"
     assert channels["mem_limit"] == "256m"
@@ -442,3 +446,66 @@ def test_the_browser_sidecars_are_opt_in_unpublished_and_owner_pinned():
         assert "browser" not in overridden and "egress-proxy" not in overridden
     secrets = (docker / "gen-secrets.sh").read_text()
     assert "BROWSER_SERVICE_TOKEN" in secrets and "BROWSER_PROXY_TOKEN" in secrets
+
+
+def test_the_code_runner_is_opt_in_unpublished_network_less_and_owner_pinned():
+    """Phase 17 D8: `code-runner` runs only under the `sandbox` profile,
+    publishes nothing, uses no host network and sits on the internal
+    `sandbox` network ONLY, shared with the worker alone (no route out, no
+    Postgres/Redis/web); read-only root, every capability dropped but
+    CAP_SETUID/CAP_SETGID (to drop each job to its uid), no new privileges,
+    the default seccomp profile, no /dev/shm, pids/memory/CPU capped, noexec
+    tmpfs scratch (the runner's 0700 /tmp, the jobs' sticky 1733 /jobs), no
+    DNS of its own; the base image comes from an owner env build arg that is
+    empty by default and the Dockerfile refuses a value without a digest.
+    The bearer is the worker's and the runner's only."""
+    docker = REPO / "deploy" / "docker"
+    document = _load(docker / "compose.yml")
+    services = document["services"]
+    spec = services["code-runner"]
+    assert spec["profiles"] == ["sandbox"]
+    assert "ports" not in spec and "expose" not in spec
+    assert spec.get("network_mode") is None and spec.get("privileged") is not True
+    assert spec["read_only"] is True
+    assert spec["cap_drop"] == ["ALL"]
+    assert sorted(spec["cap_add"]) == ["SETGID", "SETUID"]
+    assert spec["security_opt"] == ["no-new-privileges:true"]  # default seccomp kept
+    assert spec["ipc"] == "none"
+    assert spec["pids_limit"] == 64 and spec["mem_limit"] == "384m" and spec["cpus"] == 1.0
+    assert spec["init"] is True
+    assert spec["dns"] == ["127.0.0.1"]
+    assert spec["tmpfs"] == [
+        "/tmp:rw,noexec,nosuid,nodev,size=8m,mode=0700",
+        "/jobs:rw,noexec,nosuid,nodev,size=64m,mode=1733",
+    ]
+    assert "image" not in spec and "volumes" not in spec
+    assert spec["build"]["args"] == {"PYTHON_IMAGE": "${CODE_RUNNER_PYTHON_IMAGE:-}"}
+    text = (REPO / "backend" / "sandbox" / "docker" / "Dockerfile.code-runner").read_text()
+    assert "FROM ${PYTHON_IMAGE}" in text and "@sha256:[0-9a-f]{64}$" in text
+    assert "pip install" not in text and "apt-get" not in text
+    assert spec["networks"] == ["sandbox"]
+    assert document["networks"]["sandbox"] == {"internal": True}
+
+    def members(network):
+        return sorted(
+            name
+            for name, other in services.items()
+            if network in ((other or {}).get("networks") or [])
+        )
+
+    assert members("sandbox") == ["code-runner", "worker"]
+    assert set(spec["environment"]) == {"CODE_RUNNER_TOKEN"}
+    holders = sorted(
+        name
+        for name, other in services.items()
+        if "CODE_RUNNER_TOKEN" in ((other or {}).get("environment") or {})
+    )
+    assert holders == ["code-runner", "worker"]
+    for name in (
+        "compose.daily.yml",
+        "compose.home.yml",
+        "compose.local-tls.yml",
+        "compose.mac.yml",
+    ):
+        override = _load(docker / name).get("services") or {}
+        assert "code-runner" not in override, name

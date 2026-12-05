@@ -504,7 +504,9 @@ def test_the_planner_sees_only_the_closed_tool_list(
     assert "session_search" not in tools_block and "agent_delegate" not in tools_block
 
 
-@pytest.mark.parametrize("tool", ["session_search", "agent_delegate", "browser_act", "memory"])
+@pytest.mark.parametrize(
+    "tool", ["session_search", "agent_delegate", "browser_act", "code_run", "memory"]
+)
 def test_a_page_asking_for_a_personal_or_recursive_read_finds_nothing_to_call(
     tool, workspace, owner, conversation, tools, script, provider
 ):

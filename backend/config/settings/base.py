@@ -118,6 +118,9 @@ INSTALLED_APPS = [
     # Phase 16 (ADR-020 Proposed): outbound-only chat channels and sender
     # pairing. Only ops and hud may import it (import-linter).
     "channels",
+    # Phase 17 D8 (ADR-021 decision 9): the gated `code_run` and its
+    # network-less runner sidecar. Nothing but ops imports it (import-linter).
+    "sandbox",
 ]
 
 AUTH_USER_MODEL = "accounts.User"
@@ -1624,3 +1627,22 @@ if not 1 <= BROWSER_TIMEOUT_SECONDS <= 30:
 BROWSER_PER_HOUR = env.int("BROWSER_PER_HOUR", default=30)
 if BROWSER_PER_HOUR < 1:
     raise ImproperlyConfigured("BROWSER_PER_HOUR must be at least 1.")
+
+# --- Code sandbox (Phase 17 D8, ADR-021 decision 9) ---
+# An approved `code_run` card runs once in the `code-runner` sidecar
+# (compose profile `sandbox`, off by default) over the internal `sandbox`
+# network -- no route out. Only the worker calls it. URL: http:// on
+# loopback or the `code-runner` service only. Caps (code size, input size,
+# output, CPU, memory, wall clock) are code (`sandbox.code_run`,
+# `sandbox/docker/code_runner.py`), not settings.
+CODE_RUNNER_URL = env("CODE_RUNNER_URL", default="http://code-runner:8080")
+try:
+    sidecar_base_url(CODE_RUNNER_URL, service="code-runner", default_port=8080)
+except SidecarUrlRefused as exc:
+    raise ImproperlyConfigured(
+        f"CODE_RUNNER_URL must be http:// on loopback or the `code-runner` service ({exc})."
+    ) from None
+# The runner's bearer, env only (`make secrets`), set for the worker and the
+# sidecar only (compose). Empty -> `code_run` cards are refused
+# `not_configured` and the preflight row reports the sandbox off.
+CODE_RUNNER_TOKEN = env("CODE_RUNNER_TOKEN", default="")
