@@ -371,7 +371,96 @@ def test_a_job_refuses_to_start_on_a_jobs_root_it_cannot_empty(tmp_path, monkeyp
     monkeypatch.setattr(cr, "REAPER", "import sys\nsys.exit(3)\n")
     with pytest.raises(cr.RunnerError) as exc:
         executor.run({"code": "print('ran')", "input": ""})
-    assert (exc.value.code, exc.value.status) == ("busy", 503)
+    assert (exc.value.code, exc.value.status) == ("jobs_not_clean", 503)
+
+
+def test_a_failed_reaper_pass_is_retried_thoroughly_once(tmp_path, monkeypatch):
+    """Only the first, quick pass fails: the thorough retry cleans and the
+    job runs -- a reaper hiccup never wedges the runner."""
+    executor = cr.JobExecutor(
+        privileged=False, jobs_root=str(tmp_path), wall_seconds=3, limits=_limits()
+    )
+    calls = []
+    real = executor._reaper
+
+    def flaky(*, thorough=False):
+        calls.append(thorough)
+        if len(calls) == 1:
+            return False
+        return real(thorough=thorough)
+
+    monkeypatch.setattr(executor, "_reaper", flaky)
+    result = executor.run({"code": "print('ran')", "input": ""})
+    assert result["stdout"] == "ran\n"
+    assert calls[:2] == [False, True]
+
+
+# Linux (the runner's tmpfs): 6 000 levels, past the recursion limit and
+# PATH_MAX. macOS APFS makes deep path work quadratic, so off Linux 1 200
+# levels -- still past the recursion limit that wedged the old reaper.
+DEEP = 6000 if LINUX else 1200
+
+
+def _deep_tree(root, *, depth=DEEP, locked_every=500):
+    """`mkdir d; cd d` `depth` times through dir fds (no path ever longer
+    than one name), a file at the bottom, some levels chmod 0."""
+    flags = os.O_RDONLY | os.O_DIRECTORY
+    current = os.open(root, flags)
+    opened = []
+    try:
+        for _level in range(depth):
+            os.mkdir("d", dir_fd=current)
+            child = os.open("d", flags, dir_fd=current)
+            opened.append(current)
+            current = child
+        with open(os.open("bottom", os.O_WRONLY | os.O_CREAT, 0o600, dir_fd=current), "w") as f:
+            f.write("x")
+    finally:
+        os.close(current)
+        for level, fd in enumerate(opened):
+            if level and level % locked_every == 0:
+                os.chmod("d", 0, dir_fd=fd)
+            os.close(fd)
+
+
+def test_the_reaper_removes_a_6000_level_tree_with_locked_levels(executor, tmp_path):
+    """Review finding: a deep `mkdir d; cd d` chain hit the recursion limit
+    and PATH_MAX and wedged the runner (`busy` forever)."""
+    _deep_tree(str(tmp_path))
+    assert executor._reaper()
+    assert os.listdir(tmp_path) == []
+
+
+def test_after_a_job_builds_a_6000_level_tree_the_next_job_runs(tmp_path):
+    executor = cr.JobExecutor(
+        privileged=False, jobs_root=str(tmp_path), wall_seconds=15, limits=_limits()
+    )
+    code = (
+        "import os\n"
+        "os.chdir('..')\n"
+        f"for _ in range({DEEP}):\n"
+        "    os.mkdir('d')\n"
+        "    os.chdir('d')\n"
+        "os.chmod('.', 0)\n"
+        "print('deep')\n"
+    )
+    first = _run(executor, code)
+    assert first["stdout"] == "deep\n", first["stderr"]
+    assert os.listdir(tmp_path) == []
+    second = _run(executor, "print('next')")
+    assert second["stdout"] == "next\n"
+
+
+def test_the_reaper_never_follows_a_symlink(executor, tmp_path):
+    outside = tmp_path.parent / f"{tmp_path.name}-outside"
+    outside.mkdir()
+    (outside / "keep").write_text("x")
+    (tmp_path / "link").symlink_to(outside)
+    (tmp_path / "dir").mkdir()
+    (tmp_path / "dir" / "link").symlink_to(outside)
+    assert executor._reaper()
+    assert os.listdir(tmp_path) == []
+    assert (outside / "keep").read_text() == "x"
 
 
 def test_the_reaper_empties_a_full_jobs_root(executor, tmp_path):

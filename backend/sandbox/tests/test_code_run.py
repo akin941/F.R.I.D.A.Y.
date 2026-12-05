@@ -348,6 +348,7 @@ def test_runner_outcomes_are_closed_codes(
     "answer, error, status, outcome",
     [
         ((503, {"error": "busy"}), None, "failed", "busy"),
+        ((503, {"error": "jobs_not_clean"}), None, "failed", "jobs_not_clean"),
         ((401, {"error": "unauthorized"}), None, "failed", "unauthorized"),
         ((400, {"error": "bad_request"}), None, "failed", "refused"),
         (None, httpx.ConnectError("refused"), "failed", "runner_unavailable"),

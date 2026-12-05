@@ -249,6 +249,27 @@ def test_nothing_survives_into_the_next_job():
     assert second["stdout"] == "[]\nwrote\n", second
 
 
+def test_a_deep_directory_chain_does_not_wedge_the_runner():
+    """Review finding: `mkdir d; cd d` 6 000 times (past the recursion limit
+    and PATH_MAX), a locked level at the bottom; the next job must run."""
+    first = _run(
+        "import os\n"
+        "for _ in range(6000):\n"
+        "    os.mkdir('d')\n"
+        "    os.chdir('d')\n"
+        "open('bottom', 'w').write('x')\n"
+        "os.chmod('.', 0)\n"
+        "print('deep')\n"
+    )
+    assert first["stdout"] == "deep\n", first
+    second = _run(
+        "import os\n"
+        "root = os.path.dirname(os.getcwd())\n"
+        "print(sorted(n for n in os.listdir(root) if n != os.path.basename(os.getcwd())))\n"
+    )
+    assert second["stdout"] == "[]\n", second
+
+
 def test_the_job_holds_no_new_privs_and_cannot_regain_root():
     result = _run(
         "import os\n"

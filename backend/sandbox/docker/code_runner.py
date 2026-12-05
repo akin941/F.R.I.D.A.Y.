@@ -106,6 +106,8 @@ WALL_SECONDS = 15
 # After the job's own process ended, how long its pipes may stay open (a
 # process it started still holding them) before the reaper ends it.
 DRAIN_GRACE_SECONDS = 1.0
+# One reaper run's limit (a deep tree takes well under a second).
+REAPER_TIMEOUT_SECONDS = 30
 JOB_UID = 10101
 JOB_GID = 10101
 JOBS_ROOT = "/jobs"
@@ -154,51 +156,110 @@ BOOTSTRAP = build_bootstrap()
 # The reaper (run as JOB_UID before and after every job): every process
 # of that uid in this container but itself, then everything under the jobs
 # root. Exit 0 only when the root is empty afterwards. `--no-kill` (the
-# unprivileged tests) skips `kill(-1)`.
+# unprivileged tests) skips `kill(-1)`; `--thorough` (the retry) kills in
+# more, longer rounds first.
+#
+# The tree is removed **iteratively, relative to directory fds**: no
+# recursion and no paths, so a job's 6 000-level `mkdir d; cd d` chain
+# (Python's recursion limit, PATH_MAX) cannot wedge it. It holds one
+# directory fd at a time -- it walks back up through `..` -- so depth never
+# costs fds either. Every directory is opened `O_DIRECTORY|O_NOFOLLOW`
+# after a `chmod 0700` (a job's `chmod 0` dirs at any depth); a symlink is
+# only ever unlinked, never followed. A step budget bounds a pathological
+# tree; whatever is left makes the exit non-zero.
 REAPER = """
 import os, signal, stat, sys, time
+
 root = sys.argv[1]
 if "--no-kill" not in sys.argv:
-    for _ in range(2):
+    rounds, pause = (5, 0.2) if "--thorough" in sys.argv else (2, 0.05)
+    for _ in range(rounds):
         try:
             os.kill(-1, signal.SIGKILL)
         except OSError:
             pass
-        time.sleep(0.05)
+        time.sleep(pause)
 
-def clear(path):
+FLAGS = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | getattr(os, "O_CLOEXEC", 0)
+BUDGET = 2_000_000
+
+
+def entries(fd):
     try:
-        info = os.lstat(path)
+        with os.scandir(fd) as found:
+            return [(e.name, e.is_dir(follow_symlinks=False)) for e in found]
     except OSError:
-        return
-    if stat.S_ISDIR(info.st_mode):
-        try:
-            os.chmod(path, 0o700)
-        except OSError:
-            pass
-        try:
-            names = os.listdir(path)
-        except OSError:
-            names = []
-        for name in names:
-            clear(os.path.join(path, name))
-        try:
-            os.rmdir(path)
-        except OSError:
-            pass
-    else:
-        try:
-            os.unlink(path)
-        except OSError:
-            pass
+        return []
+
+
+def clear(root):
+    steps = 0
+    try:
+        os.chmod(root, 0o700)
+    except OSError:
+        pass
+    current = os.open(root, FLAGS)
+    depth = 0
+    try:
+        while steps < BUDGET:
+            descended = False
+            for name, is_dir in entries(current):
+                steps += 1
+                if not is_dir:
+                    try:
+                        os.unlink(name, dir_fd=current)
+                    except OSError:
+                        pass
+                    continue
+                try:
+                    os.rmdir(name, dir_fd=current)
+                    continue
+                except OSError:
+                    pass
+                try:
+                    os.chmod(name, 0o700, dir_fd=current)
+                except OSError:
+                    pass
+                try:
+                    child = os.open(name, FLAGS, dir_fd=current)
+                except OSError:
+                    continue
+                os.close(current)
+                current, depth, descended = child, depth + 1, True
+                break
+            if descended:
+                continue
+            if depth == 0:
+                if not entries(current):
+                    return True
+                # Entries left that this pass could not remove: one more
+                # pass only if it made progress.
+                left = len(entries(current))
+                for name, is_dir in entries(current):
+                    steps += 1
+                    try:
+                        (os.rmdir if is_dir else os.unlink)(name, dir_fd=current)
+                    except OSError:
+                        pass
+                if len(entries(current)) >= left:
+                    return False
+                continue
+            parent = os.open("..", FLAGS, dir_fd=current)
+            os.close(current)
+            current, depth = parent, depth - 1
+        return False
+    finally:
+        os.close(current)
+
 
 try:
-    entries = os.listdir(root)
+    clean = clear(root)
 except OSError:
     sys.exit(4)
-for name in entries:
-    clear(os.path.join(root, name))
-sys.exit(0 if not os.listdir(root) else 3)
+try:
+    sys.exit(0 if clean and not os.listdir(root) else 3)
+except OSError:
+    sys.exit(4)
 """
 
 # The isolation self-check, run as an ordinary job. Every probe must end
@@ -443,11 +504,13 @@ class JobExecutor:
             return {}
         return {"user": JOB_UID, "group": JOB_GID, "extra_groups": []}
 
-    def _reaper(self) -> bool:
+    def _reaper(self, *, thorough=False) -> bool:
         """Run the reaper once; True when the jobs root is empty after it."""
         argv = [self.python, "-I", "-S", "-c", REAPER, self.jobs_root]
         if not self.privileged:
             argv.append("--no-kill")
+        if thorough:
+            argv.append("--thorough")
         for _attempt in range(5):
             try:
                 done = subprocess.run(  # noqa: S603 -- fixed argv, no shell
@@ -457,11 +520,13 @@ class JobExecutor:
                     stderr=subprocess.DEVNULL,
                     env={"PATH": JOB_PATH},
                     cwd="/",
-                    timeout=20,
+                    timeout=REAPER_TIMEOUT_SECONDS,
                     check=False,
                     **self._drop(),
                 )
                 return done.returncode == 0
+            except subprocess.TimeoutExpired:
+                return False
             except (OSError, subprocess.SubprocessError):
                 # The container's pid limit may be momentarily full.
                 time.sleep(0.2)
@@ -479,11 +544,18 @@ class JobExecutor:
         return self._reaper()
 
     def ensure_clean(self):
-        """Before a job: the jobs root must be empty (cleared by the reaper
-        if needed), else the job does not start."""
-        if not self._reaper():
-            logger.warning("jobs root not clean; job refused")
-            raise RunnerError("busy", status=503)
+        """Before a job: the jobs root must be empty. A root the reaper
+        could not empty gets one more, thorough pass; still not empty ->
+        only this job is refused (`503 jobs_not_clean`, logged) and the next
+        job tries again -- a reaper bug never wedges the runner silently;
+        preflight `code_sandbox` FAILs on it."""
+        if self._reaper():
+            return
+        logger.warning("jobs root not clean; retrying the reaper")
+        if self._reaper(thorough=True):
+            return
+        logger.warning("jobs root still not clean; job refused")
+        raise RunnerError("jobs_not_clean", status=503)
 
     def run(self, job) -> dict:
         job_dir = os.path.join(self.jobs_root, f"job-{secrets.token_hex(8)}")

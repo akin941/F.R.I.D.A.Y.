@@ -1348,6 +1348,7 @@ export const tr = {
         not_configured: "Kod ortamı yapılandırılmamış — çalıştırılmadı",
         runner_unavailable: "Kod ortamı çalışmıyor — çalıştırılmadı",
         busy: "Kod ortamı meşguldü — çalıştırılmadı",
+        jobs_not_clean: "Kod ortamı önceki işi temizleyemedi — çalıştırılmadı",
         refused: "Kod ortamı isteği reddetti — çalıştırılmadı",
         unauthorized: "Kod ortamı anahtarı tutmuyor — çalıştırılmadı",
         runner_error: "Kod ortamı beklenmedik biçimde durdu — sonuç bilinmiyor",

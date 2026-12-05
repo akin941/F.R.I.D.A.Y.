@@ -4839,6 +4839,13 @@ def _check_code_sandbox():
         return CheckResult(
             name, WARN, f"the code runner is not running (approved runs fail); {_SANDBOX_START}"
         )
+    if health == "selfcheck_jobs_not_clean":
+        return CheckResult(
+            name,
+            FAIL,
+            "the code runner cannot empty /jobs (every run is refused); restart it with "
+            "`docker compose --profile sandbox restart code-runner`",
+        )
     if health != "ok":
         return CheckResult(
             name, FAIL, f"the code runner did not answer ({health}); {_SANDBOX_START}"

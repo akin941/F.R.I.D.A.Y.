@@ -123,7 +123,9 @@ def _post(path, body, *, timeout) -> dict:
     if response.status_code == 401:
         raise RunnerError("unauthorized")
     if response.status_code == 503:
-        raise RunnerError("busy")
+        # `jobs_not_clean`: the runner could not empty /jobs before the job
+        # (nothing ran); anything else on 503 is `busy`.
+        raise RunnerError("jobs_not_clean" if data.get("error") == "jobs_not_clean" else "busy")
     if response.status_code == 400:
         raise RunnerError("refused")
     raise RunnerError("runner_error", sent=True)

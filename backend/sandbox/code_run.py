@@ -104,6 +104,7 @@ RUNNER_CODES = frozenset(
         "not_configured",
         "runner_unavailable",
         "busy",
+        "jobs_not_clean",
         "refused",
         "unauthorized",
         "timeout",

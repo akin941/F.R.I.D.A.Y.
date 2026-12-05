@@ -377,3 +377,9 @@ def test_the_worker_task_reports_through_the_runner_client(sandbox_on, monkeypat
 
     monkeypatch.setattr(runner, "health", lambda **k: "unreachable")
     assert tasks.code_sandbox_preflight() == {"health": "unreachable"}
+
+
+def test_code_sandbox_fails_when_the_runner_cannot_empty_its_jobs_root(sandbox_on, monkeypatch):
+    _sandbox(monkeypatch, {"health": "selfcheck_jobs_not_clean"})
+    row = _rows()["code_sandbox"]
+    assert row.status == FAIL and "/jobs" in row.detail and "restart" in row.detail
