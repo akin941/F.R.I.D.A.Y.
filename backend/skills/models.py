@@ -41,6 +41,8 @@ class InstructionSkill(WorkspaceScopedModel, TimestampedModel):
         UPLOAD = "upload"
         CURATOR = "curator"
         PLAYBOOK = "playbook"
+        # Phase 18 D3: proposed by the daily experience review.
+        EXPERIENCE = "experience"
 
     name = models.CharField(max_length=64)
     status = models.CharField(max_length=16, choices=Status.choices, default=Status.PROPOSED)
@@ -83,6 +85,8 @@ class InstructionSkillVersion(WorkspaceScopedModel, TimestampedModel):
         OWNER = "owner"
         CURATOR = "curator"
         PLAYBOOK = "playbook"
+        # Phase 18 D3: the daily experience review (`skills.experience`).
+        EXPERIENCE = "experience"
 
     class Decision(models.TextChoices):
         PENDING = "pending"
@@ -345,3 +349,100 @@ class PlaybookSource(WorkspaceScopedModel, TimestampedModel):
 
     def __str__(self):
         return f"{self.repo_label} {self.job_id}"
+
+
+class ExperienceReviewRun(WorkspaceScopedModel, TimestampedModel):
+    """One daily experience review of one workspace (Phase 18 D3, ADR-022
+    decision 2): at most one per workspace per day (`day`).
+
+    Bookkeeping only: counts, the outcome, drop reasons (closed tokens), the
+    proposed version ids and the one `skills.propose` `ModelUsage` id; no
+    model text and no owner text is stored here. The proposals themselves
+    are `InstructionSkillVersion` rows (`proposed_by=experience`) whose
+    `provenance` names this run and its sources."""
+
+    class Outcome(models.TextChoices):
+        RUNNING = "running"
+        PROPOSALS = "proposals"
+        QUIET = "quiet"
+        SKIPPED_CAP = "skipped_cap"
+        SKIPPED_BUDGET = "skipped_budget"
+        NO_PROMPT = "no_prompt"
+        NO_PROVIDER = "no_provider"
+        GATEWAY_ERROR = "gateway_error"
+        PARSE_ERROR = "parse_error"
+        DENIED = "denied"
+        FAILED = "failed"
+
+    day = models.DateField()
+    started_at = models.DateTimeField()
+    finished_at = models.DateTimeField(null=True, blank=True)
+    outcome = models.CharField(max_length=20, choices=Outcome.choices, default=Outcome.RUNNING)
+    sources_considered = models.PositiveIntegerField(default=0)
+    proposals_created = models.PositiveIntegerField(default=0)
+    proposals_dropped = models.PositiveIntegerField(default=0)
+    drop_reasons = models.JSONField(default=dict, blank=True)
+    proposal_version_ids = models.JSONField(default=list, blank=True)
+    denials = models.PositiveIntegerField(default=0)
+    model_usage_id = models.UUIDField(null=True, blank=True)
+
+    class Meta:
+        ordering = ["-started_at"]
+        constraints = [
+            models.UniqueConstraint(
+                fields=["workspace", "day"], name="skills_experience_review_once_per_day"
+            )
+        ]
+
+    def __str__(self):
+        return f"experience review {self.workspace_id} {self.day} {self.outcome}"
+
+
+class ExperienceSource(WorkspaceScopedModel, TimestampedModel):
+    """One finished multi-step conversation, recorded as review input
+    (Phase 18 D3). Written only by `skills.ports.record_experience`, which
+    `assistant`'s collector calls; `skills` never reads a chat itself.
+
+    Bounded and Friday-shaped: `owner_text` is the owner's own messages
+    only (scrubbed with the memory scrubber, capped); `steps` are
+    Friday-made step records per owner turn (intent, tool name, read
+    source, truncation, delegate status -- never tool output, never an
+    assistant reply); `skills_used` are the instruction skills the turns
+    used (name, version, sha256) with the matcher's outcome token.
+    `conversation_ref` is the conversation's id as an opaque UUID (no
+    foreign key: `skills` may not import `assistant`). Never an episode;
+    it never reaches memory.
+
+    `review_run` marks the source consumed: a review that got an answer
+    from the model consumes its input whatever the outcome. Retention:
+    deleted after `SKILLS_EXPERIENCE_RETENTION_DAYS` (`skills.tasks.prune`);
+    marking the conversation private deletes an unconsumed source and blanks
+    a consumed one's text (`skills.ports.forget_experience`)."""
+
+    conversation_ref = models.UUIDField()
+    owner_text = models.TextField(blank=True, default="")
+    steps = models.JSONField(default=list, blank=True)
+    skills_used = models.JSONField(default=list, blank=True)
+    turn_count = models.PositiveIntegerField(default=0)
+    personal_data = models.BooleanField(default=False)
+    forgotten = models.BooleanField(default=False)
+    review_run = models.ForeignKey(
+        ExperienceReviewRun,
+        null=True,
+        blank=True,
+        on_delete=models.PROTECT,
+        related_name="sources",
+    )
+
+    class Meta:
+        ordering = ["-created_at"]
+        constraints = [
+            models.UniqueConstraint(
+                fields=["workspace", "conversation_ref"],
+                name="skills_experience_source_unique_conversation",
+            )
+        ]
+        indexes = [models.Index(fields=["workspace", "review_run", "created_at"])]
+
+    def __str__(self):
+        return f"experience {self.conversation_ref}"

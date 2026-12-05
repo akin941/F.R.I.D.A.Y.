@@ -17,6 +17,7 @@ import {
   approveVersion,
   archiveSkill,
   curatorNote,
+  experienceNote,
   editAndApprove,
   fetchSkill,
   proposeVersion,
@@ -237,6 +238,11 @@ function PendingVersion({
           {PROPOSER_LABELS[version.proposed_by]} · sha256{" "}
           <span className="font-mono">{version.sha256.slice(0, 16)}…</span>
         </p>
+        {version.proposed_by === "experience" && experienceNote(version.provenance) ? (
+          <p className="text-xs text-muted-foreground" data-testid="experience-note">
+            {experienceNote(version.provenance)}. Sen onaylayana kadar kullanılmaz; farkı aşağıda.
+          </p>
+        ) : null}
         {version.proposed_by === "curator" && curatorNote(version.provenance) ? (
           <p className="text-xs text-muted-foreground" data-testid="curator-note">
             {curatorNote(version.provenance)}. Sen onaylayana kadar kullanılmaz; farkı aşağıda.

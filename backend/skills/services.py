@@ -179,9 +179,12 @@ def _version_meta(version):
     }
 
 
-def parse_text(text) -> ParsedSkill:
+def parse_text(text, *, references=None, third_party_refs=frozenset()) -> ParsedSkill:
+    """Parse one SKILL.md text. `references` (a machine patch inheriting the
+    current version's reference files, Phase 18 D3) are scanned and parsed
+    with it; `third_party_refs` names those holding third-party text."""
     try:
-        return parse_skill_md(text)
+        return parse_skill_md(text, references=references, third_party_refs=third_party_refs)
     except SkillParseError as exc:
         raise SkillInvalid(str(exc), reason=exc.code) from None
 

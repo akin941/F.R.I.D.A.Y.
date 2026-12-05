@@ -87,6 +87,11 @@ class Conversation(WorkspaceScopedModel, TimestampedModel):
     opened_via = models.CharField(
         max_length=20, blank=True, default="", choices=MessageChannel.choices
     )
+    # Phase 18 D3: when the experience collector (`assistant.experience`)
+    # last looked at this conversation, idle. Written only by the collector;
+    # a conversation with a newer message is looked at again (and recorded
+    # at most once, `skills.ports.record_experience` is idempotent).
+    experience_recorded_at = models.DateTimeField(null=True, blank=True)
 
     class Meta:
         ordering = ["-created_at"]
