@@ -51,6 +51,9 @@ FAILED_TEMPLATES = {
     "local_model_required": (
         "{label}: sonuç geldi ama kişisel veriyi okuyabilecek yerel bir model yok."
     ),
+    # Phase 17 D7: the owner cancelled a delegate child (`agents.execution.
+    # cancel_agent` wakes its follow-up with this code).
+    "cancelled": "{label}: iptal edildi, sonuç gelmeyecek.",
 }
 FAILED_DEFAULT = "{label}: sonuç alınamadı ({code})."
 # A claim this old never finished (a lost worker): the follow-up ends

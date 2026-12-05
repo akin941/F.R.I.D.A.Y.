@@ -47,7 +47,7 @@ import logging
 import re
 import time
 import uuid
-from datetime import timedelta
+from datetime import datetime, timedelta
 
 from django.conf import settings
 from django.db import IntegrityError, transaction
@@ -757,11 +757,32 @@ def run_delegate(agent_id):
 # --- recovery (agents.execution.recover_stale_agent_execution) ---
 
 
+# Past this much time after its claim, a `running` child's worker is gone:
+# the task's hard limit (wall clock + summary margin + 10 s, agents/tasks.py)
+# has passed, plus a minute of slack.
+LOST_AFTER_CLAIM_SLACK_SECONDS = 60
+
+
+def _claimed_at(result):
+    """The claim time `_claim` stored, or None (unclaimed / unreadable)."""
+    value = result.get("claimed_at") if isinstance(result, dict) else None
+    if not isinstance(value, str):
+        return None
+    try:
+        claimed = datetime.fromisoformat(value)
+    except ValueError:
+        return None
+    return claimed if timezone.is_aware(claimed) else None
+
+
 def recover_stale_delegates(now=None):
     """A child whose worker never claimed it (a lost broker publish) is
-    re-dispatched while its deadline allows; one still `running` well past
-    its deadline plus the summary margin lost its worker and fails
-    `worker_lost` (its follow-up is woken)."""
+    re-dispatched while its deadline allows. A `running` child lost its
+    worker -- and fails `worker_lost` (its follow-up is woken) -- once the
+    worker's hard limit, counted from the **claim**, is well past: a child
+    claimed late (a queue backlog) still has its whole soft limit, so its
+    deadline alone never decides. An unclaimed child, or one whose claim
+    time is unreadable, falls back to the deadline plus the same limit."""
     now = now or timezone.now()
     redispatched = lost = 0
     dispatch_cutoff = now - timedelta(seconds=settings.AGENT_DISPATCH_RECOVERY_GRACE_SECONDS)
@@ -775,11 +796,20 @@ def recover_stale_delegates(now=None):
     for agent_id in list(unclaimed):
         dispatch_delegate(str(agent_id))
         redispatched += 1
-    lost_cutoff = now - timedelta(seconds=SUMMARY_MARGIN_SECONDS + 10 + 60)
-    stale = Agent.objects.filter(
-        kind=Agent.Kind.DELEGATE, status=Agent.Status.RUNNING, deadline_at__lt=lost_cutoff
-    ).values_list("pk", flat=True)
-    for agent_id in list(stale):
+    run_limit = timedelta(seconds=SUMMARY_MARGIN_SECONDS + 10 + LOST_AFTER_CLAIM_SLACK_SECONDS)
+    claim_limit = run_limit + timedelta(seconds=settings.AGENT_DELEGATE_WALL_SECONDS)
+    running = Agent.objects.filter(
+        kind=Agent.Kind.DELEGATE, status=Agent.Status.RUNNING
+    ).values_list("pk", "result", "deadline_at")
+    stale = []
+    for agent_id, result, deadline_at in list(running):
+        claimed = _claimed_at(result)
+        if claimed is not None:
+            if claimed < now - claim_limit:
+                stale.append(agent_id)
+        elif deadline_at is not None and deadline_at < now - run_limit:
+            stale.append(agent_id)
+    for agent_id in stale:
         if fail_delegate(agent_id, Agent.FailureReason.WORKER_LOST):
             lost += 1
     return {"redispatched_delegates": redispatched, "lost_delegates": lost}

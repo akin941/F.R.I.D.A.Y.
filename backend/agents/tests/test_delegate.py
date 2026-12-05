@@ -906,3 +906,119 @@ def test_anonymous_cannot_see_or_cancel_a_delegate(child):
     client = APIClient()
     assert client.get(f"/api/v1/agents/{child.pk}").status_code == 401
     assert client.post(f"/api/v1/agents/{child.pk}/cancel").status_code == 401
+
+
+# --- review follow-ups (P17 delegate review) ---
+
+
+def _soft_limit_seconds():
+    from django.conf import settings as django_settings
+
+    return django_settings.AGENT_DELEGATE_WALL_SECONDS + _DELEGATE_SUMMARY_MARGIN_SECONDS
+
+
+def test_a_child_claimed_late_is_not_failed_within_its_soft_limit(
+    workspace, owner, conversation, tools
+):
+    """The stale cutoff counts from the claim: a child its worker picked up
+    late (a queue backlog) still has its whole soft limit, even when its
+    deadline is long past."""
+    handle = _start(workspace, owner, conversation)
+    now = timezone.now()
+    soft_limit = _soft_limit_seconds()
+    # Claimed late: its deadline is long past, the deadline-based rule would
+    # have failed it although its worker is still within the soft limit.
+    Agent.objects.filter(pk=handle.id).update(
+        result={"claimed_at": (now - timedelta(seconds=soft_limit - 5)).isoformat()},
+        deadline_at=now - timedelta(seconds=soft_limit + 120),
+    )
+    assert delegate.recover_stale_delegates(now)["lost_delegates"] == 0
+    assert Agent.objects.get(pk=handle.id).status == Agent.Status.RUNNING
+    # Past the worker's hard limit counted from the claim (plus slack): lost.
+    Agent.objects.filter(pk=handle.id).update(
+        result={"claimed_at": (now - timedelta(seconds=soft_limit + 10 + 61)).isoformat()}
+    )
+    assert delegate.recover_stale_delegates(now)["lost_delegates"] == 1
+    agent = Agent.objects.get(pk=handle.id)
+    assert agent.failure_reason == Agent.FailureReason.WORKER_LOST
+
+
+def test_an_unclaimed_child_past_its_deadline_still_fails_lost(
+    workspace, owner, conversation, tools
+):
+    handle = _start(workspace, owner, conversation)
+    now = timezone.now()
+    Agent.objects.filter(pk=handle.id).update(deadline_at=now - timedelta(minutes=10))
+    assert delegate.recover_stale_delegates(now)["lost_delegates"] == 1
+
+
+def test_delegate_audit_metadata_never_holds_the_task_text_or_a_url(
+    workspace, owner, conversation, tools, script, provider
+):
+    url = "https://canary-host.example/path?q=CANARY-QUERY"
+    task = f"CANARY-TASK araştır {url}"
+    tools.results["web_search"] = f"listed {url}"
+    script["planner"] = [
+        _read("web_search", task="CANARY-SEARCH ankara"),
+        _read("web_fetch", task=url),
+        {"action": "done"},
+    ]
+    agent, status = _run(workspace, owner, conversation, task=task)
+    assert status == Agent.Status.COMPLETED
+    assert [c["tool"] for c in tools.calls] == ["web_search", "web_fetch"]
+    actions = set(AuditLog.objects.values_list("action", flat=True))
+    assert {"agent.delegate.started", "agent.delegate.read", "agent.delegate.finished"} <= actions
+    for row in AuditLog.objects.all():
+        dumped = json.dumps(row.metadata, default=str, ensure_ascii=False)
+        for needle in ("CANARY", "canary-host", "https://", "araştır", "ankara"):
+            assert needle not in dumped, (row.action, needle)
+    for step in AgentStep.objects.filter(agent=agent):
+        dumped = json.dumps([step.payload, step.result], default=str)
+        assert "CANARY" not in dumped and "canary-host" not in dumped
+
+
+@pytest.mark.django_db(transaction=True)
+@override_settings(AGENT_DELEGATE_PER_DAY=2)
+def test_the_daily_cap_holds_under_concurrent_starts(tools, monkeypatch):
+    """Genuine multi-connection race: six turns start a delegate at once in
+    six conversations; the per-workspace row lock lets exactly the cap
+    through and refuses every other start `rate_limited`."""
+    import threading
+
+    from django.db import connection
+
+    owner = register_user(email="delegate-racer@test.dev", password=PASSWORD, name="Racer")
+    workspace = Workspace.objects.get(owner=owner)
+    conversations = [
+        _conversation_model().objects.create(workspace=workspace, created_by=owner)
+        for _ in range(6)
+    ]
+    # Seeded prompt rows do not survive a transactional flush; the start only
+    # needs to know they exist. The child run itself is not under test.
+    monkeypatch.setattr(delegate, "_prompt_version", lambda name: object())
+    monkeypatch.setattr(delegate, "dispatch_delegate", lambda agent_id: None)
+    barrier = threading.Barrier(len(conversations))
+    outcomes, errors = [], []
+
+    def worker(conversation):
+        try:
+            barrier.wait(timeout=10)
+            try:
+                _start(workspace, owner, conversation)
+                outcomes.append("started")
+            except ReadToolError as exc:
+                outcomes.append(exc.code)
+        except Exception as exc:  # pragma: no cover - surfaced via `errors`
+            errors.append(exc)
+        finally:
+            connection.close()
+
+    threads = [threading.Thread(target=worker, args=(c,)) for c in conversations]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join(timeout=30)
+    assert not errors, errors
+    assert sorted(outcomes) == ["rate_limited"] * 4 + ["started"] * 2
+    assert Agent.objects.filter(workspace=workspace, kind=Agent.Kind.DELEGATE).count() == 2
+    assert AuditLog.objects.filter(action="agent.delegate.refused").count() == 4
