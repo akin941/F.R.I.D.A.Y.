@@ -422,3 +422,11 @@ on the audit view.
   WhatsApp, group chats, attachments, Matrix/IRC, channel reads, IMAP IDLE,
   email `channel_send`, live checks against real Discord/Slack/Signal/mail.
   Next: Phase 17 (agent tools).
+- 2026-12-05: Phase 17 brief written
+  (`docs/prompts/phase-17-agent-tools/brief.md`, branch `docs/p17-brief`),
+  revised after an independent review: session search, SearXNG web search,
+  guarded web fetch with a URL-provenance rule, a Playwright browser behind
+  an allowlisting egress proxy, gated `browser_act`, a bounded
+  `agent_delegate`, a gated network-less `code_run`, Friday as a loopback
+  MCP server (read + propose, `mcp` PAT kind); ADR-021 (Proposed) lands
+  with the web branch. Next: `feat/p17-session-search`.
