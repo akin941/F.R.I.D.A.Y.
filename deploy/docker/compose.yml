@@ -213,12 +213,25 @@ services:
       # the host side via OBSIDIAN_VAULT_HOST_PATH in a `deploy/docker/.env`
       # file; defaults to a repo-local, gitignored dev data directory.
       - ${OBSIDIAN_VAULT_HOST_PATH:-../../.devdata/obsidian-vault}:/vault
-    environment: *backend_env
+    environment:
+      <<: *backend_env
+      # Browser (Phase 17 D4, ADR-021, docs/mcp/browser.md): the async
+      # browser reads run here only, so only the worker holds the two
+      # sidecar bearers (`make secrets`). URLs: loopback or their own
+      # service only (settings refuse anything else).
+      BROWSER_URL: "${BROWSER_URL:-http://browser:8080}"
+      BROWSER_PROXY_URL: "${BROWSER_PROXY_URL:-http://egress-proxy:3128}"
+      BROWSER_SERVICE_TOKEN: "${BROWSER_SERVICE_TOKEN:-}"
+      BROWSER_PROXY_TOKEN: "${BROWSER_PROXY_TOKEN:-}"
+      BROWSER_TIMEOUT_SECONDS: "${BROWSER_TIMEOUT_SECONDS:-30}"
+      BROWSER_PER_HOUR: "${BROWSER_PER_HOUR:-30}"
     # Connector writes, pin checks and health checks run here (Celery);
     # background gateway calls may use the compression stage too. Signal
     # replies (Phase 16 D5) go to the signal-cli sidecar over `signal`.
     # Web searches from flows (Phase 17 D2) reach SearXNG over `search`.
-    networks: ["default", "connectors", "compression", "signal", "search"]
+    # Browser reads (Phase 17 D4) reach the `browser` and `egress-proxy`
+    # sidecars over `browser`.
+    networks: ["default", "connectors", "compression", "signal", "search", "browser"]
     depends_on:
       postgres:
         condition: service_healthy
@@ -432,6 +445,67 @@ services:
     networks: ["search", "search-egress"]
     restart: unless-stopped
 
+  # Browser (Phase 17 D4, ADR-021 decision 6, docs/mcp/browser.md): the
+  # Friday-written Playwright service (backend/connectors/docker/
+  # browser_service.py), Chromium only, one fresh browser per call. Off by
+  # default -- `docker compose --profile browser up -d browser egress-proxy`
+  # (~1 GB + 256 MB shm; not run together with the voice, `signal`,
+  # `search` or `sandbox` profiles on the 8 GB Mac). NO published port and
+  # NO route out: only the internal `browser` network, shared with the
+  # worker and the egress proxy -- Chromium's only way to the internet is
+  # `egress-proxy`. The base image is the owner's digest-pinned official
+  # Playwright Python image (BROWSER_PLAYWRIGHT_IMAGE=repo@sha256:..., set
+  # in deploy/docker/.env, passed as a build arg); unset, the build fails
+  # and the profile cannot start. BROWSER_SERVICE_TOKEN (`make secrets`)
+  # is held only here and by the worker.
+  browser:
+    profiles: ["browser"]
+    build:
+      context: ../..
+      dockerfile: backend/connectors/docker/Dockerfile.browser
+      args:
+        PLAYWRIGHT_IMAGE: "${BROWSER_PLAYWRIGHT_IMAGE:-}"
+    environment:
+      BROWSER_SERVICE_TOKEN: "${BROWSER_SERVICE_TOKEN:-}"
+      BROWSER_PROXY_SERVER: "http://egress-proxy:3128"
+    read_only: true
+    cap_drop: ["ALL"]
+    security_opt: ["no-new-privileges:true"]
+    # HOME and the per-call profile live here (no persistent profile);
+    # Chromium needs exec on it for its own helpers.
+    tmpfs: ["/tmp:rw,nosuid,nodev,size=256m"]
+    shm_size: 256m
+    mem_limit: 1g
+    pids_limit: 256
+    networks: ["browser"]
+    restart: unless-stopped
+
+  # The browser's egress proxy (Phase 17 D4): a Friday-written stdlib
+  # CONNECT/HTTP proxy (backend/connectors/docker/egress_proxy.py). It
+  # carries a request only for a call the worker registered (per-call
+  # allowlist from the owner's `/connectors` list, at most 60 s, its own
+  # BROWSER_PROXY_TOKEN -- not held by the browser), to a host on that
+  # list, on port 80/443, to a public address it resolved and pinned.
+  # `browser` + its own `browser-egress`; no published port. Base image:
+  # the owner's digest-pinned Python image (EGRESS_PROXY_PYTHON_IMAGE).
+  egress-proxy:
+    profiles: ["browser"]
+    build:
+      context: ../..
+      dockerfile: backend/connectors/docker/Dockerfile.egress-proxy
+      args:
+        PYTHON_IMAGE: "${EGRESS_PROXY_PYTHON_IMAGE:-}"
+    environment:
+      BROWSER_PROXY_TOKEN: "${BROWSER_PROXY_TOKEN:-}"
+    read_only: true
+    cap_drop: ["ALL"]
+    security_opt: ["no-new-privileges:true"]
+    tmpfs: ["/tmp:rw,noexec,nosuid,nodev,size=16m"]
+    mem_limit: 128m
+    pids_limit: 128
+    networks: ["browser", "browser-egress"]
+    restart: unless-stopped
+
   postgres:
     image: pgvector/pgvector:pg16
     environment:
@@ -500,3 +574,10 @@ networks:
     internal: true
   # SearXNG's own way out to the search engines; no Friday service joins.
   search-egress: {}
+  # Browser (Phase 17 D4): the browser, its egress proxy and the worker
+  # only; no route out.
+  browser:
+    internal: true
+  # The egress proxy's own way out; neither the browser nor any Friday
+  # service joins.
+  browser-egress: {}

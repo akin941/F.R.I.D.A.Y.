@@ -22,6 +22,7 @@ import type { ApiApprovalRequest, ApiKnowledgeDocument, ApiTask } from "@/types/
 import { fetchTrashedFlows, restoreFlow, type FlowSummary } from "@/lib/api/flows";
 import { fetchCredentials, restoreCredential, type Credential } from "@/lib/api/credentials";
 import { fetchFeeds, restoreFeed, type Feed } from "@/lib/api/feeds";
+import { fetchBrowserHosts, restoreBrowserHost, type BrowserHost } from "@/lib/api/browser";
 import { VIEW_SCROLL_ROOT } from "@/components/shell/view-scroll";
 import { cn } from "@/lib/utils";
 
@@ -30,7 +31,7 @@ const copy = tr.trash;
 /** `purge_trash`'s per-request cap (backend tools/purge.py MAX_ITEMS). */
 export const PURGE_MAX_ITEMS = 200;
 
-type Kind = "task" | "document" | "flow" | "credential" | "feed";
+type Kind = "task" | "document" | "flow" | "credential" | "feed" | "browser_host";
 
 interface TrashItem {
   kind: Kind;
@@ -108,6 +109,14 @@ function Trash({ workspaceId }: { workspaceId: string }) {
     retry: false,
   });
 
+  // Phase 17 D4: trashed browser allowlist hosts -- restore only.
+  const browserHostsQuery = useQuery({
+    queryKey: queryKeys.trashBrowserHosts(workspaceId),
+    queryFn: () => fetchBrowserHosts(workspaceId, true).then((data) => data.results),
+    enabled: personal,
+    retry: false,
+  });
+
   const taskItems: TrashItem[] = (tasks.data ?? []).map((task) => ({
     kind: "task",
     id: task.id,
@@ -138,6 +147,12 @@ function Trash({ workspaceId }: { workspaceId: string }) {
     title: row.name,
     deletedAt: row.deleted_at ?? row.created_at,
   }));
+  const browserHostItems: TrashItem[] = (browserHostsQuery.data ?? []).map((row) => ({
+    kind: "browser_host",
+    id: row.id,
+    title: row.host,
+    deletedAt: row.deleted_at ?? row.created_at,
+  }));
   // Only tasks and documents can be selected for a permanent purge.
   const allItems = [...taskItems, ...documentItems];
   // Only rows still in the trash count (a restored/purged row drops out).
@@ -160,6 +175,10 @@ function Trash({ workspaceId }: { workspaceId: string }) {
       );
     } else if (item.kind === "feed") {
       queryClient.setQueryData<Feed[]>(queryKeys.trashFeeds(workspaceId), (prev = []) =>
+        prev.filter((row) => row.id !== item.id),
+      );
+    } else if (item.kind === "browser_host") {
+      queryClient.setQueryData<BrowserHost[]>(queryKeys.trashBrowserHosts(workspaceId), (prev = []) =>
         prev.filter((row) => row.id !== item.id),
       );
     } else if (item.kind === "credential") {
@@ -245,7 +264,8 @@ function Trash({ workspaceId }: { workspaceId: string }) {
       ) : allItems.length === 0 &&
         flowItems.length === 0 &&
         credentialItems.length === 0 &&
-        feedItems.length === 0 ? (
+        feedItems.length === 0 &&
+        browserHostItems.length === 0 ? (
         <EmptyState icon={Trash2} title={copy.empty} description={copy.emptyHint} />
       ) : (
         <>
@@ -316,6 +336,19 @@ function Trash({ workspaceId }: { workspaceId: string }) {
             onToggle={toggle}
             onRestored={removeFromTrash}
           />
+          {browserHostItems.length > 0 ? (
+            <TrashSection
+              title={copy.browserHosts}
+              empty={copy.noBrowserHosts}
+              note={copy.browserHostsNote}
+              items={browserHostItems}
+              retentionDays={retentionDays}
+              selected={selected}
+              onToggle={toggle}
+              onRestored={removeFromTrash}
+              selectable={false}
+            />
+          ) : null}
           {feedItems.length > 0 ? (
             <TrashSection
               title={copy.feeds}
@@ -440,6 +473,8 @@ function TrashRow({
         await restoreCredential(item.id);
       } else if (item.kind === "feed") {
         await restoreFeed(item.id);
+      } else if (item.kind === "browser_host") {
+        await restoreBrowserHost(item.id);
       } else {
         await apiPostJson(
           item.kind === "task"

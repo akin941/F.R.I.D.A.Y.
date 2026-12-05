@@ -298,6 +298,23 @@ def _availability(manifest, policy):
 
 
 def _async_starter(manifest, policy):
+    if policy.accepts_context:
+
+        def start_async_with_context(*, workspace, actor, args, channel, context=None):
+            from connectors.async_reads import start_async_read
+
+            return start_async_read(
+                manifest,
+                policy,
+                workspace=workspace,
+                actor=actor,
+                args=args,
+                channel=channel,
+                context=context,
+            )
+
+        return start_async_with_context
+
     def start_async(*, workspace, actor, args, channel):
         from connectors.async_reads import start_async_read
 

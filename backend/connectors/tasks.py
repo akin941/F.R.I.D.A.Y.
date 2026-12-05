@@ -159,3 +159,30 @@ def purge_web_seen_urls_task():
     from connectors.web_provenance import purge_expired
 
     return purge_expired()
+
+
+@shared_task
+def purge_expired_trashed_browser_hosts_task():
+    """Daily (ADR-009): delete browser hosts trashed TRASH_RETENTION_DAYS ago."""
+    from connectors.browser_hosts import purge_expired_trashed_hosts
+
+    return purge_expired_trashed_hosts()
+
+
+@shared_task
+def purge_browser_captures_task():
+    """Hourly (Phase 17 D4): delete screenshots older than 7 days
+    (`browser_hosts.CAPTURE_RETENTION`)."""
+    from connectors.browser_hosts import purge_expired_captures
+
+    return purge_expired_captures()
+
+
+@shared_task(name="connectors.browser_preflight")
+def browser_preflight_task():
+    """Phase 17 D10: the `browser_sidecar` / `browser_egress` preflight
+    rows run here -- only the worker shares the `browser` network with the
+    sidecars. Closed codes only (`bridges.browser.preflight_report`)."""
+    from connectors.bridges.browser import preflight_report
+
+    return preflight_report(timeout=5.0)

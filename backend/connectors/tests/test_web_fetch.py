@@ -770,17 +770,24 @@ def test_seeing_a_url_again_refreshes_it(workspace):
 # --- the context plumbing contracts ---
 
 
-def test_context_hooks_need_a_sync_context_read():
-    from connectors.manifest import validate_manifest
+def test_context_hooks_need_a_context_read():
+    from connectors.manifest import TOOL_WRITE, validate_manifest
 
     manifest = get_manifest("web")
     policy = manifest.get_tool("web_fetch")
     for broken in (
         dataclasses.replace(policy, accepts_context=False),
-        dataclasses.replace(policy, mode=READ_MODE_ASYNC, flow_read=False),
+        dataclasses.replace(policy, kind=TOOL_WRITE, flow_read=False),
     ):
         with pytest.raises(ValueError):
             validate_manifest(dataclasses.replace(manifest, tools=(broken,)))
+    # Phase 17 D4: an async read may accept a context (the browser).
+    validate_manifest(
+        dataclasses.replace(
+            manifest,
+            tools=(dataclasses.replace(policy, mode=READ_MODE_ASYNC, flow_read=False),),
+        )
+    )
 
 
 def test_flow_context_needs_accepts_context():

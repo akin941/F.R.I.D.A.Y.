@@ -54,6 +54,11 @@ has_key NODE_SIGNING_KEY || append NODE_SIGNING_KEY "$(random_b64 32)"
 # SearXNG's own secret (Phase 17 D2): the `searxng` sidecar (profile
 # `search`) refuses to start with the settings file's placeholder key.
 has_key SEARXNG_SECRET || append SEARXNG_SECRET "$(random_hex 32)"
+# The browser sidecars' bearers (Phase 17 D4): the worker <-> `browser`
+# service token and the worker <-> `egress-proxy` registration token
+# (deliberately two: the browser never holds the proxy's).
+has_key BROWSER_SERVICE_TOKEN || append BROWSER_SERVICE_TOKEN "$(random_hex 32)"
+has_key BROWSER_PROXY_TOKEN || append BROWSER_PROXY_TOKEN "$(random_hex 32)"
 
 if ! has_key POSTGRES_PASSWORD; then
     # POSTGRES_PASSWORD only takes effect when the data volume is first

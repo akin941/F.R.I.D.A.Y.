@@ -4,6 +4,7 @@ follow-up, the composition is claimed once (never a second completion),
 a still-running read is released, a lost notification is re-dispatched, a
 lost composer ends `failed`, and every final state is final."""
 
+import json
 from datetime import timedelta
 
 import pytest
@@ -33,11 +34,14 @@ class Outcomes:
     def __init__(self):
         self.status = ASYNC_OK
         self.text = "the result"
+        self.attachments = ()
 
     def fetch(self, handle):
         if self.status != ASYNC_OK:
             return AsyncReadOutcome(status=self.status)
-        return AsyncReadOutcome(status=ASYNC_OK, result=ReadResult(text=self.text))
+        return AsyncReadOutcome(
+            status=ASYNC_OK, result=ReadResult(text=self.text, attachments=self.attachments)
+        )
 
 
 @pytest.fixture
@@ -129,6 +133,39 @@ def test_one_completion_however_often_it_is_dispatched(setup, outcomes):
     reply = followup.followup_message
     assert reply.followup_of_id == followup.source_message_id
     assert reply.connector_reads[0]["mode"] == "async"
+    assert "attachments" not in reply.connector_reads[0]
+
+
+CAPTURE_ID = "0f8fad5b-d9cb-469f-a165-70867728950e"
+
+
+def test_attachments_ride_on_the_bookkeeping_never_in_the_prompt(setup, outcomes, monkeypatch):
+    """Phase 17 D4: a screenshot's capture id reaches the message's
+    `connector_reads` (the chat shows the image); the model's prompt holds
+    only the read's text. Forged kinds or ids are dropped."""
+    from ai_core.gateway import InferenceGateway
+
+    prompts = []
+    original = InferenceGateway.complete
+
+    def spy(self, **kwargs):
+        prompts.append(json.dumps(kwargs["messages"], ensure_ascii=False))
+        return original(self, **kwargs)
+
+    monkeypatch.setattr(InferenceGateway, "complete", spy)
+    outcomes.text = "ekran görüntüsü alındı"
+    outcomes.attachments = (
+        {"kind": "browser_capture", "id": CAPTURE_ID},
+        {"kind": "browser_capture", "id": "../../etc/passwd"},
+        {"kind": "script", "id": CAPTURE_ID},
+    )
+    followup = _pending(setup)
+    assert followups.compose_followup(followup.pk) == Status.DONE
+    followup.refresh_from_db()
+    reads = followup.followup_message.connector_reads
+    assert reads[0]["attachments"] == [{"kind": "browser_capture", "id": CAPTURE_ID}]
+    (prompt,) = prompts
+    assert "ekran görüntüsü alındı" in prompt and CAPTURE_ID not in prompt
 
 
 def test_a_concurrent_claim_makes_no_second_call(setup, outcomes):

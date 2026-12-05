@@ -149,6 +149,15 @@ _BEAT_SCHEDULE = {
         "task": "connectors.tasks.purge_web_seen_urls_task",
         "schedule": 60 * 60.0,
     },
+    # Phase 17 D4: trashed browser hosts; screenshots live 7 days.
+    "trash-retention-purge-browser-hosts": {
+        "task": "connectors.tasks.purge_expired_trashed_browser_hosts_task",
+        "schedule": 24 * 60 * 60.0,
+    },
+    "browser-capture-retention": {
+        "task": "connectors.tasks.purge_browser_captures_task",
+        "schedule": 60 * 60.0,
+    },
     # Phase 8A D8: re-assemble the deterministic `self` core block (no
     # model call; a new version only when its sources changed).
     "assistant-self-block-assembly": {

@@ -420,6 +420,14 @@ export interface ApiConnectorRead {
   data_class: "firm" | "personal";
   size: number;
   truncated: boolean;
+  // Phase 17 D4: Friday-authored references to something the read stored
+  // for the owner (a browser screenshot) -- never content.
+  attachments?: ApiReadAttachment[];
+}
+
+export interface ApiReadAttachment {
+  kind: "browser_capture";
+  id: string;
 }
 
 export interface ApiConversation {

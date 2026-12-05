@@ -5,12 +5,13 @@ workspace may bind and switches them on or off. Default authentication only
 
 import uuid
 
+from django.http import HttpResponse
 from rest_framework import status
 from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
-from connectors import credentials, feeds, home_direct, home_entities
+from connectors import browser_hosts, credentials, feeds, home_direct, home_entities
 from connectors.manifest import get_manifest
 from connectors.models import (
     HOME_ENTITY_LABEL_MAX_CHARS,
@@ -591,3 +592,111 @@ class FeedRestoreView(APIView):
         if feed is None:
             return Response(status=status.HTTP_404_NOT_FOUND)
         return Response(_feed_body(feed))
+
+
+# --- Phase 17 D4: the browser allowlist (owner, web, personal workspace) ---
+
+
+def _browser_host_body(row):
+    return {
+        "id": str(row.pk),
+        "workspace": str(row.workspace_id),
+        "host": row.host,
+        "include_subdomains": row.include_subdomains,
+        "created_at": row.created_at.isoformat(),
+        "deleted_at": row.deleted_at.isoformat() if row.deleted_at else None,
+    }
+
+
+class BrowserHostListView(APIView):
+    """`GET /api/v1/connectors/browser/hosts?workspace=<id>[&trashed=1]`;
+    `POST` adds one (`host`, `include_subdomains`)."""
+
+    permission_classes = [IsAuthenticated, IsWebChannel]
+
+    def get(self, request):
+        workspace = _credential_workspace(request)
+        if workspace is None:
+            return Response(status=status.HTTP_404_NOT_FOUND)
+        try:
+            rows = browser_hosts.list_hosts(
+                actor=request.user,
+                workspace=workspace,
+                channel=request_channel(request),
+                trashed=request.query_params.get("trashed") == "1",
+            )
+        except ConnectorServiceError as exc:
+            return _credential_refusal(exc)
+        return Response({"results": [_browser_host_body(row) for row in rows]})
+
+    def post(self, request):
+        workspace = _credential_workspace(request)
+        if workspace is None:
+            return Response(status=status.HTTP_404_NOT_FOUND)
+        body = request.data if isinstance(request.data, dict) else {}
+        try:
+            row = browser_hosts.add_host(
+                actor=request.user,
+                workspace=workspace,
+                channel=request_channel(request),
+                host=body.get("host"),
+                include_subdomains=body.get("include_subdomains", False),
+            )
+        except ConnectorServiceError as exc:
+            return _credential_refusal(exc)
+        return Response(_browser_host_body(row), status=status.HTTP_201_CREATED)
+
+
+class BrowserHostDetailView(APIView):
+    """`DELETE /api/v1/connectors/browser/hosts/<id>` moves it to the trash."""
+
+    permission_classes = [IsAuthenticated, IsWebChannel]
+
+    def delete(self, request, host_id):
+        try:
+            row = browser_hosts.trash_host(
+                actor=request.user, channel=request_channel(request), host_id=host_id
+            )
+        except ConnectorServiceError as exc:
+            return _credential_refusal(exc)
+        if row is None:
+            return Response(status=status.HTTP_404_NOT_FOUND)
+        return Response(status=status.HTTP_204_NO_CONTENT)
+
+
+class BrowserHostRestoreView(APIView):
+    """`POST /api/v1/connectors/browser/hosts/<id>/restore` (ADR-009)."""
+
+    permission_classes = [IsAuthenticated, IsWebChannel]
+
+    def post(self, request, host_id):
+        try:
+            row = browser_hosts.restore_host(
+                actor=request.user, channel=request_channel(request), host_id=host_id
+            )
+        except ConnectorServiceError as exc:
+            return _credential_refusal(exc)
+        if row is None:
+            return Response(status=status.HTTP_404_NOT_FOUND)
+        return Response(_browser_host_body(row))
+
+
+class BrowserCaptureView(APIView):
+    """`GET /api/v1/connectors/browser/captures/<id>`: one screenshot as
+    `image/png`, for a member of its (personal) workspace over the web,
+    within its 7-day retention -- else 404. Never cached, never sniffed,
+    never rendered as a document."""
+
+    permission_classes = [IsAuthenticated, IsWebChannel]
+
+    def get(self, request, capture_id):
+        capture = browser_hosts.capture_for_actor(request.user, capture_id)
+        if capture is None:
+            return Response(status=status.HTTP_404_NOT_FOUND)
+        response = HttpResponse(bytes(capture.image), content_type="image/png")
+        response["Content-Length"] = str(capture.size)
+        response["Cache-Control"] = "private, no-store"
+        response["X-Content-Type-Options"] = "nosniff"
+        response["Content-Security-Policy"] = "default-src 'none'; sandbox"
+        response["Content-Disposition"] = 'inline; filename="friday-capture.png"'
+        return response

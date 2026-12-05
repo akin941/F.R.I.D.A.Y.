@@ -25,6 +25,7 @@ Nothing here creates a task, approval, memory, read or notice: the
 """
 
 import logging
+import re
 from datetime import timedelta
 
 from django.db import transaction
@@ -211,6 +212,24 @@ def _append(conversation, followup, *, content, usage=None, reads=None):
         )
 
 
+_ATTACHMENT_KINDS = frozenset({"browser_capture"})
+_UUID_RE = re.compile(r"\A[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\Z")
+
+
+def _attachments(result):
+    """The read's Friday-authored attachment references (Phase 17 D4), as
+    re-checked `{"kind", "id"}` pairs: a closed kind and a UUID, nothing
+    else -- they are rendered by the chat, never sent to a model."""
+    clean = []
+    for value in getattr(result, "attachments", ()) or ():
+        if not isinstance(value, dict):
+            continue
+        kind, ident = value.get("kind"), str(value.get("id") or "")
+        if kind in _ATTACHMENT_KINDS and _UUID_RE.match(ident):
+            clean.append({"kind": kind, "id": ident})
+    return clean[:4]
+
+
 def _prompt_version():
     template = (
         PromptTemplate.objects.select_related("active_version").filter(name=PROMPT_NAME).first()
@@ -268,6 +287,11 @@ def compose_followup(followup_id):
     )
     report["data_class"] = DATA_CLASS_PERSONAL if personal else (followup.data_class or "")
     report["mode"] = "async"
+    attachments = _attachments(outcome.result)
+    if attachments:
+        # Phase 17 D4: a stored screenshot the chat shows the owner beside
+        # this message -- bookkeeping only, never in the prompt above.
+        report["attachments"] = attachments
     source_text = ""
     if followup.source_message_id is not None:
         source_text = (

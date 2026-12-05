@@ -824,7 +824,9 @@ export const tr = {
       google_calendar: "Takvim",
       home_assistant: "Ev",
       sessions: "Geçmiş sohbetler",
+      browser: "Tarayıcı",
     } as Record<string, string>,
+    browserCapture: "Tarayıcı ekran görüntüsü",
     personalData: "Kişisel veri",
     personalDataNotice:
       "Bu sohbete kişisel veri (posta, takvim, ev ya da hassas bir depo) girdi. Sohbet özel yapıldı ve bundan sonra yalnızca kişisel veriye izinli (yerel) modellerle çalışır; bu geri alınamaz.",
@@ -910,6 +912,10 @@ export const tr = {
     feeds: "Beslemeler",
     noFeeds: "Çöp kutusunda besleme yok.",
     feedsNote: "Silinen beslemeler okunmaz; geri yükleyebilirsin. Süre dolunca kalıcı olarak silinirler.",
+    browserHosts: "Tarayıcı izin listesi",
+    noBrowserHosts: "Çöp kutusunda site yok.",
+    browserHostsNote:
+      "Silinen siteler tarayıcıda açılmaz; geri yükleyebilirsin. Süre dolunca kalıcı olarak silinirler.",
     credentials: "Kimlik bilgileri",
     noCredentials: "Çöp kutusunda kimlik bilgisi yok.",
     credentialsNote:
