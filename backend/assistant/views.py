@@ -385,11 +385,16 @@ class ConversationMessageListView(APIView):
         # transcript or node text.
         # Phase 17 D3: the conversation scopes the web tools' URL provenance
         # (a URL a `web_search`/`web_fetch` returned in THIS conversation).
+        # Phase 10 D13 / Phase 17 D7: the turn's user message id is fixed
+        # up front -- a node action draft and a delegate child both record
+        # it before the row is saved below.
+        user_message_id = uuid.uuid4()
         call_context = ToolCallContext(
             source_text=turn_content,
             origin_node_id=origin_node_id,
             input_mode=input_mode,
             conversation_id=str(conversation.id),
+            message_id=str(user_message_id),
         )
         if routed is not None and routed.classification is not None:
             classification = dict(routed.classification)
@@ -501,8 +506,7 @@ class ConversationMessageListView(APIView):
             route_name = HOME_ROUTE_NAME
         # Phase 10 D13: a node action draft carries its source message's id
         # (the trust check's evidence anchor), so the row's id is fixed
-        # first and written into the frozen intent payload.
-        user_message_id = uuid.uuid4()
+        # first (above) and written into the frozen intent payload.
         if (
             classification["intent"] == Message.Intent.TOOL_REQUEST
             and classification["intent_payload"].get("tool_name") == NODE_ACTION_TOOL

@@ -317,6 +317,10 @@ class ToolCallContext:
     - `conversation_id` (Phase 17 D3): the chat turn's conversation, an
       opaque string; "" outside a chat turn (a flow run, a CLI read). Web
       reads scope their URL provenance by it (`connectors.web_provenance`).
+    - `message_id` (Phase 17 D7): the id the turn's own user message will
+      be saved under (fixed before the read starts, an opaque string); ""
+      outside a chat turn. A delegate child records it as its
+      `parent_message`.
 
     In a flow run (Phase 17 D3) a spec with `flow_context` gets a context
     whose `source_text` is the step's **literal** argument text -- what the
@@ -327,6 +331,7 @@ class ToolCallContext:
     origin_node_id: str | None = None
     input_mode: str = ""
     conversation_id: str = ""
+    message_id: str = ""
 
 
 @dataclass(frozen=True)

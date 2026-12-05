@@ -9,7 +9,8 @@ This first version records the **web** decisions (brief D2 web search,
 D3 web fetch); branch 4 (`feat/p17-browser`) amended it with decision 6
 (the browser egress allowlist, D4); branch 5 (`feat/p17-browser-act`)
 amended it with decision 7 (the gated `browser_act` and its
-credential-field refusal, D5). Branches 6–8 amend it in the same branch that lands each
+credential-field refusal, D5); branch 6 (`feat/p17-delegate`) amended it
+with decision 8 (the bounded delegate child, D7). Branches 7–8 amend it in the same branch that lands each
 mechanism: the browser egress allowlist (D4), credential-field refusal
 (D5), delegate bounds (D7), the sandbox threat model (D8) and the `mcp`
 channel/origin with the `personal` scope warning (D9). The D9 amendment
@@ -206,6 +207,54 @@ internet went through the Phase 15 declarative HTTP executor
      on the card). **No page text** reaches a model or a conversation.
      Audited `connector.browser_act` with the host, the step actions and
      counts — never a selector or a typed value.
+8. **A delegate is a bounded, depth-1 child that reads the public web and
+   holds no personal data** (branch 6, `feat/p17-delegate`, D7; amendment
+   2026-12-05). `agent_delegate(task)` is an async read of `agents`
+   (`agents/delegate.py`, `register_read_tool`; firm class, **web channel
+   only**: never CLI, voice, a flow, a channel kind or unattended). It
+   starts a child `Agent` row (`kind=delegate`, `depth=1`,
+   `parent_conversation`, `parent_message`) and returns Friday's "started"
+   template; the child runs in the worker and its result comes back as one
+   follow-up (the Phase 12 `PendingFollowUp` path).
+   - **Its own context.** The child sees the task text only — no
+     conversation history, no memory, no firm profile, no knowledge
+     retrieval. The parent conversation is used for two things only: its id
+     scopes the web tools' provenance (decision 5 rule (b); rule (a) never
+     applies to a child — its `source_text` is empty because the task text
+     is model-written), and its `personal_data` flag routes the child's calls
+     (read fresh before each; a personal conversation with no
+     personal-data provider fails the child `local_model_required`).
+   - **A closed tool list.** `web_search`, `web_fetch`, `browser_read` —
+     each re-resolved from the read registry and run only as a `firm`,
+     web-channel read with an enabled binding, the allowlist (decision 6)
+     and provenance rules applying unchanged. Never `session_search` or
+     any personal read (a read that reports itself `personal` is dropped),
+     never `agent_delegate` (depth 1: no grandchild), never a gated tool or
+     a connector write: the child proposes nothing and creates no card.
+   - **Bounds.** ≤ `AGENT_DELEGATE_MAX_STEPS` (6) reads, ≤
+     `AGENT_DELEGATE_MAX_GATEWAY_CALLS` (8) calls in all with one always kept
+     for the summary, ≤ `AGENT_DELEGATE_MAX_TOKENS` (60 000) prompt +
+     completion tokens, `AGENT_DELEGATE_WALL_SECONDS` (120) of wall clock —
+     then one summary call; the worker's soft limit (wall clock + 90 s) fails
+     it `timed_out`. One running delegate per conversation (a partial unique
+     constraint) and `AGENT_DELEGATE_PER_DAY` (20) per workspace, both
+     refused with a Friday reply. The owner cancels it through the existing
+     agent cancel endpoint; the loop re-checks the row before every call and
+     a lost worker is failed by the recovery scan.
+   - **Single door and fencing.** Every child call goes through the
+     `InferenceGateway` (purposes `agent.delegate` and
+     `agent.delegate_summary`, tier `mid`, compression bypass, the active
+     prompt version, the workspace, a `context_report` naming the child) —
+     one `ModelUsage` row each. Read results enter the child's prompt fenced
+     as `<connector_result>` (decision 1's discipline); the summary, built
+     from untrusted pages, reaches the parent conversation only through the
+     follow-up, fenced again as `<connector_result source="delegate">`.
+   - **Audit.** `agent.delegate.started` / `.refused` (outcome, task
+     length — never the task text), `agent.delegate.read` per read (tool and
+     closed outcome — never the query or URL; each read also writes its own
+     `connector.read`), `agent.delegate.finished` (status, reason, calls,
+     tokens, reads). The child's `AgentStep` rows keep the same: tool and
+     outcome code only.
 
 ## Consequences
 - **Residual risk: the search query is an outbound channel.** Whatever the
@@ -258,6 +307,22 @@ internet went through the Phase 15 declarative HTTP executor
   deny-list (a field labelled in an unforeseen way is not caught by the
   label rule — the password type and `autocomplete` rules still apply).
   Accepted for v1: the owner reads every value before approving.
+- **Residual risk: the delegate's task text and summary** (decision 8).
+  The task is written by the parent turn's model, which has seen the
+  conversation: a manipulated turn could put a personal detail into the
+  task, and the child could then carry it into a search query (the
+  residual search-query channel above). Mitigations: the tool description
+  tells the router the helper sees no personal data and must not be given
+  any; the task is capped at 1 000 characters and never logged; the child
+  itself has no personal read. The summary is model text over hostile
+  pages: it can be wrong or carry a page's phrasing, so it is fenced as
+  `delegate` data in the follow-up and can approve, start or send nothing.
+  Accepted for v1.
+- **Residual risk: a child can wait on a browser read.** `browser_read`
+  inside a child is started like any async read and polled from the same
+  worker pool; with a single worker process the child would wait out its
+  deadline. The compose worker runs the default prefork pool (several
+  processes); accepted for v1.
 - Memory: the `browser` profile (1 GB + 256 MB shm) is not run together
   with the voice, `signal`, `search` or `sandbox` profiles on the 8 GB Mac
   (runbook, closeout).

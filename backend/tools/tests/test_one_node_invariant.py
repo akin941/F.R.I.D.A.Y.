@@ -88,8 +88,10 @@ def test_the_walk_covers_every_node_reaching_read_tool():
     for name, spec in _READ_REGISTRY.items():
         # Only the walked tools reach a node, and only they (plus the web
         # and browser tools' URL provenance, Phase 17 D3/D4 --
-        # `source="web"`/`"browser"`, never a node) take a context.
-        if spec.source in ("web", "browser"):
+        # `source="web"`/`"browser"`, never a node -- and the delegate's
+        # parent conversation, Phase 17 D7, `source="delegate"`) take a
+        # context.
+        if spec.source in ("web", "browser", "delegate"):
             assert name not in CALLS and spec.accepts_context, name
             continue
         assert spec.accepts_context == (name in CALLS), name
