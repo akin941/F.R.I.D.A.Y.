@@ -66,11 +66,16 @@ which makes a content check before any insert a precondition.
      hides nothing; and a folded copy (NFKC, a small Cyrillic/Greek
      confusables map, casefold) for the dangerous rules only, so fullwidth
      (`ｃｕｒｌ … | ｓｈ`), upper-case (`| SH`) and homoglyph (`ignоre`)
-     variants are caught. Backslash-continued lines are joined first. The
+     variants are caught. Continued lines (a trailing `\`, `|`, `&&` or
+     `||`; not a Markdown table row, whose unescaped `|` are cell borders)
+     are joined first. The
      line-anchored `shutdown/reboot` rule does not run on the folded copy
      ("Reboot the router." is prose).
-   - **Linear time** (review fix). Every quantifier is bounded; wide
-     patterns run only when the line holds one of their literal needles;
+   - **Linear time** (review fix). "A, then B later on the line" rules are
+     two searches (the first A, then B after it) with no window to pad past;
+     whitespace after a literal is unbounded (each run is read from one
+     start); the remaining windows are bounded; wide patterns run only when
+     the line holds one of their literal needles;
      a logical line of ≥ 4000 chars is `encoded_blob` and runs nothing else;
      a file over the line cap is `oversized` and runs nothing else; more
      than 1.2 M chars in one scan runs no rule; and the parser refuses an

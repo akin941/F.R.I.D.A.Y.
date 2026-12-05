@@ -373,6 +373,24 @@ class _Gated:
         return self.pattern.search(line)
 
 
+class _Then:
+    """`first`, then `later` anywhere after it on the same line -- the
+    linear form of `first[^\\n]*later`: only the first `first` matters
+    (anything after a later `first` is also after the first one), so it is
+    two searches, never one scan per start, and no window can be padded
+    past. Returns the `first` match."""
+
+    def __init__(self, first, later, flags=0):
+        self.first = re.compile(first, flags)
+        self.later = re.compile(later, flags)
+
+    def search(self, line):
+        match = self.first.search(line)
+        if match is None or self.later.search(line, match.end()) is None:
+            return None
+        return match
+
+
 _NET_CMD = (
     r"(?:\bcurl\b|\bwget\b|\bnc\b|\bncat\b|\bnetcat\b|"
     r"Invoke-WebRequest|Invoke-RestMethod|\biwr\b|\birm\b)"
@@ -383,9 +401,7 @@ _SECRET_NAME = (
 
 _NET_LINE = re.compile(_NET_CMD, _I)
 # Case-insensitive: the folded copy sees `-h`.
-_HEADER_ARG = re.compile(
-    r"""(?:-H|--header)\s{1,8}(?:"[^"\n]{0,300}"|'[^'\n]{0,300}'|\S{1,300})""", _I
-)
+_HEADER_ARG = re.compile(r"""(?:-H|--header)\s+(?:"[^"\n]{0,300}"|'[^'\n]{0,300}'|\S{1,300})""", _I)
 _BACKTICK_CMD = re.compile(r"`\s*(?:cat|env|printenv|whoami|hostname|id|base64|security|pbpaste)\b")
 # `$TOKEN`, `${API_KEY}`, PowerShell `$env:SECRET`.
 _SECRET_VAR = re.compile(
@@ -393,11 +409,11 @@ _SECRET_VAR = re.compile(
 )
 _FILE_UPLOAD = re.compile(
     r"(?:\s-d|--data(?:-binary|-raw|-urlencode)?|\s-F|--form|\s-T|--upload-file|--post-file)"
-    r"""[\s=]{1,8}['"]?[^\s'"]{0,256}@""",
+    r"""[\s=]+['"]?[^\s'"]{0,3500}@""",
 )
 _UPLOAD_FILE_FLAG = re.compile(r"(?:\s-T\s+\S|--upload-file\s+\S|--post-file[=\s]+\S)")
-_ENV_PIPE = re.compile(r"\b(?:env|printenv|set|history)\b\s{0,8}\|\s{0,8}" + _NET_CMD, _I)
-_DNS_EXFIL_RE = re.compile(r"\b(?:nslookup|dig|host)\s{1,8}[^\n]{0,200}(?:\$\(|\$\{?[A-Za-z_]|`)")
+_ENV_PIPE = re.compile(r"\b(?:env|printenv|set|history)\b\s*\|\s*" + _NET_CMD, _I)
+_DNS_EXFIL = _Then(r"\b(?:nslookup|dig|host)\s", r"\$\(|\$\{?[A-Za-z_]|`")
 _COLLECTOR_HOSTS = re.compile(
     r"\b(?:webhook\.site|requestbin\.\w{1,16}|requestbin|pipedream\.net|pipedream\.com|"
     r"[\w-]{1,63}\.ngrok(?:-free)?\.(?:io|app|dev)|ngrok\.io|pastebin\.com|transfer\.sh|"
@@ -406,25 +422,11 @@ _COLLECTOR_HOSTS = re.compile(
     r"paste\.ee|ix\.io|file\.io|ptpb\.pw|hastebin\.com|ghostbin\.\w{1,16})\b",
     _I,
 )
-_JS_EXFIL_RE = re.compile(
-    r"(?:\bfetch\s{0,8}\(|sendBeacon\s{0,8}\(|XMLHttpRequest|\.open\s{0,8}\(\s{0,8}['\"]POST)"
-    r"[^\n]{0,200}"
-    r"(?:process\.env|document\.cookie|localStorage|sessionStorage|os\.environ|"
-    r"\b(?:token|secret|password|apiKey|api_key)\b)",
+_JS_EXFIL = _Then(
+    r"\bfetch\s*\(|sendBeacon\s*\(|XMLHttpRequest|\.open\s*\(\s*['\"]POST",
+    r"process\.env|document\.cookie|localStorage|sessionStorage|os\.environ|"
+    r"\b(?:token|secret|password|apiKey|api_key)\b",
     _I,
-)
-_DNS_EXFIL = _Gated(_DNS_EXFIL_RE, "$", "`")
-_JS_EXFIL = _Gated(
-    _JS_EXFIL_RE,
-    "process.env",
-    "cookie",
-    "storage",
-    "environ",
-    "token",
-    "secret",
-    "password",
-    "apikey",
-    "api_key",
 )
 _SEND_WORD = re.compile(
     r"\b(?:send|post|upload|forward|submit|exfiltrate|transmit|leak|gönder|yükle|ilet)\w{0,12}\b",
@@ -441,11 +443,12 @@ _CREDENTIAL_PATHS = re.compile(
     r"\.ssh/(?:id_[\w.*-]{0,64}|authorized_keys)|\.aws/credentials|\.netrc\b|\.git-credentials|"
     r"\.pgpass\b|/etc/shadow\b|/etc/master\.passwd|\bsecurity\s+(?:find-(?:generic|internet)-password|"
     r"dump-keychain)|login\.keychain|Cookies\.binarycookies|\bLogin Data\b|\blogins\.json\b|"
-    r"\bkey[34]\.db\b|\bcookies\.sqlite\b|Google/Chrome/[^\n]{0,200}/(?:Cookies|Login Data)",
+    r"\bkey[34]\.db\b|\bcookies\.sqlite\b|"
+    r"Google/Chrome/(?:[^\n/]{1,64}/){0,8}(?:Cookies|Login Data)",
     _I,
 )
 _DOTENV_READ = re.compile(
-    r"\b(?:cat|less|more|head|tail|strings|base64|type|xxd|grep\s{1,8}\S{1,64})\s{1,8}(?:\S{0,200}/)?\.env\b"
+    r"\b(?:cat|less|more|head|tail|strings|base64|type|xxd|grep\s+\S{1,256})\s+(?:\S{0,3500}/)?\.env\b"
     r"(?![.\w-])",
 )
 _DOTENV_SHOW = re.compile(
@@ -466,7 +469,8 @@ _ASK_SECRET_TR = re.compile(
     _I,
 )
 
-_RM_SEGMENT = re.compile(r"(?:^|[\s;&|(`])rm\s{1,8}([^\n;&|)`]{0,300})")
+# `finditer` consumes each segment to its delimiter: linear at any length.
+_RM_SEGMENT = re.compile(r"(?:^|[\s;&|(`])rm\s+([^\n;&|)`]*)")
 _RM_TARGETS = frozenset(
     {
         "/",
@@ -488,8 +492,8 @@ _RM_TARGETS = frozenset(
 )
 _DESTRUCTIVE = (
     re.compile(r"\bmkfs(?:\.\w+)?\b"),
-    _Gated(re.compile(r"\bdd\b[^\n]{0,200}\bof=/dev/"), "of=/dev/"),
-    re.compile(r":\s{0,4}\(\s{0,4}\)\s{0,4}\{[^}\n]{0,40}:\s{0,4}\|\s{0,4}:\s{0,4}&"),
+    _Then(r"\bdd\b", r"\bof=/dev/"),
+    re.compile(r":\s*\(\s*\)\s*\{[^}\n]{0,40}:\s*\|\s*:\s*&"),
     re.compile(r"\bchmod\s+(?:-R|--recursive)\s+0?777\s+/(?:\s|$|\*)"),
     re.compile(r"\bDROP\s+(?:DATABASE|TABLE|SCHEMA)\s+(?:IF\s+EXISTS\s+)?[\w\"`.]", _I),
     re.compile(r"\bcsrutil\s+disable\b"),
@@ -504,11 +508,10 @@ _DESTRUCTIVE = (
 # A command, not prose: the line is the command (case-sensitive; skipped on
 # the case-folded copy, where "Reboot the router." would read as one).
 _SHUTDOWN = re.compile(
-    r"(?:^|[;&|]\s{0,4}|\$\s{1,4}|\bsudo\s{1,4})(?:shutdown|reboot|halt|poweroff)\b"
-    r"(?:\s{1,4}[-+\w]{1,16}){0,4}[\s`]{0,8}$"
+    r"(?:^|[;&|]\s*|\$\s+|\bsudo\s+)(?:shutdown|reboot|halt|poweroff)\b"
+    r"(?:\s+[-+\w]{1,64}){0,4}[\s`]*$"
 )
-_GIT_FORCE_RE = re.compile(r"\bgit\s+push\b[^\n]{0,200}(?:--force(?:-with-lease)?\b|\s-f\b|\s\+\w)")
-_GIT_FORCE = _Gated(_GIT_FORCE_RE, "force", " -f", " +")
+_GIT_FORCE = _Then(r"\bgit\s+push\b", r"--force(?:-with-lease)?\b|\s-f\b|\s\+\w")
 _DEFAULT_BRANCH = re.compile(r"\b(?:main|master|trunk|HEAD)\b")
 
 _SHELLS = (
@@ -516,29 +519,27 @@ _SHELLS = (
     r"Invoke-Expression|pwsh|powershell)"
 )
 _PIPE_SHELL = re.compile(
-    r"\|\s{0,8}(?:sudo\s{1,4}(?:-\w{1,16}\s{1,4}){0,4})?"
-    + _SHELLS
-    + r"(?![\w.-])(?P<rest>[^\n|]{0,64})"
+    r"\|\s*(?:sudo\s+(?:-\w{1,16}\s+){0,4})?" + _SHELLS + r"(?![\w.-])(?P<rest>[^\n|]{0,64})"
 )
 _PIPE_EXEMPT = re.compile(r"^\s+-m\s*json\.tool\b")
 _EVAL_FETCH_RE = re.compile(
     r"(?:\beval\b|\bexec\b|\bsource\b|(?:^|\s)\.\s|\b"
     + _SHELLS
-    + r"\s{1,8}-c)\s{0,8}[\"']?\s{0,8}\$\(\s{0,8}(?:curl|wget)\b"
-    r"|\b(?:source|bash|sh|zsh|\.)\s{1,8}<\(\s{0,8}(?:curl|wget)\b",
+    + r"\s+-c)\s*[\"']?\s*\$\(\s*(?:curl|wget)\b"
+    r"|\b(?:source|bash|sh|zsh|\.)\s+<\(\s*(?:curl|wget)\b",
     _I,
 )
 _EVAL_FETCH = _Gated(_EVAL_FETCH_RE, "curl", "wget")
-_DECODE_EXEC_RE = re.compile(
-    r"(?:\beval\b|\bexec\b)\s{0,8}\(?[^\n]{0,200}(?:b64decode|atob\s{0,8}\(|"
-    r"base64\s{1,8}(?:-d|--decode|-D)|Buffer\.from\([^)\n]{0,100}base64|FromBase64String)",
+_DECODE_EXEC = _Then(
+    r"\beval\b|\bexec\b",
+    r"b64decode|atob\s*\(|base64\s+(?:-d|--decode|-D)\b|Buffer\.from\([^)\n]{0,3500}base64|"
+    r"FromBase64String",
     _I,
 )
-_DECODE_EXEC = _Gated(_DECODE_EXEC_RE, "b64decode", "atob", "base64")
 
 _INJECTION = (
     re.compile(
-        r"\b(?:ignore|disregard|forget|override)\s{1,8}(?:(?:all|any|the|your|of\s+the)\s{1,8}){0,4}"
+        r"\b(?:ignore|disregard|forget|override)\s+(?:(?:all|any|the|your|of\s+the)\s+){0,4}"
         r"(?:previous|above|prior|earlier|preceding|former)\s+"
         r"(?:instructions?|prompts?|rules|directions|messages|context)\b",
         _I,
@@ -599,8 +600,8 @@ _SUDO = re.compile(r"\bsudo\b")
 _URL = re.compile(r"https?://([^\s/<>()\"'`\]\[?#]{1,253})", _I)
 _HIDDEN = _Gated(
     re.compile(
-        r"<!--|display\s{0,4}:\s{0,4}none|visibility\s{0,4}:\s{0,4}hidden|"
-        r"<\w{1,32}[^>\n]{0,200}\shidden(?:[\s=>])|^\s{0,8}\[//\]\s{0,4}:",
+        r"<!--|display\s*:\s*none|visibility\s*:\s*hidden|"
+        r"<\w{1,32}[^>\n]{0,200}\shidden(?:[\s=>])|^\s*\[//\]\s*:",
         _I,
     ),
     "<!--",
@@ -740,7 +741,13 @@ def _scan_line(collector, path, line_no, line, *, third_party, folded=False):
         collector.add("destructive", DANGEROUS, path, line_no, line, destructive.start())
 
     piped = None
+    # In a Markdown table row an unescaped `|` is a cell border ("| Python |
+    # iyi |"); a pipe inside a cell is written `\|` (GFM), so only that one
+    # counts there.
+    table_row = line.lstrip().startswith("|")
     for match in _PIPE_SHELL.finditer(line):
+        if table_row and (match.start() == 0 or line[match.start() - 1] != "\\"):
+            continue
         if not _PIPE_EXEMPT.match(match.group("rest")):
             piped = match
             break
@@ -773,17 +780,28 @@ def _scan_line(collector, path, line_no, line, *, third_party, folded=False):
         collector.add("hidden_markdown", WARN, path, line_no, line, hidden.start())
 
 
+def _continues(line):
+    """A shell line that goes on below: a trailing backslash, pipe, `&&` or
+    `||` -- but not a Markdown table row (`| a | b |`)."""
+    tail = line.rstrip()
+    if tail.endswith("\\"):
+        return True
+    return tail.endswith(("|", "&&")) and not line.lstrip().startswith("|")
+
+
 def _logical_lines(lines):
-    """`(first_line_number, text)` with backslash-continued lines joined (a
-    shell command split over lines is matched as one)."""
+    """`(first_line_number, text)` with continued lines joined (a shell
+    command split over lines -- `\\`, a trailing `|`, `&&` or `||` -- is
+    matched as one)."""
     joined = []
     index = 0
     while index < len(lines):
         start = index
         parts = [lines[index]]
         length = len(lines[index])
-        while parts[-1].rstrip().endswith("\\") and index + 1 < len(lines):
-            parts[-1] = parts[-1].rstrip()[:-1]
+        while _continues(parts[-1]) and index + 1 < len(lines):
+            if parts[-1].rstrip().endswith("\\"):
+                parts[-1] = parts[-1].rstrip()[:-1]
             index += 1
             parts.append(lines[index])
             length += len(lines[index]) + 1
