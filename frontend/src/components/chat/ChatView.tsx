@@ -9,6 +9,7 @@ import { Sheet, SheetContent, SheetTitle } from "@/components/ui/sheet";
 import { Skeleton } from "@/components/ui/skeleton";
 import { ConversationHeader } from "@/components/chat/ConversationHeader";
 import { ConversationList } from "@/components/chat/ConversationList";
+import { ConversationSearch } from "@/components/chat/ConversationSearch";
 import { MessageList } from "@/components/chat/MessageList";
 import { Composer } from "@/components/chat/Composer";
 import {
@@ -454,6 +455,13 @@ function ChatWorkspace({ workspaceId }: { workspaceId: string }) {
       error={conversations.error}
       onRetry={() => void conversations.refetch()}
       disabled={isStreaming || creatingChat}
+      search={
+        <ConversationSearch
+          workspaceId={workspaceId}
+          onSelect={handleSelect}
+          disabled={isStreaming || creatingChat}
+        />
+      }
     />
   );
 

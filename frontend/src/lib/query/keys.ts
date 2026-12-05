@@ -41,6 +41,9 @@ export const queryKeys = {
   conversations: (workspaceId: string) => [workspaceId, "conversations"] as const,
   messages: (workspaceId: string, conversationId: string) =>
     [workspaceId, "conversations", conversationId, "messages"] as const,
+  // Phase 17 D6: the /chat search box (the caller's own conversations).
+  conversationSearch: (workspaceId: string, q: string) =>
+    [workspaceId, "conversations", "search", q] as const,
   telegramLinkStatus: (workspaceId: string) =>
     [workspaceId, "integrations", "telegram", "link-status"] as const,
   activitySummary: () => [ALL_WORKSPACES, "activity", "summary"] as const,

@@ -4620,6 +4620,25 @@ def check_channels():
     ]
 
 
+def _check_session_search_index():
+    """Phase 17 D6: the session-search GIN index exists and the search's own
+    WHERE clause is planned over it (`assistant.search.explain_search`, the
+    same `EXPLAIN` the service test runs). No row is read."""
+    from assistant.search import INDEX_NAME, index_exists, plan_uses_index
+
+    name = "session_search_index"
+    if not index_exists():
+        return CheckResult(name, FAIL, f"{INDEX_NAME} missing (run migrate)")
+    if not plan_uses_index():
+        return CheckResult(name, FAIL, f"{INDEX_NAME} exists but the search query does not use it")
+    return CheckResult(name, PASS, f"{INDEX_NAME} present and used by the search plan")
+
+
+def check_agent_tools():
+    """Phase 17 D10 (agent tools), read-only (database only)."""
+    return [_guarded("session_search_index", _check_session_search_index)]
+
+
 CHECKS = (
     ("web", check_web),
     ("bff", check_bff),
@@ -4644,6 +4663,7 @@ CHECKS = (
     ("flows", check_flows),
     ("connectors", check_connectors),
     ("channels", check_channels),
+    ("agent_tools", check_agent_tools),
     ("home", check_home),
     ("home_control", check_home_control),
     ("home_direct", check_home_direct),

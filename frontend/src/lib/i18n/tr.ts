@@ -754,6 +754,19 @@ export const tr = {
     untitled: "Adsız sohbet",
     noConversations: "Henüz sohbet yok.",
     loadConversationsFailed: "Sohbetler yüklenemedi.",
+    // Phase 17 D6: the search box over the caller's own conversations.
+    search: {
+      label: "Sohbetlerde ara",
+      placeholder: "Sohbetlerde ara…",
+      clear: "Aramayı temizle",
+      results: "Arama sonuçları",
+      searching: "Aranıyor…",
+      noResults: "Eşleşen mesaj yok.",
+      failed: "Arama yapılamadı.",
+      spoken: "Sesli",
+      fromAssistant: "Friday",
+      fromYou: "Sen",
+    },
     loadMessagesFailed: "Mesajlar yüklenemedi.",
     newChatFailed: "Yeni sohbet başlatılamadı. Lütfen tekrar deneyin.",
     pickConversation: "Bir sohbet seç ya da yeni bir sohbet başlat.",
@@ -810,6 +823,7 @@ export const tr = {
       google_mail: "Posta",
       google_calendar: "Takvim",
       home_assistant: "Ev",
+      sessions: "Geçmiş sohbetler",
     } as Record<string, string>,
     personalData: "Kişisel veri",
     personalDataNotice:
