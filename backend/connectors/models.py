@@ -576,3 +576,45 @@ class BrowserCapture(WorkspaceScopedModel, TimestampedModel):
 
     def __repr__(self):
         return f"<BrowserCapture {self.pk} {self.size}B>"
+
+
+class BrowserActRun(WorkspaceScopedModel, TimestampedModel):
+    """The execution record of one approved `browser_act` card (Phase 17
+    D5, `connectors.browser_act`). Run **at most once**: only a `pending`
+    row is claimed (`started_at` set in the same transaction); a `running`
+    row whose worker was lost ends `unknown_outcome` and is never run again
+    -- a new attempt is a new card and a new decision. `outcome` is a closed
+    code, never page or exception text; `capture` is the screenshot of the
+    final page (shown to the owner on the card, never to a model)."""
+
+    class Status(models.TextChoices):
+        PENDING = "pending"
+        RUNNING = "running"
+        SUCCEEDED = "succeeded"
+        FAILED = "failed"
+        UNKNOWN_OUTCOME = "unknown_outcome"
+
+    approval_request = models.OneToOneField(
+        "approvals.ApprovalRequest",
+        on_delete=models.CASCADE,
+        related_name="browser_act_run",
+    )
+    status = models.CharField(max_length=20, choices=Status.choices, default=Status.PENDING)
+    outcome = models.CharField(max_length=40, blank=True, default="")
+    steps_total = models.PositiveSmallIntegerField(default=0)
+    steps_done = models.PositiveSmallIntegerField(default=0)
+    capture = models.ForeignKey(
+        BrowserCapture,
+        null=True,
+        blank=True,
+        on_delete=models.SET_NULL,
+        related_name="+",
+    )
+    started_at = models.DateTimeField(null=True, blank=True)
+    finished_at = models.DateTimeField(null=True, blank=True)
+
+    class Meta:
+        indexes = [models.Index(fields=["status", "created_at"])]
+
+    def __repr__(self):
+        return f"<BrowserActRun {self.pk} {self.status}>"

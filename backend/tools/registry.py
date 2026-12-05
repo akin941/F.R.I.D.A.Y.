@@ -189,6 +189,14 @@ class ToolSpec:
     # A flow's approval step may fill them only with literals. `None`
     # (default) fails closed: every argument is a destination field.
     destination_fields: frozenset | None = None
+    # Phase 17 D5 (`browser_act`): the request origins (`ApprovalRequest.
+    # Origin` values) and request channels a card of this tool may be
+    # created with; `approvals.services.create_request` refuses any other
+    # before validation. `None` (default): no extra restriction. Narrowing
+    # only -- the generic rules (`user_invocable`, `proposable`, roles)
+    # still apply.
+    request_origins: frozenset | None = None
+    request_channels: frozenset | None = None
 
 
 @dataclass(frozen=True)

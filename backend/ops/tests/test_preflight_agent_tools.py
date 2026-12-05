@@ -251,6 +251,9 @@ def test_an_unhealthy_sidecar_fails(browser_binding, monkeypatch, health, text):
         {"private": "status_200", "not_allowlisted": "refused"},
         {"private": "refused", "not_allowlisted": "status_200"},
         {"private": "unreachable", "not_allowlisted": "unreachable"},
+        # Refused, but not by the resolved-address filter: proves nothing.
+        {"private": "refused_dns_failed", "not_allowlisted": "refused"},
+        {"private": "refused", "not_allowlisted": "refused_bad_host"},
         {},
     ],
 )

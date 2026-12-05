@@ -477,7 +477,17 @@ services:
     shm_size: 256m
     mem_limit: 1g
     pids_limit: 256
+    # Reaps the per-call processes (the call's process, the Playwright
+    # driver, Chromium) a hard-capped call leaves behind.
+    init: true
     networks: ["browser"]
+    # No DNS tunnel: Docker's embedded resolver still answers the compose
+    # service names (`egress-proxy`), but forwards every other name to this
+    # container's own loopback, where nothing listens -- so a page or a
+    # compromised renderer cannot leak data through DNS lookups of
+    # attacker-chosen names. Chromium needs no DNS of its own: the proxy
+    # resolves every host it carries.
+    dns: ["127.0.0.1"]
     restart: unless-stopped
 
   # The browser's egress proxy (Phase 17 D4): a Friday-written stdlib
@@ -503,7 +513,14 @@ services:
     tmpfs: ["/tmp:rw,noexec,nosuid,nodev,size=16m"]
     mem_limit: 128m
     pids_limit: 128
-    networks: ["browser", "browser-egress"]
+    networks:
+      browser:
+        # The preflight's private probe (`browser_egress`): an allowlisted
+        # DNS name that resolves to this container's own private address,
+        # which the proxy must refuse as `private_address`
+        # (connectors/bridges/browser.py PROBE_PRIVATE_HOST).
+        aliases: ["egress-probe.friday.internal"]
+      browser-egress: {}
     restart: unless-stopped
 
   postgres:

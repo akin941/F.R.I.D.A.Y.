@@ -774,6 +774,7 @@ export type ApiDisplaySummary =
   | ApiPurgeTrashDisplaySummary
   | ApiDeployDisplaySummary
   | ApiConnectorWriteDisplaySummary
+  | ApiBrowserActDisplaySummary
   | null;
 
 export type ApprovalOrigin = "human" | "agent" | "harness" | "flow";
@@ -807,6 +808,7 @@ export interface ApiApprovalRequest {
     | ApiHarnessPushExecution
     | ApiDeployExecution
     | ApiConnectorWriteExecution
+    | ApiBrowserActExecution
     | ApiNodeActionApprovalExecution
     | null;
   // Optional: absent on responses from a backend predating this field.
@@ -1201,6 +1203,43 @@ export interface ApiConnectorWriteDisplaySummary {
   context_rows: { label: string; value: string }[];
   arguments_json: string;
   arguments_sha256: string;
+}
+
+// connectors.browser_act.describe_request (Phase 17 D5): the gated browser
+// run, built from the snapshot only -- every step in Friday's words with
+// the value in full, plus the exact canonical JSON of the steps.
+export interface ApiBrowserActStep {
+  index: number;
+  action: "goto" | "click" | "fill" | "select" | "check" | "submit" | "wait_for";
+  summary: string;
+  selector: string;
+  value: string;
+  url: string;
+}
+
+export interface ApiBrowserActDisplaySummary {
+  kind: "browser_act";
+  tool: "browser_act";
+  tool_description: string;
+  start_url: string;
+  host: string;
+  hosts: string[];
+  steps: ApiBrowserActStep[];
+  arguments_json: string;
+  arguments_sha256: string;
+}
+
+// connectors.browser_act.describe_execution: closed codes only; the
+// screenshot of the final page (if any) is a capture id for the BFF.
+export interface ApiBrowserActExecution {
+  status: ConnectorWriteStatus;
+  error_type: string;
+  outcome: string;
+  steps_done: number;
+  steps_total: number;
+  capture_id: string | null;
+  started_at: string | null;
+  finished_at: string | null;
 }
 
 // --- Deploys (Phase 5 branch 6) ---

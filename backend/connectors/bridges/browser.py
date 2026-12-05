@@ -44,9 +44,11 @@ import base64
 import binascii
 import hashlib
 import json
+import re
 import secrets
 import socket
 import time
+from dataclasses import dataclass
 from urllib.parse import urlsplit
 
 import httpx
@@ -56,6 +58,7 @@ from django.core.cache import cache
 from connectors import browser_hosts, http_guard
 from connectors.bridges import http as http_bridge
 from connectors.bridges import web_fetch
+from connectors.docker import browser_service as act_rules
 from connectors.mcp_client import CallResult, ConnectorError
 from connectors.models import BrowserCapture
 from core.sidecar_url import SidecarUrlRefused, sidecar_base_url
@@ -64,6 +67,10 @@ RENDER = "render"
 SCREENSHOT = "screenshot"
 SERVER_TOOLS = (RENDER, SCREENSHOT)
 DEADLINE_SECONDS = 30
+# The worker waits this much longer than the call's deadline for the
+# sidecar's answer; the sidecar's own hard cap
+# (`browser_service.HARD_CAP_GRACE_MS`) is shorter, so it has stopped first.
+SIDECAR_HTTP_MARGIN_SECONDS = 5
 CALL_TTL_SECONDS = 60
 MAX_HTML_BYTES = 2_097_152
 MAX_PNG_BYTES = 2_097_152
@@ -222,7 +229,7 @@ def withdraw_call(call_id, *, timeout=5.0) -> None:
 
 def _sidecar(path, body, *, timeout) -> dict:
     try:
-        with _client(timeout + 5) as client:
+        with _client(timeout + SIDECAR_HTTP_MARGIN_SECONDS) as client:
             response = client.post(
                 f"{service_endpoint()}{path}",
                 json=body,
@@ -312,6 +319,148 @@ def render(url, entries, *, timeout=DEADLINE_SECONDS) -> dict:
     )
 
 
+@dataclass(frozen=True)
+class ActResult:
+    """What a `/act` run came back with: a closed outcome
+    (`browser_service.ACT_OUTCOMES`), how many steps ran, and the stored
+    screenshot of the final page (or None). Never page text."""
+
+    outcome: str
+    steps_done: int
+    capture: BrowserCapture | None = None
+
+
+# `/act` refusals the sidecar answers before any step could run: its own
+# validation of the call (400), one call at a time (503) and `start_failed`
+# (the browser or the start page did not open). Every other error -- a
+# `navigation_failed` from an unexpected exception, a `timeout`, a crash --
+# may come after a step ran: `sent`, so the run ends `unknown_outcome`.
+_ACT_NOTHING_DONE = frozenset(
+    {"bad_request", "busy", "host_not_allowed", "not_allowed", "start_failed"}
+    | {"credential_field", "file_input"}
+)
+
+
+def _store_capture(data, entries, workspace):
+    """The final page's PNG as a `BrowserCapture`, or None when there is
+    none, it is malformed or the page is off the allowlist."""
+    encoded = data.get("png_base64")
+    if not isinstance(encoded, str):
+        return None
+    try:
+        final_url = _final_url(data, entries)
+        png = base64.b64decode(encoded, validate=True)
+    except (ConnectorError, binascii.Error, ValueError):
+        return None
+    if len(png) > MAX_PNG_BYTES or not png.startswith(PNG_SIGNATURE):
+        return None
+    return BrowserCapture.objects.create(
+        workspace=workspace,
+        host=urlsplit(final_url).hostname or "",
+        image=png,
+        size=len(png),
+        sha256=hashlib.sha256(png).hexdigest(),
+    )
+
+
+def act(start_url, steps, entries, *, workspace, timeout=DEADLINE_SECONDS) -> ActResult:
+    """One gated `browser_act` run (Phase 17 D5; called only by
+    `connectors.browser_act.run` after an approval on the web). The same
+    checks as the reads before anything leaves the worker -- the start URL's
+    static rules, every host (start and `goto`) on the workspace's
+    allowlist with every resolved address public, the sidecar configuration,
+    the hourly budget -- then one call registered with the proxy and run by
+    the sidecar's `/act`. A `ConnectorError` carries `sent=True` once the
+    sidecar may have started on the steps (the run then ends
+    `unknown_outcome`, never retried)."""
+    if workspace is None:
+        raise ConnectorError("not_allowed")
+    # Every host must still be on the live allowlist; the sidecar and the
+    # proxy then get only the hosts the card names (`entries`, exact hosts),
+    # never the whole allowlist.
+    _check_target(start_url, workspace)
+    for step in steps:
+        if step.get("action") == "goto":
+            _check_target(step.get("url", ""), workspace)
+    if not entries or not all(
+        browser_hosts.host_covered(host, entries)
+        for host in [web_fetch.split_fetch_url(start_url)[1]]
+        + [web_fetch.split_fetch_url(s["url"])[1] for s in steps if s.get("action") == "goto"]
+    ):
+        raise ConnectorError("host_not_allowed")
+    service_endpoint()
+    proxy_endpoint()
+    service_token = _token("BROWSER_SERVICE_TOKEN")
+    _token("BROWSER_PROXY_TOKEN")
+    _take_rate_slot(workspace)
+    deadline = int(max(1, min(float(timeout or DEADLINE_SECONDS), DEADLINE_SECONDS)))
+    call_id = secrets.token_hex(16)
+    secret = secrets.token_urlsafe(32)
+    register_call(call_id, secret, entries, ttl=deadline + 10)
+    body = {
+        "url": start_url.strip(),
+        "call_id": call_id,
+        "call_secret": secret,
+        "hosts": _hosts_payload(entries),
+        "timeout_ms": deadline * 1000,
+        "steps": [dict(step) for step in steps],
+    }
+    try:
+        try:
+            with _client(deadline + SIDECAR_HTTP_MARGIN_SECONDS) as client:
+                response = client.post(
+                    f"{service_endpoint()}/act",
+                    json=body,
+                    headers={"Authorization": f"Bearer {service_token}"},
+                )
+                raw = response.content
+        except httpx.TimeoutException:
+            raise _sent("timeout") from None
+        except httpx.HTTPError:
+            raise _sent("transport_error") from None
+    finally:
+        withdraw_call(call_id)
+    if len(raw) > MAX_PNG_BYTES * 2:
+        raise _sent("too_large")
+    try:
+        data = json.loads(raw)
+    except ValueError:
+        raise _sent("protocol_error") from None
+    if not isinstance(data, dict):
+        raise _sent("protocol_error")
+    if response.status_code != 200:
+        code = data.get("error")
+        if code in _ACT_NOTHING_DONE:
+            if code in ("credential_field", "file_input"):
+                # The sidecar's own static check refused what Friday's let
+                # through: nothing ran; reported as the run's outcome.
+                return ActResult(outcome=code, steps_done=0)
+            if code == "start_failed":
+                raise ConnectorError("start_failed")
+            raise ConnectorError(code if code in SIDECAR_CODES else "protocol_error")
+        raise _sent(
+            code if code in ("timeout", "too_large", "navigation_failed") else "protocol_error"
+        )
+    outcome, done = data.get("outcome"), data.get("steps_done")
+    if (
+        outcome not in act_rules.ACT_OUTCOMES
+        or not isinstance(done, int)
+        or isinstance(done, bool)
+        or not 0 <= done <= len(steps)
+        or (outcome == "done" and done != len(steps))
+    ):
+        raise _sent("protocol_error")
+    return ActResult(
+        outcome=outcome, steps_done=done, capture=_store_capture(data, entries, workspace)
+    )
+
+
+def _sent(code) -> ConnectorError:
+    exc = ConnectorError(code)
+    exc.sent = True
+    return exc
+
+
 def screenshot(url, entries, *, workspace, timeout=DEADLINE_SECONDS) -> BrowserCapture:
     data = _run(SCREENSHOT, url, entries, timeout=timeout)
     final_url = _final_url(data, entries)
@@ -389,50 +538,86 @@ def _health(timeout) -> str:
     return "ok"
 
 
-def _connect_status(target, call_id, secret, timeout) -> int:
-    """The status code the proxy answers a `CONNECT target` with."""
+_REASON_RE = re.compile(r"\A[a-z][a-z0-9_]{0,39}\Z")
+_PROBE_ANSWER_MAX = 4096
+
+
+def _connect_answer(target, call_id, secret, timeout) -> tuple:
+    """`(status, reason)` the proxy answers a `CONNECT target` with; the
+    reason is the proxy's closed refusal code from its JSON body (empty
+    when absent or not a closed code)."""
     parts = urlsplit(proxy_endpoint())
     credential = base64.b64encode(f"{call_id}:{secret}".encode()).decode()
     request = (
         f"CONNECT {target} HTTP/1.1\r\nHost: {target}\r\n"
         f"Proxy-Authorization: Basic {credential}\r\n\r\n"
     ).encode()
+    answer = b""
     with _open_connection((parts.hostname, parts.port), timeout=timeout) as sock:
         sock.sendall(request)
-        head = b""
-        while b"\r\n" not in head and len(head) < 1024:
-            chunk = sock.recv(256)
+        while len(answer) < _PROBE_ANSWER_MAX:
+            chunk = sock.recv(1024)
             if not chunk:
                 break
-            head += chunk
+            answer += chunk
+            head, sep, body = answer.partition(b"\r\n\r\n")
+            if not sep:
+                continue
+            if not head.split(b" ", 2)[1:2] or head.split(b" ", 2)[1] != b"403":
+                break  # anything but a refusal: the status is the finding
+            length = re.search(rb"(?im)^content-length:\s*(\d{1,5})\s*$", head)
+            if length is None or len(body) >= int(length.group(1)):
+                break
+    head, _, body = answer.partition(b"\r\n\r\n")
     try:
-        return int(head.split(b" ", 2)[1])
+        status = int(head.split(b" ", 2)[1])
     except (IndexError, ValueError):
-        return 0
+        return 0, ""
+    try:
+        reason = json.loads(body or b"null").get("error", "")
+    except (ValueError, AttributeError):
+        reason = ""
+    return status, reason if isinstance(reason, str) and _REASON_RE.match(reason) else ""
 
 
-# The probe's own allowlist: a reserved name that never resolves, so a
-# working proxy refuses both targets below for the right reason.
-PROBE_HOST = "friday-probe.invalid"
-PROBE_TARGETS = (("private", "10.0.0.1:443"), ("not_allowlisted", "example.com:443"))
+# The probe's own allowlist holds exactly one name: `PROBE_PRIVATE_HOST`, a
+# network alias of the `egress-proxy` service on the internal `browser`
+# network (`deploy/docker/compose.yml`), i.e. a DNS name on the call's
+# allowlist that resolves to a **private** address. So the `private` probe
+# passes every rule but the resolved-address filter and must be refused
+# for exactly that reason (`private_address`); the `not_allowlisted` probe
+# names a public host off the allowlist and must be refused as
+# `host_not_allowed` (before any DNS). A refusal for any other reason (a
+# `dns_failed`, a wrong rule firing) is not a PASS.
+PROBE_PRIVATE_HOST = "egress-probe.friday.internal"
+PROBE_HOST = PROBE_PRIVATE_HOST
+PROBE_TARGETS = (
+    ("private", f"{PROBE_PRIVATE_HOST}:443", "private_address"),
+    ("not_allowlisted", "example.com:443", "host_not_allowed"),
+)
 
 
 def _egress(timeout) -> dict:
     call_id = secrets.token_hex(16)
     secret = secrets.token_urlsafe(32)
     try:
-        register_call(call_id, secret, [(PROBE_HOST, False)], ttl=CALL_TTL_SECONDS)
+        register_call(call_id, secret, [(PROBE_PRIVATE_HOST, False)], ttl=CALL_TTL_SECONDS)
     except ConnectorError as exc:
-        return {name: exc.code for name, _ in PROBE_TARGETS}
+        return {name: exc.code for name, _, _ in PROBE_TARGETS}
     report = {}
     try:
-        for name, target in PROBE_TARGETS:
+        for name, target, expected in PROBE_TARGETS:
             try:
-                status = _connect_status(target, call_id, secret, timeout)
+                status, reason = _connect_answer(target, call_id, secret, timeout)
             except OSError:
                 report[name] = "unreachable"
                 continue
-            report[name] = "refused" if status == 403 else f"status_{status}"
+            if status != 403:
+                report[name] = f"status_{status}"
+            elif reason == expected:
+                report[name] = "refused"
+            else:
+                report[name] = f"refused_{reason or 'unknown'}"
     finally:
         withdraw_call(call_id)
     return report

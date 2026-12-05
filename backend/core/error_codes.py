@@ -62,6 +62,9 @@ DOMAIN_ERROR_CODES = frozenset(
         "approval.expired",
         "connector.permission_denied",
         "connector.invalid_transition",
+        # Phase 17 D4: the owner's browser allowlist.
+        "browser_host.invalid",
+        "browser_host.conflict",
         "agent.permission_denied",
         "agent.invalid_transition",
         "deploy.permission_denied",

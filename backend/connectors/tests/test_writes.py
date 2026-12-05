@@ -186,6 +186,8 @@ def test_lost_worker_is_unknown_outcome_and_never_resent(
         "redispatched": 0,
         "unknown_outcome": 1,
         "direct_unknown_outcome": 0,
+        "browser_act_redispatched": 0,
+        "browser_act_unknown_outcome": 0,
     }
     execution.refresh_from_db()
     assert execution.status == "unknown_outcome"

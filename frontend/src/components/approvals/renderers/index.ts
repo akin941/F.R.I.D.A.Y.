@@ -7,6 +7,7 @@ import {
   haCallServiceRenderer,
   mailSendRenderer,
 } from "@/components/approvals/renderers/connector-write";
+import { browserActRenderer } from "@/components/approvals/renderers/browser-act";
 import { deployRenderer } from "@/components/approvals/renderers/deploy";
 import { genericRenderer } from "@/components/approvals/renderers/generic";
 import {
@@ -33,6 +34,7 @@ const RENDERERS: Record<string, ApprovalRenderer> = Object.fromEntries(
     mailSendRenderer,
     calendarCreateEventRenderer,
     channelSendRenderer,
+    browserActRenderer,
   ].map((renderer) => [renderer.toolName, renderer]),
 );
 

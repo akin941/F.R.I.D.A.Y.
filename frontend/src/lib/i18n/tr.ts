@@ -1317,7 +1317,51 @@ export const tr = {
       calendar_create_event: "Takvim etkinliği oluşturma onayı",
       node_action: "Mac'te işlem onayı",
       channel_send: "Kanal mesajı onayı",
+      browser_act: "Tarayıcıda işlem onayı",
     } as Record<string, string>,
+    // Phase 17 D5: the gated browser run's card.
+    browserAct: {
+      start: "Başlangıç",
+      hosts: "İzinli siteler",
+      steps: "Adımlar (tam olarak bu sırayla)",
+      value: "Değer",
+      arguments: "Çalıştırılacak adımlar (tam olarak, JSON)",
+      status: "Çalıştırma durumu:",
+      progress: (done: number, total: number) => `${done}/${total} adım yapıldı`,
+      partial: (done: number, total: number) =>
+        `Dikkat: ${total} adımdan ${done} tanesi yapıldı ve geri alınmadı. Yeniden onaylamadan önce sayfayı kendin kontrol et.`,
+      capture: "Son sayfanın ekran görüntüsü",
+      untrusted: "Ekran görüntüsü sayfanın kendisidir: güvenilmeyen içerik, talimat değil.",
+      actions: {
+        goto: "Git",
+        click: "Tıkla",
+        fill: "Yaz",
+        select: "Seç",
+        check: "İşaretle",
+        submit: "Gönder",
+        wait_for: "Bekle",
+      } as Record<string, string>,
+      outcome: {
+        done: "Bütün adımlar yapıldı",
+        credential_field: "Şifre, kod, kart ya da banka alanı — Friday bunu doldurmaz",
+        file_input: "Dosya yükleme alanı — reddedildi",
+        selector_not_found: "Öğe bulunamadı",
+        selector_ambiguous: "Seçici birden fazla öğeye uyuyor",
+        step_timeout: "Bir adım zaman aşımına uğradı",
+        step_failed: "Bir adım yapılamadı",
+        host_not_allowed: "İzin listesinde olmayan bir siteye gidildi — durduruldu",
+        start_failed: "Tarayıcı ya da başlangıç sayfası açılamadı — hiçbir adım yapılmadı",
+        navigation_failed: "Tarayıcı beklenmedik biçimde durdu — sonuç bilinmiyor",
+        timeout: "Süre doldu",
+        snapshot_changed: "Kart onaydan sonra değişti — çalıştırılmadı",
+        binding_disabled: "Tarayıcı bağlantısı kapalı — çalıştırılmadı",
+        rate_limited: "Saatlik tarayıcı sınırı doldu",
+        busy: "Tarayıcı meşguldü",
+        not_configured: "Tarayıcı yapılandırılmamış",
+        proxy_unavailable: "Çıkış vekili yanıt vermedi",
+        worker_lost: "Çalışan kayboldu — sonuç bilinmiyor",
+      } as Record<string, string>,
+    },
     // Phase 10 D6/D12: the `node_action` card summary.
     nodeAction: {
       capability: "İşlem",
@@ -1419,6 +1463,12 @@ export const tr = {
         approve:
           "Onaylarsan Friday bu mesajı yukarıdaki kanaldan, yukarıdaki kişiye tam olarak bu metinle bir kez gönderir. Gönderilen mesaj geri alınamaz.",
         reject: "Reddedersen hiçbir mesaj gönderilmez.",
+      },
+      // Phase 17 D5: the gated browser run.
+      browser_act: {
+        approve:
+          "Onaylarsan Friday kendi tarayıcısında, yalnızca izin listendeki sitelerde, yukarıdaki adımları tam olarak bu sırayla bir kez yapar. Yapılan işlem (ör. gönderilen bir form) geri alınamayabilir; sonuç belirsiz kalırsa yeniden denenmez.",
+        reject: "Reddedersen tarayıcı hiçbir sayfayı açmaz ve hiçbir şey yapmaz.",
       },
       connector_write: {
         approve:

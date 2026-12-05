@@ -96,6 +96,9 @@ class ConnectorError(Exception):
             "proxy_unavailable",
             "navigation_failed",
             "busy",
+            # Phase 17 D5 (`browser_act`): the browser or the start page did
+            # not open -- no step ran.
+            "start_failed",
         }
     )
 

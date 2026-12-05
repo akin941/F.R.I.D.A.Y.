@@ -406,6 +406,17 @@ def test_the_browser_sidecars_are_opt_in_unpublished_and_owner_pinned():
     assert browser["networks"] == ["browser"]
     assert sorted(proxy["networks"]) == ["browser", "browser-egress"]
     assert document["networks"]["browser"] == {"internal": True}
+    # Review hardening: Docker's embedded DNS answers service names only --
+    # every other name is forwarded to the browser's own loopback (no DNS
+    # tunnel); an init reaps the hard-capped calls' processes.
+    assert browser["dns"] == ["127.0.0.1"]
+    assert browser["init"] is True
+    assert "dns" not in proxy  # the proxy resolves the allowlisted hosts
+    # The preflight's private probe: an allowlisted name resolving to the
+    # proxy's own private address on `browser`.
+    from connectors.bridges.browser import PROBE_PRIVATE_HOST
+
+    assert proxy["networks"]["browser"]["aliases"] == [PROBE_PRIVATE_HOST]
 
     def members(network):
         return sorted(
