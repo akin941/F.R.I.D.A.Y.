@@ -1542,6 +1542,13 @@ if not 1000 <= SKILLS_LEARN_SOURCE_MAX_CHARS <= 40000:
 SKILLS_LEARN_PER_DAY = env.int("SKILLS_LEARN_PER_DAY", default=5)
 SKILLS_MAX_PENDING_LEARN = env.int("SKILLS_MAX_PENDING_LEARN", default=3)
 SKILLS_LEARN_TEXT_RETENTION_HOURS = env.int("SKILLS_LEARN_TEXT_RETENTION_HOURS", default=24)
+# Phase 18 D5 (ADR-022 decision 4): `core.events` runs each subscriber after
+# commit in its own atomic block, under a PostgreSQL `statement_timeout` of
+# this many milliseconds; a handler that overruns it in wall-clock time is
+# logged `events.handler_slow`. Handlers do one indexed bookkeeping update.
+EVENTS_HANDLER_TIMEOUT_MS = env.int("EVENTS_HANDLER_TIMEOUT_MS", default=2000)
+if not 50 <= EVENTS_HANDLER_TIMEOUT_MS <= 30000:
+    raise ImproperlyConfigured("EVENTS_HANDLER_TIMEOUT_MS must be between 50 and 30000.")
 
 # A value WE choose and register with Telegram via `setWebhook`
 # (`manage.py register_telegram_webhook`) -- Telegram echoes it back on

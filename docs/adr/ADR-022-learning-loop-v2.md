@@ -250,6 +250,51 @@ which makes a content check before any insert a precondition.
    `core.probes` (no kernel-app import), dispatch on commit, each handler
    isolated and bounded; owning apps register kinds with `subjects` /
    `validate` callbacks so consumers never import them.
+   **As landed** (`feat/p18-events`): `core/events.py` imports the standard
+   library and `django.db.transaction` only (pinned by an AST test; the
+   existing "core must stay independent of kernel apps" contract covers the
+   kernel edges, so no new import-linter contract was needed);
+   `CoreConfig.ready` pushes `EVENTS_HANDLER_TIMEOUT_MS` (default 2000,
+   50..30000) in through `events.configure`. An `EventKind` is `name`
+   (`<owner_app>.<snake>`), `owner_app`, `subjects(workspace, actor)`,
+   `validate(workspace, actor, subject)`, `attrs` (`{attr: frozenset}` of
+   closed tokens) and `conditions` (closed `attr=value` strings; "" = any).
+   `emit(kind, *, workspace_id, subject, attrs)` checks the payload at the
+   emit site (opaque subject id, exactly the declared attrs, each value from
+   its closed set -- a breach raises `EventInvalid`) and registers the
+   dispatch with `transaction.on_commit`: nothing on rollback, once per
+   emit. Each handler runs in its own `transaction.atomic()` under a
+   PostgreSQL `statement_timeout` of the budget (restored afterwards), so a
+   failed handler write is rolled back alone; an exception is logged
+   `events.handler_failed` with the kind, the handler's qualified name and
+   the exception **class** only, and never reaches the emitter or the next
+   handler; a wall-clock overrun is logged `events.handler_slow`.
+   `subscribe(kind, handler, *, workspace_id=None)`: a workspace-scoped
+   subscription sees only that workspace's events; a global one (the intents
+   handler) receives `event.workspace_id` and must match on it in its one
+   query. `list_subjects` (<= 50, entries outside the label/id contract
+   dropped, a raising callback lists nothing) and `validate_subject`
+   (literal `True` only; fails closed) wrap the owning apps' callbacks.
+   Kinds and emit points (each emit inside the transaction of the write
+   that made the change, and only when that write changed the row):
+   `tasks.completed` (`complete_task`; subject task id; candidates: open
+   tasks, title through `safe_label`); `approvals.decided` (`approve_request`,
+   `reject_request`, the decision-time expiry backstop, `revoke_request`,
+   the expiry sweep; attrs `decision` approved/rejected/expired -- a revoke
+   is stored and reported as `expired`; candidates: pending cards, the
+   `approvals.pending` "Onay: <tool>" label); `flows.run_finished` (the
+   engine's run end, a pre-start failure, the reaper, a lost dispatch and an
+   owner cancel -- the engine's end write excludes an already-cancelled run,
+   so a run emits once; **subject is the flow id**, attrs `status`
+   succeeded/failed/cancelled; candidates: the workspace's live flows by
+   name); `harness.implementation_finished` (all twelve terminal writes in
+   `harness.services` / `harness.implementation_execution`, each fenced on
+   the previous status, pinned by a structural test; attrs `status`;
+   candidates: unfinished jobs labelled "Uygulama: <repo name>", never the
+   goal); `nodes.came_online` (`record_hello`, i.e. an accepted `hello`;
+   candidates: the actor's own nodes labelled "Cihaz: <owner-set name>" --
+   online only, offline deferred). No production subscriber yet (the intents
+   handler lands with branch 5); flow event triggers stay deferred.
 5. **Standing intents are a notice-only standing rule** (branch 5, D6):
    event-scoped, one-shot, TTL-bounded, created only by the owner over the
    web (never inside an unattended run); firing marks the intent and

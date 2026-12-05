@@ -12,3 +12,8 @@ class FlowsConfig(AppConfig):
 
     def ready(self):
         from flows import signals  # noqa: F401 -- connects the decision receiver
+
+        # Phase 18 D5: the `flows.run_finished` event kind (core.events).
+        from flows.event_kinds import register as register_event_kinds
+
+        register_event_kinds()
