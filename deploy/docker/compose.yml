@@ -541,7 +541,7 @@ services:
   # which the root runner needs to drop each job to its fixed unprivileged
   # uid (after which the job holds none; `no-new-privileges` stops it ever
   # regaining one). Read-only root; /tmp is the runner's own (0700), /jobs
-  # the jobs' sticky scratch (1733), both noexec; no /dev/shm (`ipc: none`);
+  # the jobs' scratch (owned by the job uid, 0700, emptied by the reaper before and after every job), both noexec; no /dev/shm (`ipc: none`);
   # the default seccomp profile; pids, memory and CPU capped; the runner sets
   # each job's CPU/memory/file/process rlimits and kills it at 15 s. The
   # base image is the owner's digest-pinned Python image
@@ -564,7 +564,7 @@ services:
     security_opt: ["no-new-privileges:true"]
     tmpfs:
       - "/tmp:rw,noexec,nosuid,nodev,size=8m,mode=0700"
-      - "/jobs:rw,noexec,nosuid,nodev,size=64m,mode=1733"
+      - "/jobs:rw,noexec,nosuid,nodev,size=64m,mode=0700,uid=10101,gid=10101"
     ipc: "none"
     mem_limit: 384m
     pids_limit: 64

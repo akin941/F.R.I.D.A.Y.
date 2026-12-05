@@ -119,9 +119,30 @@ def test_decode_caps_bytes_and_never_raises():
     assert len(text.encode("utf-8")) <= cr.MAX_OUTPUT_BYTES + 3
 
 
-def test_the_jobs_root_must_be_the_sticky_tmpfs(tmp_path):
+def test_the_jobs_root_must_belong_to_the_job_uid_with_mode_0700(tmp_path):
     with pytest.raises(SystemExit):
-        cr.prepare_jobs_root(str(tmp_path))
+        cr.prepare_jobs_root(str(tmp_path))  # owned by the test user
+
+
+def test_no_new_privs_is_read_from_the_process_status(tmp_path):
+    status = tmp_path / "status"
+    status.write_text("Name:\tpython3\nNoNewPrivs:\t1\n")
+    assert cr.no_new_privs_set(str(status))
+    status.write_text("Name:\tpython3\nNoNewPrivs:\t0\n")
+    assert not cr.no_new_privs_set(str(status))
+    with pytest.raises(SystemExit):
+        cr.enforce_no_new_privs(str(status))
+    assert not cr.no_new_privs_set(str(tmp_path / "missing"))
+
+
+def test_connection_threads_have_a_socket_timeout():
+    assert 0 < cr.RunnerHandler.timeout <= 30
+
+
+def test_the_selfcheck_probes_cover_persistence_root_and_no_new_privs():
+    assert {"jobs_persistence", "become_root", "without_no_new_privs"} <= set(cr.SELFCHECK_PROBES)
+    for name in cr.SELFCHECK_PROBES:
+        assert f'probe("{name}", ' in cr.SELFCHECK_CODE
 
 
 def test_the_service_refuses_a_short_token():
@@ -317,3 +338,48 @@ def test_the_test_process_keeps_its_own_limits():
     # The limits are set in the job's process, never in the runner's.
     soft, _hard = resource.getrlimit(resource.RLIMIT_CPU)
     assert soft != 10
+
+
+def test_nothing_a_job_writes_into_the_jobs_root_survives_it(executor, tmp_path):
+    """Review finding: a file written directly at the jobs root (outside the
+    job's own dir) was visible to the next job, and a filled tmpfs broke it.
+    The reaper empties the whole root after every job and before the next."""
+    stash = (
+        "import os\n"
+        "root = os.path.dirname(os.getcwd())\n"
+        "open(os.path.join(root, 'stash'), 'w').write('secret')\n"
+        "os.mkdir(os.path.join(root, 'locked'))\n"
+        "open(os.path.join(root, 'locked', 'f'), 'w').write('x')\n"
+        "os.chmod(os.path.join(root, 'locked'), 0o500)\n"
+        "open('mine', 'w').write('x')\n"
+        "print(sorted(os.listdir(root)))\n"
+    )
+    first = _run(executor, stash)
+    assert first["exit_code"] == 0, first["stderr"]
+    assert "stash" in first["stdout"] and "locked" in first["stdout"]
+    assert os.listdir(tmp_path) == []
+    second = _run(executor, "import os\nprint(os.listdir(os.path.dirname(os.getcwd())))")
+    names = json.loads(second["stdout"].replace("'", '"'))
+    assert len(names) == 1 and names[0].startswith("job-")
+
+
+def test_a_job_refuses_to_start_on_a_jobs_root_it_cannot_empty(tmp_path, monkeypatch):
+    executor = cr.JobExecutor(
+        privileged=False, jobs_root=str(tmp_path), wall_seconds=3, limits=_limits()
+    )
+    (tmp_path / "left-over").write_text("x")
+    monkeypatch.setattr(cr, "REAPER", "import sys\nsys.exit(3)\n")
+    with pytest.raises(cr.RunnerError) as exc:
+        executor.run({"code": "print('ran')", "input": ""})
+    assert (exc.value.code, exc.value.status) == ("busy", 503)
+
+
+def test_the_reaper_empties_a_full_jobs_root(executor, tmp_path):
+    for index in range(50):
+        (tmp_path / f"f{index}").write_bytes(b"x" * 1024)
+    nested = tmp_path / "a" / "b"
+    nested.mkdir(parents=True)
+    (nested / "c").write_text("x")
+    os.chmod(tmp_path / "a", 0o500)
+    assert executor._reaper()
+    assert os.listdir(tmp_path) == []

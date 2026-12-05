@@ -135,6 +135,12 @@ def test_a_long_input_is_shown_truncated_with_its_full_hash(owner, workspace):
     assert card.payload["arguments"]["input_json"] == big  # the run gets all of it
 
 
+def test_ordinary_unicode_text_is_allowed(owner, workspace):
+    code = 'print("Merhaba dünya, İstanbul’da şık bir gün 👍 — 東京")\n'
+    card = _card(workspace, owner, _arguments(code=code))
+    assert card.payload["arguments"]["code"] == code
+
+
 def test_the_input_is_optional(owner, workspace):
     card = _card(workspace, owner, {"code": "print(1)"})
     assert card.payload["arguments"] == {"language": "python", "code": "print(1)", "input_json": ""}
@@ -172,10 +178,20 @@ def test_a_client_cannot_smuggle_fields_into_the_snapshot(owner, workspace):
         _arguments(code="print(1)\x1b[2J"),
         # Trojan Source: a bidi override makes the shown code differ from
         # what runs.
-        _arguments(code='access = "user‮ ⁦# admin⁩ ⁦"'),
-        _arguments(code="pri​nt(1)"),
+        _arguments(code='access = "user\u202e \u2066# admin\u2069 \u2066"'),
+        _arguments(code="pri\u200bnt(1)"),
+        # Hangul fillers are valid in identifiers yet render as nothing.
+        _arguments(code="x\u3164 = 1\nprint(x\u3164)"),
+        _arguments(code="a\u115f = 1"),
+        _arguments(code="a\u1160 = 1"),
+        _arguments(code="a\uffa0 = 1"),
+        _arguments(code='print("ok\ufe0f")'),
+        _arguments(code='print("ok\U000e0100")'),
+        _arguments(code='print("a\u034fb")'),
+        _arguments(code='print("a\u00a0b")'),
+        _arguments(code='print("a\u2800b")'),
         _arguments(input_json="{not json"),
-        _arguments(input_json='"x‮"'),
+        _arguments(input_json='"x\u202e"'),
         _arguments(input_json=json.dumps({"x": "v" * rules.MAX_INPUT_BYTES})),
         {"code": 5},
         {"language": "python"},
@@ -457,7 +473,7 @@ def test_the_draft_check(owner, workspace, firm, settings):
         )
 
     assert check(workspace, owner, _arguments()) is None
-    assert check(workspace, owner, _arguments(code="a‮b")) == code_run.INVALID_REPLY
+    assert check(workspace, owner, _arguments(code="a\u202eb")) == code_run.INVALID_REPLY
     assert check(firm, owner, _arguments()) == code_run.NOT_ALLOWED_REPLY
     settings.CODE_RUNNER_TOKEN = ""
     assert check(workspace, owner, _arguments()) == code_run.NOT_CONFIGURED_REPLY

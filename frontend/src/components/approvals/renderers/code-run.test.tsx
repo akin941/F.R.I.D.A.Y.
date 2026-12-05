@@ -62,6 +62,13 @@ describe("code_run renderer", () => {
     expect(screen.getByTestId("code-run-limits")).toHaveTextContent("Ağ yok");
     expect(screen.getByTestId("code-run-summary")).toHaveTextContent("c".repeat(64));
     expect(screen.queryByTestId("code-run-input-truncated")).toBeNull();
+    // Long lines wrap: nothing of the code hides off to the right.
+    const code = screen.getByTestId("code-run-code");
+    expect(code.className).toContain("whitespace-pre-wrap");
+    expect(code.className).toContain("break-all");
+    expect(code.className).not.toMatch(/(^|\s)whitespace-pre(\s|$)/);
+    // The line count is named above the code.
+    expect(screen.getByText(`Çalıştırılacak kod (tamamı, ${CODE.split("\n").length} satır)`)).toBeInTheDocument();
   });
 
   it("says when the shown input is only the start of it", () => {

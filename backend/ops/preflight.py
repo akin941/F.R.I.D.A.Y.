@@ -4815,7 +4815,9 @@ def _check_code_sandbox():
     a probe job must find every way out blocked (DNS, TCP to a public
     address, the Friday service names, init's and the runner's environment
     and memory, writes outside its job dir, an unauthenticated runner
-    request, capabilities), and the runner itself must be root with only
+    request, capabilities, becoming root, a job without `no_new_privs`,
+    files a previous job left in /jobs), and the runner itself must be root
+    with only
     CAP_SETUID/CAP_SETGID and `no_new_privs`. Token unset -> PASS "not
     enabled"; the profile down -> WARN (no card can run). Closed values
     only, never job output."""

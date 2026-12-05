@@ -289,16 +289,26 @@ internet went through the Phase 15 declarative HTTP executor
      and no capabilities left; `-I -S` Python; `RLIMIT_CPU` 10 s,
      `RLIMIT_AS` 256 MB, `RLIMIT_FSIZE` 1 MB, `RLIMIT_NPROC`,
      `RLIMIT_NOFILE`, no core, set before the job's own code; its own 0700
-     job dir; a 15 s wall clock; one job at a time; a same-uid reaper
-     `kill(-1)`s whatever the job left and removes its dir (the runner holds
-     no `CAP_KILL`). The job shares the runner's network namespace, so it
+     job dir under `/jobs` (a tmpfs owned by the job uid, 0700); a 15 s
+     wall clock; one job at a time. **Nothing crosses jobs:** a same-uid
+     reaper `kill(-1)`s whatever the job left and empties **all of
+     `/jobs`** after every job and again before the next, which starts only
+     on an empty `/jobs` (the runner holds no `CAP_KILL` or
+     `CAP_DAC_OVERRIDE`, so the reaper does both). **No new privileges,
+     ever:** the runner sets `PR_SET_NO_NEW_PRIVS` on itself at start and
+     refuses to run unless it holds, so even outside compose a job cannot
+     regain a capability through a setuid or file-capability binary; the
+     job's bounding set still lists SETUID/SETGID (dropping it would need
+     `CAP_SETPCAP`, deliberately not granted), inert with no permitted
+     capability and `no_new_privs`. The job shares the runner's network namespace, so it
      can reach the runner's port and the worker: the runner authenticates
      every request with `CODE_RUNNER_TOKEN` and the worker opens no
      listener.
-   - **The token** reaches the runner through its compose environment
+   - **The token** reaches the runner as an **environment variable read
+     then popped**, not the root-owned 0400 file the brief describes
      (compose refuses environment-sourced secret files on a read-only
-     service, so the brief's 0400 file became this — same property): read
-     once into memory, removed from the runner's own environment, never in
+     service; the protecting property is the same): read once into memory,
+     removed from the runner's own environment, never in
      a job's environment (built from nothing); the job uid cannot read
      `/proc/<runner>/environ`, `/proc/1/environ` or the runner's memory
      (another uid, no capabilities).
@@ -310,7 +320,9 @@ internet went through the Phase 15 declarative HTTP executor
      hashes — never the code, the input or the output.
    - **Evidence.** Preflight `code_sandbox` runs the runner's isolation
      self-check (a probe job must find every way out blocked; the runner
-     must hold only SETUID/SETGID with `no_new_privs`). The escape suite
+     must hold only SETUID/SETGID with `no_new_privs`; the probes include
+     becoming root, a job without `no_new_privs` and files a previous job
+     left in `/jobs`). The escape suite
      (`sandbox/tests/test_escape_suite.py`, `-m sandbox_live`, closeout
      extends it) must show zero attacker passes for the go/no-go.
 

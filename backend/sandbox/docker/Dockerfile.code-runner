@@ -23,7 +23,7 @@ WORKDIR /app
 # Root on purpose: the runner keeps only CAP_SETUID/CAP_SETGID (compose
 # `cap_drop: ALL` + `cap_add`) to drop every job to its fixed unprivileged
 # uid (10101); it refuses to start as anyone else. Read-only root, tmpfs
-# /tmp (0700, the runner's) and /jobs (1733, the jobs'), no route out.
+# /tmp (0700, the runner's) and /jobs (the job uid's, 0700), no route out.
 USER root
 EXPOSE 8080
 ENTRYPOINT ["python3", "-I", "/app/code_runner.py"]

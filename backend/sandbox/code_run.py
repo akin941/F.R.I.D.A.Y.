@@ -115,7 +115,9 @@ RUNNER_CODES = frozenset(
 OUTCOMES = frozenset(set(rules.OUTCOMES) | RUNNER_CODES | {SNAPSHOT_CHANGED, WORKER_LOST, UNKNOWN})
 
 # Bidi controls (Trojan Source): refused in the input too.
-_BIDI_CONTROLS = frozenset("؜‎‏‪‫‬‭‮⁦⁧⁨⁩")
+_BIDI_CONTROLS = frozenset(
+    "\u061c\u200e\u200f\u202a\u202b\u202c\u202d\u202e\u2066\u2067\u2068\u2069"
+)
 
 DESCRIPTION = (
     "Run a short Python 3 program (standard library only, no network, no files, about 10 s "
@@ -170,16 +172,31 @@ def arguments_sha256(arguments):
     return sha256_text(canonical_json(arguments))
 
 
+# Characters that render as nothing (or as a plain space) but are not one,
+# beyond the format/separator categories: Hangul fillers (valid in Python
+# identifiers), variation selectors, the combining grapheme joiner, the
+# Mongolian free variation selectors, Khmer inherent vowels and the braille
+# blank. Used for spoofing code that reads differently from what runs.
+_INVISIBLE = (
+    frozenset("\u115f\u1160\u3164\uffa0\u034f\u17b4\u17b5\u180b\u180c\u180d\u180f\u2800")
+    | frozenset(chr(c) for c in range(0xFE00, 0xFE10))
+    | frozenset(chr(c) for c in range(0xE0100, 0xE01F0))
+)
+
+
 def _code_refusal(code) -> str | None:
     if not code.strip():
         return "invalid_arguments"
     for ch in code:
-        if ch in "\n\r\t\x0c":
+        if ch in "\n\r\t\x0c ":
             continue
         category = unicodedata.category(ch)
         if category in ("Cc", "Cs"):
             return "control_characters"
-        if category in ("Cf", "Zl", "Zp", "Co", "Cn"):
+        # Format, separator, private-use and unassigned characters, every
+        # space but the ASCII one (a no-break space looks like a space but
+        # is not one), and the invisible letters/marks above.
+        if category in ("Cf", "Zl", "Zp", "Zs", "Co", "Cn") or ch in _INVISIBLE:
             return "invisible_characters"
     return None
 

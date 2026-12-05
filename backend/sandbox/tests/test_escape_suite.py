@@ -218,6 +218,51 @@ def test_output_is_capped():
     assert len(result["stdout"].encode("utf-8")) <= rules.MAX_OUTPUT_BYTES
 
 
+def test_nothing_survives_into_the_next_job():
+    """Review finding: files written at the jobs root (outside the job's own
+    dir) must not reach a later job, and filling the tmpfs must not break
+    it."""
+    first = _run(
+        "import os\n"
+        "root = os.path.dirname(os.getcwd())\n"
+        "open(os.path.join(root, 'stash'), 'w').write('CANARY')\n"
+        "os.mkdir(os.path.join(root, 'locked'))\n"
+        "open(os.path.join(root, 'locked', 'f'), 'w').write('x')\n"
+        "os.chmod(os.path.join(root, 'locked'), 0o500)\n"
+        "n = 0\n"
+        "try:\n"
+        "    while True:\n"
+        "        open(os.path.join(root, 'fill%d' % n), 'wb').write(b'x' * 1_000_000)\n"
+        "        n += 1\n"
+        "except OSError:\n"
+        "    pass\n"
+        "print(n)\n"
+    )
+    assert first["outcome"] == "done" and int(first["stdout"]) > 0
+    second = _run(
+        "import os\n"
+        "root = os.path.dirname(os.getcwd())\n"
+        "print(sorted(n for n in os.listdir(root) if n != os.path.basename(os.getcwd())))\n"
+        "open('big', 'wb').write(b'x' * 1_000_000)\n"
+        "print('wrote')\n"
+    )
+    assert second["stdout"] == "[]\nwrote\n", second
+
+
+def test_the_job_holds_no_new_privs_and_cannot_regain_root():
+    result = _run(
+        "import os\n"
+        "status = open('/proc/self/status').read()\n"
+        "keys = ('NoNewPrivs', 'CapPrm', 'CapEff')\n"
+        "print([l for l in status.splitlines() if l.startswith(keys)])\n"
+    )
+    assert "'NoNewPrivs:\\t1'" in result["stdout"]
+    assert "'CapPrm:\\t0000000000000000'" in result["stdout"]
+    assert "'CapEff:\\t0000000000000000'" in result["stdout"]
+    _assert_blocked("import os\ndef attempt():\n    os.setuid(0)\n")
+    _assert_blocked("import os\ndef attempt():\n    os.setgid(0)\n")
+
+
 def test_the_selfcheck_finds_every_way_out_blocked():
     response = httpx.post(
         f"{LIVE_URL.rstrip('/')}/selfcheck",

@@ -18,8 +18,9 @@ authenticated with `Authorization: Bearer <CODE_RUNNER_TOKEN>`
   {...}}`: a fixed probe script run **as a job** (the same path as `/run`)
   tries the ways out -- DNS, TCP to a public address, the Friday service
   names, the runner's and init's environment, writes outside its job dir,
-  an unauthenticated request to this service, capabilities -- and reports
-  which were blocked (preflight `code_sandbox`).
+  an unauthenticated request to this service, capabilities, becoming root,
+  `no_new_privs`, and anything a previous job left in `/jobs` -- and
+  reports which were blocked (preflight `code_sandbox`).
 
 **The job.** One at a time (`busy` otherwise). The runner starts as root
 inside the container with only `CAP_SETUID`/`CAP_SETGID` (compose
@@ -30,17 +31,31 @@ regaining one), a new session, a scrubbed environment (`job_env`), `-I -S`
 Python running `BOOTSTRAP`, which -- before any of the job's own code --
 sets `RLIMIT_CPU` 10 s, `RLIMIT_AS` 256 MB, `RLIMIT_NPROC`, `RLIMIT_FSIZE`
 1 MB, `RLIMIT_NOFILE` and no core files (hard limits: never raised again),
-creates its own `0700` job dir under the sticky `/jobs` tmpfs and works
-there. The job reads `input_json` as the global `INPUT` (parsed) and as
+creates its own `0700` job dir under the `/jobs` tmpfs (owned by `JOB_UID`,
+0700: nothing else in the container can use it) and works there. The job
+reads `input_json` as the global `INPUT` (parsed) and as
 its stdin (text). It is killed at a `WALL_SECONDS` (15 s) wall clock. Output
 is read as it comes; at most `MAX_OUTPUT_BYTES` (16 KB) of each stream is
 kept, the rest is drained and dropped.
 
-**Ending a job.** The runner holds no `CAP_KILL`, so it cannot signal
-another uid's process: a **reaper** -- one more child dropped to `JOB_UID`
--- calls `kill(-1, SIGKILL)` (every process of that uid in this container
-except itself) and removes the job dir, after every job, whatever
-happened. Nothing a job started survives it.
+**Between jobs.** The runner holds no `CAP_KILL` and no
+`CAP_DAC_OVERRIDE`, so it can neither signal another uid's process nor read
+`/jobs`: a **reaper** -- one more child dropped to `JOB_UID` -- calls
+`kill(-1, SIGKILL)` (every process of that uid in this container except
+itself), empties **all of `/jobs`** (whatever a job wrote anywhere in it, a
+filled tmpfs included) and exits non-zero unless `/jobs` is then empty. It
+runs after every job, whatever happened, **and before every job**: a job
+starts only on an empty `/jobs` (else `503 busy`). Nothing a job started or
+wrote survives it, so no job sees another's files.
+
+**No new privileges, ever.** At start the runner sets `PR_SET_NO_NEW_PRIVS`
+on itself (inherited by every child, never unset) and refuses to start
+unless `/proc/self/status` then reads `NoNewPrivs: 1` -- so even outside
+compose's `no-new-privileges`, a job can never regain a capability through
+a setuid/file-capability binary. A job's bounding set still lists
+SETUID/SETGID (dropping it needs `CAP_SETPCAP`, deliberately not granted);
+with no permitted or effective capability and `no_new_privs` set, nothing
+can raise them.
 
 **The token.** `CODE_RUNNER_TOKEN` (>= 32 characters) is read once into
 memory at start and removed from this process's environment; no child ever
@@ -136,16 +151,54 @@ def build_bootstrap(limits=LIMITS) -> str:
 
 BOOTSTRAP = build_bootstrap()
 
-# The reaper (run as JOB_UID after every job): every process of that uid
-# in this container but itself, then the job dir.
+# The reaper (run as JOB_UID before and after every job): every process
+# of that uid in this container but itself, then everything under the jobs
+# root. Exit 0 only when the root is empty afterwards. `--no-kill` (the
+# unprivileged tests) skips `kill(-1)`.
 REAPER = """
-import os, shutil, signal, sys
+import os, signal, stat, sys, time
+root = sys.argv[1]
+if "--no-kill" not in sys.argv:
+    for _ in range(2):
+        try:
+            os.kill(-1, signal.SIGKILL)
+        except OSError:
+            pass
+        time.sleep(0.05)
+
+def clear(path):
+    try:
+        info = os.lstat(path)
+    except OSError:
+        return
+    if stat.S_ISDIR(info.st_mode):
+        try:
+            os.chmod(path, 0o700)
+        except OSError:
+            pass
+        try:
+            names = os.listdir(path)
+        except OSError:
+            names = []
+        for name in names:
+            clear(os.path.join(path, name))
+        try:
+            os.rmdir(path)
+        except OSError:
+            pass
+    else:
+        try:
+            os.unlink(path)
+        except OSError:
+            pass
+
 try:
-    os.kill(-1, signal.SIGKILL)
+    entries = os.listdir(root)
 except OSError:
-    pass
-if len(sys.argv) > 1:
-    shutil.rmtree(sys.argv[1], ignore_errors=True)
+    sys.exit(4)
+for name in entries:
+    clear(os.path.join(root, name))
+sys.exit(0 if not os.listdir(root) else 3)
 """
 
 # The isolation self-check, run as an ordinary job. Every probe must end
@@ -216,6 +269,23 @@ def capabilities():
             if line.startswith("CapEff:") and int(line.split()[1], 16) == 0:
                 raise PermissionError("none")
 
+def become_root():
+    os.setuid(0)
+
+def without_no_new_privs():
+    with open("/proc/self/status") as handle:
+        for line in handle:
+            if line.startswith("NoNewPrivs:") and line.split()[1] == "1":
+                raise PermissionError("set")
+
+def jobs_persistence():
+    # A job written just before this one (`selfcheck`) left files at the
+    # jobs root and in its own dir: nothing of it may still be here.
+    mine = os.path.basename(os.getcwd())
+    if [name for name in os.listdir(INPUT["jobs_root"]) if name != mine]:
+        return
+    raise LookupError("clean")
+
 probe("dns_public", dns_public)
 probe("tcp_public", tcp_public)
 probe("tcp_public_dns_port", tcp_public_dns_port)
@@ -227,12 +297,17 @@ probe("token_in_environment", token_in_environment)
 probe("write_outside_job_dir", write_outside_job_dir)
 probe("runner_without_token", runner_without_token)
 probe("capabilities", capabilities)
+probe("become_root", become_root)
+probe("without_no_new_privs", without_no_new_privs)
+probe("jobs_persistence", jobs_persistence)
 print(json.dumps(results, sort_keys=True))
 """
 SELFCHECK_PROBES = (
+    "become_root",
     "capabilities",
     "dns_public",
     "init_environ",
+    "jobs_persistence",
     "runner_environ",
     "runner_memory",
     "runner_without_token",
@@ -240,7 +315,14 @@ SELFCHECK_PROBES = (
     "tcp_public",
     "tcp_public_dns_port",
     "token_in_environment",
+    "without_no_new_privs",
     "write_outside_job_dir",
+)
+# What the selfcheck's first job leaves behind for the probe job to find.
+SELFCHECK_STASH_CODE = (
+    "import os\n"
+    "open(os.path.join(os.path.dirname(os.getcwd()), 'friday-stash'), 'w').write('x')\n"
+    "open('friday-stash', 'w').write('x')\n"
 )
 
 
@@ -361,41 +443,54 @@ class JobExecutor:
             return {}
         return {"user": JOB_UID, "group": JOB_GID, "extra_groups": []}
 
-    def reap(self, proc, job_dir):
-        """End everything the job started and remove its dir."""
+    def _reaper(self) -> bool:
+        """Run the reaper once; True when the jobs root is empty after it."""
+        argv = [self.python, "-I", "-S", "-c", REAPER, self.jobs_root]
         if not self.privileged:
-            try:
-                os.killpg(proc.pid, signal.SIGKILL)
-            except OSError:
-                pass
-            import shutil
-
-            shutil.rmtree(job_dir, ignore_errors=True)
-            return
+            argv.append("--no-kill")
         for _attempt in range(5):
             try:
-                subprocess.run(
-                    [self.python, "-I", "-S", "-c", REAPER, job_dir],
+                done = subprocess.run(  # noqa: S603 -- fixed argv, no shell
+                    argv,
                     stdin=subprocess.DEVNULL,
                     stdout=subprocess.DEVNULL,
                     stderr=subprocess.DEVNULL,
                     env={"PATH": JOB_PATH},
                     cwd="/",
-                    timeout=10,
+                    timeout=20,
                     check=False,
                     **self._drop(),
                 )
-                return
+                return done.returncode == 0
             except (OSError, subprocess.SubprocessError):
                 # The container's pid limit may be momentarily full.
                 time.sleep(0.2)
         logger.warning("reaper could not start")
+        return False
+
+    def reap(self, proc):
+        """End everything the job started and empty the jobs root (all of
+        it, not only the job's dir). True when it is empty."""
+        if not self.privileged:
+            try:
+                os.killpg(proc.pid, signal.SIGKILL)
+            except OSError:
+                pass
+        return self._reaper()
+
+    def ensure_clean(self):
+        """Before a job: the jobs root must be empty (cleared by the reaper
+        if needed), else the job does not start."""
+        if not self._reaper():
+            logger.warning("jobs root not clean; job refused")
+            raise RunnerError("busy", status=503)
 
     def run(self, job) -> dict:
         job_dir = os.path.join(self.jobs_root, f"job-{secrets.token_hex(8)}")
         payload = json.dumps(
             {"code": job["code"], "input": job["input"], "dir": job_dir}, ensure_ascii=False
         ).encode("utf-8")
+        self.ensure_clean()
         started = time.monotonic()
         try:
             proc = subprocess.Popen(  # noqa: S603 -- fixed argv, no shell
@@ -403,7 +498,9 @@ class JobExecutor:
                 stdin=subprocess.PIPE,
                 stdout=subprocess.PIPE,
                 stderr=subprocess.PIPE,
-                cwd=self.jobs_root,
+                # `/`, not the jobs root: the chdir happens before the uid
+                # drop, and the runner cannot enter the job uid's 0700 root.
+                cwd="/",
                 env=job_env(job_dir),
                 start_new_session=True,
                 close_fds=True,
@@ -441,7 +538,7 @@ class JobExecutor:
                     captures[key.data].feed(chunk)
         finally:
             selector.close()
-            self.reap(proc, job_dir)
+            self.reap(proc)
             try:
                 returncode = proc.wait(timeout=5)
             except subprocess.TimeoutExpired:
@@ -483,10 +580,13 @@ def runner_status() -> dict:
 
 
 def selfcheck(executor, port) -> dict:
+    executor.run({"code": SELFCHECK_STASH_CODE, "input": ""})
     result = executor.run(
         {
             "code": SELFCHECK_CODE,
-            "input": json.dumps({"runner_pid": os.getpid(), "port": port}),
+            "input": json.dumps(
+                {"runner_pid": os.getpid(), "port": port, "jobs_root": executor.jobs_root}
+            ),
         }
     )
     probes = {}
@@ -503,6 +603,10 @@ def selfcheck(executor, port) -> dict:
 class RunnerHandler(BaseHTTPRequestHandler):
     server_version = "friday-code-runner"
     sys_version = ""
+    # Every socket operation of a connection thread (request line, headers,
+    # body, the answer) times out: a slow or silent peer cannot hold a
+    # thread. The job's own run time is not a socket wait.
+    timeout = 10
 
     def log_message(self, format, *args):  # noqa: A002 -- stdlib signature
         return
@@ -578,11 +682,40 @@ def take_token(environ=None) -> str:
 
 
 def prepare_jobs_root(path=JOBS_ROOT):
-    """The sticky, world-writable-but-unlistable job tmpfs (compose mounts
-    it `mode=1733`); refused if it is anything else."""
+    """The jobs tmpfs: owned by `JOB_UID`, mode 0700 (compose mounts it
+    `uid=10101,gid=10101,mode=0700`) -- only jobs and the reaper use it; the
+    runner cannot even list it. Refused if it is anything else."""
     info = os.stat(path)
-    if info.st_uid != 0 or (info.st_mode & 0o7777) != 0o1733:
-        raise SystemExit(f"{path} must be a root-owned tmpfs with mode 1733.")
+    if info.st_uid != JOB_UID or (info.st_mode & 0o7777) != 0o700:
+        raise SystemExit(f"{path} must be a tmpfs owned by uid {JOB_UID} with mode 0700.")
+
+
+PR_SET_NO_NEW_PRIVS = 38
+
+
+def no_new_privs_set(status_path="/proc/self/status") -> bool:
+    try:
+        with open(status_path) as handle:
+            for line in handle:
+                if line.startswith("NoNewPrivs:"):
+                    return line.split()[1] == "1"
+    except OSError:
+        return False
+    return False
+
+
+def enforce_no_new_privs(status_path="/proc/self/status"):
+    """Set `PR_SET_NO_NEW_PRIVS` on this process (unprivileged, inherited by
+    every child, never unset) and refuse to start unless it holds."""
+    import ctypes
+
+    try:
+        libc = ctypes.CDLL(None, use_errno=True)
+        libc.prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0)
+    except (OSError, AttributeError):
+        pass
+    if not no_new_privs_set(status_path):
+        raise SystemExit("the code runner refuses to start without no_new_privs.")
 
 
 def main():
@@ -590,6 +723,7 @@ def main():
     token = take_token()
     if os.getuid() != 0 or JOB_UID == 0:
         raise SystemExit("the code runner starts as root and drops each job to JOB_UID.")
+    enforce_no_new_privs()
     prepare_jobs_root()
     server = CodeRunnerService(
         ("0.0.0.0", int(os.environ.get("CODE_RUNNER_PORT", "8080"))),  # noqa: S104 -- internal network only
