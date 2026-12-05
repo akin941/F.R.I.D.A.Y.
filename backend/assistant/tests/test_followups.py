@@ -168,6 +168,40 @@ def test_attachments_ride_on_the_bookkeeping_never_in_the_prompt(setup, outcomes
     assert "ekran görüntüsü alındı" in prompt and CAPTURE_ID not in prompt
 
 
+@pytest.mark.parametrize("fallback", ["no_prompt", "model_error", "empty"])
+def test_the_capture_survives_a_template_fallback(setup, outcomes, monkeypatch, fallback):
+    """Review hardening: the screenshot was taken and stored, so the owner
+    still sees it when the follow-up falls back to a Friday template (no
+    prompt, a gateway error, an empty completion) -- bookkeeping only, no
+    size and no text of the read."""
+    from ai_core.gateway import GatewayError, GatewayResult, InferenceGateway
+
+    if fallback == "no_prompt":
+        PromptTemplate.objects.filter(name=followups.PROMPT_NAME).delete()
+    elif fallback == "model_error":
+
+        def broken(self, **kwargs):
+            raise GatewayError("boom")
+
+        monkeypatch.setattr(InferenceGateway, "complete", broken)
+    else:
+        original = InferenceGateway.complete
+
+        def empty(self, **kwargs):
+            result = original(self, **kwargs)
+            return GatewayResult(**{**result.__dict__, "text": "  "})
+
+        monkeypatch.setattr(InferenceGateway, "complete", empty)
+    outcomes.text = "ekran görüntüsü alındı"
+    outcomes.attachments = ({"kind": "browser_capture", "id": CAPTURE_ID},)
+    followup = _pending(setup)
+    assert followups.compose_followup(followup.pk) == Status.FAILED
+    followup.refresh_from_db()
+    (read,) = followup.followup_message.connector_reads
+    assert read["attachments"] == [{"kind": "browser_capture", "id": CAPTURE_ID}]
+    assert read["tool"] == TOOL and read["size"] == 0
+
+
 def test_a_concurrent_claim_makes_no_second_call(setup, outcomes):
     followup = _pending(setup)
     assert followups._claim(followup.pk) is not None

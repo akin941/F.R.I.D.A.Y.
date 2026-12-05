@@ -18,19 +18,25 @@ Endpoints, each authenticated with `Authorization: Bearer
 
 (`/act`, the gated form-filling run, is Phase 17 D5 -- a later branch.)
 
-Every call is isolated: a **fresh Chromium process** and one fresh
-incognito context, closed when the call ends (no profile, no cookies, no
-cache survive). The context authenticates to the proxy as
-`call_id:call_secret` (the worker registered both with the proxy just
-before); `--proxy-bypass-list=<-loopback>` removes Chromium's implicit
-loopback bypass, so nothing skips the proxy. Downloads are refused,
+Every call is isolated: its own freshly **spawned process** (killed at a
+hard wall-clock cap, `timeout_ms` + `HARD_CAP_GRACE_MS`, below the
+worker's HTTP timeout -- the sidecar has stopped before the worker gives
+up), a **fresh Chromium process** and one fresh incognito context,
+closed when the call ends (no profile, no cookies, no cache survive).
+The context authenticates to the proxy as `call_id:call_secret` (the
+worker registered both with the proxy just before);
+`--proxy-bypass-list=<-loopback>` removes Chromium's implicit loopback
+bypass, so nothing skips the proxy. Downloads are refused,
 service workers blocked, no permission is granted and prompts are denied
 (notifications, geolocation, camera, microphone, clipboard), WebRTC is
 removed from the page and limited to proxied traffic, dialogs are
 dismissed, popups closed, and every request whose scheme is not http(s)
 or whose host is off the call's allowlist is aborted before it reaches the
 proxy (which refuses it anyway). The final URL must still be on the
-allowlist. One call at a time (`busy` otherwise; the Mac has 8 GB).
+allowlist. The service token is removed from the environment at start
+(`take_token`); the call's process, the Playwright driver and Chromium get
+only an allowlisted environment (`child_env`: PATH, HOME, locale, ...).
+One call at a time (`busy` otherwise; the Mac has 8 GB).
 Chromium's own sandbox is not used (it needs user namespaces the hardened
 container does not grant): the container is the boundary -- non-root,
 read-only root, every capability dropped, no new privileges, no route out.
@@ -53,9 +59,11 @@ import base64
 import hmac
 import json
 import logging
+import multiprocessing
 import os
 import re
 import threading
+import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlsplit
 
@@ -72,6 +80,26 @@ MAX_HTML_BYTES = 2_097_152
 MAX_PNG_BYTES = 2_097_152
 MAX_TIMEOUT_MS = 30_000
 SETTLE_MS = 3_000
+# The hard wall-clock cap of one call is its `timeout_ms` plus this grace
+# (process start, teardown). The worker's HTTP timeout is `timeout_ms` +
+# 5 s (`connectors.bridges.browser.SIDECAR_HTTP_MARGIN_SECONDS`), so the
+# sidecar has always stopped -- the call's process killed -- before the
+# worker gives up on it.
+HARD_CAP_GRACE_MS = 2_000
+# The only environment Chromium and the Playwright driver get: never the
+# service token or anything else of the container's environment.
+CHILD_ENV_NAMES = (
+    "PATH",
+    "HOME",
+    "LANG",
+    "LC_ALL",
+    "TZ",
+    "TMPDIR",
+    "XDG_CONFIG_HOME",
+    "XDG_CACHE_HOME",
+    "FONTCONFIG_PATH",
+    "PLAYWRIGHT_BROWSERS_PATH",
+)
 VIEWPORT = {"width": 1280, "height": 800}
 SCHEME_PORTS = {"http": 80, "https": 443}
 CHROMIUM_ARGS = (
@@ -195,6 +223,88 @@ def request_allowed(url, hosts) -> bool:
     return host_allowed((parts.hostname or "").lower(), hosts)
 
 
+def child_env(environ=None) -> dict:
+    """The allowlisted environment for the Playwright driver and Chromium
+    (`CHILD_ENV_NAMES`): no token, no secret, nothing else."""
+    environ = os.environ if environ is None else environ
+    return {name: environ[name] for name in CHILD_ENV_NAMES if name in environ}
+
+
+class Budget:
+    """The call's wall-clock budget: every Playwright operation gets only
+    what is left of `timeout_ms`, so the steps together never run past it
+    (the hard cap in `run_capped` stops the process if one ignores it)."""
+
+    def __init__(self, timeout_ms, *, clock=time.monotonic):
+        self._clock = clock
+        self._deadline = clock() + timeout_ms / 1000
+
+    def ms(self, cap=None) -> int:
+        left = int((self._deadline - self._clock()) * 1000)
+        if left <= 0:
+            raise ServiceError("timeout")
+        return max(1, min(left, cap)) if cap is not None else left
+
+
+def _scrub_environ():
+    """In the call's own process, before Playwright starts its driver (which
+    inherits `os.environ`): only the allowlisted names survive."""
+    keep = child_env()
+    os.environ.clear()
+    os.environ.update(keep)
+
+
+def _run_child(engine, action, call, sender):
+    """The call's process (spawned fresh per call): run it, send back
+    `("ok", result)` or `("error", code)` -- a closed code, never text."""
+    _scrub_environ()
+    try:
+        result = ("ok", getattr(engine, action)(call))
+    except ServiceError as exc:
+        result = ("error", exc.code)
+    except Exception as exc:  # noqa: BLE001 -- a closed code, never the text
+        logger.warning("browser call failed: %s", type(exc).__name__)
+        result = ("error", "navigation_failed")
+    try:
+        sender.send(result)
+    finally:
+        sender.close()
+
+
+def run_inline(engine, action, call):
+    """The engine in this thread (tests with a fake engine)."""
+    return getattr(engine, action)(call)
+
+
+def run_capped(engine, action, call):
+    """The call in a fresh spawned process under a hard wall-clock cap
+    (`timeout_ms` + `HARD_CAP_GRACE_MS`). Past it the process is killed:
+    the Playwright driver sees its pipe close and takes Chromium down with
+    it, and the worker -- whose HTTP timeout is longer -- gets `timeout`
+    instead of a sidecar that keeps browsing after it gave up."""
+    cap = (call["timeout_ms"] + HARD_CAP_GRACE_MS) / 1000
+    context = multiprocessing.get_context("spawn")
+    receiver, sender = context.Pipe(duplex=False)
+    process = context.Process(target=_run_child, args=(engine, action, call, sender), daemon=True)
+    process.start()
+    sender.close()
+    try:
+        if not receiver.poll(cap):
+            raise ServiceError("timeout")
+        try:
+            kind, value = receiver.recv()
+        except (EOFError, OSError, ValueError):
+            raise ServiceError("navigation_failed") from None
+    finally:
+        receiver.close()
+        if process.is_alive():
+            process.kill()
+        process.join(5)
+    if kind == "ok" and isinstance(value, dict):
+        return value
+    raise ServiceError(value if isinstance(value, str) else "navigation_failed")
+
+
 class PlaywrightEngine:
     """One fresh Chromium per call (imported lazily: tests never load it)."""
 
@@ -207,12 +317,16 @@ class PlaywrightEngine:
         from playwright.sync_api import sync_playwright
 
         hosts = call["hosts"]
+        budget = Budget(call["timeout_ms"])
         try:
             with sync_playwright() as playwright:
                 browser = playwright.chromium.launch(
                     headless=True,
                     args=list(CHROMIUM_ARGS),
                     proxy={"server": self.proxy_server, "bypass": ""},
+                    # Never the container's environment (the service token).
+                    env=child_env(),
+                    timeout=budget.ms(),
                 )
                 try:
                     context = browser.new_context(
@@ -239,17 +353,15 @@ class PlaywrightEngine:
                     page = context.new_page()
                     context.on("page", lambda other: other.close() if other != page else None)
                     page.on("dialog", lambda dialog: dialog.dismiss())
-                    page.goto(call["url"], wait_until="load", timeout=call["timeout_ms"])
+                    page.goto(call["url"], wait_until="load", timeout=budget.ms())
                     try:
-                        page.wait_for_load_state(
-                            "networkidle", timeout=min(SETTLE_MS, call["timeout_ms"])
-                        )
+                        page.wait_for_load_state("networkidle", timeout=budget.ms(SETTLE_MS))
                     except PlaywrightTimeout:
                         pass
                     final_url = page.url
                     if not request_allowed(final_url, hosts):
                         raise ServiceError("host_not_allowed")
-                    return action(page, final_url)
+                    return action(page, final_url, budget)
                 finally:
                     browser.close()
         except PlaywrightTimeout:
@@ -258,7 +370,8 @@ class PlaywrightEngine:
             raise ServiceError("navigation_failed") from None
 
     def render(self, call):
-        def action(page, final_url):
+        def action(page, final_url, budget):
+            budget.ms()
             html = page.content()
             if len(html.encode("utf-8", "replace")) > MAX_HTML_BYTES:
                 raise ServiceError("too_large")
@@ -267,8 +380,8 @@ class PlaywrightEngine:
         return self.run(call, action)
 
     def screenshot(self, call):
-        def action(page, final_url):
-            png = page.screenshot(type="png", full_page=False, timeout=call["timeout_ms"])
+        def action(page, final_url, budget):
+            png = page.screenshot(type="png", full_page=False, timeout=budget.ms())
             if len(png) > MAX_PNG_BYTES:
                 raise ServiceError("too_large")
             return {"final_url": final_url, "png_base64": base64.b64encode(png).decode("ascii")}
@@ -320,7 +433,7 @@ class BrowserHandler(BaseHTTPRequestHandler):
         if not self.server.slot.acquire(timeout=5):
             return self._send(503, {"error": "busy"})
         try:
-            result = getattr(self.server.engine, action)(call)
+            result = self.server.runner(self.server.engine, action, call)
         except ServiceError as exc:
             return self._send(422, {"error": exc.code})
         except Exception as exc:  # noqa: BLE001 -- a closed code, never the text
@@ -335,23 +448,33 @@ class BrowserService(ThreadingHTTPServer):
     daemon_threads = True
     allow_reuse_address = True
 
-    def __init__(self, address, *, token, engine):
+    def __init__(self, address, *, token, engine, runner=run_capped):
         if not isinstance(token, str) or len(token) < TOKEN_MIN_CHARS:
             raise ValueError("BROWSER_SERVICE_TOKEN must be at least 32 characters.")
         self.token = token
         self.engine = engine
+        self.runner = runner
         self.slot = threading.Semaphore(1)
         super().__init__(address, BrowserHandler)
 
 
+def take_token(environ=None) -> str:
+    """Read the service token and remove it from the environment, so no
+    process this service starts (the call's process, the Playwright driver,
+    Chromium) ever inherits it."""
+    environ = os.environ if environ is None else environ
+    return environ.pop("BROWSER_SERVICE_TOKEN", "")
+
+
 def main():
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(message)s")
+    token = take_token()
     proxy = os.environ.get("BROWSER_PROXY_SERVER", "http://egress-proxy:3128")
     if not re.match(r"\Ahttp://[a-z0-9.-]+:\d{1,5}\Z", proxy):
         raise SystemExit("BROWSER_PROXY_SERVER must be http://<host>:<port>.")
     server = BrowserService(
         ("0.0.0.0", int(os.environ.get("BROWSER_PORT", "8080"))),  # noqa: S104 -- internal network only
-        token=os.environ.get("BROWSER_SERVICE_TOKEN", ""),
+        token=token,
         engine=PlaywrightEngine(proxy),
     )
     logger.info("browser service listening")

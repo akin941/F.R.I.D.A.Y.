@@ -549,15 +549,31 @@ def test_forged_attachments_never_survive(on, allowed, workspace, owner):
 # --- preflight report (the worker's side) ---
 
 
+def _refusal(code):
+    body = json.dumps({"error": code}).encode()
+    return (
+        b"HTTP/1.1 403 Forbidden\r\nContent-Type: application/json\r\n"
+        + f"Content-Length: {len(body)}\r\nConnection: close\r\n\r\n".encode()
+        + body
+    )
+
+
 def test_the_preflight_report_is_closed_codes(sidecars, monkeypatch):
-    statuses = {
-        "10.0.0.1:443": b"HTTP/1.1 403 Forbidden\r\n\r\n",
-        "example.com:443": b"HTTP/1.1 403 x\r\n\r\n",
+    """Review hardening: the private probe is an allowlisted name that
+    resolves to a private address, so only the resolved-address filter can
+    refuse it -- and it must say so (`private_address`); the other probe
+    must be refused as `host_not_allowed`. A refusal for any other reason
+    is not a PASS."""
+    private_target = f"{bridge.PROBE_PRIVATE_HOST}:443"
+    answers = {
+        private_target: _refusal("private_address"),
+        "example.com:443": _refusal("host_not_allowed"),
     }
 
     class Sock:
         def __init__(self):
             self.sent = b""
+            self.left = None
 
         def __enter__(self):
             return self
@@ -569,8 +585,11 @@ def test_the_preflight_report_is_closed_codes(sidecars, monkeypatch):
             self.sent += data
 
         def recv(self, n):
-            target = self.sent.split(b" ")[1].decode()
-            return statuses[target]
+            if self.left is None:
+                self.left = answers[self.sent.split(b" ")[1].decode()]
+            # Dribbled in small chunks: the head and body arrive apart.
+            chunk, self.left = self.left[:16], self.left[16:]
+            return chunk
 
     opened = []
 
@@ -586,9 +605,55 @@ def test_the_preflight_report_is_closed_codes(sidecars, monkeypatch):
     }
     assert opened == [("egress-proxy", 3128)] * 2
     (registration,) = sidecars.registered.values()
-    assert registration["hosts"] == [{"host": bridge.PROBE_HOST, "include_subdomains": False}]
-    statuses["example.com:443"] = b"HTTP/1.1 200 Connection Established\r\n\r\n"
+    assert registration["hosts"] == [
+        {"host": bridge.PROBE_PRIVATE_HOST, "include_subdomains": False}
+    ]
+    # The private probe refused for another reason proves nothing.
+    answers[private_target] = _refusal("dns_failed")
+    assert bridge.preflight_report(timeout=1)["egress"]["private"] == "refused_dns_failed"
+    answers[private_target] = _refusal("host_not_allowed")
+    assert bridge.preflight_report(timeout=1)["egress"]["private"] == "refused_host_not_allowed"
+    answers[private_target] = b"HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\n\r\n"
+    assert bridge.preflight_report(timeout=1)["egress"]["private"] == "refused_unknown"
+    answers[private_target] = _refusal("Weird Text <script>")
+    assert bridge.preflight_report(timeout=1)["egress"]["private"] == "refused_unknown"
+    answers[private_target] = _refusal("private_address")
+    answers["example.com:443"] = b"HTTP/1.1 200 Connection Established\r\n\r\n"
     assert bridge.preflight_report(timeout=1)["egress"]["not_allowlisted"] == "status_200"
+
+
+def test_the_private_probe_exercises_the_resolved_address_filter():
+    """Against the real proxy decision: the probe host passes every rule
+    but the resolved-address one (allowlisted, a DNS name, port 443), and
+    is refused `private_address` when it resolves to the proxy's own
+    private address; the other probe never gets that far."""
+    from connectors.docker.egress_proxy import CallRegistry, Refused, decide
+
+    registry = CallRegistry()
+    registry.register(
+        {
+            "call_id": "a" * 32,
+            "secret": "s" * 40,
+            "ttl": 30,
+            "hosts": [{"host": bridge.PROBE_PRIVATE_HOST, "include_subdomains": False}],
+        }
+    )
+    call, _ = registry.authenticate(
+        "Basic " + base64.b64encode(("a" * 32 + ":" + "s" * 40).encode()).decode()
+    )
+
+    def resolver(host, port, type=None):  # noqa: A002 -- getaddrinfo's own name
+        assert host == bridge.PROBE_PRIVATE_HOST
+        return [(2, 1, 6, "", ("172.20.0.5", port))]
+
+    codes = {}
+    for name, target, expected in bridge.PROBE_TARGETS:
+        host, port = target.rsplit(":", 1)
+        with pytest.raises(Refused) as exc:
+            decide(call, host, int(port), resolver=resolver)
+        codes[name] = exc.value.code
+        assert exc.value.code == expected
+    assert codes == {"private": "private_address", "not_allowlisted": "host_not_allowed"}
 
 
 # --- the allowlist API (owner, web, personal workspace) ---

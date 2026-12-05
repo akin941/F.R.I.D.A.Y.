@@ -30,6 +30,14 @@ for plain http) is allowed only when:
   validated address (pinned: a DNS answer that changes later is never
   used -- no rebinding).
 
+A plain-http request is carried **exactly once**: the proxy forwards that
+one request (`Connection: close` upstream), relays the response and closes
+the client connection -- a second, pipelined or kept-alive request on the
+same client connection is never forwarded to the first host's pinned
+address. At most `MAX_CONNECTIONS` client connections are served at once
+(one thread each); a connection beyond that is closed at accept, so a page
+cannot exhaust the sidecar's `pids_limit` with idle sockets.
+
 Everything else is 403 with a closed reason. Each decision is logged as
 one line (`egress allow|deny`, call id prefix, host, port, reason) -- never
 a path, query, header or body; the owner's go/no-go reads this log for
@@ -75,6 +83,9 @@ FORWARD_BODY_MAX = 1_048_576
 CONNECT_TIMEOUT = 10.0
 IDLE_TIMEOUT = 30.0
 TUNNEL_MAX_BYTES = 50 * 1024 * 1024
+# Concurrent client connections (one thread each); below the sidecar's
+# `pids_limit` (128).
+MAX_CONNECTIONS = 64
 CALL_ID_RE = re.compile(r"\A[0-9a-f]{32}\Z")
 _HOP_HEADERS = frozenset(
     {
@@ -240,6 +251,27 @@ def log_decision(allowed, call_id, host, port, reason=""):
     )
 
 
+def _relay_response(upstream, client, *, idle=IDLE_TIMEOUT, cap=TUNNEL_MAX_BYTES):
+    """One direction only: the upstream's answer to the one forwarded
+    request, until the upstream closes (it was sent `Connection: close`),
+    `idle` seconds pass or `cap` bytes have moved. Nothing the client sends
+    afterwards is read, let alone forwarded."""
+    moved = 0
+    upstream.settimeout(idle)
+    while moved < cap:
+        try:
+            data = upstream.recv(65536)
+        except OSError:
+            return
+        if not data:
+            return
+        try:
+            client.sendall(data)
+        except OSError:
+            return
+        moved += len(data)
+
+
 def _pipe(a, b, *, idle=IDLE_TIMEOUT, cap=TUNNEL_MAX_BYTES):
     """Relay bytes both ways until either side closes, `idle` seconds pass
     without traffic, or `cap` bytes have moved."""
@@ -400,13 +432,16 @@ class ProxyHandler(BaseHTTPRequestHandler):
         except OSError:
             return self._deny(call_id, host, port, "connect_failed")
         log_decision(True, call_id, host, port)
+        # Exactly one request per client connection: whatever happens next,
+        # the connection closes after this answer, so a pipelined or
+        # kept-alive second request never reaches the pinned address.
+        self.close_connection = True
         with upstream:
             try:
                 upstream.sendall(("\r\n".join(lines) + "\r\n\r\n").encode("latin-1") + body)
             except (OSError, UnicodeEncodeError):
                 return
-            _pipe(self.connection, upstream)
-        self.close_connection = True
+            _relay_response(upstream, self.connection)
 
     def _dispatch(self):
         if self.path.startswith("/"):
@@ -420,14 +455,43 @@ class EgressProxy(ThreadingHTTPServer):
     daemon_threads = True
     allow_reuse_address = True
 
-    def __init__(self, address, *, token, registry=None, resolver=socket.getaddrinfo, dial=None):
+    def __init__(
+        self,
+        address,
+        *,
+        token,
+        registry=None,
+        resolver=socket.getaddrinfo,
+        dial=None,
+        max_connections=MAX_CONNECTIONS,
+    ):
         if not isinstance(token, str) or len(token) < TOKEN_MIN_CHARS:
             raise ValueError("BROWSER_PROXY_TOKEN must be at least 32 characters.")
         self.token = token
         self.registry = registry or CallRegistry()
         self.resolver = resolver
         self.dial = dial or socket.create_connection
+        self.slots = threading.BoundedSemaphore(max_connections)
         super().__init__(address, ProxyHandler)
+
+    def process_request(self, request, client_address):
+        """Bounded threads: a connection beyond `MAX_CONNECTIONS` is closed
+        at once (logged, never queued)."""
+        if not self.slots.acquire(blocking=False):
+            log_decision(False, "", "-", "-", "connection_limit")
+            self.shutdown_request(request)
+            return
+        try:
+            super().process_request(request, client_address)
+        except BaseException:
+            self.slots.release()
+            raise
+
+    def process_request_thread(self, request, client_address):
+        try:
+            super().process_request_thread(request, client_address)
+        finally:
+            self.slots.release()
 
 
 def main():

@@ -71,7 +71,25 @@ the manifest version (`connectors/tests/test_browser.py`). `/act` (the gated
   `browser` network (shared with `egress-proxy` and the worker — never
   `web`), so it has no route out; `read_only`, tmpfs `/tmp` (HOME and the
   per-call profile), `shm_size: 256m`, `mem_limit: 1g`, `pids_limit: 256`,
-  `cap_drop: ALL`, `no-new-privileges`, the image's non-root `pwuser`.
+  `cap_drop: ALL`, `no-new-privileges`, the image's non-root `pwuser`,
+  `init: true` (reaps a killed call's processes).
+- **No DNS tunnel:** `dns: ["127.0.0.1"]` on the `browser` service. Docker's
+  embedded resolver still answers the compose service names (the browser
+  must find `egress-proxy`), but forwards every other name to the browser
+  container's own loopback, where nothing listens — so a page or a
+  compromised renderer cannot move data out by looking up attacker-chosen
+  names (`<secret>.evil.example`). Chromium needs no DNS of its own: the
+  proxy resolves every host it carries. Tested in
+  `ops/tests/test_compose_no_public_ports.py`.
+- **No secret in a child's environment:** the service takes
+  `BROWSER_SERVICE_TOKEN` out of its environment at start; each call runs
+  in a freshly spawned process whose environment, the Playwright driver's
+  and Chromium's (`launch(env=…)`) are an allowlist (`PATH`, `HOME`,
+  locale, `TZ`, font/XDG paths) — never a token.
+- **Hard wall-clock cap:** each call's process is killed at its deadline
+  + 2 s (`HARD_CAP_GRACE_MS`), below the worker's HTTP timeout (deadline
+  + 5 s), so the sidecar has stopped browsing before the worker gives up;
+  every Playwright step gets only what is left of the deadline.
   Chromium's own sandbox is not used (it needs user namespaces the hardened
   container does not grant); the container is the boundary.
 - Per call: a **fresh Chromium process** and one fresh incognito context,
@@ -95,7 +113,12 @@ the manifest version (`connectors/tests/test_browser.py`). `/act` (the gated
   no DNS rebinding). Anything else is 403 with a closed reason; an unknown
   or expired call is 407. Each decision is one log line (`egress allow|deny
   call=<8 chars> host=… port=… reason=…`) — never a path, query, header or
-  body. Tunnels close after 30 s idle or 50 MB.
+  body. Tunnels close after 30 s idle or 50 MB. A plain-`http://` request is
+  carried **exactly once**: the proxy forwards that one request, relays the
+  answer and closes the client connection — a pipelined or kept-alive
+  second request is never forwarded to the first host's pinned address.
+  At most 64 client connections are served at once (one thread each,
+  below `pids_limit`); one more is closed at accept (`reason=connection_limit`).
 - Friday side (worker): `BROWSER_URL` / `BROWSER_PROXY_URL` refused at boot
   and at call time unless `http://` on loopback or the `browser` /
   `egress-proxy` service (`core/sidecar_url.py`). Before anything leaves:
@@ -145,9 +168,14 @@ the manifest version (`connectors/tests/test_browser.py`). `/act` (the gated
   the worker (`connectors.browser_preflight` task — only the worker shares
   the `browser` network) asks `/healthz` with the token; an empty allowlist
   is WARN.
-- `browser_egress`: the worker registers a probe-only call and the proxy
-  must refuse `CONNECT 10.0.0.1:443` (private) and `CONNECT example.com:443`
-  (off the allowlist) — 403 both, else FAIL.
+- `browser_egress`: the worker registers a probe-only call whose
+  allowlist holds exactly `egress-probe.friday.internal` — a network alias
+  of `egress-proxy` on the `browser` network, i.e. an allowlisted DNS name
+  that resolves to a **private** address. The proxy must refuse
+  `CONNECT egress-probe.friday.internal:443` with reason `private_address`
+  (only the resolved-address filter can refuse it) and
+  `CONNECT example.com:443` with reason `host_not_allowed`. A 403 for any
+  other reason (`refused_dns_failed`, …) or any other status FAILs.
 
 ## Owner steps
 1. Pin both base images in `deploy/docker/.env` (`BROWSER_PLAYWRIGHT_IMAGE`,

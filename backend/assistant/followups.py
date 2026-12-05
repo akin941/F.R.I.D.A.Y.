@@ -230,6 +230,22 @@ def _attachments(result):
     return clean[:4]
 
 
+def _attachment_report(followup, attachments, *, personal):
+    """The bookkeeping of a read whose text the model never consumed (a
+    template fallback): only the attachment references, no size, no text."""
+    from tools.registry import DATA_CLASS_PERSONAL
+
+    return {
+        "tool": followup.tool_name,
+        "source": followup.source,
+        "data_class": DATA_CLASS_PERSONAL if personal else (followup.data_class or ""),
+        "size": 0,
+        "truncated": False,
+        "mode": "async",
+        "attachments": attachments,
+    }
+
+
 def _prompt_version():
     template = (
         PromptTemplate.objects.select_related("active_version").filter(name=PROMPT_NAME).first()
@@ -268,6 +284,13 @@ def compose_followup(followup_id):
         or outcome.data_class == DATA_CLASS_PERSONAL
         or conversation_has_personal_data(conversation)
     )
+    # Phase 17 D4: a stored screenshot the chat shows the owner beside the
+    # follow-up -- kept on every path once the read itself succeeded, the
+    # template fallbacks below included (bookkeeping only, never a prompt).
+    attachments = _attachments(outcome.result)
+    fallback_reads = (
+        [_attachment_report(followup, attachments, personal=personal)] if attachments else None
+    )
     gateway = InferenceGateway()
     prompt_version = _prompt_version()
     refused = ""
@@ -276,7 +299,9 @@ def compose_followup(followup_id):
     elif personal and not gateway.has_eligible_provider(purpose=PURPOSE, personal_data=True):
         refused = "local_model_required"
     if refused:
-        message = _append(conversation, followup, content=_template(refused, label))
+        message = _append(
+            conversation, followup, content=_template(refused, label), reads=fallback_reads
+        )
         _finish(followup, status=Status.FAILED, outcome=refused, message=message)
         return Status.FAILED
     if personal:
@@ -287,7 +312,6 @@ def compose_followup(followup_id):
     )
     report["data_class"] = DATA_CLASS_PERSONAL if personal else (followup.data_class or "")
     report["mode"] = "async"
-    attachments = _attachments(outcome.result)
     if attachments:
         # Phase 17 D4: a stored screenshot the chat shows the owner beside
         # this message -- bookkeeping only, never in the prompt above.
@@ -328,14 +352,18 @@ def compose_followup(followup_id):
         text = (result.text or "").strip()
         if not text:
             message = _append(
-                conversation, followup, content=_template("empty", label), usage=result.usage
+                conversation,
+                followup,
+                content=_template("empty", label),
+                usage=result.usage,
+                reads=fallback_reads,
             )
             _finish(followup, status=Status.FAILED, outcome="empty", message=message)
             return Status.FAILED
         message = _append(conversation, followup, content=text, usage=result.usage, reads=[report])
         _finish(followup, status=Status.DONE, message=message)
         return Status.DONE
-    message = _append(conversation, followup, content=_template(code, label))
+    message = _append(conversation, followup, content=_template(code, label), reads=fallback_reads)
     _finish(followup, status=Status.FAILED, outcome=code, message=message)
     return Status.FAILED
 

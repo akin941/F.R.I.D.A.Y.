@@ -383,3 +383,137 @@ def test_a_withdrawn_call_can_no_longer_connect(server):
 def test_the_proxy_refuses_to_start_without_a_token():
     with pytest.raises(ValueError):
         proxy.EgressProxy(("127.0.0.1", 0), token="short")
+
+
+# --- review hardening: one plain-http request per connection; bounded threads ---
+
+
+class KeepAlive:
+    """An upstream that answers the first request with a complete
+    `Content-Length` response and keeps the connection open, recording
+    every byte it receives afterwards (the stand-in for a keep-alive site
+    that would happily serve a second request)."""
+
+    def __init__(self):
+        self.listener = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        self.listener.bind(("127.0.0.1", 0))
+        self.listener.listen(8)
+        self.received = []
+        threading.Thread(target=self._serve, daemon=True).start()
+
+    def _serve(self):
+        while True:
+            try:
+                conn, _ = self.listener.accept()
+            except OSError:
+                return
+            with conn:
+                conn.settimeout(1.5)
+                first = True
+                while True:
+                    try:
+                        data = conn.recv(65536)
+                    except OSError:
+                        break
+                    if not data:
+                        break
+                    self.received.append(data)
+                    if first:
+                        first = False
+                        conn.sendall(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nhi")
+
+    @property
+    def address(self):
+        return self.listener.getsockname()
+
+
+def _drain(sock):
+    data = b""
+    while True:
+        try:
+            chunk = sock.recv(1024)
+        except OSError:
+            return data
+        if not chunk:
+            return data
+        data += chunk
+
+
+def test_a_second_request_on_the_same_client_connection_is_not_forwarded():
+    upstream = KeepAlive()
+    dialled = []
+
+    def dial(address, timeout):
+        dialled.append(address)
+        return socket.create_connection(upstream.address, timeout=timeout)
+
+    instance = proxy.EgressProxy(
+        ("127.0.0.1", 0), token=TOKEN, resolver=_resolver({"example.org": [PUBLIC]}), dial=dial
+    )
+    threading.Thread(target=instance.serve_forever, daemon=True).start()
+    try:
+        _register(instance)
+        first = (
+            "GET http://example.org/one HTTP/1.1\r\nHost: example.org\r\n"
+            f"Proxy-Authorization: {_basic()}\r\nProxy-Connection: keep-alive\r\n\r\n"
+        ).encode()
+        second = (
+            "GET http://example.org/two HTTP/1.1\r\nHost: example.org\r\n"
+            f"Proxy-Authorization: {_basic()}\r\n\r\n"
+        ).encode()
+        with socket.create_connection(instance.server_address, timeout=5) as sock:
+            # Pipelined: both requests in one write ...
+            sock.sendall(first + second)
+            head = sock.recv(1024)
+            assert head.startswith(b"HTTP/1.1 200 OK")
+            # ... and another after the answer, as a kept-alive client would.
+            try:
+                sock.sendall(second)
+            except OSError:
+                pass
+            _drain(sock)
+        joined = b"".join(upstream.received)
+        assert b"GET /one HTTP/1.1" in joined
+        assert b"/two" not in joined
+        assert dialled == [(PUBLIC, 80)]
+    finally:
+        instance.shutdown()
+        instance.server_close()
+        upstream.listener.close()
+
+
+def _wait_for(predicate, tries=100):
+    for _ in range(tries):
+        if predicate():
+            return True
+        threading.Event().wait(0.05)
+    return predicate()
+
+
+def test_connections_beyond_the_cap_are_closed_at_accept(caplog):
+    instance = proxy.EgressProxy(("127.0.0.1", 0), token=TOKEN, max_connections=2)
+    threading.Thread(target=instance.serve_forever, daemon=True).start()
+    held = []
+    try:
+        # Two idle connections take both slots (their handler threads wait
+        # for a request line).
+        for _ in range(2):
+            held.append(socket.create_connection(instance.server_address, timeout=5))
+        assert _wait_for(lambda: instance.slots._value == 0)
+        with caplog.at_level("INFO", logger="friday.egress"):
+            with socket.create_connection(instance.server_address, timeout=5) as extra:
+                try:
+                    extra.sendall(b"GET /healthz HTTP/1.1\r\nHost: x\r\n\r\n")
+                except OSError:
+                    pass
+                assert _drain(extra) == b""
+        assert any("reason=connection_limit" in r.getMessage() for r in caplog.records)
+    finally:
+        for sock in held:
+            sock.close()
+    try:
+        # The slots come back when the held connections end.
+        assert _wait_for(lambda: instance.slots._value == 2)
+    finally:
+        instance.shutdown()
+        instance.server_close()

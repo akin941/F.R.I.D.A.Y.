@@ -4764,8 +4764,11 @@ def _check_browser_sidecar(cache):
 
 def _check_browser_egress(cache):
     """Phase 17 D4/D10: with a `browser` binding on, the egress proxy
-    refuses a CONNECT to a private address and to a host off the call's
-    allowlist (asked by the worker with a probe-only registration)."""
+    refuses a CONNECT to an allowlisted name that resolves to a private
+    address (`private_address`: the resolved-address filter itself) and to
+    a host off the call's allowlist (`host_not_allowed`), asked by the
+    worker with a probe-only registration. A refusal for another reason is
+    reported as `refused_<reason>` and FAILs."""
     name = "browser_egress"
     if not _browser_bindings():
         return CheckResult(name, PASS, "not enabled (no `browser` binding switched on)")
@@ -4777,7 +4780,10 @@ def _check_browser_egress(cache):
     private, other = egress.get("private"), egress.get("not_allowlisted")
     if private == "refused" and other == "refused":
         return CheckResult(
-            name, PASS, "the proxy refused a private address and a host off the allowlist"
+            name,
+            PASS,
+            "the proxy refused an allowlisted name resolving to a private address "
+            "(private_address) and a host off the allowlist (host_not_allowed)",
         )
     return CheckResult(
         name,

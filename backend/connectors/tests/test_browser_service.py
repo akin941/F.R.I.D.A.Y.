@@ -96,7 +96,9 @@ class FakeEngine:
 @pytest.fixture
 def running():
     engine = FakeEngine()
-    instance = service.BrowserService(("127.0.0.1", 0), token=TOKEN, engine=engine)
+    instance = service.BrowserService(
+        ("127.0.0.1", 0), token=TOKEN, engine=engine, runner=service.run_inline
+    )
     threading.Thread(target=instance.serve_forever, daemon=True).start()
     base = f"http://127.0.0.1:{instance.server_address[1]}"
     yield base, engine, instance
@@ -169,3 +171,98 @@ def test_the_service_never_imports_playwright_until_a_real_call():
 def test_the_service_refuses_to_start_without_a_token():
     with pytest.raises(ValueError):
         service.BrowserService(("127.0.0.1", 0), token="", engine=FakeEngine())
+
+
+# --- review hardening: no secret in the children's environment; a hard cap ---
+
+
+def test_the_token_is_taken_out_of_the_environment():
+    environ = {"BROWSER_SERVICE_TOKEN": TOKEN, "PATH": "/usr/bin"}
+    assert service.take_token(environ) == TOKEN
+    assert environ == {"PATH": "/usr/bin"}
+
+
+def test_children_get_only_the_allowlisted_environment():
+    environ = {
+        "PATH": "/usr/bin",
+        "HOME": "/tmp",
+        "LANG": "C.UTF-8",
+        "BROWSER_SERVICE_TOKEN": TOKEN,
+        "BROWSER_PROXY_TOKEN": "p" * 40,
+        "AWS_SECRET_ACCESS_KEY": "x",
+        "BROWSER_PROXY_SERVER": "http://egress-proxy:3128",
+    }
+    assert service.child_env(environ) == {"PATH": "/usr/bin", "HOME": "/tmp", "LANG": "C.UTF-8"}
+
+
+def test_the_budget_runs_out():
+    now = [100.0]
+    budget = service.Budget(2_000, clock=lambda: now[0])
+    assert budget.ms() == 2_000
+    assert budget.ms(500) == 500
+    now[0] = 101.5
+    assert budget.ms() == 500
+    now[0] = 102.0
+    with pytest.raises(ServiceError) as exc:
+        budget.ms()
+    assert exc.value.code == "timeout"
+
+
+def test_the_sidecar_cap_is_below_the_workers_http_timeout():
+    from connectors.bridges import browser as bridge
+
+    assert service.HARD_CAP_GRACE_MS / 1000 < bridge.SIDECAR_HTTP_MARGIN_SECONDS
+    assert bridge.DEADLINE_SECONDS * 1000 <= service.MAX_TIMEOUT_MS
+
+
+def _capped_call(timeout_ms=1_000):
+    return dict(validate_request(dict(CALL)), timeout_ms=timeout_ms)
+
+
+def test_the_hard_cap_kills_a_call_that_ignores_its_budget(monkeypatch):
+    from connectors.tests.browser_fakes import SleepyEngine
+
+    monkeypatch.setattr(service, "HARD_CAP_GRACE_MS", 500)
+    started = __import__("time").monotonic()
+    with pytest.raises(ServiceError) as exc:
+        service.run_capped(SleepyEngine(), "render", _capped_call(1_000))
+    assert exc.value.code == "timeout"
+    assert __import__("time").monotonic() - started < 15
+
+
+def test_a_capped_call_returns_its_result_in_a_scrubbed_environment(monkeypatch):
+    from connectors.tests.browser_fakes import EnvEngine
+
+    monkeypatch.setenv("BROWSER_SERVICE_TOKEN", TOKEN)
+    monkeypatch.setenv("SOME_SECRET_KEY", "x")
+    result = service.run_capped(EnvEngine(), "render", _capped_call(20_000))
+    names = result["html"].split()
+    assert "BROWSER_SERVICE_TOKEN" not in names and "SOME_SECRET_KEY" not in names
+    assert set(names) <= set(service.CHILD_ENV_NAMES)
+
+
+@pytest.mark.parametrize(
+    "engine_name, code",
+    [("FailingEngine", "navigation_failed"), ("RefusingEngine", "too_large")],
+)
+def test_capped_failures_are_closed_codes(engine_name, code):
+    from connectors.tests import browser_fakes
+
+    with pytest.raises(ServiceError) as exc:
+        service.run_capped(getattr(browser_fakes, engine_name)(), "render", _capped_call(20_000))
+    assert exc.value.code == code
+
+
+def test_chromium_is_launched_without_the_containers_environment(monkeypatch):
+    from connectors.tests.browser_fakes import install_fake_playwright
+
+    fake = install_fake_playwright(monkeypatch)
+    monkeypatch.setenv("BROWSER_SERVICE_TOKEN", TOKEN)
+    engine = service.PlaywrightEngine("http://egress-proxy:3128")
+    result = engine.render(_capped_call(20_000))
+    assert result["final_url"] == CALL["url"]
+    launch = fake.launches[0]
+    assert "BROWSER_SERVICE_TOKEN" not in launch["env"]
+    assert set(launch["env"]) <= set(service.CHILD_ENV_NAMES)
+    assert 0 < launch["timeout"] <= 20_000
+    assert launch["proxy"] == {"server": "http://egress-proxy:3128", "bypass": ""}
