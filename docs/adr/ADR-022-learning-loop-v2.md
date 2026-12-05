@@ -72,7 +72,9 @@ which makes a content check before any insert a precondition.
      never inside a fenced code block, and never for a row that fetches
      anything (a network command or `$(`): such a row is read as shell. A
      table row is never joined with a following table row (a tool-listing
-     table is not one command), and decoded or Python-fetched data piped
+     table is not one command), but a `|`-led line that is no table row
+     (`| sh`, `|sh`: no cell text between two pipes) is the rest of the
+     pipe above it and joins (scanner v2); and decoded or Python-fetched data piped
      into a shell (`base64 -d | sh`, `python -c "…urllib…" | sh`) is
      dangerous on any line, a table row included. The
      line-anchored `shutdown/reboot` rule does not run on the folded copy

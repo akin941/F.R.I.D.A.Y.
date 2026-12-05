@@ -26,13 +26,13 @@ def test_skills_scan_passes_warns_when_behind_and_fails_on_dangerous(monkeypatch
     skill = active_skill(workspace, owner)
     assert _row().status == "pass"
     # A rule bump the beat has not run for: computed in memory, not stored.
-    monkeypatch.setattr(scanner, "SCANNER_VERSION", 2)
+    monkeypatch.setattr(scanner, "SCANNER_VERSION", scanner.SCANNER_VERSION + 1)
     before = SkillVersionScan.objects.count()
     row = _row()
     assert row.status == "warn" and "scan beat behind" in row.detail
     assert SkillVersionScan.objects.count() == before
     # A rule that now finds the approved body dangerous.
-    monkeypatch.setattr(scanner, "SCANNER_VERSION", 3)
+    monkeypatch.setattr(scanner, "SCANNER_VERSION", scanner.SCANNER_VERSION + 1)
     monkeypatch.setattr(
         scanner, "_DESTRUCTIVE", (*scanner._DESTRUCTIVE, re.compile(r"bir cümlelik özet"))
     )
