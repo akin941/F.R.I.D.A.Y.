@@ -34,6 +34,11 @@ export function snippetParts(
   start: string,
   stop: string,
 ): { text: string; highlight: boolean }[] {
+  // An empty marker would match at every index and never advance the loop:
+  // without both markers the snippet is shown as plain text.
+  if (!start || !stop) {
+    return snippet ? [{ text: snippet, highlight: false }] : [];
+  }
   const parts: { text: string; highlight: boolean }[] = [];
   let rest = snippet;
   while (rest.length > 0) {

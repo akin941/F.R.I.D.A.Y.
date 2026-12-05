@@ -201,6 +201,31 @@ def test_oversized_body(mcp_token):
     big = json.dumps({"jsonrpc": "2.0", "id": 1, "method": "ping", "params": {"x": "a" * 300000}})
     response = bearer(mcp_token).post(URL, data=big, content_type="application/json")
     assert response.status_code == 413
+    assert json.loads(response.content) == {
+        "jsonrpc": "2.0",
+        "id": None,
+        "error": {"code": -32600, "message": "Request too large"},
+    }
+
+
+def test_an_oversized_declared_length_is_refused_before_the_body_is_read(
+    mcp_token, settings, monkeypatch
+):
+    """The 256 KB cap is checked against `Content-Length` first: the body
+    is never read, and a body beyond Django's own upload cap still gets
+    the JSON-RPC 413 (not Django's plain 400)."""
+    from django.core.handlers.wsgi import WSGIRequest
+
+    settings.DATA_UPLOAD_MAX_MEMORY_SIZE = 300_000
+
+    def never(self):
+        raise AssertionError("the body must not be read")
+
+    big = json.dumps({"jsonrpc": "2.0", "id": 1, "method": "ping", "params": {"x": "a" * 400_000}})
+    monkeypatch.setattr(WSGIRequest, "body", property(never))
+    response = bearer(mcp_token).post(URL, data=big, content_type="application/json")
+    assert response.status_code == 413
+    assert json.loads(response.content)["error"]["code"] == -32600
 
 
 def test_get_has_no_sse_stream(mcp_token):

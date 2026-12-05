@@ -184,6 +184,19 @@ def test_finds_typed_and_spoken_turns_of_my_own_conversations(owner, personal):
     assert all(f"{HIGHLIGHT_START}" in hit.snippet for hit in hits)
 
 
+def test_stored_marker_characters_never_fake_a_highlight(owner, personal):
+    """Review minor (closeout): a message that itself contains the private-use
+    highlight markers cannot fake or unbalance a highlight -- they are
+    stripped from the text before `ts_headline` marks the real match."""
+    conversation = _conversation(personal, owner)
+    start, stop = HIGHLIGHT_START, HIGHLIGHT_STOP
+    _message(conversation, f"{start}sahte{stop} vurgu ve {stop}zeppelin{start}")
+    (hit,) = search_messages(actor=owner, workspace=personal, q="zeppelin")
+    assert hit.snippet.count(HIGHLIGHT_START) == hit.snippet.count(HIGHLIGHT_STOP) == 1
+    assert f"{HIGHLIGHT_START}zeppelin{HIGHLIGHT_STOP}" in hit.snippet
+    assert "sahte vurgu" in search.plain_snippet(hit.snippet)
+
+
 def test_ranked_by_relevance_then_newest(owner, personal):
     conversation = _conversation(personal, owner)
     once = _message(conversation, "kiwi bir kez geçiyor ve başka birçok kelime de var burada")
