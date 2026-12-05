@@ -13,7 +13,7 @@ Every outside contact goes through a module-level seam (`http_get`,
 `served_spki_sha256`, `node_conformance_drift`, `gateway_factory`,
 `pin_report`, `run_command`, `node_conformance_case_counts`,
 `escape_suite_report`, `approve_request_source`, `drf_routes`,
-`friday_voice_dir`) so the unit tests replace exactly that and
+`friday_voice_dir`, `web_search_probe`) so the unit tests replace exactly that and
 nothing else -- no test reaches a real provider, MCP server, browser or
 broker.
 
@@ -309,6 +309,14 @@ def pin_report(manifest, *, timeout):
     from connectors.services import live_pin_report
 
     return live_pin_report(manifest, timeout=timeout)
+
+
+def web_search_probe(*, timeout):
+    """Phase 17 D2: the number of usable hits the SearXNG sidecar returns
+    for a fixed, non-personal query. `ConnectorError` propagates."""
+    from connectors.bridges.web_search import probe
+
+    return probe(timeout=timeout)
 
 
 def run_command(argv, *, timeout):
@@ -4634,9 +4642,58 @@ def _check_session_search_index():
     return CheckResult(name, PASS, f"{INDEX_NAME} present and used by the search plan")
 
 
+def _check_web_search():
+    """Phase 17 D2/D10: with a `web` binding switched on, the SearXNG
+    sidecar answers one fixed, non-personal probe query (seam
+    `web_search_probe`; no workspace's rate budget is spent). No binding ->
+    PASS "not enabled" (the sidecar's `search` profile is off by default).
+    Closed codes only, never upstream text."""
+    from connectors.bridges import web_search
+    from connectors.manifest import get_manifest
+    from connectors.mcp_client import ConnectorError
+    from connectors.models import ConnectorBinding
+
+    name = "web_search"
+    enabled = ConnectorBinding.objects.filter(connector="web", enabled=True).count()
+    if not enabled:
+        return CheckResult(name, PASS, "not enabled (no `web` binding switched on)")
+    manifest = get_manifest("web")
+    if manifest is None or any(
+        policy.schema_sha256 != web_search.shape_pin() for policy in manifest.tools
+    ):
+        return CheckResult(name, FAIL, "web_search pin does not match its declared shape")
+    try:
+        web_search.search_endpoint()
+    except ConnectorError:
+        return CheckResult(
+            name, FAIL, "WEB_SEARCH_URL refused (http:// on loopback or `searxng` only)"
+        )
+    try:
+        hits = web_search_probe(timeout=_timeout())
+    except ConnectorError as exc:
+        return CheckResult(
+            name,
+            FAIL,
+            f"SearXNG did not answer the probe ({exc.code}); start it with "
+            "`docker compose --profile search up -d searxng`",
+        )
+    if not hits:
+        return CheckResult(
+            name, WARN, "SearXNG answered but returned no usable result (engines unreachable?)"
+        )
+    return CheckResult(
+        name, PASS, f"{enabled} binding(s); SearXNG answered the probe with {hits} result(s)"
+    )
+
+
 def check_agent_tools():
-    """Phase 17 D10 (agent tools), read-only (database only)."""
-    return [_guarded("session_search_index", _check_session_search_index)]
+    """Phase 17 D10 (agent tools), read-only: `session_search_index`
+    (database only) and `web_search` (one probe query to the local SearXNG
+    sidecar when a `web` binding is on)."""
+    return [
+        _guarded("session_search_index", _check_session_search_index),
+        _guarded("web_search", _check_web_search),
+    ]
 
 
 CHECKS = (

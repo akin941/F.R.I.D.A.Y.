@@ -164,10 +164,16 @@ services:
       AI_COMPRESSION_PURPOSES: "${AI_COMPRESSION_PURPOSES:-}"
       AI_COMPRESSION_URL: "${AI_COMPRESSION_URL:-http://compressor:8080/compress}"
       AI_COMPRESSION_TIMEOUT_MS: "${AI_COMPRESSION_TIMEOUT_MS:-300}"
+      # Web search (Phase 17 D2, ADR-021, docs/mcp/web.md): the SearXNG
+      # sidecar's internal URL (settings accept only loopback or `searxng`).
+      # Used only while a `web` binding is on and the `search` profile runs.
+      WEB_SEARCH_URL: "${WEB_SEARCH_URL:-http://searxng:8080}"
+      WEB_SEARCH_PER_HOUR: "${WEB_SEARCH_PER_HOUR:-60}"
     # `connectors`: the internal network the MCP sidecars listen on (web
     # runs connector reads in the chat request thread). `compression`: the
     # internal network of the `compressor` sidecar (gateway stage, D11).
-    networks: ["default", "connectors", "compression"]
+    # `search`: the internal network of the SearXNG sidecar (P17 D2).
+    networks: ["default", "connectors", "compression", "search"]
     depends_on:
       postgres:
         condition: service_healthy
@@ -207,7 +213,8 @@ services:
     # Connector writes, pin checks and health checks run here (Celery);
     # background gateway calls may use the compression stage too. Signal
     # replies (Phase 16 D5) go to the signal-cli sidecar over `signal`.
-    networks: ["default", "connectors", "compression", "signal"]
+    # Web searches from flows (Phase 17 D2) reach SearXNG over `search`.
+    networks: ["default", "connectors", "compression", "signal", "search"]
     depends_on:
       postgres:
         condition: service_healthy
@@ -384,6 +391,43 @@ services:
     networks: ["signal", "signal-egress"]
     restart: unless-stopped
 
+  # Web search (Phase 17 D2, ADR-021, docs/mcp/web.md): a SearXNG metasearch
+  # instance answering only Friday's `web_search` read (JSON format). Off by
+  # default -- `docker compose --profile search up -d searxng` (~256 MB; not
+  # run together with the voice or `signal` profiles on the 8 GB Mac). NO
+  # published port: only `web` and `worker` reach it, over the internal
+  # `search` network (no route out); `search-egress` is its own way to the
+  # search engines. Settings come read-only from deploy/searxng/settings.yml
+  # (JSON on, limiter and image proxy off, a short engine list). The image
+  # is the owner's reviewed, digest-pinned choice
+  # (SEARXNG_IMAGE=repo@sha256:..., set in deploy/docker/.env); unset, the
+  # service has no image and the profile refuses to start. It must run as
+  # its own unprivileged user (every capability is dropped). SEARXNG_SECRET
+  # (`make secrets`) replaces the settings file's placeholder key, which
+  # SearXNG refuses to start with.
+  searxng:
+    profiles: ["search"]
+    image: "${SEARXNG_IMAGE:-}"
+    environment:
+      SEARXNG_SECRET: "${SEARXNG_SECRET:-}"
+      SEARXNG_BASE_URL: "http://searxng:8080/"
+      SEARXNG_PORT: "8080"
+      SEARXNG_BIND_ADDRESS: "0.0.0.0"
+    volumes:
+      - ../searxng/settings.yml:/etc/searxng/settings.yml:ro
+    read_only: true
+    cap_drop: ["ALL"]
+    security_opt: ["no-new-privileges:true"]
+    # The entrypoint writes its generated files next to settings.yml, so
+    # /etc/searxng is a small tmpfs with the read-only settings file on top.
+    tmpfs:
+      - "/tmp:rw,noexec,nosuid,nodev,size=32m"
+      - "/etc/searxng:rw,noexec,nosuid,nodev,size=1m"
+      - "/var/cache/searxng:rw,noexec,nosuid,nodev,size=32m"
+    mem_limit: 256m
+    networks: ["search", "search-egress"]
+    restart: unless-stopped
+
   postgres:
     image: pgvector/pgvector:pg16
     environment:
@@ -446,3 +490,9 @@ networks:
     internal: true
   # signal-cli's own way out to Signal's servers; no Friday service joins.
   signal-egress: {}
+  # Web search (Phase 17 D2): SearXNG and its two clients (web, worker)
+  # only; no route out.
+  search:
+    internal: true
+  # SearXNG's own way out to the search engines; no Friday service joins.
+  search-egress: {}

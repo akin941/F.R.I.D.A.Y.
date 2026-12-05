@@ -9,6 +9,7 @@ import environ
 from django.core.exceptions import ImproperlyConfigured
 
 from core import legacy_env
+from core.sidecar_url import SidecarUrlRefused, sidecar_base_url
 
 BASE_DIR = Path(__file__).resolve().parent.parent.parent
 
@@ -1534,3 +1535,28 @@ CONNECTOR_HTTP_PER_MINUTE = env.int("CONNECTOR_HTTP_PER_MINUTE", default=30)
 # Branch 5: drafts the assistant may write per workspace per day (each is
 # one `flows.draft` gateway call); more is refused with 429.
 FLOWS_DRAFTS_PER_DAY = env.int("FLOWS_DRAFTS_PER_DAY", default=20)
+
+# --- Web search (Phase 17 D2, ADR-021) ---
+# The `web` connector's `web_search` read asks a local SearXNG sidecar
+# (compose profile `search`, off by default). Only http:// on loopback or
+# the compose service `searxng` is accepted (the Signal D5 rule): any other
+# host would carry every search query somewhere the owner did not choose.
+WEB_SEARCH_URL = env("WEB_SEARCH_URL", default="http://searxng:8080")
+try:
+    sidecar_base_url(WEB_SEARCH_URL, service="searxng", default_port=8080)
+except SidecarUrlRefused as exc:
+    raise ImproperlyConfigured(
+        f"WEB_SEARCH_URL must be http:// on loopback or the `searxng` service ({exc})."
+    ) from None
+# The search backend: only `searxng` in v1. A keyed provider (Brave, Tavily
+# through the credential vault) is deferred; adding one is a reviewed change.
+WEB_SEARCH_PROVIDER = env("WEB_SEARCH_PROVIDER", default="searxng")
+if WEB_SEARCH_PROVIDER not in ("searxng",):
+    raise ImproperlyConfigured("WEB_SEARCH_PROVIDER must be 'searxng'.")
+# Searches per workspace per hour (fixed window; more fail `rate_limited`).
+WEB_SEARCH_PER_HOUR = env.int("WEB_SEARCH_PER_HOUR", default=60)
+if WEB_SEARCH_PER_HOUR < 1:
+    raise ImproperlyConfigured("WEB_SEARCH_PER_HOUR must be at least 1.")
+# One search's deadline in seconds (SearXNG's own engine timeouts are
+# shorter; deploy/searxng/settings.yml).
+WEB_SEARCH_TIMEOUT_SECONDS = env.int("WEB_SEARCH_TIMEOUT_SECONDS", default=10)
