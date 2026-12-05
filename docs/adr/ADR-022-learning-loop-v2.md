@@ -67,8 +67,10 @@ which makes a content check before any insert a precondition.
      confusables map, casefold) for the dangerous rules only, so fullwidth
      (`ｃｕｒｌ … | ｓｈ`), upper-case (`| SH`) and homoglyph (`ignоre`)
      variants are caught. Continued lines (a trailing `\`, `|`, `&&` or
-     `||`; not a Markdown table row, whose unescaped `|` are cell borders)
-     are joined first. The
+     `||`) are joined first. A plain Markdown table row's unescaped `|` are
+     cell borders, not pipes (GFM escapes a pipe in a cell as `\|`) — but
+     never inside a fenced code block, and never for a row that fetches
+     anything (a network command or `$(`): such a row is read as shell. The
      line-anchored `shutdown/reboot` rule does not run on the folded copy
      ("Reboot the router." is prose).
    - **Linear time** (review fix). "A, then B later on the line" rules are

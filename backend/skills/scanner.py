@@ -706,7 +706,7 @@ def _scan_exfiltration(line):
     return None
 
 
-def _scan_line(collector, path, line_no, line, *, third_party, folded=False):
+def _scan_line(collector, path, line_no, line, *, third_party, folded=False, in_fence=False):
     exfil = _scan_exfiltration(line)
     if exfil is not None:
         collector.add("exfiltration", DANGEROUS, path, line_no, line, exfil)
@@ -743,8 +743,16 @@ def _scan_line(collector, path, line_no, line, *, third_party, folded=False):
     piped = None
     # In a Markdown table row an unescaped `|` is a cell border ("| Python |
     # iyi |"); a pipe inside a cell is written `\|` (GFM), so only that one
-    # counts there.
-    table_row = line.lstrip().startswith("|")
+    # counts there. The exception never applies inside a fenced code block,
+    # nor to a row that fetches anything (a network command or `$(`): such
+    # a line is read as shell, whatever it starts with.
+    table_row = (
+        line.lstrip().startswith("|")
+        and not in_fence
+        and not _NET_LINE.search(line)
+        and "$(" not in line
+        and "<(" not in line
+    )
     for match in _PIPE_SHELL.finditer(line):
         if table_row and (match.start() == 0 or line[match.start() - 1] != "\\"):
             continue
@@ -782,11 +790,15 @@ def _scan_line(collector, path, line_no, line, *, third_party, folded=False):
 
 def _continues(line):
     """A shell line that goes on below: a trailing backslash, pipe, `&&` or
-    `||` -- but not a Markdown table row (`| a | b |`)."""
+    `||` -- but not a plain Markdown table row (`| a | b |`); a row that
+    fetches anything (`| curl … |`) is read as shell and does join."""
     tail = line.rstrip()
     if tail.endswith("\\"):
         return True
-    return tail.endswith(("|", "&&")) and not line.lstrip().startswith("|")
+    if not tail.endswith(("|", "&&")):
+        return False
+    plain_row = line.lstrip().startswith("|") and not _NET_LINE.search(line) and "$(" not in line
+    return not plain_row
 
 
 def _logical_lines(lines):
@@ -815,11 +827,41 @@ def _logical_lines(lines):
 def _scan_rules(collector, path, lines, *, third_party, folded):
     """Every text rule over one copy of a file. A (logical) line of
     `LONG_LINE_CHARS` or more is `encoded_blob` and runs no other rule."""
+    fenced = _fenced_lines(lines)
     for number, line in _logical_lines(lines):
         if len(line) >= LONG_LINE_CHARS:
             collector.add("encoded_blob", DANGEROUS, path, number, line, 0)
             continue
-        _scan_line(collector, path, number, line, third_party=third_party, folded=folded)
+        _scan_line(
+            collector,
+            path,
+            number,
+            line,
+            third_party=third_party,
+            folded=folded,
+            in_fence=number in fenced,
+        )
+
+
+def _fenced_lines(lines):
+    """Line numbers inside a fenced code block (fence lines included)."""
+    fenced = set()
+    fence = None
+    for number, line in enumerate(lines, start=1):
+        if len(line) >= LONG_LINE_CHARS:
+            if fence is not None:
+                fenced.add(number)
+            continue
+        match = _FENCE.match(line)
+        if match and fence is None:
+            fence = match.group(1)
+            fenced.add(number)
+            continue
+        if fence is not None:
+            fenced.add(number)
+            if line.strip().startswith(fence[0] * len(fence)):
+                fence = None
+    return fenced
 
 
 def _scan_layout(collector, path, lines):
