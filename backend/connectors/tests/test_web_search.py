@@ -91,8 +91,9 @@ def test_the_manifest_is_a_personal_only_firm_read_with_a_matching_pin():
     assert manifest.workspace_types == frozenset({"personal"})
     assert manifest.read_channels == frozenset({CHANNEL_WEB})
     assert manifest.writes == ()
-    (policy,) = manifest.tools
-    assert policy.name == "web_search" and policy.flow_read is True
+    assert [tool.name for tool in manifest.tools] == ["web_search", "web_fetch"]
+    policy = manifest.get_tool("web_search")
+    assert policy.flow_read is True and policy.accepts_context is True
     assert policy.schema_sha256 == web.SEARCH_PIN == web_search.shape_pin()
     spec = get_read_tool("web_search")
     assert spec.source == "web"
@@ -400,8 +401,8 @@ def test_a_pin_mismatch_refuses(on, workspace, owner, searxng, monkeypatch):
 
 
 def test_health_check_makes_no_request(searxng):
-    health = web_search.BRIDGE.check_health(get_manifest("web"), timeout=1)
-    assert health.tools == {"web_search": "ok"}
+    health = web.BRIDGE.check_health(get_manifest("web"), timeout=1)
+    assert health.tools == {"web_search": "ok", "web_fetch": "ok"}
     assert searxng.requests == []
 
 

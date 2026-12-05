@@ -34,7 +34,6 @@ import hashlib
 import json
 import re
 import time
-from dataclasses import dataclass
 from urllib.parse import urlsplit
 
 import httpx
@@ -42,7 +41,6 @@ from django.conf import settings
 from django.core.cache import cache
 
 from connectors import http_guard
-from connectors.bridges import NativeHealth
 from connectors.bridges import http as http_bridge
 from connectors.mcp_client import CallResult, ConnectorError
 from core.sidecar_url import SidecarUrlRefused, sidecar_base_url
@@ -250,54 +248,24 @@ def probe(*, timeout) -> int:
     return len(search(PROBE_QUERY, max_results=MAX_RESULTS, timeout=timeout))
 
 
-@dataclass(frozen=True)
-class WebSearchBridge:
-    """The `BRIDGE` of `connectors.manifests.web`."""
-
-    server_name: str = "searxng"
-    needs_workspace: bool = True
-
-    def call_tool(
-        self,
-        manifest,
-        *,
-        server_tool,
-        arguments,
-        schema_sha256,
-        timeout,
-        workspace=None,
-        write=False,
-    ):
-        if server_tool != SERVER_TOOL or write:
-            raise ConnectorError("tool_missing")
-        if schema_sha256 != shape_pin():
-            raise ConnectorError("pin_mismatch")
-        if workspace is None:
-            raise ConnectorError("not_allowed")
-        search_endpoint()  # not configured -> refused before the budget is spent
-        _take_rate_slot(workspace)
-        hits = search(
-            arguments.get("query", ""),
-            max_results=arguments.get("max_results") or DEFAULT_RESULTS,
-            language=arguments.get("language") or "",
-            timeout=timeout,
-        )
-        return CallResult(
-            texts=(),
-            structured={"results": hits},
-            is_error=False,
-            dropped_blocks=0,
-            listing=None,
-        )
-
-    def check_health(self, manifest, *, timeout):
-        """No network call (the preflight row probes the sidecar): a tool
-        is `ok` when its pin still matches the declared shape."""
-        tools = {
-            policy.name: "ok" if policy.schema_sha256 == shape_pin() else "mismatch"
-            for policy in manifest.tools
-        }
-        return NativeHealth(self.server_name, "1", tools=tools)
-
-
-BRIDGE = WebSearchBridge()
+def call(*, arguments, schema_sha256, timeout, workspace):
+    """The `search` operation of the `web` bridge (`connectors.bridges.web`)."""
+    if schema_sha256 != shape_pin():
+        raise ConnectorError("pin_mismatch")
+    if workspace is None:
+        raise ConnectorError("not_allowed")
+    search_endpoint()  # not configured -> refused before the budget is spent
+    _take_rate_slot(workspace)
+    hits = search(
+        arguments.get("query", ""),
+        max_results=arguments.get("max_results") or DEFAULT_RESULTS,
+        language=arguments.get("language") or "",
+        timeout=timeout,
+    )
+    return CallResult(
+        texts=(),
+        structured={"results": hits},
+        is_error=False,
+        dropped_blocks=0,
+        listing=None,
+    )

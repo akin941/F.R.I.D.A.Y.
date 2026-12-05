@@ -107,13 +107,28 @@ def proposable_gated_tools() -> list[str]:
 
 
 def readable_tools(workspace) -> list[str]:
-    """Read tools a v1 flow may name in this workspace: sync, context-free,
-    allowed over the web channel and available (bound) here."""
+    """Read tools a v1 flow may name in this workspace: sync, allowed over
+    the web channel and available (bound) here; a context read only when it
+    opts into `flow_context` (Phase 17 D3: the web tools)."""
     return [
         spec.name
         for spec in registry.list_read_tools(workspace=workspace, channel=READ_CHANNEL)
-        if spec.mode == registry.READ_MODE_SYNC and not spec.accepts_context
+        if spec.mode == registry.READ_MODE_SYNC and (not spec.accepts_context or spec.flow_context)
     ]
+
+
+def literal_argument_text(args) -> str:
+    """The step's argument strings that contain no template, joined: what
+    a `flow_context` read gets as `ToolCallContext.source_text` (Phase 17
+    D3). A value rendered from an earlier step's output is never in it, so
+    the web tools' "the owner wrote this URL" rule holds in a flow too."""
+    if not isinstance(args, dict):
+        return ""
+    return "\n".join(
+        value
+        for value in args.values()
+        if isinstance(value, str) and not templates.TEMPLATE_RE.search(value)
+    )
 
 
 def _size(value) -> int:
@@ -313,10 +328,21 @@ class Engine:
         spec = registry.get_read_tool(step["tool"])
         if spec is None:
             raise StepFailed("read_refused")
-        args = templates.render(step.get("args", {}), context, extra_roots=extra)
+        raw_args = step.get("args", {})
+        args = templates.render(raw_args, context, extra_roots=extra)
+        call_context = None
+        if spec.accepts_context:
+            if not spec.flow_context:
+                raise StepFailed("read_refused")
+            call_context = registry.ToolCallContext(source_text=literal_argument_text(raw_args))
         try:
             result = registry.run_read_tool(
-                spec, workspace=self.workspace, actor=self.actor, args=args, channel=self.channel
+                spec,
+                workspace=self.workspace,
+                actor=self.actor,
+                args=args,
+                channel=self.channel,
+                context=call_context,
             )
         except registry.ReadToolError:
             raise StepFailed("read_refused") from None

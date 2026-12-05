@@ -84,6 +84,10 @@ class ConnectorError(Exception):
             # Phase 15 D3 (declarative HTTP bridges): the per-manifest rate
             # limit or an upstream 429 refused the call.
             "rate_limited",
+            # Phase 17 D3 (`web_fetch`): a page that is not html/plain text,
+            # or larger than the streamed byte cap.
+            "unsupported_content",
+            "too_large",
         }
     )
 

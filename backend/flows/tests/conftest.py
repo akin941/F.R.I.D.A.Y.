@@ -51,6 +51,7 @@ class FakeRead:
         available=True,
         mode="sync",
         accepts_context=False,
+        flow_context=False,
         scope_fields=None,
         channels=frozenset({"web", "flow"}),
     ):
@@ -59,6 +60,7 @@ class FakeRead:
         self.result = registry.ReadResult(text="ok", structured={"items": []})
         self.error = None
         self.calls = []
+        self.contexts = []
         self.on_call = None
         self.spec = registry.ReadToolSpec(
             name=name,
@@ -73,6 +75,7 @@ class FakeRead:
             start_async=(lambda **kw: None) if mode == "async" else None,
             fetch_async=(lambda handle: None) if mode == "async" else None,
             accepts_context=accepts_context,
+            flow_context=flow_context,
             scope_fields=scope_fields,
         )
 
@@ -81,6 +84,7 @@ class FakeRead:
 
     def _execute(self, *, workspace, actor, args, channel, context=None):
         self.calls.append({"args": args, "channel": channel})
+        self.contexts.append(context)
         if self.on_call:
             self.on_call()
         if self.error is not None:

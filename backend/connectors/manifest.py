@@ -145,6 +145,19 @@ class ToolPolicy:
     # (`scope_fields` None: fail closed), so an approvable flow writes them
     # literally. Widening is a reviewed commit (governance rule 1).
     flow_read: bool = False
+    # Phase 17 D3 (ADR-021 decision 5): the read takes the turn's
+    # `tools.registry.ToolCallContext` (the owner's own words, the
+    # conversation id). `perform_read` hands it to two optional Friday hooks:
+    # `context_check(workspace, actor, args, context)`, run after the
+    # serializer and before the network (raises `ReadToolError`, e.g. the
+    # web tools' URL provenance rule), and `remember(workspace, actor,
+    # structured, context)`, run on an ok result (e.g. recording the URLs a
+    # search returned for this conversation). Sync reads only in v1. A
+    # context read that is also a flow read gets the flow step's literal
+    # argument text as its context (`ReadToolSpec.flow_context`).
+    accepts_context: bool = False
+    context_check: Callable[[Any, Any, dict, Any], None] | None = None
+    remember: Callable[[Any, Any, Any, Any], None] | None = None
 
     @property
     def display_label(self):
@@ -300,6 +313,12 @@ def _validate_tool(manifest, policy):
         policy.kind != TOOL_READ or policy.mode != READ_MODE_SYNC or manifest.kind != KIND_NATIVE
     ):
         raise ValueError(f"{where}: annotate applies to sync reads of native bridges only.")
+    if (policy.context_check is not None or policy.remember is not None) and not (
+        policy.accepts_context
+    ):
+        raise ValueError(f"{where}: context hooks need accepts_context.")
+    if policy.accepts_context and (policy.kind != TOOL_READ or policy.mode != READ_MODE_SYNC):
+        raise ValueError(f"{where}: only a sync read may accept a context.")
     if policy.timeout_setting and not _ENV_RE.match(policy.timeout_setting):
         raise ValueError(f"{where}: {policy.timeout_setting!r} is not a settings name.")
     if policy.label and (len(policy.label) > 60 or not policy.label.strip()):

@@ -282,6 +282,50 @@ def _redirect_target(host: str, path: str, location, *, cross_host=False):
     return new_host, target.path, httpx.QueryParams(target.query)
 
 
+SCHEME_PORTS = {"https": 443, "http": 80}
+
+
+def pinned_url(scheme: str, host: str, path: str, *, params=None, query: str = ""):
+    """The guarded dial (Phase 15 D3, generalised in Phase 17 D3 from
+    https/443 to http/80 as well): `host` must be a DNS name whose every
+    resolved address is public (`http_guard.resolve_public`), and the URL
+    returned points at that validated IP literal on the scheme's own port,
+    so a DNS answer that changes before the connect (rebinding) is never
+    used. `query` is a raw query string kept as written; `params` a mapping
+    encoded by httpx. Raises `ConnectorError("not_allowed")` for a refused
+    host and `protocol_error` for a URL httpx cannot build."""
+    port = SCHEME_PORTS.get(scheme)
+    if port is None:
+        raise ConnectorError("not_allowed")
+    try:
+        address = http_guard.resolve_public(host, **({"resolver": _resolver} if _resolver else {}))
+    except http_guard.GuardRefused as exc:
+        raise ConnectorError("not_allowed") from exc
+    try:
+        if query:
+            return httpx.URL(
+                scheme=scheme, host=address, port=port, path=path, query=query.encode("ascii")
+            )
+        return httpx.URL(scheme=scheme, host=address, port=port, path=path, params=params)
+    except (httpx.InvalidURL, ValueError, UnicodeEncodeError):
+        raise ConnectorError("protocol_error") from None
+
+
+def guarded_client(timeout: float) -> httpx.Client:
+    """A fresh client per request: no redirects followed, no proxy env, no
+    cookie jar carried over, no pooled connection reused across hosts."""
+    return httpx.Client(
+        transport=_transport, timeout=timeout, follow_redirects=False, trust_env=False
+    )
+
+
+def pinned_request(client: httpx.Client, url: httpx.URL, host: str, *, headers: dict):
+    """A GET to the pinned `url` with `Host` (and, over https, TLS SNI and
+    certificate verification) set to the original hostname."""
+    extensions = {"sni_hostname": host} if url.scheme == "https" else {}
+    return client.build_request("GET", url, headers=headers, extensions=extensions)
+
+
 def fetch(
     op: HttpOperation,
     host: str,
@@ -300,20 +344,11 @@ def fetch(
     cross_host = cross_host_redirects > 0
     redirects_left = cross_host_redirects if cross_host else op.same_host_redirects
     while True:
-        try:
-            address = http_guard.resolve_public(
-                host, **({"resolver": _resolver} if _resolver else {})
-            )
-        except http_guard.GuardRefused as exc:
-            raise ConnectorError("not_allowed") from exc
+        url = pinned_url("https", host, path, params=params)
         # httpx timeouts are per phase (connect, write, each read); the total
         # deadline is re-checked between chunks, so one call may overshoot
         # it by at most one phase timeout.
         timeout = min(_deadline_left(deadline), float(settings.CONNECTOR_READ_TIMEOUT_SECONDS))
-        try:
-            url = httpx.URL(scheme="https", host=address, port=443, path=path, params=params)
-        except (httpx.InvalidURL, ValueError):
-            raise ConnectorError("protocol_error") from None
         request_headers = {
             "Host": host,
             "User-Agent": settings.FRIDAY_HTTP_USER_AGENT,
@@ -321,12 +356,8 @@ def fetch(
             "Accept-Encoding": "identity",
             **headers,
         }
-        with httpx.Client(
-            transport=_transport, timeout=timeout, follow_redirects=False, trust_env=False
-        ) as client:
-            request = client.build_request(
-                "GET", url, headers=request_headers, extensions={"sni_hostname": host}
-            )
+        with guarded_client(timeout) as client:
+            request = pinned_request(client, url, host, headers=request_headers)
             try:
                 response = client.send(request, stream=True)
             except httpx.TimeoutException:

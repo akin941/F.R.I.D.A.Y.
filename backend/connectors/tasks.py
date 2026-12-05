@@ -150,3 +150,12 @@ def purge_expired_trashed_feeds_task():
     from connectors.feeds import purge_expired_trashed_feeds
 
     return purge_expired_trashed_feeds()
+
+
+@shared_task
+def purge_web_seen_urls_task():
+    """Hourly (Phase 17 D3): delete `WebSeenUrl` provenance rows older than
+    24 h (`web_provenance.RETENTION`). Digests only; nothing else is kept."""
+    from connectors.web_provenance import purge_expired
+
+    return purge_expired()
