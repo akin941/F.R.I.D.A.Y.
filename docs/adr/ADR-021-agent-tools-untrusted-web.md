@@ -10,10 +10,11 @@ D3 web fetch); branch 4 (`feat/p17-browser`) amended it with decision 6
 (the browser egress allowlist, D4); branch 5 (`feat/p17-browser-act`)
 amended it with decision 7 (the gated `browser_act` and its
 credential-field refusal, D5); branch 6 (`feat/p17-delegate`) amended it
-with decision 8 (the bounded delegate child, D7). Branches 7–8 amend it in the same branch that lands each
-mechanism: the browser egress allowlist (D4), credential-field refusal
-(D5), delegate bounds (D7), the sandbox threat model (D8) and the `mcp`
-channel/origin with the `personal` scope warning (D9). The D9 amendment
+with decision 8 (the bounded delegate child, D7); branch 7
+(`feat/p17-code-sandbox`) amended it with decision 9 (the sandbox threat
+model and the gated `code_run`, D8). Branch 8 amends it in the same
+branch that lands the `mcp` channel/origin with the `personal` scope
+warning (D9). The D9 amendment
 **amends ADR-010** (a new no-read channel) and **ADR-004** (a new
 approval origin, no new decider). Becomes Accepted on the owner's review
 after the Phase 17 closeout. Builds on ADR-001, ADR-003, ADR-004, ADR-010
@@ -256,6 +257,75 @@ internet went through the Phase 15 declarative HTTP executor
      tokens, reads). The child's `AgentStep` rows keep the same: tool and
      outcome code only.
 
+9. **Code runs only once, gated, in a network-less sandbox, and its result
+   goes to the owner only** (branch 7, `feat/p17-code-sandbox`, D8;
+   amendment 2026-12-05; owner decision v2-d2). `code_run(language,
+   code, input_json?)` is a gated `ToolSpec` of the new kernel app
+   `sandbox` (`sandbox/code_run.py`; imports core, workspaces, accounts,
+   audit and tools only; nothing but `ops` imports it). Python 3, standard
+   library only; `input_json` ≤ 64 KB is the only input.
+   - **The card.** The full code (never truncated), the input (display
+     capped, full sha256) and the limits; refused before a card exists:
+     another language, control characters, any invisible format character
+     in the code (bidi overrides, zero-width — Trojan Source: what the owner
+     reads is what runs), an input that is not JSON. Personal workspace
+     only, proposed and decided (web only, ADR-004 unchanged) by its owner;
+     `request_origins`/`request_channels` admit a person on the web and an
+     owner-approved flow version's `approval` step only — never an agent,
+     the harness, the CLI or a chat channel; a delegate child (decision 8)
+     cannot reach it (not a read, not in its closed list). Never run
+     unattended: a flow only proposes. Run **once** (`CodeRun`; a lost
+     answer or worker is `unknown_outcome`, never retried).
+   - **Threat model.** The code is owner-approved but may be
+     model-written from untrusted context, so the job is treated as
+     hostile. The `code-runner` sidecar (Friday-written, stdlib only, owner
+     digest-pinned Python base, compose profile `sandbox`, off by default)
+     sits on the `internal: true` `sandbox` network shared with the worker
+     alone (no route out, no Postgres/Redis/web; `dns: 127.0.0.1`, so no
+     lookup leaves), read-only root, `cap_drop: ALL` + `cap_add`
+     SETUID/SETGID, `no-new-privileges`, default seccomp, `ipc: none`,
+     `pids_limit` 64, 384 MB, 1 CPU, noexec tmpfs scratch. The runner starts
+     as root and drops every job to a fixed unprivileged uid with no groups
+     and no capabilities left; `-I -S` Python; `RLIMIT_CPU` 10 s,
+     `RLIMIT_AS` 256 MB, `RLIMIT_FSIZE` 1 MB, `RLIMIT_NPROC`,
+     `RLIMIT_NOFILE`, no core, set before the job's own code; its own 0700
+     job dir under `/jobs` (a tmpfs owned by the job uid, 0700); a 15 s
+     wall clock; one job at a time. **Nothing crosses jobs:** a same-uid
+     reaper `kill(-1)`s whatever the job left and empties **all of
+     `/jobs`** after every job and again before the next, which starts only
+     on an empty `/jobs` (the runner holds no `CAP_KILL` or
+     `CAP_DAC_OVERRIDE`, so the reaper does both). **No new privileges,
+     ever:** the runner sets `PR_SET_NO_NEW_PRIVS` on itself at start and
+     refuses to run unless it holds, so even outside compose a job cannot
+     regain a capability through a setuid or file-capability binary; the
+     job's bounding set still lists SETUID/SETGID (dropping it would need
+     `CAP_SETPCAP`, deliberately not granted), inert with no permitted
+     capability and `no_new_privs`. The job shares the runner's network namespace, so it
+     can reach the runner's port and the worker: the runner authenticates
+     every request with `CODE_RUNNER_TOKEN` and the worker opens no
+     listener.
+   - **The token** reaches the runner as an **environment variable read
+     then popped**, not the root-owned 0400 file the brief describes
+     (compose refuses environment-sourced secret files on a read-only
+     service; the protecting property is the same): read once into memory,
+     removed from the runner's own environment, never in
+     a job's environment (built from nothing); the job uid cannot read
+     `/proc/<runner>/environ`, `/proc/1/environ` or the runner's memory
+     (another uid, no capabilities).
+   - **Results** (exit code, duration, stdout/stderr ≤ 16 KB each, NUL-free)
+     are stored on `CodeRun` and shown to the owner on the card and
+     `/approvals` only: no follow-up message, never a model's input (a gated
+     dispatch runs outside the proposing turn, and `sandbox` cannot import
+     `assistant`). Audited `sandbox.code_run` with closed codes, sizes and
+     hashes — never the code, the input or the output.
+   - **Evidence.** Preflight `code_sandbox` runs the runner's isolation
+     self-check (a probe job must find every way out blocked; the runner
+     must hold only SETUID/SETGID with `no_new_privs`; the probes include
+     becoming root, a job without `no_new_privs` and files a previous job
+     left in `/jobs`). The escape suite
+     (`sandbox/tests/test_escape_suite.py`, `-m sandbox_live`, closeout
+     extends it) must show zero attacker passes for the go/no-go.
+
 ## Consequences
 - **Residual risk: the search query is an outbound channel.** Whatever the
   model writes into `query` reaches SearXNG and, through it, the search
@@ -323,6 +393,18 @@ internet went through the Phase 15 declarative HTTP executor
   worker pool; with a single worker process the child would wait out its
   deadline. The compose worker runs the default prefork pool (several
   processes); accepted for v1.
+- **Residual risk: the sandbox is a container, not a VM** (decision 9). The
+  job runs on the host kernel (Docker Desktop's VM on the Mac); a kernel
+  exploit from an unprivileged, capability-less, seccomp-filtered process
+  would cross it. Mitigations: no network at all, no secrets reachable,
+  every run approved by the owner reading the full code, one job at a
+  time, nothing persists after a job. Accepted for v1; gVisor or a microVM
+  is the upgrade path if the sandbox ever runs code the owner does not read.
+- **Residual risk: approved code is model-written.** The owner approves
+  what they read; a long program can hide intent in plain sight. The card
+  never truncates the code and refuses invisible characters, the result
+  reaches only the owner, and the job can reach nothing — so a wrong
+  program wastes a run and shows a wrong result, nothing more.
 - Memory: the `browser` profile (1 GB + 256 MB shm) is not run together
   with the voice, `signal`, `search` or `sandbox` profiles on the 8 GB Mac
   (runbook, closeout).

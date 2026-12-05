@@ -775,6 +775,7 @@ export type ApiDisplaySummary =
   | ApiDeployDisplaySummary
   | ApiConnectorWriteDisplaySummary
   | ApiBrowserActDisplaySummary
+  | ApiCodeRunDisplaySummary
   | null;
 
 export type ApprovalOrigin = "human" | "agent" | "harness" | "flow";
@@ -809,6 +810,7 @@ export interface ApiApprovalRequest {
     | ApiDeployExecution
     | ApiConnectorWriteExecution
     | ApiBrowserActExecution
+    | ApiCodeRunExecution
     | ApiNodeActionApprovalExecution
     | null;
   // Optional: absent on responses from a backend predating this field.
@@ -1238,6 +1240,46 @@ export interface ApiBrowserActExecution {
   steps_done: number;
   steps_total: number;
   capture_id: string | null;
+  started_at: string | null;
+  finished_at: string | null;
+}
+
+// sandbox.code_run.describe_request (Phase 17 D8): the full code (never
+// truncated), the input (display capped, full sha256) and the limits.
+export interface ApiCodeRunDisplaySummary {
+  kind: "code_run";
+  tool: "code_run";
+  tool_description: string;
+  language: string;
+  code: string;
+  code_lines: number;
+  code_sha256: string;
+  input_json: string;
+  input_chars: number;
+  input_truncated: boolean;
+  input_sha256: string;
+  arguments_sha256: string;
+  limits: {
+    cpu_seconds: number;
+    wall_seconds: number;
+    memory_mb: number;
+    output_kb: number;
+    network: boolean;
+  };
+}
+
+// sandbox.code_run.describe_execution: a closed outcome code, the exit
+// code and the job's own output (<= 16 KB each), for the owner only.
+export interface ApiCodeRunExecution {
+  status: ConnectorWriteStatus;
+  error_type: string;
+  outcome: string;
+  exit_code: number | null;
+  stdout: string;
+  stderr: string;
+  stdout_truncated: boolean;
+  stderr_truncated: boolean;
+  duration_ms: number | null;
   started_at: string | null;
   finished_at: string | null;
 }

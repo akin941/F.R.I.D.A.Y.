@@ -4,7 +4,9 @@ Status: written 2026-12-05 after Phase 16 closed on `integ/phase-13`
 (`docs/research/2026-12-friday-v2-plan.md` §D Phase 17; owner decisions
 v2-d2: code only through a sandbox, gated; v2-d6: SearXNG sidecar locally
 first); revised the same day after an independent review (REVISE: 6
-major, 8 minor), APPROVE on round 2 (minors folded in). Integration branch: `integ/phase-13`. Everything stays on this Mac:
+major, 8 minor), APPROVE on round 2 (minors folded in). Note (branch 7): D8's
+runner token arrives as an environment variable read then popped, not a
+0400 file (ADR-021 decision 9). Integration branch: `integ/phase-13`. Everything stays on this Mac:
 no new published port; the only new listener is a path on the existing
 `127.0.0.1:8001` web port (the MCP endpoint, D9). Every new sidecar is
 behind a compose **profile, off by default** (the Mac has 8 GB and Postgres

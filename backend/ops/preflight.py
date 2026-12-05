@@ -13,7 +13,8 @@ Every outside contact goes through a module-level seam (`http_get`,
 `served_spki_sha256`, `node_conformance_drift`, `gateway_factory`,
 `pin_report`, `run_command`, `node_conformance_case_counts`,
 `escape_suite_report`, `approve_request_source`, `drf_routes`,
-`friday_voice_dir`, `web_search_probe`, `browser_probe_report`) so the
+`friday_voice_dir`, `web_search_probe`, `browser_probe_report`,
+`code_sandbox_report`) so the
 unit tests replace exactly that and nothing else -- no test reaches a real
 provider, MCP server, browser or broker.
 
@@ -328,6 +329,18 @@ def browser_probe_report(*, timeout):
     from celery import current_app
 
     return current_app.send_task("connectors.browser_preflight").get(timeout=timeout)
+
+
+def code_sandbox_report(*, timeout):
+    """Phase 17 D8/D10: the worker's closed-value report on the
+    `code-runner` sidecar (`sandbox.code_sandbox_preflight`: `/healthz` with
+    the token, then the isolation self-check run as a job). Only the worker
+    shares the `sandbox` network with it. A broker or result-backend
+    failure, or no worker answering in time, propagates (the caller maps
+    it)."""
+    from celery import current_app
+
+    return current_app.send_task("sandbox.code_sandbox_preflight").get(timeout=timeout)
 
 
 def run_command(argv, *, timeout):
@@ -4793,18 +4806,86 @@ def _check_browser_egress(cache):
     )
 
 
+_SANDBOX_START = "start it with `docker compose --profile sandbox up -d code-runner`"
+
+
+def _check_code_sandbox():
+    """Phase 17 D8/D10: with the runner configured (CODE_RUNNER_TOKEN set),
+    the worker asks the `code-runner` sidecar for its isolation self-check:
+    a probe job must find every way out blocked (DNS, TCP to a public
+    address, the Friday service names, init's and the runner's environment
+    and memory, writes outside its job dir, an unauthenticated runner
+    request, capabilities, becoming root, a job without `no_new_privs`,
+    files a previous job left in /jobs), and the runner itself must be root
+    with only
+    CAP_SETUID/CAP_SETGID and `no_new_privs`. Token unset -> PASS "not
+    enabled"; the profile down -> WARN (no card can run). Closed values
+    only, never job output."""
+    from sandbox.runner import configured
+
+    name = "code_sandbox"
+    if not configured():
+        return CheckResult(name, PASS, "not enabled (CODE_RUNNER_TOKEN unset; `make secrets`)")
+    try:
+        report = code_sandbox_report(timeout=_timeout() + 40)
+    except Exception as exc:  # noqa: BLE001 -- no worker, broker down, timeout
+        return CheckResult(
+            name, FAIL, f"the worker did not answer the probe ({type(exc).__name__})"
+        )
+    if not isinstance(report, dict):
+        return CheckResult(name, FAIL, "the worker returned no report")
+    health = report.get("health")
+    if health == "unreachable":
+        return CheckResult(
+            name, WARN, f"the code runner is not running (approved runs fail); {_SANDBOX_START}"
+        )
+    if health == "selfcheck_jobs_not_clean":
+        return CheckResult(
+            name,
+            FAIL,
+            "the code runner cannot empty /jobs (every run is refused); restart it with "
+            "`docker compose --profile sandbox restart code-runner`",
+        )
+    if health != "ok":
+        return CheckResult(
+            name, FAIL, f"the code runner did not answer ({health}); {_SANDBOX_START}"
+        )
+    probes = report.get("probes") if isinstance(report.get("probes"), dict) else {}
+    leaks = sorted(probe for probe, value in probes.items() if value != "blocked")
+    if not probes or leaks:
+        return CheckResult(
+            name, FAIL, "isolation self-check not blocked: " + (", ".join(leaks) or "no probes")
+        )
+    runner = report.get("runner") if isinstance(report.get("runner"), dict) else {}
+    if not (
+        runner.get("root") is True
+        and runner.get("caps") == "setuid_setgid_only"
+        and runner.get("no_new_privs") is True
+    ):
+        return CheckResult(
+            name,
+            FAIL,
+            "the runner is not root with only CAP_SETUID/CAP_SETGID and no-new-privileges",
+        )
+    return CheckResult(
+        name, PASS, f"runner healthy; all {len(probes)} isolation probes blocked (no route out)"
+    )
+
+
 def check_agent_tools():
     """Phase 17 D10 (agent tools), read-only: `session_search_index`
     (database only), `web_search` (one probe query to the local SearXNG
     sidecar when a `web` binding is on), `browser_sidecar` and
     `browser_egress` (one worker-side probe of the browser sidecars when a
-    `browser` binding is on)."""
+    `browser` binding is on), `code_sandbox` (the code runner's isolation
+    self-check, asked by the worker when CODE_RUNNER_TOKEN is set)."""
     cache = {}
     return [
         _guarded("session_search_index", _check_session_search_index),
         _guarded("web_search", _check_web_search),
         _guarded("browser_sidecar", lambda: _check_browser_sidecar(cache)),
         _guarded("browser_egress", lambda: _check_browser_egress(cache)),
+        _guarded("code_sandbox", _check_code_sandbox),
     ]
 
 

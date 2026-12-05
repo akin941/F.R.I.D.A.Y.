@@ -99,6 +99,12 @@ _BEAT_SCHEDULE = {
         "task": "connectors.tasks.recover_stale_connector_writes",
         "schedule": 60.0,
     },
+    # Phase 17 D8: approved `code_run` jobs -- a lost dispatch re-published
+    # (never started), a lost worker `unknown_outcome` (never run again).
+    "sandbox-code-run-recovery-scan": {
+        "task": "sandbox.tasks.recover_code_runs",
+        "schedule": 60.0,
+    },
     "connector-pin-check": {
         "task": "connectors.tasks.check_connector_pins",
         "schedule": 15 * 60.0,

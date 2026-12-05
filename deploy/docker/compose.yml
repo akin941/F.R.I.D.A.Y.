@@ -225,13 +225,20 @@ services:
       BROWSER_PROXY_TOKEN: "${BROWSER_PROXY_TOKEN:-}"
       BROWSER_TIMEOUT_SECONDS: "${BROWSER_TIMEOUT_SECONDS:-30}"
       BROWSER_PER_HOUR: "${BROWSER_PER_HOUR:-30}"
+      # Code sandbox (Phase 17 D8, ADR-021 decision 9, docs/mcp/
+      # code-sandbox.md): only the worker runs an approved `code_run`, so
+      # only it holds the runner's bearer (`make secrets`). URL: loopback or
+      # the `code-runner` service only (settings refuse anything else).
+      CODE_RUNNER_URL: "${CODE_RUNNER_URL:-http://code-runner:8080}"
+      CODE_RUNNER_TOKEN: "${CODE_RUNNER_TOKEN:-}"
     # Connector writes, pin checks and health checks run here (Celery);
     # background gateway calls may use the compression stage too. Signal
     # replies (Phase 16 D5) go to the signal-cli sidecar over `signal`.
     # Web searches from flows (Phase 17 D2) reach SearXNG over `search`.
     # Browser reads (Phase 17 D4) reach the `browser` and `egress-proxy`
-    # sidecars over `browser`.
-    networks: ["default", "connectors", "compression", "signal", "search", "browser"]
+    # sidecars over `browser`. Approved `code_run` jobs (Phase 17 D8) reach
+    # the `code-runner` sidecar over `sandbox`.
+    networks: ["default", "connectors", "compression", "signal", "search", "browser", "sandbox"]
     depends_on:
       postgres:
         condition: service_healthy
@@ -523,6 +530,54 @@ services:
       browser-egress: {}
     restart: unless-stopped
 
+  # Code sandbox (Phase 17 D8, ADR-021 decision 9, docs/mcp/code-sandbox.md):
+  # the Friday-written stdlib runner (backend/sandbox/docker/code_runner.py)
+  # that runs one owner-approved `code_run` job at a time. Off by default --
+  # `docker compose --profile sandbox up -d code-runner` (384 MB; not run
+  # together with the voice, `signal`, `search` or `browser` profiles on the
+  # 8 GB Mac). NO published port and NO route out: only the internal
+  # `sandbox` network, shared with the worker alone (no Postgres, Redis or
+  # web on it). Every capability is dropped except CAP_SETUID/CAP_SETGID,
+  # which the root runner needs to drop each job to its fixed unprivileged
+  # uid (after which the job holds none; `no-new-privileges` stops it ever
+  # regaining one). Read-only root; /tmp is the runner's own (0700), /jobs
+  # the jobs' scratch (owned by the job uid, 0700, emptied by the reaper before and after every job), both noexec; no /dev/shm (`ipc: none`);
+  # the default seccomp profile; pids, memory and CPU capped; the runner sets
+  # each job's CPU/memory/file/process rlimits and kills it at 15 s. The
+  # base image is the owner's digest-pinned Python image
+  # (CODE_RUNNER_PYTHON_IMAGE=repo@sha256:..., set in deploy/docker/.env,
+  # passed as a build arg); unset, the build fails and the profile cannot
+  # start. CODE_RUNNER_TOKEN (`make secrets`) is held only here and by the
+  # worker; the runner reads it once and no job ever gets it.
+  code-runner:
+    profiles: ["sandbox"]
+    build:
+      context: ../..
+      dockerfile: backend/sandbox/docker/Dockerfile.code-runner
+      args:
+        PYTHON_IMAGE: "${CODE_RUNNER_PYTHON_IMAGE:-}"
+    environment:
+      CODE_RUNNER_TOKEN: "${CODE_RUNNER_TOKEN:-}"
+    read_only: true
+    cap_drop: ["ALL"]
+    cap_add: ["SETUID", "SETGID"]
+    security_opt: ["no-new-privileges:true"]
+    tmpfs:
+      - "/tmp:rw,noexec,nosuid,nodev,size=8m,mode=0700"
+      - "/jobs:rw,noexec,nosuid,nodev,size=64m,mode=0700,uid=10101,gid=10101"
+    ipc: "none"
+    mem_limit: 384m
+    pids_limit: 64
+    cpus: 1.0
+    # Reaps orphaned job processes (the runner's reaper kills them).
+    init: true
+    networks: ["sandbox"]
+    # No DNS: Docker's embedded resolver answers only the `sandbox` service
+    # names and forwards every other name to this container's own loopback,
+    # where nothing listens -- no lookup leaves, so no DNS tunnel.
+    dns: ["127.0.0.1"]
+    restart: unless-stopped
+
   postgres:
     image: pgvector/pgvector:pg16
     environment:
@@ -598,3 +653,7 @@ networks:
   # The egress proxy's own way out; neither the browser nor any Friday
   # service joins.
   browser-egress: {}
+  # Code sandbox (Phase 17 D8): the code runner and the worker only; no
+  # route out, and no other network joins it.
+  sandbox:
+    internal: true

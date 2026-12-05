@@ -22,6 +22,7 @@ def test_the_group_has_its_rows():
         "web_search",
         "browser_sidecar",
         "browser_egress",
+        "code_sandbox",
     ]
 
 
@@ -278,3 +279,107 @@ def test_a_browser_pin_mismatch_fails(browser_binding, monkeypatch):
     monkeypatch.setitem(browser.SHAPES["render"], "deadline_seconds", 120)
     row = _rows()["browser_sidecar"]
     assert row.status == FAIL and "pin" in row.detail
+
+
+# --- code_sandbox (Phase 17 D8) ---
+
+
+def _blocked_probes():
+    from sandbox.docker.code_runner import SELFCHECK_PROBES
+
+    return {name: "blocked" for name in SELFCHECK_PROBES}
+
+
+GOOD_SANDBOX = {
+    "health": "ok",
+    "probes": None,  # filled per test
+    "runner": {"root": True, "caps": "setuid_setgid_only", "no_new_privs": True},
+}
+
+
+@pytest.fixture
+def sandbox_on(settings):
+    settings.CODE_RUNNER_TOKEN = "r" * 40
+    settings.CODE_RUNNER_URL = "http://code-runner:8080"
+
+
+def _sandbox(monkeypatch, report=None, exc=None):
+    calls = []
+
+    def probe(*, timeout):
+        calls.append(timeout)
+        if exc is not None:
+            raise exc
+        return report
+
+    monkeypatch.setattr(preflight, "code_sandbox_report", probe)
+    return calls
+
+
+def test_code_sandbox_passes_not_enabled_without_a_token(settings, monkeypatch):
+    settings.CODE_RUNNER_TOKEN = ""
+    calls = _sandbox(monkeypatch, exc=AssertionError("the probe must not run"))
+    row = _rows()["code_sandbox"]
+    assert row.status == PASS and "not enabled" in row.detail
+    assert calls == []
+
+
+def test_code_sandbox_passes_when_every_probe_is_blocked(sandbox_on, monkeypatch):
+    _sandbox(monkeypatch, {**GOOD_SANDBOX, "probes": _blocked_probes()})
+    row = _rows()["code_sandbox"]
+    assert row.status == PASS, row.detail
+    assert "blocked" in row.detail
+
+
+def test_code_sandbox_fails_on_any_open_probe(sandbox_on, monkeypatch):
+    probes = {**_blocked_probes(), "dns_public": "open", "runner_environ": "unknown"}
+    _sandbox(monkeypatch, {**GOOD_SANDBOX, "probes": probes})
+    row = _rows()["code_sandbox"]
+    assert row.status == FAIL
+    assert "dns_public" in row.detail and "runner_environ" in row.detail
+
+
+@pytest.mark.parametrize(
+    "runner",
+    [
+        {"root": False, "caps": "setuid_setgid_only", "no_new_privs": True},
+        {"root": True, "caps": "other", "no_new_privs": True},
+        {"root": True, "caps": "setuid_setgid_only", "no_new_privs": False},
+        {},
+    ],
+)
+def test_code_sandbox_fails_on_a_wider_runner(sandbox_on, monkeypatch, runner):
+    _sandbox(monkeypatch, {"health": "ok", "probes": _blocked_probes(), "runner": runner})
+    assert _rows()["code_sandbox"].status == FAIL
+
+
+def test_code_sandbox_warns_when_the_profile_is_down(sandbox_on, monkeypatch):
+    _sandbox(monkeypatch, {"health": "unreachable"})
+    row = _rows()["code_sandbox"]
+    assert row.status == WARN and "--profile sandbox" in row.detail
+
+
+@pytest.mark.parametrize("health", ["unauthorized", "unhealthy", "selfcheck_busy"])
+def test_code_sandbox_fails_when_the_runner_misanswers(sandbox_on, monkeypatch, health):
+    _sandbox(monkeypatch, {"health": health})
+    row = _rows()["code_sandbox"]
+    assert row.status == FAIL and health in row.detail
+
+
+def test_code_sandbox_fails_without_a_worker_answer(sandbox_on, monkeypatch):
+    _sandbox(monkeypatch, exc=TimeoutError())
+    row = _rows()["code_sandbox"]
+    assert row.status == FAIL and "TimeoutError" in row.detail
+
+
+def test_the_worker_task_reports_through_the_runner_client(sandbox_on, monkeypatch):
+    from sandbox import runner, tasks
+
+    monkeypatch.setattr(runner, "health", lambda **k: "unreachable")
+    assert tasks.code_sandbox_preflight() == {"health": "unreachable"}
+
+
+def test_code_sandbox_fails_when_the_runner_cannot_empty_its_jobs_root(sandbox_on, monkeypatch):
+    _sandbox(monkeypatch, {"health": "selfcheck_jobs_not_clean"})
+    row = _rows()["code_sandbox"]
+    assert row.status == FAIL and "/jobs" in row.detail and "restart" in row.detail

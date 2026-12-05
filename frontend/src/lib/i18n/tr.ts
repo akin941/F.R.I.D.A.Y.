@@ -1318,7 +1318,46 @@ export const tr = {
       node_action: "Mac'te işlem onayı",
       channel_send: "Kanal mesajı onayı",
       browser_act: "Tarayıcıda işlem onayı",
+      code_run: "Kod çalıştırma onayı",
     } as Record<string, string>,
+    // Phase 17 D8: the gated code run's card.
+    codeRun: {
+      language: "Dil",
+      code: (lines: number) => `Çalıştırılacak kod (tamamı, ${lines} satır)`,
+      input: "Girdi (JSON)",
+      noInput: "Girdi yok",
+      inputTruncated: (shown: number, total: number) =>
+        `Girdinin ilk ${shown} karakteri gösteriliyor (toplam ${total}); çalışan girdinin tamamı aşağıdaki özetle aynıdır.`,
+      limits: (cpu: number, wall: number, memory: number, output: number) =>
+        `Ağ yok · ${cpu} sn işlemci · ${wall} sn süre · ${memory} MB bellek · çıktı en çok ${output} KB`,
+      hashes: "Özetler (sha256)",
+      status: "Çalıştırma durumu:",
+      exitCode: (code: number) => `Çıkış kodu: ${code}`,
+      duration: (ms: number) => `Süre: ${(ms / 1000).toFixed(1)} sn`,
+      stdout: "Çıktı (stdout)",
+      stderr: "Hata çıktısı (stderr)",
+      empty: "(boş)",
+      truncated: "Çıktı 16 KB'ta kesildi.",
+      ownerOnly: "Sonuç yalnızca sana gösterilir; hiçbir modele verilmez.",
+      outcome: {
+        done: "Kod çalıştı",
+        timeout: "Süre doldu (15 sn) — durduruldu",
+        cpu_limit: "İşlemci sınırı doldu (10 sn) — durduruldu",
+        killed: "Kod durduruldu (bellek ya da işlem sınırı)",
+        snapshot_changed: "Kart onaydan sonra değişti — çalıştırılmadı",
+        not_configured: "Kod ortamı yapılandırılmamış — çalıştırılmadı",
+        runner_unavailable: "Kod ortamı çalışmıyor — çalıştırılmadı",
+        busy: "Kod ortamı meşguldü — çalıştırılmadı",
+        jobs_not_clean: "Kod ortamı önceki işi temizleyemedi — çalıştırılmadı",
+        refused: "Kod ortamı isteği reddetti — çalıştırılmadı",
+        unauthorized: "Kod ortamı anahtarı tutmuyor — çalıştırılmadı",
+        runner_error: "Kod ortamı beklenmedik biçimde durdu — sonuç bilinmiyor",
+        protocol_error: "Kod ortamının yanıtı anlaşılamadı — sonuç bilinmiyor",
+        transport_error: "Bağlantı koptu — sonuç bilinmiyor",
+        worker_lost: "Çalışan kayboldu — sonuç bilinmiyor",
+        unknown: "Sonuç bilinmiyor",
+      } as Record<string, string>,
+    },
     // Phase 17 D5: the gated browser run's card.
     browserAct: {
       start: "Başlangıç",
@@ -1463,6 +1502,12 @@ export const tr = {
         approve:
           "Onaylarsan Friday bu mesajı yukarıdaki kanaldan, yukarıdaki kişiye tam olarak bu metinle bir kez gönderir. Gönderilen mesaj geri alınamaz.",
         reject: "Reddedersen hiçbir mesaj gönderilmez.",
+      },
+      // Phase 17 D8: the gated code run.
+      code_run: {
+        approve:
+          "Onaylarsan Friday yukarıdaki kodu tam olarak bu hâliyle, ağ bağlantısı olmayan kum havuzunda bir kez çalıştırır. Sonucu yalnızca bu kartta görürsün; sonuç belirsiz kalırsa yeniden çalıştırılmaz.",
+        reject: "Reddedersen kod hiç çalıştırılmaz.",
       },
       // Phase 17 D5: the gated browser run.
       browser_act: {

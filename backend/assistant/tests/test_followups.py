@@ -278,3 +278,12 @@ def test_create_followup_dispatches_when_the_read_already_ended(setup, outcomes,
         data_class="firm",
     )
     assert str(later.pk) not in dispatched
+
+
+def test_a_cancelled_delegate_gets_its_own_template():
+    """Phase 17 D7 review: `agents.execution.cancel_agent` wakes a delegate's
+    follow-up with `cancelled`; it gets a Friday sentence, not the generic
+    code fallback."""
+    assert "cancelled" in followups.FAILED_TEMPLATES
+    text = followups._template("cancelled", "Yardımcı")
+    assert text.startswith("Yardımcı:") and "(cancelled)" not in text

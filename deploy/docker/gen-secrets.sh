@@ -59,6 +59,9 @@ has_key SEARXNG_SECRET || append SEARXNG_SECRET "$(random_hex 32)"
 # (deliberately two: the browser never holds the proxy's).
 has_key BROWSER_SERVICE_TOKEN || append BROWSER_SERVICE_TOKEN "$(random_hex 32)"
 has_key BROWSER_PROXY_TOKEN || append BROWSER_PROXY_TOKEN "$(random_hex 32)"
+# The code runner's bearer (Phase 17 D8): the worker <-> `code-runner`
+# service token; no job the runner starts ever holds it.
+has_key CODE_RUNNER_TOKEN || append CODE_RUNNER_TOKEN "$(random_hex 32)"
 
 if ! has_key POSTGRES_PASSWORD; then
     # POSTGRES_PASSWORD only takes effect when the data volume is first
