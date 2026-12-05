@@ -443,3 +443,11 @@ on the audit view.
   workspaces, delegates from channels and depth > 1, semantic session
   search; live runs against the real sidecars are the owner's go/no-go.
   Next: Phase 18.
+- 2026-12-05: Phase 18 brief written
+  (`docs/prompts/phase-18-learning-v2/brief.md`, branch `docs/p18-brief`):
+  a static skill scanner with no override on every proposal path (the
+  file/zip upload already existed), skill proposals from chat experience
+  (`skills.propose`), `/öğren` knowledge skills through `web_fetch` with
+  untrusted references, a `core.events` registry, notice-only standing
+  intents, the `/journey` timeline; ADR-022 (Proposed) lands with the
+  scanner branch. Next: `feat/p18-skill-scanner`.
