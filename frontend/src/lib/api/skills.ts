@@ -13,7 +13,7 @@ import { apiGetJson, apiPostForm, apiPostJson } from "@/lib/api-client";
 
 export type SkillStatus = "proposed" | "active" | "stale" | "rejected" | "archived";
 export type VersionDecision = "pending" | "approved" | "rejected" | "superseded";
-export type ProposedBy = "owner" | "curator" | "playbook";
+export type ProposedBy = "owner" | "curator" | "playbook" | "experience";
 
 export interface SkillVersionSummary {
   id: string;
@@ -100,7 +100,7 @@ export interface SkillSummary {
   workspace: string;
   name: string;
   status: SkillStatus;
-  origin: "owner" | "upload" | "curator" | "playbook";
+  origin: "owner" | "upload" | "curator" | "playbook" | "experience";
   use_count: number;
   last_used_at: string | null;
   current_version: SkillVersionSummary | null;
@@ -137,6 +137,7 @@ export const PROPOSER_LABELS: Record<ProposedBy, string> = {
   owner: "Sen",
   curator: "Küratör önerisi",
   playbook: "Harness oyun kitabı önerisi",
+  experience: "Deneyimden öneri",
 };
 
 const ws = (workspaceId: string) => `workspace=${encodeURIComponent(workspaceId)}`;
@@ -268,4 +269,16 @@ export function curatorNote(provenance: Record<string, unknown> | null | undefin
   const action = typeof provenance.action === "string" ? CURATOR_ACTION_LABELS[provenance.action] : undefined;
   const week = typeof provenance.week === "string" ? provenance.week : "";
   return [action ? `Haftalık küratör ${action} önerisi` : "Haftalık küratör önerisi", week].filter(Boolean).join(" · ");
+}
+
+/**
+ * Phase 18 D3: an experience version's provenance, in Friday's words (no
+ * model text): a new skill or a correction, and how many conversations it
+ * was drawn from.
+ */
+export function experienceNote(provenance: Record<string, unknown> | null | undefined): string | null {
+  if (!provenance || provenance.kind !== "experience") return null;
+  const count = Array.isArray(provenance.sources) ? provenance.sources.length : 0;
+  const kind = provenance.action === "patch" ? "düzeltme önerisi" : "yeni beceri önerisi";
+  return `Deneyimden ${kind} · ${count} konuşmadan`;
 }

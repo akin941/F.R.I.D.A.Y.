@@ -97,7 +97,9 @@ all three `warn` while no binding is enabled, owner step); `check_skills`
 usable skill's current version passes the current SKILL.md parser); Phase 18
 D2 adds the `skills.tasks.scan_usable` beat to `skills_beat` and
 `skills_scan` (no usable current version is `dangerous` under the current
-scanner rules; a missing scan is computed in memory and reported WARN).
+scanner rules; a missing scan is computed in memory and reported WARN);
+Phase 18 D3 adds `skills.propose` to `skills_ai` and the experience
+collector, review and prune beats to `skills_beat`.
 
 Phase 13 branch 7 adds the home-server checks (`check_home`, read-only, no
 model call, nothing sent to a node, no backup started or read): `home_lan_only`
@@ -2762,6 +2764,11 @@ SKILLS_BEAT_TASKS = (
     ("skills.tasks.distill_playbooks", None),
     # Phase 18 D2: the daily scan of usable versions under the current rules.
     ("skills.tasks.scan_usable", None),
+    # Phase 18 D3: the experience collector (every 15 min), the daily
+    # experience review and the source retention prune.
+    ("assistant.tasks.collect_experience", 15 * 60),
+    ("skills.tasks.review_experience", None),
+    ("skills.tasks.prune", None),
 )
 PROACTIVE_DIGEST_PURPOSE = "proactive.digest"
 PROACTIVE_DIGEST_PROMPT = "friday_proactive_digest"
@@ -2770,6 +2777,8 @@ SKILLS_PURPOSE_PROMPTS = (
     ("skills.match", "friday_skills_match"),
     ("skills.curate", "friday_skills_curate"),
     ("skills.playbook_distill", "friday_skills_playbook_distill"),
+    # Phase 18 D3 (ai_core 0017): the daily experience review.
+    ("skills.propose", "friday_skills_propose"),
 )
 # An enabled schedule whose `next_run_at` is further in the past than this
 # was not claimed by the heartbeat (which runs every 60 s): the beat or the
@@ -3154,7 +3163,8 @@ def _check_skills_beat():
     return CheckResult(
         "skills_beat",
         PASS,
-        "the weekly curator, the nightly playbook distiller and the daily skill scan are scheduled",
+        "the weekly curator, the nightly playbook distiller, the daily skill scan, the "
+        "experience collector, the daily experience review and the prune are scheduled",
     )
 
 

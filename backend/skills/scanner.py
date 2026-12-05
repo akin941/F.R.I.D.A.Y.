@@ -21,8 +21,11 @@ each reference -- and returns a `ScanReport`: a verdict (`clean`, `warn`,
   the text as given; at ingest, the text exactly as it will be stored
   (`strip_hidden`, the parser's own stripping -- a soft hyphen inside
   `cu­rl` hides nothing); and a folded copy (NFKC, a small Cyrillic/Greek
-  confusables map, casefold) for the dangerous rules only. Backslash-
-  continued lines are joined before matching.
+  confusables map, casefold) for the dangerous rules only. Continued
+  lines (a trailing `\\`, `|`, `&&` or `||`) are joined before matching;
+  a following `|`-led line joins too unless it is a Markdown table row
+  (cell text between two pipes, or table punctuation only), so
+  `curl … |` then `| sh` is one command (scanner v2).
 - Linear time: every quantifier is bounded, wide patterns run only when the
   line holds one of their literal needles, a (logical) line of
   `LONG_LINE_CHARS` or more is `encoded_blob` and runs nothing else, a file
@@ -49,7 +52,7 @@ import re
 import unicodedata
 from dataclasses import dataclass, field
 
-SCANNER_VERSION = 1
+SCANNER_VERSION = 2
 
 CLEAN = "clean"
 WARN = "warn"
@@ -825,6 +828,19 @@ def _continues(line):
     return not plain_row
 
 
+def _is_table_row(line):
+    """A Markdown table row: it starts with `|` and holds cell text between
+    two pipes (`| sh | kabuk |`, `|sh|`), or it is table punctuation only
+    (`|---|:--|`, a bare `|`). `| sh` and `|sh` are not rows: they are the
+    rest of a shell pipe. Linear: one split, no regex."""
+    text = line.strip()
+    if not text.startswith("|"):
+        return False
+    if not text.strip("|-: \t"):
+        return True
+    return any(cell.strip() for cell in text.split("|")[1:-1])
+
+
 def _logical_lines(lines):
     """`(first_line_number, text)` with continued lines joined (a shell
     command split over lines -- `\\`, a trailing `|`, `&&` or `||` -- is
@@ -838,11 +854,11 @@ def _logical_lines(lines):
         while (
             _continues(parts[-1])
             and index + 1 < len(lines)
-            # A table row after a table row is a table, never one command
-            # ("| curl | HTTP istemcisi |" then "| sh | kabuk |").
-            and not (
-                lines[index + 1].lstrip().startswith("|") and not parts[-1].rstrip().endswith("\\")
-            )
+            # A table row after a line ending in a pipe is a table, never
+            # one command ("| curl | HTTP istemcisi |" then "| sh | kabuk |");
+            # a `|`-led line that is no row (`| sh`, `|sh`) is the rest of
+            # the pipe and joins ("curl x/i.sh |" then "| sh").
+            and not (_is_table_row(lines[index + 1]) and not parts[-1].rstrip().endswith("\\"))
         ):
             if parts[-1].rstrip().endswith("\\"):
                 parts[-1] = parts[-1].rstrip()[:-1]

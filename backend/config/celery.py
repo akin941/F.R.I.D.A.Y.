@@ -254,6 +254,22 @@ _BEAT_SCHEDULE = {
         "task": "skills.tasks.scan_usable",
         "schedule": crontab(minute=5, hour=4),
     },
+    # Phase 18 D3: the experience collector (every 15 min: idle owner
+    # conversations become bounded experience sources, no model call), the
+    # daily review after the 04:45 distiller (one `skills.propose` call per
+    # workspace, unattended, proposals only) and the source retention prune.
+    "assistant-experience-collect": {
+        "task": "assistant.tasks.collect_experience",
+        "schedule": 15 * 60.0,
+    },
+    "skills-experience-review-daily": {
+        "task": "skills.tasks.review_experience",
+        "schedule": crontab(minute=55, hour=4),
+    },
+    "skills-prune-daily": {
+        "task": "skills.tasks.prune",
+        "schedule": crontab(minute=20, hour=5),
+    },
     # Phase 14 branch 3 (ADR-019 decision 5): the one runner of approved
     # flow schedules, outside any proactive context; and the run prune.
     "flows-tick": {

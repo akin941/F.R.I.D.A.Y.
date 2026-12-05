@@ -72,7 +72,9 @@ which makes a content check before any insert a precondition.
      never inside a fenced code block, and never for a row that fetches
      anything (a network command or `$(`): such a row is read as shell. A
      table row is never joined with a following table row (a tool-listing
-     table is not one command), and decoded or Python-fetched data piped
+     table is not one command), but a `|`-led line that is no table row
+     (`| sh`, `|sh`: no cell text between two pipes) is the rest of the
+     pipe above it and joins (scanner v2); and decoded or Python-fetched data piped
      into a shell (`base64 -d | sh`, `python -c "…urllib…" | sh`) is
      dangerous on any line, a table row included. The
      line-anchored `shutdown/reboot` rule does not run on the folded copy
@@ -154,6 +156,26 @@ which makes a content check before any insert a precondition.
    fenced as data (owner messages scrubbed, never tool output or assistant
    replies), output only `pending` versions through `skills.ports` with the
    scan above; nothing is approved, activated or archived by the run.
+   **As landed** (`feat/p18-experience-proposals`): `assistant.experience`
+   (beat every 15 min, no model call) hands `skills.ports.record_experience`
+   one `ExperienceSource` per idle, owner-made, non-private personal web/CLI
+   conversation with >= 2 tool/read/delegate turns -- the owner's scrubbed
+   words (<= 4000 chars) and Friday-made step tokens, never a reply or tool
+   output; `mark_conversation_private` calls `forget_experience` (unconsumed
+   deleted, consumed blanked). `skills.tasks.review_experience` (04:55) makes
+   the one call per workspace and day (`ExperienceReviewRun`), sources fenced
+   with no raw `<`/`>`; `skills.tasks.prune` deletes sources after 30 days.
+   Drops are closed tokens, including `verbatim_copy` (a >= 40-char run of
+   the body or description shared with any source's owner text after NFKC,
+   casefold, Turkish i-folding and whitespace collapse). A machine patch is
+   text only: code inherits the version in use's references verbatim
+   (`ports.inherited_references`) and carries its `untrusted_references`
+   set forward; the `knowledge_reference_changed` check is for owner/bundle
+   edits (branch 3). Deviation: a delegate's status is read from the turn's
+   `agent_delegate` `PendingFollowUp`, not `agents.Agent` (`assistant` may
+   not import `agents`). Import contract: `assistant` reaches experience only
+   through `skills.ports`. Scanner v2 (same branch): a `|`-led line that is
+   no table row joins the continued pipe above it.
 3. **Knowledge skills' references stay untrusted data after approval**
    (branch 3, D4): references built by `/öğren` are deterministic verbatim
    chunks, never model-written; trust is derived in code from

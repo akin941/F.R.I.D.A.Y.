@@ -393,6 +393,20 @@ ignore_imports = [
     "harness.tests.** -> skills.**",
 ]
 
+# Phase 18 D3 (branch 2): the chat side hands experience to `skills` only
+# through `skills.ports` (`record_experience`, `forget_experience`); it never
+# writes the experience rows or runs the review itself. The chat turn keeps
+# its existing reads (`skills.match`, `skills.selectors`, `skills.services`).
+[[tool.importlinter.contracts]]
+name = "assistant reaches experience only through skills.ports (Phase 18 D3)"
+type = "forbidden"
+source_modules = ["assistant"]
+forbidden_modules = ["skills.experience", "skills.models", "skills.tasks"]
+allow_indirect_imports = true
+ignore_imports = [
+    "assistant.tests.** -> skills.**",
+]
+
 [[tool.importlinter.contracts]]
 name = "tools must not import skills (direction: skills -> tools)"
 type = "forbidden"

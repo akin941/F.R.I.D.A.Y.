@@ -56,7 +56,10 @@ def _upload(text, name="SKILL.md"):
     return SimpleUploadedFile(name, text.encode(), content_type="text/markdown")
 
 
-def _bump_rules(monkeypatch, pattern, *, version=2):
+BUMPED = scanner.SCANNER_VERSION + 1
+
+
+def _bump_rules(monkeypatch, pattern, *, version=BUMPED):
     """A rule change after approval: a new SCANNER_VERSION and one more
     destructive pattern."""
     monkeypatch.setattr(scanner, "SCANNER_VERSION", version)
@@ -355,7 +358,7 @@ def test_a_rule_bump_is_picked_up_by_the_beat(owner, workspace, monkeypatch):
     counts = tasks.scan_usable()
     assert counts["scanned"] == 2 and counts["dangerous"] == 1
     latest = SkillVersionScan.objects.filter(version=skill.current_version).latest("created_at")
-    assert (latest.scanner_version, latest.verdict) == (2, "dangerous")
+    assert (latest.scanner_version, latest.verdict) == (BUMPED, "dangerous")
     assert (
         SkillVersionScan.objects.filter(version=other.current_version).latest("created_at").verdict
         == "clean"
@@ -370,7 +373,7 @@ def test_a_rule_bump_is_picked_up_by_the_beat(owner, workspace, monkeypatch):
 def test_the_pre_approve_rescan_stores_a_new_row_to_acknowledge(owner, workspace, monkeypatch):
     version = propose(workspace, owner, skill_text(body=WARN_BODY))
     old_scan = version.scans.get()
-    monkeypatch.setattr(scanner, "SCANNER_VERSION", 2)
+    monkeypatch.setattr(scanner, "SCANNER_VERSION", BUMPED)
     with pytest.raises(services.SkillScanUnacknowledged) as caught:
         services.approve_version(
             actor=owner,
@@ -380,7 +383,7 @@ def test_the_pre_approve_rescan_stores_a_new_row_to_acknowledge(owner, workspace
             acknowledged_scan=old_scan.pk,  # stale: made under the old rules
         )
     new_scan = caught.value.scan
-    assert new_scan.scanner_version == 2 and new_scan.pk != old_scan.pk
+    assert new_scan.scanner_version == BUMPED and new_scan.pk != old_scan.pk
     # The new row survived the refusal (raised after commit).
     assert SkillVersionScan.objects.filter(pk=new_scan.pk).exists()
     services.approve_version(
@@ -406,7 +409,7 @@ def test_a_pending_version_dangerous_under_new_rules_is_never_approved(
         )
     version.refresh_from_db()
     assert version.decision == "pending"
-    assert version.scans.filter(scanner_version=2, verdict="dangerous").exists()
+    assert version.scans.filter(scanner_version=BUMPED, verdict="dangerous").exists()
 
 
 def test_the_harness_never_mounts_a_scan_blocked_version(owner, workspace, monkeypatch):

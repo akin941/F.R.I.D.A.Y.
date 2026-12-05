@@ -215,6 +215,9 @@ FAKE_SKILLS_CURATE_RESPONSE = '{"proposals": []}'
 # Phase 12 D17: the playbook distiller -- "no playbook" unless a test sets a
 # draft (`skills.playbooks.parse_draft` / `verify_steps` check it in code).
 FAKE_SKILLS_PLAYBOOK_DISTILL_RESPONSE = '{"playbook": null}'
+# Phase 18 D3: the experience review proposes nothing by default; tests
+# that need a proposal patch this text.
+FAKE_SKILLS_PROPOSE_RESPONSE = '{"proposals": []}'
 FAKE_PROACTIVE_DIGEST_RESPONSE = (
     "Günaydın! Bugün seni bekleyen birkaç şey var; ayrıntılar Bugün sayfasında."
 )
@@ -341,6 +344,8 @@ class FakeAdapter(BaseAdapter):
             return FAKE_SKILLS_CURATE_RESPONSE
         if purpose == "skills.playbook_distill":
             return FAKE_SKILLS_PLAYBOOK_DISTILL_RESPONSE
+        if purpose == "skills.propose":
+            return FAKE_SKILLS_PROPOSE_RESPONSE
         if purpose == "agent.plan":
             latest = _latest_user_content(messages)
             if _AGENT_MULTI_STEP_PLAN_TRIGGER in latest:

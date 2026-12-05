@@ -591,6 +591,10 @@ AI_PURPOSE_TIERS = {
     # Phase 12 D17/D18: the nightly playbook distillation (one call per repo
     # with enough unused sources; provenance is checked in code).
     "skills.playbook_distill": "mid",
+    # Phase 18 D3: the daily experience review's one proposal call per
+    # workspace (the `skills` budget plus `skills_propose_daily`; a refusal
+    # skips the day and leaves the sources unused).
+    "skills.propose": "mid",
     "agent.skill_match": "cheap",
     "harness.briefing": "cheap",
     "harness.diff_summary": "cheap",
@@ -716,7 +720,13 @@ AI_BUDGET_FLOWS_DAILY_USD = env("AI_BUDGET_FLOWS_DAILY_USD", default="0.25")
 # `seed_ai_defaults`), owner-editable afterwards. Branches 6/7 add the
 # curator and distiller purposes to the row. A refused match means "no
 # skill"; the turn is answered without one.
-AI_SKILLS_PURPOSES = ("skills.match", "skills.curate", "skills.playbook_distill")
+AI_SKILLS_PURPOSES = (
+    "skills.match",
+    "skills.curate",
+    "skills.playbook_distill",
+    # Phase 18 D3 (ai_core 0017).
+    "skills.propose",
+)
 AI_BUDGET_SKILLS_MONTHLY_USD = env("AI_BUDGET_SKILLS_MONTHLY_USD", default="5")
 # Phase 12 D16/D18: the curator's own cap, 0.5 USD a week. The curator runs
 # once per workspace per ISO week, on Sunday, so the weekly cap is a daily
@@ -729,6 +739,10 @@ AI_BUDGET_SKILLS_CURATE_WEEKLY_USD = env("AI_BUDGET_SKILLS_CURATE_WEEKLY_USD", d
 # `skills` cap (the `skills_playbook_daily` row, ai_core migration 0013).
 # A refused call skips that repo for the night (counted on the run row).
 AI_BUDGET_SKILLS_PLAYBOOK_DAILY_USD = env("AI_BUDGET_SKILLS_PLAYBOOK_DAILY_USD", default="0.5")
+# Phase 18 D3: the experience review's own daily cap inside the `skills` cap
+# (the `skills_propose_daily` row, ai_core migration 0017). A refused call
+# skips that workspace's review for the day (counted on the run row).
+AI_BUDGET_SKILLS_PROPOSE_DAILY_USD = env("AI_BUDGET_SKILLS_PROPOSE_DAILY_USD", default="0.3")
 
 # --- Pre-send compression stage (Phase 8B branch 6, brief D11) ---
 # `ai_core/compression.py`: shortens long prior assistant replies through
@@ -1486,6 +1500,26 @@ SKILLS_ATTACH_MAX = env.int("SKILLS_ATTACH_MAX", default=5)
 # dangerous) any SKILL.md or reference with more than this many lines; the
 # byte caps stay the bundle reader's.
 SKILLS_SCAN_MAX_LINES = env.int("SKILLS_SCAN_MAX_LINES", default=2000)
+# Phase 18 D3: skill proposals from experience. The collector
+# (`assistant.tasks.collect_experience`, every 15 min) records a personal
+# web conversation of the owner's once it is idle this many minutes, not
+# private, with at least SKILLS_EXPERIENCE_MIN_TOOL_TURNS tool/read/delegate
+# turns: a bounded summary (the owner's own words, scrubbed, at most
+# SKILLS_EXPERIENCE_OWNER_TEXT_MAX_CHARS; Friday-made step names) -- never a
+# reply or tool output.
+SKILLS_EXPERIENCE_IDLE_MINUTES = env.int("SKILLS_EXPERIENCE_IDLE_MINUTES", default=30)
+SKILLS_EXPERIENCE_MIN_TOOL_TURNS = env.int("SKILLS_EXPERIENCE_MIN_TOOL_TURNS", default=2)
+SKILLS_EXPERIENCE_OWNER_TEXT_MAX_CHARS = env.int(
+    "SKILLS_EXPERIENCE_OWNER_TEXT_MAX_CHARS", default=4000
+)
+# The daily review (04:55) runs for a workspace with at least
+# SKILLS_EXPERIENCE_MIN_SOURCES unused sources and sends at most
+# SKILLS_EXPERIENCE_MAX_SOURCES (the most recent) to its one call.
+SKILLS_EXPERIENCE_MIN_SOURCES = env.int("SKILLS_EXPERIENCE_MIN_SOURCES", default=2)
+SKILLS_EXPERIENCE_MAX_SOURCES = env.int("SKILLS_EXPERIENCE_MAX_SOURCES", default=8)
+SKILLS_MAX_PENDING_EXPERIENCE = env.int("SKILLS_MAX_PENDING_EXPERIENCE", default=3)
+# Sources are deleted after this many days (`skills.tasks.prune`).
+SKILLS_EXPERIENCE_RETENTION_DAYS = env.int("SKILLS_EXPERIENCE_RETENTION_DAYS", default=30)
 
 # A value WE choose and register with Telegram via `setWebhook`
 # (`manage.py register_telegram_webhook`) -- Telegram echoes it back on

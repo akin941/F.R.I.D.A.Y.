@@ -1367,7 +1367,9 @@ def mark_conversation_private(*, conversation, actor):
     Cascades in the same transaction: every Memory row already extracted
     from this conversation is rejected (if still pending) or archived (if
     approved) via `memory.services.privatize_conversation_memories`, so
-    nothing born from it stays retrievable after the flag lands.
+    nothing born from it stays retrievable after the flag lands; and its
+    experience source (Phase 18 D3) is forgotten through
+    `skills.ports.forget_experience`.
     """
     locked = Conversation.objects.select_for_update().get(pk=conversation.pk)
     if locked.private:
@@ -1381,6 +1383,11 @@ def mark_conversation_private(*, conversation, actor):
         resource=locked,
     )
     privatize_conversation_memories(conversation=locked, actor=actor)
+    # Phase 18 D3: nothing learned from a private conversation -- its
+    # unconsumed experience source is deleted, a consumed one blanked.
+    from skills.ports import forget_experience
+
+    forget_experience(workspace=locked.workspace, conversation_ref=locked.pk)
     return locked
 
 
