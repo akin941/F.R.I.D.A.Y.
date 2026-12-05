@@ -86,8 +86,12 @@ def test_the_walk_covers_every_node_reaching_read_tool():
     assert sorted(CALLS) == sorted(node_reads.TOOL_NAMES)
     assert node_sourced_reads() == sorted(set(CALLS) | SERVER_SIDE_READS)
     for name, spec in _READ_REGISTRY.items():
-        # Only the walked tools reach a node, and only they take the
-        # "which PC" context.
+        # Only the walked tools reach a node, and only they (plus the web
+        # tools' URL provenance, Phase 17 D3 -- `source="web"`, never a
+        # node) take a context.
+        if spec.source == "web":
+            assert name not in CALLS and spec.accepts_context, name
+            continue
         assert spec.accepts_context == (name in CALLS), name
 
 

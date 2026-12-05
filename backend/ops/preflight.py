@@ -4658,9 +4658,8 @@ def _check_web_search():
     if not enabled:
         return CheckResult(name, PASS, "not enabled (no `web` binding switched on)")
     manifest = get_manifest("web")
-    if manifest is None or any(
-        policy.schema_sha256 != web_search.shape_pin() for policy in manifest.tools
-    ):
+    policy = manifest.get_tool("web_search") if manifest is not None else None
+    if policy is None or policy.schema_sha256 != web_search.shape_pin():
         return CheckResult(name, FAIL, "web_search pin does not match its declared shape")
     try:
         web_search.search_endpoint()

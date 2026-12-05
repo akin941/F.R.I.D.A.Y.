@@ -1560,3 +1560,12 @@ if WEB_SEARCH_PER_HOUR < 1:
 # One search's deadline in seconds (SearXNG's own engine timeouts are
 # shorter; deploy/searxng/settings.yml).
 WEB_SEARCH_TIMEOUT_SECONDS = env.int("WEB_SEARCH_TIMEOUT_SECONDS", default=10)
+
+# --- Web fetch (Phase 17 D3, ADR-021) ---
+# The `web` connector's `web_fetch` read: one guarded GET of a public page
+# (caps and URL rules are code, pinned in `connectors/bridges/web_fetch.py`).
+# Fetches per workspace per hour (fixed window; more fail `rate_limited`,
+# and a cache outage refuses).
+WEB_FETCH_PER_HOUR = env.int("WEB_FETCH_PER_HOUR", default=60)
+if WEB_FETCH_PER_HOUR < 1:
+    raise ImproperlyConfigured("WEB_FETCH_PER_HOUR must be at least 1.")

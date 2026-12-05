@@ -474,3 +474,38 @@ class Feed(WorkspaceScopedModel, TimestampedModel):
 
     def __str__(self):
         return self.name
+
+
+class WebSeenUrl(WorkspaceScopedModel):
+    """One URL a web read handed the model in one conversation (Phase 17
+    D3, ADR-021 decision 5): the provenance record that lets a later
+    `web_fetch` in the **same** conversation open it.
+
+    Only a keyed digest of the normalised URL is kept
+    (`connectors.web_provenance.url_digest`), never the URL itself, and
+    `conversation_id` is the opaque id the chat turn's
+    `tools.registry.ToolCallContext` carried (`connectors` never imports
+    `assistant`). A URL counts for `web_provenance.SEEN_WINDOW` (1 h) after
+    it was last seen; rows are deleted after `web_provenance.RETENTION`
+    (24 h) by the `connectors.tasks.purge_web_seen_urls_task` beat."""
+
+    class Source(models.TextChoices):
+        SEARCH = "search", "web_search"
+        FETCH = "fetch", "web_fetch"
+
+    conversation_id = models.CharField(max_length=64)
+    url_digest = models.CharField(max_length=64)
+    source = models.CharField(max_length=10, choices=Source.choices)
+    seen_at = models.DateTimeField(db_index=True)
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(
+                fields=["workspace", "conversation_id", "url_digest"],
+                name="connectors_webseenurl_unique",
+            ),
+        ]
+
+    def __repr__(self):
+        # Never the digest: it is a fingerprint of a URL the owner read.
+        return f"<WebSeenUrl {self.source} {self.seen_at:%Y-%m-%d %H:%M}>"

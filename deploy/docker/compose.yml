@@ -169,6 +169,10 @@ services:
       # Used only while a `web` binding is on and the `search` profile runs.
       WEB_SEARCH_URL: "${WEB_SEARCH_URL:-http://searxng:8080}"
       WEB_SEARCH_PER_HOUR: "${WEB_SEARCH_PER_HOUR:-60}"
+      # Web fetch (Phase 17 D3): pages are fetched from web/worker over the
+      # default network through the SSRF guard (public addresses only, no
+      # proxy env); per-workspace hourly cap.
+      WEB_FETCH_PER_HOUR: "${WEB_FETCH_PER_HOUR:-60}"
     # `connectors`: the internal network the MCP sidecars listen on (web
     # runs connector reads in the chat request thread). `compression`: the
     # internal network of the `compressor` sidecar (gateway stage, D11).

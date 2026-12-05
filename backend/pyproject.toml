@@ -36,6 +36,11 @@ dependencies = [
     # gateway process (`uvicorn config.asgi_nodes:application --ws wsproto`).
     "uvicorn==0.54.0",
     "defusedxml==0.7.1",
+    # Phase 17 branch 3 (D3, docs/mcp/web.md): `web_fetch` page extraction,
+    # exact pins, hash-locked in uv.lock. Parsing runs with network and
+    # entity resolution off (`connectors/bridges/web_fetch.py`).
+    "readability-lxml==0.9",
+    "lxml==6.2.1",
 ]
 
 [dependency-groups]

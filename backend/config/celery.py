@@ -144,6 +144,11 @@ _BEAT_SCHEDULE = {
         "task": "connectors.tasks.purge_expired_trashed_feeds_task",
         "schedule": 24 * 60 * 60.0,
     },
+    # Phase 17 D3: the web tools' URL provenance digests live 24 h.
+    "web-seen-url-retention": {
+        "task": "connectors.tasks.purge_web_seen_urls_task",
+        "schedule": 60 * 60.0,
+    },
     # Phase 8A D8: re-assemble the deterministic `self` core block (no
     # model call; a new version only when its sources changed).
     "assistant-self-block-assembly": {
