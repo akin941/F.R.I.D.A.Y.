@@ -71,7 +71,10 @@ base image and a new runtime surface (`docs/security/mcp-governance.md`).
   leaves), `read_only`, `cap_drop: ALL` + `cap_add: SETUID, SETGID`,
   `no-new-privileges`, the default seccomp profile, `ipc: none` (no
   `/dev/shm`), `pids_limit: 64`, `mem_limit: 384m`, `cpus: 1.0`, `init`,
-  tmpfs `/tmp` (0700, the runner's) and `/jobs` (owned by the job uid, 0700; emptied before and after every job), both
+  tmpfs `/tmp` (0700, the runner's) and `/jobs` (owned by the job uid, 0700, 64 MB and at most 20 000 inodes —
+  `nr_inodes`, so a job creating empty files until the tmpfs metadata fills
+  memory gets `ENOSPC` instead of the sidecar being OOM-killed; emptied
+  before and after every job), both
   `noexec,nosuid,nodev`.
 - Each job: a fresh child dropped to uid/gid 10101 with no supplementary
   groups (no capability left), a new session, `-I -S` Python, a bootstrap

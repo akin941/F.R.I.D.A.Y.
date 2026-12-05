@@ -216,6 +216,7 @@ def create_task(
     priority=Task.Priority.NORMAL,
     source=Task.Source.USER_CREATED,
     source_message=None,
+    source_approval_id=None,
 ):
     """`source` is never derived from a client-asserted value — the view
     resolves it (via `tasks.serializers.TaskCreateSerializer`'s server-side
@@ -242,6 +243,7 @@ def create_task(
                 priority=priority,
                 source=source,
                 source_message=source_message,
+                source_approval_id=source_approval_id,
                 status=Task.Status.OPEN,
                 created_by=actor,
             )

@@ -25,6 +25,7 @@ from core.channels import (
     CHANNEL_FLOW,
     CHANNEL_HOOK,
     CHANNEL_KINDS,
+    CHANNEL_MCP,
     CHANNEL_NODE,
     CHANNEL_NODE_VOICE,
     CHANNEL_OPENAI,
@@ -282,7 +283,12 @@ READ_CHANNELS = {
 # Telegram, Discord, Slack, Signal, email "may chat", never read). Checked at
 # registration on top of `READ_CHANNELS`, so widening `READ_CHANNELS` by
 # mistake still cannot open a read to them.
-NO_READ_CHANNELS = frozenset({CHANNEL_OPENAI, CHANNEL_HOOK, CHANNEL_NODE, *CHANNEL_KINDS})
+# Phase 17 D9 (ADR-021 decision 10, amending ADR-010): the MCP channel too --
+# an external coding agent reads only the MCP server's own closed tools,
+# never a connector or any registered read tool.
+NO_READ_CHANNELS = frozenset(
+    {CHANNEL_OPENAI, CHANNEL_HOOK, CHANNEL_NODE, CHANNEL_MCP, *CHANNEL_KINDS}
+)
 assert not any(NO_READ_CHANNELS & allowed for allowed in READ_CHANNELS.values())
 
 

@@ -17,6 +17,7 @@ import {
 } from "@/components/approvals/renderers/harness";
 import { nodeActionRenderer } from "@/components/approvals/renderers/node-action";
 import { purgeTrashRenderer } from "@/components/approvals/renderers/purge-trash";
+import { taskCreateRenderer } from "@/components/approvals/renderers/task-create";
 import type { ApprovalRenderer } from "@/components/approvals/renderers/types";
 import { vaultExportRenderer } from "@/components/approvals/renderers/vault-export";
 
@@ -37,6 +38,7 @@ const RENDERERS: Record<string, ApprovalRenderer> = Object.fromEntries(
     channelSendRenderer,
     browserActRenderer,
     codeRunRenderer,
+    taskCreateRenderer,
   ].map((renderer) => [renderer.toolName, renderer]),
 );
 

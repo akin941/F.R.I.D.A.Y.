@@ -455,7 +455,8 @@ def test_the_code_runner_is_opt_in_unpublished_network_less_and_owner_pinned():
     Postgres/Redis/web); read-only root, every capability dropped but
     CAP_SETUID/CAP_SETGID (to drop each job to its uid), no new privileges,
     the default seccomp profile, no /dev/shm, pids/memory/CPU capped, noexec
-    tmpfs scratch (the runner's 0700 /tmp, the jobs' /jobs owned by the job uid, 0700), no
+    tmpfs scratch (the runner's 0700 /tmp, the jobs' /jobs owned by the job uid, 0700,
+    inode-capped so a file flood is ENOSPC, not an OOM kill), no
     DNS of its own; the base image comes from an owner env build arg that is
     empty by default and the Dockerfile refuses a value without a digest.
     The bearer is the worker's and the runner's only."""
@@ -476,7 +477,7 @@ def test_the_code_runner_is_opt_in_unpublished_network_less_and_owner_pinned():
     assert spec["dns"] == ["127.0.0.1"]
     assert spec["tmpfs"] == [
         "/tmp:rw,noexec,nosuid,nodev,size=8m,mode=0700",
-        "/jobs:rw,noexec,nosuid,nodev,size=64m,mode=0700,uid=10101,gid=10101",
+        "/jobs:rw,noexec,nosuid,nodev,size=64m,nr_inodes=20000,mode=0700,uid=10101,gid=10101",
     ]
     assert "image" not in spec and "volumes" not in spec
     assert spec["build"]["args"] == {"PYTHON_IMAGE": "${CODE_RUNNER_PYTHON_IMAGE:-}"}

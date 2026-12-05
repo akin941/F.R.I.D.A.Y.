@@ -623,7 +623,8 @@ export type TaskStatus = "open" | "done" | "cancelled";
 export type TaskPriority = "low" | "normal" | "high";
 // Mirrors MemorySource's exact vocabulary (MVP 6 §3). Server-controlled only
 // -- never accept this as client input; see TaskCreateForm's `draft_message_id`.
-export type TaskSource = "ai_suggested" | "user_created";
+// Phase 17 D9: `mcp` -- proposed over Friday's MCP endpoint, approved on web.
+export type TaskSource = "ai_suggested" | "user_created" | "mcp";
 
 export interface ApiTask {
   id: string;
@@ -776,11 +777,14 @@ export type ApiDisplaySummary =
   | ApiConnectorWriteDisplaySummary
   | ApiBrowserActDisplaySummary
   | ApiCodeRunDisplaySummary
+  | ApiTaskCreateDisplaySummary
   | null;
 
-export type ApprovalOrigin = "human" | "agent" | "harness" | "flow";
+// Phase 17 D9: `mcp` -- a local coding agent proposed the card over
+// Friday's MCP endpoint ("Claude Code önerdi"); the owner still decides.
+export type ApprovalOrigin = "human" | "agent" | "harness" | "flow" | "mcp";
 
-export type ApprovalRequestedChannel = "web" | "cli" | "telegram" | "system" | "unknown";
+export type ApprovalRequestedChannel = "web" | "cli" | "telegram" | "mcp" | "system" | "unknown";
 
 export interface ApiApprovalRequest {
   id: string;
@@ -811,6 +815,7 @@ export interface ApiApprovalRequest {
     | ApiConnectorWriteExecution
     | ApiBrowserActExecution
     | ApiCodeRunExecution
+    | ApiTaskCreateExecution
     | ApiNodeActionApprovalExecution
     | null;
   // Optional: absent on responses from a backend predating this field.
@@ -883,13 +888,21 @@ export interface ApiAgentDetail extends ApiAgent {
 // Which surface a token reaches (Phase 4 branch 6): `cli` the Friday CLI
 // endpoints, `openai` only the OpenAI-compatible facade (/v1), `hook` only
 // the Claude Code hook-event ingest (Phase 8A D6; owner's personal workspace
-// only). Fixed at mint.
-export type PatKind = "cli" | "openai" | "hook";
+// only). Fixed at mint. Phase 17 D9: `mcp` only Friday's MCP endpoint
+// (/api/v1/mcp, for Claude Code / Codex; owner's personal workspace only,
+// at most 90 days).
+export type PatKind = "cli" | "openai" | "hook" | "mcp";
+
+// Phase 17 D9: what a token may read. Every token carries `firm`; only an
+// `mcp` token may also carry `personal` (memory and past conversations
+// reach an external model).
+export type PatScope = "firm" | "personal";
 
 export interface ApiPersonalAccessToken {
   id: string;
   name: string;
   kind: PatKind;
+  scopes?: PatScope[];
   workspace: string;
   last_used_at: string | null;
   revoked_at: string | null;
@@ -1266,6 +1279,23 @@ export interface ApiCodeRunDisplaySummary {
     output_kb: number;
     network: boolean;
   };
+}
+
+// tasks.task_create.describe_request (Phase 17 D9): the task an MCP client
+// proposed -- title and notes in full.
+export interface ApiTaskCreateDisplaySummary {
+  kind: "task_create";
+  tool: "task_create";
+  tool_description: string;
+  title: string;
+  notes: string;
+  source: "mcp";
+}
+
+// tasks.task_create.describe_execution: the task the approval created.
+export interface ApiTaskCreateExecution {
+  status: "created" | "trashed";
+  task_id: string;
 }
 
 // sandbox.code_run.describe_execution: a closed outcome code, the exit

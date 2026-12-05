@@ -365,15 +365,33 @@ def create_request(
         raise InvalidTransition(f"{tool_name!r} can only be requested by the system.")
     # Phase 4 branch 2 (ADR-009): human-only tools (`purge_trash`) are never
     # requested by a machine.
-    if not getattr(tool, "proposable", True) and origin != ApprovalRequest.Origin.HUMAN:
-        raise InvalidTransition(f"{tool_name!r} can only be requested by a person.")
     # Phase 17 D5: a tool may narrow who proposes it and over which channel
     # (`browser_act`: a person on the web, or an approved flow's approval
     # step -- never an agent, the harness or the CLI).
     origins = getattr(tool, "request_origins", None)
+    channels = getattr(tool, "request_channels", None)
+    # Phase 17 D9 (ADR-021 decision 10): an MCP card exists only for a tool
+    # that names `mcp` in BOTH its own `request_origins` and
+    # `request_channels` -- a tool never becomes MCP-proposable by default,
+    # whatever the MCP server's allowlist says.
+    if ApprovalRequest.Origin.MCP in (str(origin), str(channel)) and not (
+        origins is not None
+        and channels is not None
+        and ApprovalRequest.Origin.MCP in origins
+        and ApprovalRequest.RequestedChannel.MCP in channels
+    ):
+        raise InvalidTransition(f"{tool_name!r} cannot be proposed over MCP.")
+    # A non-proposable tool is requested by a person only -- or, Phase 17
+    # D9, by an origin the tool itself names in `request_origins` (the
+    # MCP-only `task_create`, which the chat router and agents never see).
+    if (
+        not getattr(tool, "proposable", True)
+        and origin != ApprovalRequest.Origin.HUMAN
+        and not (origins is not None and str(origin) in origins)
+    ):
+        raise InvalidTransition(f"{tool_name!r} can only be requested by a person.")
     if origins is not None and str(origin) not in origins:
         raise InvalidTransition(f"{tool_name!r} cannot be requested from this origin.")
-    channels = getattr(tool, "request_channels", None)
     if channels is not None and str(channel) not in channels:
         raise InvalidTransition(f"{tool_name!r} cannot be requested over this channel.")
     # getattr, not tool.validate_request: existing tests stub tools with a

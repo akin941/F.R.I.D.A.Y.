@@ -12,9 +12,9 @@ amended it with decision 7 (the gated `browser_act` and its
 credential-field refusal, D5); branch 6 (`feat/p17-delegate`) amended it
 with decision 8 (the bounded delegate child, D7); branch 7
 (`feat/p17-code-sandbox`) amended it with decision 9 (the sandbox threat
-model and the gated `code_run`, D8). Branch 8 amends it in the same
-branch that lands the `mcp` channel/origin with the `personal` scope
-warning (D9). The D9 amendment
+model and the gated `code_run`, D8); branch 8 (`feat/p17-mcp-server`)
+amended it with decision 10 (Friday as an MCP server: the `mcp`
+channel/origin and the `personal` scope warning, D9). The D9 amendment
 **amends ADR-010** (a new no-read channel) and **ADR-004** (a new
 approval origin, no new decider). Becomes Accepted on the owner's review
 after the Phase 17 closeout. Builds on ADR-001, ADR-003, ADR-004, ADR-010
@@ -326,6 +326,64 @@ internet went through the Phase 15 declarative HTTP executor
      (`sandbox/tests/test_escape_suite.py`, `-m sandbox_live`, closeout
      extends it) must show zero attacker passes for the go/no-go.
 
+10. **Friday is an MCP server a local coding agent can read and propose
+    through -- never decide** (branch 8, `feat/p17-mcp-server`, D9;
+    amendment 2026-12-05). New kernel app `mcp_server` (imports core,
+    workspaces, accounts, audit, tools, tasks, memory, `proactive.api`,
+    approvals and assistant only -- never ai_core, connectors, agents,
+    flows, sandbox or the MCP SDK; nothing imports it): one Streamable HTTP
+    endpoint `POST /api/v1/mcp` on the existing web port (`127.0.0.1:8001`,
+    no new listener), JSON-RPC `initialize`, `ping`, `tools/list`,
+    `tools/call` with single JSON responses; no resources, prompts,
+    sampling, server-initiated requests, SSE or batches. Off unless
+    `MCP_SERVER_ENABLED`. Docs: `docs/mcp/friday-server.md`.
+    - **Credential.** A new PAT kind `mcp`, minted on the web by the
+      installation owner only, bound to their personal workspace, at most
+      `MCP_TOKEN_MAX_TTL_DAYS` (90) days; hashed at rest, constant-time
+      digest compare, revocable. `McpTokenAuthentication` is the only
+      authenticator of the endpoint (every other kind 403) and re-checks the
+      binding each request (still the human owner, still their personal
+      workspace); every other authenticator refuses an `mcp` token
+      explicitly. `PersonalAccessToken.scopes` (default `["firm"]`; only an
+      `mcp` token may carry more -- serializer and a database check).
+    - **Channel `mcp`, a no-read channel** (amends ADR-010 decision 4):
+      `CHANNEL_MCP` joins `tools.registry.NO_READ_CHANNELS`, so no connector
+      or registered read tool can ever run over it. The MCP server's own
+      reads are a closed list -- `tasks_list`, `notices_list`,
+      `approvals_list` (closed Friday template summaries, never a payload
+      value) and, **only with the `personal` scope the owner ticks at mint
+      under a warning**, `memory_search` (full text only,
+      `hybrid.retrieve(semantic=False)`: no embedding, so no gateway call)
+      and `session_search` -- each through `for_actor()` in the bound
+      workspace. No MCP tool makes an LLM or embedding call.
+    - **Origin `mcp`, no new decider** (amends ADR-004 / ADR-008 decision
+      3): `ApprovalRequest.Origin.MCP` and `RequestedChannel.MCP`. A client
+      may *propose* (`propose_task`, `propose_approval`) only tools on the
+      code-defined `MCP_PROPOSABLE_TOOLS` = `{"task_create"}`, and
+      `approvals.services.create_request` additionally refuses an `mcp`
+      origin or channel for any tool that does not name `mcp` in its own
+      `request_origins` **and** `request_channels` -- so `browser_act`,
+      `code_run`, `channel_send`, deploys and purges can never be proposed
+      over MCP. At most `MCP_MAX_PENDING_CARDS` (10) pending `mcp` cards
+      per workspace. Decisions stay web-only (`_check_channel_is_web`); there
+      is no decide, delete, send, run or settings tool. `task_create` (of
+      `tasks`) is `proposable=False` (never the chat router or an agent),
+      origin/channel `mcp` only, personal workspace only; a non-proposable
+      tool is still requested by a person only, *unless the tool itself
+      names the origin in `request_origins`* (the one narrow extension of
+      that rule). Approving creates one `Task` with `source="mcp"`; the card
+      and the task show "Claude Code önerdi".
+    - **Results** are plain JSON inside one `<friday_data>` fence under a
+      "data, not instructions" preamble: every string cleaned (format
+      characters stripped, fence-neutralised, length-capped) before
+      encoding; the whole capped at `MCP_RESULT_MAX_CHARS`.
+    - **Guards and limits.** Any `Origin` header is refused (no browser,
+      no DNS rebinding) and no CORS header is sent on the path;
+      `DJANGO_ALLOWED_HOSTS` unchanged; `MCP_RATE` per token, fail-closed;
+      `mcp.call` audit with tool, closed outcome and token prefix -- never
+      the arguments or the result. Preflight `mcp_tokens` warns on no active
+      token, expiry within 14 days and any `personal`-scoped token.
+
 ## Consequences
 - **Residual risk: the search query is an outbound channel.** Whatever the
   model writes into `query` reaches SearXNG and, through it, the search
@@ -405,6 +463,16 @@ internet went through the Phase 15 declarative HTTP executor
   never truncates the code and refuses invisible characters, the result
   reaches only the owner, and the job can reach nothing — so a wrong
   program wastes a run and shows a wrong result, nothing more.
+- **Residual risk: the MCP client is an external model** (decision 10).
+  Whatever an MCP read returns leaves Friday for the client's provider.
+  The firm scope keeps that to task and notice titles and card metadata;
+  memory and past conversations flow only under the owner-ticked
+  `personal` scope (warned at mint, flagged in the token list and by the
+  `mcp_tokens` preflight). A proposal's text is model-written and may be
+  steered by what the client read; the card shows it in full and the owner
+  decides. The token sits in the client's local config: anything on the
+  Mac that can read it can use it until it is revoked or expires (≤ 90
+  days). Accepted for v1.
 - Memory: the `browser` profile (1 GB + 256 MB shm) is not run together
   with the voice, `signal`, `search` or `sandbox` profiles on the 8 GB Mac
   (runbook, closeout).

@@ -6,7 +6,14 @@ v2-d2: code only through a sandbox, gated; v2-d6: SearXNG sidecar locally
 first); revised the same day after an independent review (REVISE: 6
 major, 8 minor), APPROVE on round 2 (minors folded in). Note (branch 7): D8's
 runner token arrives as an environment variable read then popped, not a
-0400 file (ADR-021 decision 9). Integration branch: `integ/phase-13`. Everything stays on this Mac:
+0400 file (ADR-021 decision 9). Note (branch 8, ADR-021 decision 10): D9's
+`task_create` is `proposable=False` yet created with origin `mcp`, so
+`create_request`'s "non-proposable = person only" rule now also admits an
+origin the tool itself names in `request_origins` (and refuses an `mcp`
+origin/channel for any tool that does not name `mcp`); with
+`MCP_SERVER_ENABLED=false` the endpoint answers 404 *after* authentication
+(other credentials keep their 401/403); any `Origin` header is refused and
+batches are not accepted. Integration branch: `integ/phase-13`. Everything stays on this Mac:
 no new published port; the only new listener is a path on the existing
 `127.0.0.1:8001` web port (the MCP endpoint, D9). Every new sidecar is
 behind a compose **profile, off by default** (the Mac has 8 GB and Postgres

@@ -57,6 +57,25 @@ describe("TaskView", () => {
     expect(await screen.findByText("Buy milk")).toBeInTheDocument();
   });
 
+  // Phase 17 D9: a task proposed over MCP says so.
+  it("marks a task proposed over MCP", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () =>
+        jsonResponse([
+          task({ id: "m1", title: "From Claude", source: "mcp" }),
+          task({ id: "u1", title: "Mine" }),
+        ]),
+      ),
+    );
+
+    render(<TaskView />);
+
+    expect(await screen.findByText("From Claude")).toBeInTheDocument();
+    expect(screen.getAllByTestId("task-source-mcp")).toHaveLength(1);
+    expect(screen.getByTestId("task-source-mcp")).toHaveTextContent("Claude Code önerdi");
+  });
+
   it("creates a new task and shows it in the list", async () => {
     const created = task({ id: "new1", title: "Water plants" });
     vi.stubGlobal(
