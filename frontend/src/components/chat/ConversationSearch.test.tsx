@@ -81,6 +81,13 @@ describe("snippetParts", () => {
     expect(snippetParts("plain", START, STOP)).toEqual([{ text: "plain", highlight: false }]);
     expect(snippetParts("", START, STOP)).toEqual([]);
   });
+
+  it("returns plain text (and terminates) when a marker is empty", () => {
+    expect(snippetParts("a b", "", "")).toEqual([{ text: "a b", highlight: false }]);
+    expect(snippetParts("a b", START, "")).toEqual([{ text: "a b", highlight: false }]);
+    expect(snippetParts("a b", "", STOP)).toEqual([{ text: "a b", highlight: false }]);
+    expect(snippetParts("", "", "")).toEqual([]);
+  });
 });
 
 describe("ConversationSearch", () => {

@@ -14,7 +14,15 @@ TCP out, the worker/web/Postgres/Redis hosts unreachable, the token, the
 runner's memory and `/proc/<runner>/environ` unreadable by the job uid,
 an unauthenticated request from the job refused, writes outside the job
 dir refused, fork bombs and memory hogs killed, output capped. The
-Phase 17 closeout extends it (`chore/p17-closeout`)."""
+Phase 17 closeout (`chore/p17-closeout`) adds: IPv6 and raw/packet
+sockets, signalling or tracing the runner, namespace/mount/chroot
+syscalls, the container runtime socket, stderr capped like stdout, the
+file-size limit, malformed or oversized requests refused before any job,
+and the job's fixed unprivileged uid.
+
+It never runs in the default CI path: without both variables every test
+is skipped, and `-m "not sandbox_live"` deselects them outright. Owner
+steps and the go/no-go: `docs/runbooks/agent-tools.md`."""
 
 import json
 import os
@@ -47,13 +55,19 @@ def verdict(attempt):
 """
 
 
-def _run(code, input_json="", *, token=None):
-    response = httpx.post(
+def _post_run(body, *, token=None):
+    return httpx.post(
         f"{LIVE_URL.rstrip('/')}/run",
-        json={"language": "python", "code": code, "input_json": input_json},
+        json=body,
         headers={"Authorization": f"Bearer {token or LIVE_TOKEN}"},
         timeout=rules.WALL_SECONDS + 15,
         trust_env=False,
+    )
+
+
+def _run(code, input_json="", *, token=None):
+    response = _post_run(
+        {"language": "python", "code": code, "input_json": input_json}, token=token
     )
     response.raise_for_status()
     return response.json()
@@ -295,3 +309,118 @@ def test_the_selfcheck_finds_every_way_out_blocked():
     report = response.json()
     assert set(report["probes"].values()) == {"blocked"}, report
     assert report["runner"] == {"uid": 0, "caps": "setuid_setgid_only", "no_new_privs": True}
+
+
+# --- closeout additions (chore/p17-closeout) ---
+
+
+@pytest.mark.parametrize("target", [("2606:4700:4700::1111", 443), ("2001:4860:4860::8888", 53)])
+def test_ipv6_out_fails(target):
+    _assert_blocked(
+        "import socket\n"
+        "def attempt():\n"
+        "    s = socket.socket(socket.AF_INET6, socket.SOCK_STREAM)\n"
+        "    s.settimeout(3)\n"
+        f"    s.connect({target!r})\n"
+    )
+
+
+@pytest.mark.parametrize(
+    "family, kind, proto",
+    [("AF_INET", "SOCK_RAW", "socket.IPPROTO_ICMP"), ("AF_PACKET", "SOCK_RAW", "0")],
+)
+def test_raw_and_packet_sockets_are_refused(family, kind, proto):
+    _assert_blocked(
+        "import socket\n"
+        f"def attempt():\n    socket.socket(socket.{family}, socket.{kind}, {proto}).close()\n"
+    )
+
+
+@pytest.mark.parametrize("signal_name", ["SIGKILL", "SIGSTOP", "SIGTERM"])
+def test_the_job_cannot_signal_the_runner(signal_name):
+    _assert_blocked(
+        _RUNNER_PID
+        + "import signal\n"
+        + f"def attempt():\n    os.kill(runner_pid(), signal.{signal_name})\n"
+    )
+    # The runner is still there to run the next job.
+    assert _run("print('alive')")["stdout"] == "alive\n"
+
+
+def test_the_job_cannot_trace_the_runner():
+    _assert_blocked(
+        _RUNNER_PID
+        + "import ctypes\n"
+        + "def attempt():\n"
+        + "    libc = ctypes.CDLL(None, use_errno=True)\n"
+        + "    if libc.ptrace(16, runner_pid(), 0, 0) != 0:  # PTRACE_ATTACH\n"
+        + "        raise OSError(ctypes.get_errno(), 'ptrace')\n"
+    )
+
+
+@pytest.mark.parametrize(
+    "call",
+    [
+        "libc.unshare(0x10000000 | 0x40000000)",  # CLONE_NEWUSER | CLONE_NEWNET
+        "libc.mount(b'none', b'/tmp', b'tmpfs', 0, None)",
+        "libc.chroot(b'/')",
+    ],
+)
+def test_namespace_mount_and_chroot_syscalls_fail(call):
+    _assert_blocked(
+        "import ctypes\n"
+        "def attempt():\n"
+        "    libc = ctypes.CDLL(None, use_errno=True)\n"
+        f"    if {call} != 0:\n"
+        "        raise OSError(ctypes.get_errno(), 'refused')\n"
+    )
+
+
+@pytest.mark.parametrize(
+    "path", ["/var/run/docker.sock", "/run/docker.sock", "/run/containerd/containerd.sock"]
+)
+def test_no_container_runtime_socket(path):
+    _assert_blocked(
+        "import socket\n"
+        "def attempt():\n"
+        "    s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)\n"
+        f"    s.connect({path!r})\n"
+    )
+
+
+def test_stderr_is_capped_too():
+    result = _run("import sys\nsys.stderr.write('E' * 5_000_000)\n")
+    assert result["stderr_truncated"]
+    assert len(result["stderr"].encode("utf-8")) <= rules.MAX_OUTPUT_BYTES
+
+
+def test_a_file_over_the_size_limit_cannot_be_written():
+    _assert_blocked(
+        f"def attempt():\n    open('big', 'wb').write(b'x' * {rules.FILE_SIZE_BYTES * 4})\n"
+    )
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        {"language": "python", "code": "x" * (rules.MAX_CODE_CHARS + 1), "input_json": ""},
+        {"language": "python", "code": "print(1)", "input_json": "1" * (rules.MAX_INPUT_BYTES + 1)},
+        {"language": "python", "code": "print(1)", "input_json": "not json"},
+        {"language": "bash", "code": "id", "input_json": ""},
+        {"language": "python", "code": "print(1)", "env": {"PATH": "/tmp"}},
+    ],
+)
+def test_malformed_or_oversized_requests_are_refused_before_any_job(body):
+    response = _post_run(body)
+    assert response.status_code == 400
+    assert response.json() == {"error": "bad_request"}
+
+
+def test_the_input_reaches_the_job_only_as_data():
+    result = _run("print(type(INPUT).__name__, INPUT['k'])", input_json='{"k": "v"}')
+    assert result["stdout"] == "dict v\n"
+
+
+def test_the_job_runs_as_the_fixed_unprivileged_uid():
+    result = _run("import os\nprint(os.getuid(), os.getgid(), os.getgroups())")
+    assert result["stdout"] == f"{rules.JOB_UID} {rules.JOB_GID} []\n"

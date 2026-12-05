@@ -115,7 +115,8 @@ base image and a new runtime surface (`docs/security/mcp-governance.md`).
   (`-m sandbox_live`, skipped unless `CODE_RUNNER_LIVE_URL` /
   `CODE_RUNNER_LIVE_TOKEN` point at the running sidecar; run from the
   worker). The go/no-go requires zero attacker passes; the closeout
-  (`chore/p17-closeout`) extends it.
+  (`chore/p17-closeout`) extended it. Owner steps and the run command:
+  `docs/runbooks/agent-tools.md`.
 
 ## Memory
 - 384 MB; not run together with the voice, `signal`, `search` or `browser`

@@ -67,6 +67,12 @@ class McpEndpointView(APIView):
         content_type = (request.content_type or "").split(";")[0].strip().lower()
         if content_type != "application/json":
             raise UnsupportedMediaType(content_type or "none")
+        # The declared length is checked before the body is read: an
+        # oversized request is a JSON-RPC 413 without buffering it (and
+        # before Django's own DATA_UPLOAD_MAX_MEMORY_SIZE could turn it into
+        # a non-JSON-RPC 400). The read length is checked again below.
+        if _declared_length(request) > MAX_BODY_BYTES:
+            return _json(*_too_large())
         raw = request._request.body
         if len(raw) > MAX_BODY_BYTES:
             return _json(*_too_large())
@@ -109,6 +115,15 @@ class McpEndpointView(APIView):
 def _token_prefix(request):
     _scheme, _, raw = request.headers.get("Authorization", "").partition(" ")
     return raw[:_AUDITED_PREFIX_LENGTH]
+
+
+def _declared_length(request) -> int:
+    """The request's `Content-Length` (0 when absent; a malformed value is
+    0 too -- Django then reads no body, so the JSON parse fails)."""
+    value = (request.META.get("CONTENT_LENGTH") or "").strip()
+    if not (value.isascii() and value.isdigit()):
+        return 0
+    return int(value)
 
 
 def _too_large():

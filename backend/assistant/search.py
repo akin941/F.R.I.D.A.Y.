@@ -32,7 +32,7 @@ from django.contrib.postgres.search import (
     SearchVectorField,
 )
 from django.db import connection, transaction
-from django.db.models import F, Func
+from django.db.models import F, Func, TextField, Value
 
 from assistant.models import Message
 from memory.context import strip_invisible_formatting
@@ -143,6 +143,20 @@ def _clip(snippet):
     return clipped + "…"
 
 
+def _without_markers(expression):
+    """`translate(<expression>, START || STOP, '')`: the text with both
+    highlight marker characters removed (Postgres `translate` drops every
+    character of the second argument that has no counterpart in the
+    third)."""
+    return Func(
+        expression,
+        Value(HIGHLIGHT_START + HIGHLIGHT_STOP),
+        Value(""),
+        function="translate",
+        output_field=TextField(),
+    )
+
+
 def plain_snippet(snippet):
     return snippet.replace(HIGHLIGHT_START, "").replace(HIGHLIGHT_STOP, "")
 
@@ -160,7 +174,10 @@ def search_messages(*, actor, workspace, q, limit=10):
         matching(scoped_messages(actor=actor, workspace=workspace), text)
         .annotate(
             headline=SearchHeadline(
-                "content",
+                # The highlight markers are stripped from the stored text
+                # first: a message that itself contains them can never fake
+                # (or unbalance) a highlight in its snippet.
+                _without_markers(F("content")),
                 query,
                 config=SEARCH_CONFIG,
                 start_sel=HIGHLIGHT_START,

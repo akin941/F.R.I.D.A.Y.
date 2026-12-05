@@ -75,6 +75,10 @@ markers = [
     # `code-runner` sidecar (profile `sandbox`); skipped unless
     # CODE_RUNNER_LIVE_URL and CODE_RUNNER_LIVE_TOKEN point at it.
     "sandbox_live: runs against the real code-runner sidecar (opt-in, skipped without it)",
+    # Phase 17 closeout: the browser egress suite against the real
+    # `browser` + `egress-proxy` sidecars (profile `browser`); skipped
+    # unless BROWSER_LIVE_URL/_TOKEN and EGRESS_PROXY_LIVE_URL/_TOKEN are set.
+    "browser_live: runs against the real browser and egress-proxy sidecars (opt-in, skipped without them)",
 ]
 python_files = ["test_*.py"]
 testpaths = [
