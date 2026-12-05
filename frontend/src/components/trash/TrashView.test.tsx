@@ -68,6 +68,11 @@ function stub(
     if (handled) return handled;
     if (url === "/api/tasks/trash?workspace=w1") return jsonResponse(tasks);
     if (url === "/api/knowledge/documents/trash?workspace=w1") return jsonResponse(documents);
+    if (url === "/api/flows/trash?workspace=w1") return jsonResponse({ flows: [] });
+    if (url === "/api/connectors/credentials?workspace=w1&trashed=1") {
+      return jsonResponse({ connectors: [], kinds: [], key_configured: true, results: [] });
+    }
+    if (url === "/api/connectors/feeds?workspace=w1&trashed=1") return jsonResponse({ results: [] });
     throw new Error(`Unexpected fetch ${init?.method ?? "GET"} ${url}`);
   });
   vi.stubGlobal("fetch", fetchMock);
@@ -193,5 +198,64 @@ describe("TrashView", () => {
     renderWithClient(<TrashView />);
     expect(await screen.findByText("Çöp kutusu yüklenemedi.")).toBeInTheDocument();
     expect(screen.queryByText("Çöp kutusu boş.")).not.toBeInTheDocument();
+  });
+
+  it("lists trashed flows for restore only, never for a purge", async () => {
+    const FLOW_ID = "33333333-3333-3333-3333-333333333333";
+    const fetchMock = stub([], [], (url, init) => {
+      if (url === "/api/flows/trash?workspace=w1") {
+        return jsonResponse({
+          flows: [{ id: FLOW_ID, name: "Sabah akışı", deleted_at: "2026-09-21T00:00:00Z", updated_at: "2026-09-21T00:00:00Z" }],
+        });
+      }
+      if (url === `/api/flows/${FLOW_ID}/restore` && init?.method === "POST") {
+        return jsonResponse({ id: FLOW_ID, enabled: false });
+      }
+      return undefined;
+    });
+    renderWithClient(<TrashView />);
+    const row = await screen.findByTestId(`trash-flow-${FLOW_ID}`);
+    expect(within(row).getByText("Sabah akışı")).toBeInTheDocument();
+    expect(within(row).queryByRole("checkbox")).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Seçilenleri kalıcı olarak sil" })).not.toBeInTheDocument();
+    await userEvent.click(within(row).getByRole("button", { name: "Geri yükle" }));
+    await waitFor(() => expect(screen.queryByTestId(`trash-flow-${FLOW_ID}`)).not.toBeInTheDocument());
+    expect(fetchMock).toHaveBeenCalledWith(`/api/flows/${FLOW_ID}/restore`, expect.objectContaining({ method: "POST" }));
+  });
+
+  it("lists trashed credentials for restore only", async () => {
+    const CRED_ID = "44444444-4444-4444-4444-444444444444";
+    const fetchMock = stub([], [], (url, init) => {
+      if (url === "/api/connectors/credentials?workspace=w1&trashed=1") {
+        return jsonResponse({
+          connectors: ["github"],
+          kinds: ["bearer"],
+          key_configured: true,
+          results: [{ id: CRED_ID, connector: "github", name: "token", kind: "bearer", hint: "", created_at: "2026-09-21T00:00:00Z", deleted_at: "2026-09-21T00:00:00Z" }],
+        });
+      }
+      if (url === `/api/connectors/credentials/${CRED_ID}/restore` && init?.method === "POST") {
+        return jsonResponse({ id: CRED_ID });
+      }
+      return undefined;
+    });
+    renderWithClient(<TrashView />);
+    const row = await screen.findByTestId(`trash-credential-${CRED_ID}`);
+    expect(within(row).getByText("github.token")).toBeInTheDocument();
+    expect(within(row).queryByRole("checkbox")).not.toBeInTheDocument();
+    await userEvent.click(within(row).getByRole("button", { name: "Geri yükle" }));
+    await waitFor(() => expect(screen.queryByTestId(`trash-credential-${CRED_ID}`)).not.toBeInTheDocument());
+    expect(fetchMock).toHaveBeenCalledWith(`/api/connectors/credentials/${CRED_ID}/restore`, expect.objectContaining({ method: "POST" }));
+  });
+
+  it("a refused credentials list never hides the other rows", async () => {
+    stub([task()], [], (url) =>
+      url === "/api/connectors/credentials?workspace=w1&trashed=1"
+        ? jsonResponse({ detail: "no", code: "connector.permission_denied" }, 403)
+        : undefined,
+    );
+    renderWithClient(<TrashView />);
+    expect(await screen.findByText("Süt al")).toBeInTheDocument();
+    expect(screen.queryByText("Kimlik bilgileri")).not.toBeInTheDocument();
   });
 });

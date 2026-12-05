@@ -18,6 +18,25 @@ def _celery_eager_for_tests(settings):
 
 
 @pytest.fixture(autouse=True)
+def _no_telegram_network():
+    """Phase 16 D3: the real Telegram adapter is registered at startup. A
+    test that reaches it without its own fake transport gets a 503 from a
+    mock transport (a closed `refused` code), never api.telegram.org."""
+    import httpx
+
+    from channels.adapters import get_adapter
+
+    adapter = get_adapter("telegram")
+    if adapter is None or not hasattr(adapter, "_transport"):
+        yield
+        return
+    saved = adapter._transport
+    adapter._transport = httpx.MockTransport(lambda request: httpx.Response(503))
+    yield
+    adapter._transport = saved
+
+
+@pytest.fixture(autouse=True)
 def _clear_cache():
     """Throttle counters (DRF scoped throttles, the Telegram relay limiter)
     live in the default cache (LocMem under config/settings/test.py). The

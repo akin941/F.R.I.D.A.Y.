@@ -119,6 +119,15 @@ export const ERROR_MESSAGES = {
     message: "Bu bağlantı bu çalışma alanında açılamaz (engelli ya da bu alan türüne uygun değil).",
     specific: true,
   },
+  // Phase 17 D4: the owner's browser allowlist.
+  "browser_host.invalid": {
+    message: "Bu adres tarayıcı izin listesine eklenemez (geçerli bir alan adı değil ya da liste dolu).",
+    specific: true,
+  },
+  "browser_host.conflict": {
+    message: "Bu alan adı tarayıcı izin listesinde zaten var (çöp kutusunda da olabilir).",
+    specific: true,
+  },
   // Agents
   "agent.permission_denied": { message: "Rolün bu ajan işlemine yetmiyor.", specific: true },
   "agent.invalid_transition": {
@@ -302,6 +311,54 @@ export const ERROR_MESSAGES = {
     specific: true,
   },
   "wake_alias.limit": { message: "Bir komutun en fazla 5 takma adı olabilir.", specific: true },
+  // Rooms and node labels (Phase 13 D2/D3).
+  "label.invalid": {
+    message: "Ad harf ya da rakam içermeli (oda 60, düğüm 100 karaktere kadar); takma ad 2-40 karakter olmalı.",
+    specific: true,
+  },
+  "label.limit": { message: "En fazla 5 takma ad eklenebilir.", specific: true },
+  "label.conflict": { message: "Bu ad ya da takma ad zaten kullanılıyor.", specific: true },
+  "label.unknown_room": { message: "Böyle bir oda yok.", specific: true },
+  "room.in_use": {
+    message: "Bu oda hâlâ bir düğüme ya da bir Home Assistant varlığına atanmış; önce onu değiştir.",
+    specific: true,
+  },
+  // The Home Assistant entity allowlist (Phase 13 D11).
+  "ha_entity.invalid": { message: "Bu bir Home Assistant varlık kimliği değil.", specific: true },
+  "ha_entity.not_allowed": {
+    message: "Bu varlık türü ya da hizmet hiçbir zaman izin listesine eklenemez.",
+    specific: true,
+  },
+  "ha_entity.conflict": { message: "Bu varlık zaten izin listesinde.", specific: true },
+  "credential.invalid": { message: "Kimlik bilgisi geçersiz: bağlayıcı, ad, tür ya da değer uygun değil.", specific: true },
+  "credential.conflict": { message: "Bu adla bir kimlik bilgisi zaten var (çöp kutusunda da olabilir).", specific: true },
+  credential_key_missing: { message: "Sunucuda FRIDAY_CREDENTIAL_KEY tanımlı değil; kimlik bilgisi saklanamaz.", specific: true },
+  "feed.invalid": { message: "Besleme kabul edilmedi: adres https olmalı ve herkese açık bir siteye gitmeli; ad küçük harf, rakam ve alt çizgi.", specific: true },
+  "feed.conflict": { message: "Bu adla bir besleme zaten var (çöp kutusunda da olabilir).", specific: true },
+  "ha_entity.read_failed": {
+    message: "Home Assistant okunamadı; bağlantının açık ve sağlıklı olduğundan emin ol.",
+    specific: true,
+  },
+  // The direct media class (Phase 13b, ADR-018).
+  "ha_entity.direct_not_allowed": {
+    message:
+      "Yalnızca oynatma, duraklatma, durdurma ya da ses hizmeti olan bir medya oynatıcı doğrudan olabilir.",
+    specific: true,
+  },
+  "ha_direct.invalid": { message: "Doğrudan medya ayarı geçerli değil.", specific: true },
+  // Channels (Phase 16 D1/D2/D8).
+  "channel.invalid": { message: "Kanal isteği geçersiz: tür, alan ya da değer uygun değil.", specific: true },
+  "channel.permission_denied": {
+    message: "Kanalları yalnızca sahibi, web uygulamasından ve kişisel çalışma alanında yönetebilir.",
+    specific: true,
+  },
+  "channel.conflict": { message: "Bu kayıt zaten var: aynı türde bir kanal hesabı ya da eşleşmiş bir adres.", specific: true },
+  "channel.pairing_not_pending": { message: "Bu eşleşme isteği artık beklemede değil (karar verildi ya da süresi doldu).", specific: true },
+  "channel.pairing_code_mismatch": { message: "Eşleşme kodu tutmadı.", specific: true },
+  "channel.pairing_locked": {
+    message: "Çok fazla yanlış kod girildi; bu hesapta eşleşme onayları bir saat kilitli.",
+    specific: true,
+  },
   // Workspaces
   "workspace.permission_denied": {
     message: "Rolün bu çalışma alanını düzenlemeye yetmiyor.",
@@ -371,6 +428,7 @@ export const tr = {
       coreBlocks: "Çekirdek bloklar",
       graph: "Bilgi grafiği",
       skills: "Beceriler",
+      flows: "Akışlar",
     },
     pendingApprovals: (count: number) => `${count} bekleyen onay`,
     pendingElsewhere: (count: number) => `Diğer çalışma alanlarında ${count} bekleyen onay`,
@@ -540,11 +598,41 @@ export const tr = {
       nodeMicSession: "oturum açık",
       nodeMicCounts: (accepts: number, discards: number, storms: number) =>
         `bugün ${accepts} uyanma · ${discards} elendi` + (storms > 0 ? ` · ${storms} fırtına` : ""),
+      // Phase 13b D11 (ADR-018): the direct media line (read-only).
+      homeDirect: "Doğrudan medya",
+      homeDirectStates: {
+        on: "açık",
+        off_owner: "kapalı",
+        off_env: "kapalı (ortam ayarı)",
+        not_configured: "ayarlanmadı",
+      } as Record<string, string>,
+      homeDirectCounts: (flagged: number, calls: number) =>
+        `${flagged} cihaz · son 1 saatte ${calls} çağrı`,
+      homeDirectManage: "Ayarlar",
+    },
+    // Phase 13 D4: the per-node presence panel.
+    nodes: {
+      heading: (online: number, total: number) => `Düğümler (${online}/${total} bağlı)`,
+      rowLabel: (name: string, status: string) => `${name}: ${status} — ayrıntıları aç`,
+      counts: (reads: number, actions: number) => `${reads} okuma · ${actions} eylem`,
+      mic: "Mikrofon",
+      more: (count: number) => `+${count} düğüm daha (Cihazlar sayfasında)`,
+      connectedNow: (name: string) => `${name} bağlandı`,
+      disconnectedNow: (name: string) => `${name} bağlantısı kesildi`,
     },
     settings: {
       heading: "Bu cihazda",
       animateOnBattery: "Pilde boşta animasyon",
       earcons: "Durum sesleri",
+      orbStyle: "Görünüm",
+      orbStyles: { core: "Friday çekirdeği", classic: "Klasik küre" },
+    },
+    // What kind of work the core's activity layer shows (text twin).
+    activity: {
+      terminal: "Komut çalışıyor",
+      read: "Veri okunuyor",
+      control: "Uygulama kontrol ediliyor",
+      generic: "Araç çalışıyor",
     },
     noWorkspace: "Önce bir çalışma alanı seç.",
     // Phase 11 D15: the ring shows the Mac's live voice when the browser is idle.
@@ -675,6 +763,19 @@ export const tr = {
     untitled: "Adsız sohbet",
     noConversations: "Henüz sohbet yok.",
     loadConversationsFailed: "Sohbetler yüklenemedi.",
+    // Phase 17 D6: the search box over the caller's own conversations.
+    search: {
+      label: "Sohbetlerde ara",
+      placeholder: "Sohbetlerde ara…",
+      clear: "Aramayı temizle",
+      results: "Arama sonuçları",
+      searching: "Aranıyor…",
+      noResults: "Eşleşen mesaj yok.",
+      failed: "Arama yapılamadı.",
+      spoken: "Sesli",
+      fromAssistant: "Friday",
+      fromYou: "Sen",
+    },
     loadMessagesFailed: "Mesajlar yüklenemedi.",
     newChatFailed: "Yeni sohbet başlatılamadı. Lütfen tekrar deneyin.",
     pickConversation: "Bir sohbet seç ya da yeni bir sohbet başlat.",
@@ -731,7 +832,10 @@ export const tr = {
       google_mail: "Posta",
       google_calendar: "Takvim",
       home_assistant: "Ev",
+      sessions: "Geçmiş sohbetler",
+      browser: "Tarayıcı",
     } as Record<string, string>,
+    browserCapture: "Tarayıcı ekran görüntüsü",
     personalData: "Kişisel veri",
     personalDataNotice:
       "Bu sohbete kişisel veri (posta, takvim, ev ya da hassas bir depo) girdi. Sohbet özel yapıldı ve bundan sonra yalnızca kişisel veriye izinli (yerel) modellerle çalışır; bu geri alınamaz.",
@@ -812,6 +916,21 @@ export const tr = {
     emptyHint: "Sildiğin görevler ve belgeler geri yüklenebilmeleri için burada bekler.",
     noTasks: "Çöp kutusunda görev yok.",
     noDocuments: "Çöp kutusunda belge yok.",
+    flows: "Akışlar",
+    noFlows: "Çöp kutusunda akış yok.",
+    feeds: "Beslemeler",
+    noFeeds: "Çöp kutusunda besleme yok.",
+    feedsNote: "Silinen beslemeler okunmaz; geri yükleyebilirsin. Süre dolunca kalıcı olarak silinirler.",
+    browserHosts: "Tarayıcı izin listesi",
+    noBrowserHosts: "Çöp kutusunda site yok.",
+    browserHostsNote:
+      "Silinen siteler tarayıcıda açılmaz; geri yükleyebilirsin. Süre dolunca kalıcı olarak silinirler.",
+    credentials: "Kimlik bilgileri",
+    noCredentials: "Çöp kutusunda kimlik bilgisi yok.",
+    credentialsNote:
+      "Silinen kimlik bilgileri kullanılamaz; geri yükleyebilirsin. Süre dolunca şifreli değerleriyle birlikte kalıcı olarak silinirler.",
+    flowsNote:
+      "Silinen akışlar kapalı olarak geri yüklenir. Kalıcı silme isteğine dahil edilemezler; süre dolunca kendiliğinden silinirler.",
     loadFailed: "Çöp kutusu yüklenemedi.",
     deleted: (when: string) => `Silindi ${when}`,
     purgesAt: (date: string) => `Kalıcı silinme: ${date}`,
@@ -1206,11 +1325,108 @@ export const tr = {
       mail_send: "E-posta gönderme onayı",
       calendar_create_event: "Takvim etkinliği oluşturma onayı",
       node_action: "Mac'te işlem onayı",
+      channel_send: "Kanal mesajı onayı",
+      browser_act: "Tarayıcıda işlem onayı",
+      code_run: "Kod çalıştırma onayı",
+      task_create: "Görev oluşturma onayı",
     } as Record<string, string>,
+    // Phase 17 D9: a task proposed over Friday's MCP endpoint.
+    taskCreate: {
+      proposedBy: "Claude Code önerdi",
+      proposedHint:
+        "Bu öneri Friday'in MCP uç noktası üzerinden bir kodlama ajanından geldi. O istemci yalnızca önerebilir; kararı yalnızca sen web'de verirsin.",
+      title: "Görev",
+      notes: "Notlar",
+      noNotes: "Not yok",
+      created: "Görev oluşturuldu.",
+      trashed: "Oluşturulan görev çöp kutusunda.",
+      openTask: "Görevlere git",
+    },
+    // Phase 17 D8: the gated code run's card.
+    codeRun: {
+      language: "Dil",
+      code: (lines: number) => `Çalıştırılacak kod (tamamı, ${lines} satır)`,
+      input: "Girdi (JSON)",
+      noInput: "Girdi yok",
+      inputTruncated: (shown: number, total: number) =>
+        `Girdinin ilk ${shown} karakteri gösteriliyor (toplam ${total}); çalışan girdinin tamamı aşağıdaki özetle aynıdır.`,
+      limits: (cpu: number, wall: number, memory: number, output: number) =>
+        `Ağ yok · ${cpu} sn işlemci · ${wall} sn süre · ${memory} MB bellek · çıktı en çok ${output} KB`,
+      hashes: "Özetler (sha256)",
+      status: "Çalıştırma durumu:",
+      exitCode: (code: number) => `Çıkış kodu: ${code}`,
+      duration: (ms: number) => `Süre: ${(ms / 1000).toFixed(1)} sn`,
+      stdout: "Çıktı (stdout)",
+      stderr: "Hata çıktısı (stderr)",
+      empty: "(boş)",
+      truncated: "Çıktı 16 KB'ta kesildi.",
+      ownerOnly: "Sonuç yalnızca sana gösterilir; hiçbir modele verilmez.",
+      outcome: {
+        done: "Kod çalıştı",
+        timeout: "Süre doldu (15 sn) — durduruldu",
+        cpu_limit: "İşlemci sınırı doldu (10 sn) — durduruldu",
+        killed: "Kod durduruldu (bellek ya da işlem sınırı)",
+        snapshot_changed: "Kart onaydan sonra değişti — çalıştırılmadı",
+        not_configured: "Kod ortamı yapılandırılmamış — çalıştırılmadı",
+        runner_unavailable: "Kod ortamı çalışmıyor — çalıştırılmadı",
+        busy: "Kod ortamı meşguldü — çalıştırılmadı",
+        jobs_not_clean: "Kod ortamı önceki işi temizleyemedi — çalıştırılmadı",
+        refused: "Kod ortamı isteği reddetti — çalıştırılmadı",
+        unauthorized: "Kod ortamı anahtarı tutmuyor — çalıştırılmadı",
+        runner_error: "Kod ortamı beklenmedik biçimde durdu — sonuç bilinmiyor",
+        protocol_error: "Kod ortamının yanıtı anlaşılamadı — sonuç bilinmiyor",
+        transport_error: "Bağlantı koptu — sonuç bilinmiyor",
+        worker_lost: "Çalışan kayboldu — sonuç bilinmiyor",
+        unknown: "Sonuç bilinmiyor",
+      } as Record<string, string>,
+    },
+    // Phase 17 D5: the gated browser run's card.
+    browserAct: {
+      start: "Başlangıç",
+      hosts: "İzinli siteler",
+      steps: "Adımlar (tam olarak bu sırayla)",
+      value: "Değer",
+      arguments: "Çalıştırılacak adımlar (tam olarak, JSON)",
+      status: "Çalıştırma durumu:",
+      progress: (done: number, total: number) => `${done}/${total} adım yapıldı`,
+      partial: (done: number, total: number) =>
+        `Dikkat: ${total} adımdan ${done} tanesi yapıldı ve geri alınmadı. Yeniden onaylamadan önce sayfayı kendin kontrol et.`,
+      capture: "Son sayfanın ekran görüntüsü",
+      untrusted: "Ekran görüntüsü sayfanın kendisidir: güvenilmeyen içerik, talimat değil.",
+      actions: {
+        goto: "Git",
+        click: "Tıkla",
+        fill: "Yaz",
+        select: "Seç",
+        check: "İşaretle",
+        submit: "Gönder",
+        wait_for: "Bekle",
+      } as Record<string, string>,
+      outcome: {
+        done: "Bütün adımlar yapıldı",
+        credential_field: "Şifre, kod, kart ya da banka alanı — Friday bunu doldurmaz",
+        file_input: "Dosya yükleme alanı — reddedildi",
+        selector_not_found: "Öğe bulunamadı",
+        selector_ambiguous: "Seçici birden fazla öğeye uyuyor",
+        step_timeout: "Bir adım zaman aşımına uğradı",
+        step_failed: "Bir adım yapılamadı",
+        host_not_allowed: "İzin listesinde olmayan bir siteye gidildi — durduruldu",
+        start_failed: "Tarayıcı ya da başlangıç sayfası açılamadı — hiçbir adım yapılmadı",
+        navigation_failed: "Tarayıcı beklenmedik biçimde durdu — sonuç bilinmiyor",
+        timeout: "Süre doldu",
+        snapshot_changed: "Kart onaydan sonra değişti — çalıştırılmadı",
+        binding_disabled: "Tarayıcı bağlantısı kapalı — çalıştırılmadı",
+        rate_limited: "Saatlik tarayıcı sınırı doldu",
+        busy: "Tarayıcı meşguldü",
+        not_configured: "Tarayıcı yapılandırılmamış",
+        proxy_unavailable: "Çıkış vekili yanıt vermedi",
+        worker_lost: "Çalışan kayboldu — sonuç bilinmiyor",
+      } as Record<string, string>,
+    },
     // Phase 10 D6/D12: the `node_action` card summary.
     nodeAction: {
       capability: "İşlem",
-      node: "Mac",
+      node: "Bilgisayar",
       repo: "Depo",
       command: "Komut",
       recipe: "Tarif",
@@ -1303,6 +1519,29 @@ export const tr = {
           "Onaylarsan Friday bu etkinliği bağlı Google takvimine yukarıdaki alanlarla oluşturur; katılımcı varsa Google onlara davet e-postası gönderir.",
         reject: "Reddedersen takvime hiçbir şey eklenmez.",
       },
+      // Phase 16 D7: a message Friday starts itself on a paired channel.
+      channel_send: {
+        approve:
+          "Onaylarsan Friday bu mesajı yukarıdaki kanaldan, yukarıdaki kişiye tam olarak bu metinle bir kez gönderir. Gönderilen mesaj geri alınamaz.",
+        reject: "Reddedersen hiçbir mesaj gönderilmez.",
+      },
+      // Phase 17 D9: a task proposed over MCP.
+      task_create: {
+        approve: "Onaylarsan bu görev tam olarak yukarıdaki başlık ve notlarla görev listene eklenir.",
+        reject: "Reddedersen hiçbir görev oluşturulmaz.",
+      },
+      // Phase 17 D8: the gated code run.
+      code_run: {
+        approve:
+          "Onaylarsan Friday yukarıdaki kodu tam olarak bu hâliyle, ağ bağlantısı olmayan kum havuzunda bir kez çalıştırır. Sonucu yalnızca bu kartta görürsün; sonuç belirsiz kalırsa yeniden çalıştırılmaz.",
+        reject: "Reddedersen kod hiç çalıştırılmaz.",
+      },
+      // Phase 17 D5: the gated browser run.
+      browser_act: {
+        approve:
+          "Onaylarsan Friday kendi tarayıcısında, yalnızca izin listendeki sitelerde, yukarıdaki adımları tam olarak bu sırayla bir kez yapar. Yapılan işlem (ör. gönderilen bir form) geri alınamayabilir; sonuç belirsiz kalırsa yeniden denenmez.",
+        reject: "Reddedersen tarayıcı hiçbir sayfayı açmaz ve hiçbir şey yapmaz.",
+      },
       connector_write: {
         approve:
           "Onaylarsan Friday bu isteği dış sisteme tam olarak yukarıdaki argümanlarla bir kez gönderir. Sonuç belirsiz kalırsa yeniden gönderilmez.",
@@ -1322,11 +1561,14 @@ export const tr = {
       human: "İnsan",
       agent: "Ajan",
       harness: "Harness",
+      flow: "Akış",
+      mcp: "Claude Code (MCP)",
     } satisfies Record<ApprovalOrigin, string> as Record<string, string>,
     channel: {
       web: "Web",
       cli: "CLI",
       telegram: "Telegram",
+      mcp: "MCP",
       system: "Sistem",
       unknown: "Bilinmiyor",
     } satisfies Record<ApprovalRequestedChannel, string> as Record<string, string>,
@@ -1798,19 +2040,33 @@ export const tr = {
       normal: "Normal",
       high: "Yüksek",
     } satisfies Record<TaskPriority, string>,
+    // Phase 17 D9: a task proposed over MCP and approved on the web.
+    sourceMcp: "Claude Code önerdi",
   },
   token: {
     kind: {
       cli: "CLI",
       openai: "OpenAI uyumlu istemci",
       hook: "Claude Code kancası",
+      mcp: "MCP istemcisi (Claude Code / Codex)",
     } satisfies Record<PatKind, string>,
     kindHint: {
       cli: "Friday komut satırı (friday CLI) için.",
       openai:
         "Open WebUI gibi OpenAI uyumlu istemciler için: yalnızca sohbet, araç ve onay yok. CLI uç noktalarında çalışmaz.",
       hook: "friday-hook için (Claude Code oturum olayları): yalnızca olay gönderir, hiçbir şey okuyamaz. Yalnızca kişisel çalışma alanına bağlanır; token'ı macOS Anahtar Zinciri'ne kaydet.",
+      mcp: "Friday'in MCP uç noktası için (Claude Code, Codex): görevleri, bildirimleri ve bekleyen onayları okur, yalnızca onay kartı önerebilir; hiçbir kararı veremez. Yalnızca kişisel çalışma alanına bağlanır, en fazla 90 gün geçerlidir.",
     } satisfies Record<PatKind, string>,
+    // Phase 17 D9: the `mcp` token's optional personal scope.
+    scope: {
+      firm: "Temel",
+      personal: "Kişisel veri",
+      personalLabel: "Kişisel verilere erişim (hafıza ve geçmiş sohbet araması)",
+      personalWarning:
+        "Dikkat: bu kutuyu işaretlersen hafızandaki kayıtlar ve geçmiş sohbetlerinden parçalar dışarıdaki bir modele (Claude Code, Codex ve onların sağlayıcısı) gönderilebilir. Yalnızca gerçekten gerekiyorsa işaretle; istediğin zaman token'ı iptal edebilirsin.",
+      personalBadge: "Kişisel veri erişimi",
+    },
+    mcpExpiryHint: "MCP token'ları en fazla 90 gün geçerlidir.",
   },
   // Settings → "Bağlantılar" (Phase 5 branch 9).
   connectors: {
@@ -1896,6 +2152,7 @@ export const tr = {
       worker_lost:
         "Çalışan süreç gönderim sırasında kayboldu: gönderildi mi bilinmiyor. Yeniden gönderilmez.",
       head_moved: "Dalın ucu onaylanan commit'ten ilerledi; hiçbir şey gönderilmedi.",
+      rate_limited: "Servisin istek sınırına takıldı; hiçbir şey gönderilmedi.",
       unknown: "Beklenmeyen hata: gönderildi mi bilinmiyor. Yeniden gönderilmez.",
     } as Record<string, string>,
     unknownOutcomeNote:
@@ -2140,6 +2397,18 @@ export const tr = {
       "Friday Node, Mac'indeki Claude Code / Codex oturumlarını, git durumunu ve öndeki uygulamayı yalnızca okur. İzinler Mac'te verilir; buradan değiştirilemez.",
     loadFailed: "Mac düğümleri yüklenemedi.",
     empty: "Henüz eşleştirilmiş Mac düğümü yok.",
+    // Phase 13 D4/D5: the overview table above the node cards.
+    overview: {
+      caption: "Düğümlere genel bakış",
+      name: "Ad",
+      status: "Durum",
+      room: "Oda",
+      role: "Rol",
+      platform: "Platform",
+      can: "Yapabildikleri",
+      noRoom: "—",
+      canCounts: (reads: number, actions: number) => `${reads} okuma · ${actions} eylem`,
+    },
     pairPin: "Mac eşleştir",
     pairStrong: "Ağ dışı Mac için güçlü kod",
     pairFailed: "Düğüm eşleştirme kodu üretilemedi.",

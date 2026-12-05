@@ -35,6 +35,12 @@ dependencies = [
     # from transitive (MCP SDK) to direct, exact pin. Serves the node
     # gateway process (`uvicorn config.asgi_nodes:application --ws wsproto`).
     "uvicorn==0.54.0",
+    "defusedxml==0.7.1",
+    # Phase 17 branch 3 (D3, docs/mcp/web.md): `web_fetch` page extraction,
+    # exact pins, hash-locked in uv.lock. Parsing runs with network and
+    # entity resolution off (`connectors/bridges/web_fetch.py`).
+    "readability-lxml==0.9",
+    "lxml==6.2.1",
 ]
 
 [dependency-groups]
@@ -44,6 +50,7 @@ dev = [
     "factory-boy>=3.3",
     "ruff>=0.6",
     "import-linter>=2.0",
+    "pyyaml>=6.0",
 ]
 
 # Not a distributable package: uv installs dependencies only.
@@ -64,6 +71,14 @@ DJANGO_SETTINGS_MODULE = "config.settings.test"
 # sandbox on Linux (skipped when srt is absent); local evidence only.
 markers = [
     "srt: runs commands under the real srt sandbox (opt-in, skipped without srt)",
+    # Phase 17 D8: the code sandbox escape suite against the real
+    # `code-runner` sidecar (profile `sandbox`); skipped unless
+    # CODE_RUNNER_LIVE_URL and CODE_RUNNER_LIVE_TOKEN point at it.
+    "sandbox_live: runs against the real code-runner sidecar (opt-in, skipped without it)",
+    # Phase 17 closeout: the browser egress suite against the real
+    # `browser` + `egress-proxy` sidecars (profile `browser`); skipped
+    # unless BROWSER_LIVE_URL/_TOKEN and EGRESS_PROXY_LIVE_URL/_TOKEN are set.
+    "browser_live: runs against the real browser and egress-proxy sidecars (opt-in, skipped without them)",
 ]
 python_files = ["test_*.py"]
 testpaths = [
@@ -89,6 +104,11 @@ testpaths = [
     "voice",
     "nodes",
     "proactive",
+    "flows",
+    # Phase 17 D8.
+    "sandbox",
+    # Phase 17 D9.
+    "mcp_server",
 ]
 
 [tool.importlinter]
@@ -118,6 +138,14 @@ root_packages = [
     "nodes",
     # Phase 12 (ADR-016): owner schedules, proactive runs, notices.
     "proactive",
+    # Phase 14 (ADR-019 Proposed): owner-authored automation flows.
+    "flows",
+    # Phase 16 (ADR-020 Proposed): outbound-only chat channels.
+    "channels",
+    # Phase 17 D8 (ADR-021 decision 9): owner-approved code runs.
+    "sandbox",
+    # Phase 17 D9 (ADR-021 decision 10): Friday as an MCP server.
+    "mcp_server",
     # The MCP SDK (Phase 5 branch 4, ADR-010 decision 3) is analysed as a
     # root package only so the contract below can name its `mcp.server`
     # subpackage -- import-linter cannot forbid a subpackage of an external
@@ -140,15 +168,23 @@ forbidden_modules = ["config"]
 name = "core must stay independent of kernel apps"
 type = "forbidden"
 source_modules = ["core"]
-forbidden_modules = ["accounts", "workspaces", "audit", "ai_core", "assistant", "memory", "knowledge", "tasks", "approvals", "tools", "agents", "skills", "integrations", "harness", "connectors", "deploys", "voice", "hud", "nodes", "proactive"]
+forbidden_modules = ["accounts", "workspaces", "audit", "ai_core", "assistant", "memory", "knowledge", "tasks", "approvals", "tools", "agents", "skills", "integrations", "harness", "connectors", "deploys", "voice", "hud", "nodes", "proactive", "flows", "channels", "sandbox", "mcp_server"]
 
 [[tool.importlinter.contracts]]
 name = "kernel apps must not import the Django project config"
 type = "forbidden"
-source_modules = ["accounts", "workspaces", "audit", "ai_core", "assistant", "memory", "knowledge", "tasks", "approvals", "tools", "agents", "skills", "integrations", "harness", "connectors", "deploys", "ops", "voice", "hud", "nodes", "proactive"]
+source_modules = ["accounts", "workspaces", "audit", "ai_core", "assistant", "memory", "knowledge", "tasks", "approvals", "tools", "agents", "skills", "integrations", "harness", "connectors", "deploys", "ops", "voice", "hud", "nodes", "proactive", "flows", "channels", "sandbox", "mcp_server"]
 forbidden_modules = ["config"]
 ignore_imports = [
     "proactive.tests.** -> config.**",
+    # The Phase 13 closeout e2e serves Django + the node gateway's composition
+    # root (`config.asgi_nodes`) on one TLS port, as the home box's Caddy does.
+    "ops.tests.test_home_hub_e2e -> config.asgi_nodes",
+    # The loopback Caddyfile test checks every forwarded path is a real route,
+    # including the node gateway's ASGI mount path.
+    "ops.tests.test_local_tls_caddyfile -> config.asgi_nodes",
+    # Reads the shipped default VOICE_TTS_ROUTES (test settings override it).
+    "ai_core.tests.test_speech_gateway -> config.settings.base",
 ]
 
 # ai_core is the single door for LLM traffic (ADR-003): it must never depend on
@@ -157,7 +193,7 @@ ignore_imports = [
 name = "ai_core must not import business apps"
 type = "forbidden"
 source_modules = ["ai_core"]
-forbidden_modules = ["accounts", "workspaces", "audit", "assistant", "memory", "knowledge", "tasks", "approvals", "tools", "agents", "skills", "integrations", "harness", "connectors", "deploys", "voice", "hud", "nodes", "proactive"]
+forbidden_modules = ["accounts", "workspaces", "audit", "assistant", "memory", "knowledge", "tasks", "approvals", "tools", "agents", "skills", "integrations", "harness", "connectors", "deploys", "voice", "hud", "nodes", "proactive", "flows", "sandbox", "mcp_server"]
 ignore_imports = [
     "ai_core.tests.* -> accounts.*",
     # D5 (Phase 5 branch 2): flipping `personal_data_allowed` must be
@@ -174,7 +210,7 @@ ignore_imports = [
 name = "audit must not depend on business apps (one-way: apps call audit)"
 type = "forbidden"
 source_modules = ["audit"]
-forbidden_modules = ["accounts", "workspaces", "assistant", "memory", "knowledge", "tasks", "approvals", "tools", "agents", "harness", "connectors", "deploys", "voice", "hud", "nodes", "proactive"]
+forbidden_modules = ["accounts", "workspaces", "assistant", "memory", "knowledge", "tasks", "approvals", "tools", "agents", "harness", "connectors", "deploys", "voice", "hud", "nodes", "proactive", "flows", "sandbox", "mcp_server"]
 # Tests exercise the wired flows end-to-end; the contract targets production code.
 ignore_imports = [
     "audit.tests.* -> accounts.*",
@@ -475,15 +511,15 @@ source_modules = ["integrations.cli.friday_hook", "integrations.cli._scrubber_ve
 forbidden_modules = ["config", "core", "accounts", "workspaces", "audit", "ai_core", "assistant", "memory", "knowledge", "tasks", "approvals", "tools", "agents", "skills", "harness", "connectors", "deploys", "ops", "voice", "hud", "nodes", "mcp", "proactive"]
 
 # Phase 8B branch 8 (brief D17): the reference owner-turn readers are the
-# executable spec of the node side (the Swift app ports them), so like
-# friday-hook they import nothing of ours but the vendored scrubber. They
-# move under the `nodes` reference node with Phase 9 branch 5 (branch 3 left them
-# here; see the Phase 9 brief, known follow-ups of `feat/p9-reference-node`).
+# executable spec of the node side (the Swift app ports them), so they
+# import nothing of ours but the vendored scrubber. Runbook A12 moved them
+# from `integrations/node_reference/` under the `nodes` reference node
+# (`nodes.reference.owner_turns`, which the reference readers dispatch to).
 [[tool.importlinter.contracts]]
 name = "the owner-turn reference readers import no project package (Phase 8B D17)"
 type = "forbidden"
-source_modules = ["integrations.node_reference.owner_turns", "integrations.node_reference.build_conformance"]
-forbidden_modules = ["config", "core", "accounts", "workspaces", "audit", "ai_core", "assistant", "memory", "knowledge", "tasks", "approvals", "tools", "agents", "skills", "harness", "connectors", "deploys", "ops", "voice", "hud", "mcp", "proactive"]
+source_modules = ["nodes.reference.owner_turns"]
+forbidden_modules = ["config", "core", "accounts", "workspaces", "audit", "ai_core", "assistant", "memory", "knowledge", "tasks", "approvals", "tools", "agents", "skills", "integrations", "harness", "connectors", "deploys", "ops", "voice", "hud", "mcp", "proactive", "nodes.protocol", "nodes.capabilities", "nodes.reference.readers", "nodes.reference.node"]
 
 # The remaining apps have no stated relationship with harness at all in
 # this phase (brief §"Boundary vs. existing systems": "nothing may import
@@ -551,7 +587,7 @@ ignore_imports = [
 [[tool.importlinter.contracts]]
 name = "kernel apps must not import connectors or deploys (ADR-010)"
 type = "forbidden"
-source_modules = ["accounts", "workspaces", "assistant", "memory", "knowledge", "tasks", "approvals", "tools", "agents", "skills", "integrations", "nodes", "proactive"]
+source_modules = ["accounts", "workspaces", "assistant", "memory", "knowledge", "tasks", "approvals", "tools", "agents", "skills", "integrations", "nodes", "proactive", "sandbox", "mcp_server"]
 forbidden_modules = ["connectors", "deploys"]
 ignore_imports = [
     "proactive.tests.** -> connectors.**",
@@ -559,6 +595,18 @@ ignore_imports = [
     "assistant.tests.** -> connectors.**",
     # Branch 6: the curator's D2 test calls a connector read inside its run.
     "skills.tests.test_curator_unattended -> connectors.**",
+    # Phase 16 D3: `integrations` routes Telegram into `channels`, whose
+    # Telegram adapter reads its bot token from the credential vault
+    # (`channels` may import `connectors.credentials`, D1). That edge is
+    # channels' own; integrations still never imports `connectors`.
+    "channels.adapters.telegram -> connectors.credentials",
+    # Phase 16 D6 (review fix 1): the email channel's IMAP/SMTP hosts get
+    # the HTTP executor's SSRF guard (public addresses only, pinned at
+    # connect time). `connectors.http_guard` is standard library only; this
+    # edge is channels' own, integrations still never imports `connectors`.
+    "channels.hosts -> connectors.http_guard",
+    # The webhook test stores a vault-only bot token (reviewer minor 1).
+    "integrations.tests.test_views -> connectors.credentials",
 ]
 
 # harness may import connectors (the `github_open_pr` gate, PR/CI reads)
@@ -589,7 +637,7 @@ allow_indirect_imports = true
 [[tool.importlinter.contracts]]
 name = "no app may import ops (ops is a leaf: operations tooling only)"
 type = "forbidden"
-source_modules = ["core", "accounts", "workspaces", "audit", "ai_core", "assistant", "memory", "knowledge", "tasks", "approvals", "tools", "agents", "skills", "integrations", "harness", "connectors", "deploys", "voice", "hud", "nodes", "proactive"]
+source_modules = ["core", "accounts", "workspaces", "audit", "ai_core", "assistant", "memory", "knowledge", "tasks", "approvals", "tools", "agents", "skills", "integrations", "harness", "connectors", "deploys", "voice", "hud", "nodes", "proactive", "channels", "sandbox", "mcp_server"]
 forbidden_modules = ["ops"]
 
 # The MCP SDK (ADR-010 decision 3, brief D2) ships server-side code
@@ -606,7 +654,7 @@ forbidden_modules = ["ops"]
 [[tool.importlinter.contracts]]
 name = "production code imports only the MCP client side (ADR-010, D2)"
 type = "forbidden"
-source_modules = ["core", "accounts", "workspaces", "audit", "ai_core", "assistant", "memory", "knowledge", "tasks", "approvals", "tools", "agents", "skills", "integrations", "harness", "connectors", "deploys", "ops", "voice", "hud", "nodes", "proactive"]
+source_modules = ["core", "accounts", "workspaces", "audit", "ai_core", "assistant", "memory", "knowledge", "tasks", "approvals", "tools", "agents", "skills", "integrations", "harness", "connectors", "deploys", "ops", "voice", "hud", "nodes", "proactive", "mcp_server"]
 forbidden_modules = ["mcp.server", "mcp.client.stdio", "mcp.client.sse", "mcp.cli", "mcp.os"]
 allow_indirect_imports = true
 ignore_imports = [
@@ -664,6 +712,8 @@ forbidden_modules = ["voice"]
 # terminal section and the terminal output stream; Phase 9 branch 7 (D11)
 # uses the same edge for the health panel's node line
 # (`nodes.selectors.node_health`).
+# Phase 13b branch 1d: one read-only port edge, `hud.services ->
+# tools.home_ports` (the `home_direct` HUD line), listed below.
 # Phase 12 D19 (branch 2): `hud` also reads `proactive` for the `notices`
 # section and the digest card -- through `proactive.api` only (the
 # "assistant and hud reach proactive only through proactive.api" contract).
@@ -678,6 +728,15 @@ allow_indirect_imports = true
 # Tests build users and PATs for the role x endpoint matrix.
 ignore_imports = [
     "hud.tests.** -> accounts.**",
+    # Phase 13b branch 1d (D11): the HUD's `home_direct` line is read through
+    # the read-only status port (`tools.home_ports` imports nothing of ours;
+    # `connectors` registers the reader at boot). No other `tools` edge.
+    "hud.services -> tools.home_ports",
+    # The line's tests build flagged entities, bindings and call rows, and
+    # swap the registered reader.
+    "hud.tests.** -> connectors.**",
+    "hud.tests.** -> tools.**",
+    "hud.tests.test_home_direct_line -> audit.**",
 ]
 
 # ...and `hud` is a leaf: nothing imports it. The composition root
@@ -685,7 +744,7 @@ ignore_imports = [
 [[tool.importlinter.contracts]]
 name = "no app may import hud (hud is a leaf, Phase 6 A8)"
 type = "forbidden"
-source_modules = ["core", "accounts", "workspaces", "audit", "ai_core", "assistant", "memory", "knowledge", "tasks", "approvals", "tools", "agents", "skills", "integrations", "harness", "connectors", "deploys", "ops", "voice", "nodes", "proactive"]
+source_modules = ["core", "accounts", "workspaces", "audit", "ai_core", "assistant", "memory", "knowledge", "tasks", "approvals", "tools", "agents", "skills", "integrations", "harness", "connectors", "deploys", "ops", "voice", "nodes", "proactive", "channels", "sandbox", "mcp_server"]
 forbidden_modules = ["hud"]
 
 # Phase 9 (ADR-013 decision 9, brief D2): `nodes` may import `approvals`,
@@ -715,7 +774,7 @@ ignore_imports = [
 [[tool.importlinter.contracts]]
 name = "only tools, hud, ops may import nodes (ADR-013, Phase 9 D2)"
 type = "forbidden"
-source_modules = ["core", "accounts", "workspaces", "audit", "ai_core", "assistant", "memory", "knowledge", "tasks", "approvals", "agents", "skills", "integrations", "harness", "connectors", "deploys", "voice", "proactive"]
+source_modules = ["core", "accounts", "workspaces", "audit", "ai_core", "assistant", "memory", "knowledge", "tasks", "approvals", "agents", "skills", "integrations", "harness", "connectors", "deploys", "voice", "proactive", "channels", "sandbox", "mcp_server"]
 forbidden_modules = ["nodes"]
 ignore_imports = [
     "proactive.tests.** -> nodes.**",
@@ -798,9 +857,9 @@ ignore_imports = [
 # ... and assistant / hud only through its narrow read surface,
 # `proactive.api` (direct imports; `proactive.api` itself reads the models).
 [[tool.importlinter.contracts]]
-name = "assistant and hud reach proactive only through proactive.api (Phase 12 D19)"
+name = "assistant, hud and mcp_server reach proactive only through proactive.api (Phase 12 D19, Phase 17 D9)"
 type = "forbidden"
-source_modules = ["assistant", "hud"]
+source_modules = ["assistant", "hud", "mcp_server"]
 forbidden_modules = ["proactive.services", "proactive.tasks", "proactive.views", "proactive.runs", "proactive.urls", "proactive.serializers", "proactive.models", "proactive.timing", "proactive.apps", "proactive.digest", "proactive.templates", "proactive.number_check", "proactive.checkpoint", "proactive.probes", "proactive.management"]
 allow_indirect_imports = true
 # The hud tests seed notice and digest rows (branch 2); the assistant
@@ -808,5 +867,112 @@ allow_indirect_imports = true
 ignore_imports = [
     "hud.tests.** -> proactive.**",
     "assistant.tests.** -> proactive.**",
+    # Phase 17 D9: the MCP tests seed notice rows.
+    "mcp_server.tests.** -> proactive.**",
 ]
 
+
+# Phase 14 (ADR-019 Proposed): flows run owner-approved automations; only
+# the assistant (drafts), the HUD and ops may import it -- no tool,
+# connector, skill, agent, harness or proactive path can reach the flow
+# writers ("cron cannot create cron").
+[[tool.importlinter.contracts]]
+name = "only assistant, hud, ops may import flows (Phase 14 D1)"
+type = "forbidden"
+source_modules = ["core", "accounts", "workspaces", "audit", "ai_core", "memory", "knowledge", "tasks", "approvals", "tools", "agents", "skills", "integrations", "harness", "connectors", "deploys", "voice", "nodes", "proactive", "channels", "sandbox", "mcp_server"]
+forbidden_modules = ["flows"]
+
+[[tool.importlinter.contracts]]
+name = "flows may import only core, workspaces, accounts, audit, tools, ai_core, approvals (models, services), the memory scrubber (Phase 14 D1)"
+type = "forbidden"
+source_modules = ["flows"]
+forbidden_modules = ["config", "assistant", "knowledge", "tasks", "approvals.views", "approvals.urls", "approvals.serializers", "agents", "skills", "integrations", "harness", "connectors", "deploys", "voice", "hud", "nodes", "proactive", "memory.models", "memory.services", "memory.graph", "memory.retrieval"]
+
+# Phase 16 (ADR-020 Proposed, brief D1): `channels` may import core,
+# workspaces, accounts, audit, assistant, tools (to register `channel_send`,
+# D7) and the credential vault (`connectors.credentials`); it never imports
+# approvals (a channel turn creates no card), agents or flows. Only ops,
+# hud and integrations may import `channels`; the kernel apps below never do.
+# Phase 16 D3: Telegram moved onto `channels`, so `integrations` (which owns
+# the web-minted `/link` code and the webhook-mode view) imports `channels`
+# and registers `/link` as a channel command -- one-way: `channels` never
+# imports `integrations`.
+[[tool.importlinter.contracts]]
+name = "assistant, approvals, agents, tools, connectors, flows must not import channels (Phase 16 D1)"
+type = "forbidden"
+source_modules = ["assistant", "approvals", "agents", "tools", "connectors", "flows"]
+forbidden_modules = ["channels"]
+
+[[tool.importlinter.contracts]]
+name = "channels must not import approvals, agents, flows, integrations (Phase 16 D1/D3)"
+type = "forbidden"
+source_modules = ["channels"]
+forbidden_modules = ["approvals", "agents", "flows", "integrations"]
+# Tests assert the service-level refusal of every channel constant and that
+# a channel turn leaves no ApprovalRequest row (brief D1 "Cards").
+ignore_imports = [
+    "channels.tests.** -> approvals.**",
+]
+
+# Phase 17 D8 (ADR-021 decision 9, brief D1): `sandbox` (the gated
+# `code_run` and the client of the `code-runner` sidecar) may import core,
+# workspaces, accounts, audit and tools -- never assistant (no model text
+# from a run), approvals (it is reached only through `tools.registry`),
+# agents (a delegate child never reaches it), flows, connectors or any other
+# app. Direct imports only: `tools` itself reaches further.
+[[tool.importlinter.contracts]]
+name = "sandbox may import only core, workspaces, accounts, audit, tools (Phase 17 D8)"
+type = "forbidden"
+source_modules = ["sandbox"]
+forbidden_modules = ["config", "ai_core", "assistant", "memory", "knowledge", "tasks", "approvals", "agents", "skills", "integrations", "harness", "connectors", "deploys", "ops", "voice", "hud", "nodes", "proactive", "flows", "channels", "mcp", "mcp_server"]
+allow_indirect_imports = true
+# The tests drive the real approval path and the chat router's draft end to
+# end, and check no gateway call happened.
+ignore_imports = [
+    "sandbox.tests.** -> approvals.**",
+    "sandbox.tests.** -> assistant.**",
+    "sandbox.tests.** -> ai_core.**",
+]
+
+# ...and nothing but `ops` (the preflight row) imports `sandbox`: the
+# registry is the only way any app reaches `code_run`.
+[[tool.importlinter.contracts]]
+name = "no app imports sandbox but ops (Phase 17 D8)"
+type = "forbidden"
+source_modules = ["core", "accounts", "workspaces", "audit", "ai_core", "assistant", "memory", "knowledge", "tasks", "approvals", "tools", "agents", "skills", "integrations", "harness", "connectors", "deploys", "voice", "hud", "nodes", "proactive", "flows", "channels", "mcp_server"]
+forbidden_modules = ["sandbox"]
+
+# The runner runs alone in its sidecar image (one file, the stdlib): it
+# imports no project package at all.
+[[tool.importlinter.contracts]]
+name = "the code runner imports no project package (Phase 17 D8)"
+type = "forbidden"
+source_modules = ["sandbox.docker.code_runner"]
+forbidden_modules = ["config", "core", "accounts", "workspaces", "audit", "ai_core", "assistant", "memory", "knowledge", "tasks", "approvals", "tools", "agents", "skills", "integrations", "harness", "connectors", "deploys", "ops", "voice", "hud", "nodes", "proactive", "flows", "channels", "mcp", "sandbox.code_run", "sandbox.runner", "sandbox.models", "sandbox.tasks", "sandbox.apps"]
+
+# Phase 17 D9 (ADR-021 decision 10, brief D1): `mcp_server` (Friday as an
+# MCP server) may import core, workspaces, accounts, audit, tools, tasks,
+# memory, proactive (`proactive.api` only, above), approvals (`create_request`
+# and the pending list) and assistant (the session-search service) -- never
+# ai_core (no LLM or embedding call on the MCP path), connectors (no
+# connector read over the `mcp` channel), agents, flows, channels, sandbox,
+# deploys, harness, nodes, voice, hud, ops or the MCP SDK. Direct imports
+# only: assistant and memory themselves reach ai_core for their own paths.
+[[tool.importlinter.contracts]]
+name = "mcp_server may import only core, workspaces, accounts, audit, tools, tasks, memory, proactive, approvals, assistant (Phase 17 D9)"
+type = "forbidden"
+source_modules = ["mcp_server"]
+forbidden_modules = ["config", "ai_core", "knowledge", "agents", "skills", "integrations", "harness", "connectors", "deploys", "ops", "voice", "hud", "nodes", "flows", "channels", "sandbox", "mcp"]
+allow_indirect_imports = true
+# The tests drive the real approval decision and assert the gateway is
+# never called.
+ignore_imports = [
+    "mcp_server.tests.** -> ai_core.**",
+]
+
+# ...and nothing imports `mcp_server` (the composition root `config` routes it).
+[[tool.importlinter.contracts]]
+name = "no app imports mcp_server (Phase 17 D9)"
+type = "forbidden"
+source_modules = ["core", "accounts", "workspaces", "audit", "ai_core", "assistant", "memory", "knowledge", "tasks", "approvals", "tools", "agents", "skills", "integrations", "harness", "connectors", "deploys", "ops", "voice", "hud", "nodes", "proactive", "flows", "channels", "sandbox"]
+forbidden_modules = ["mcp_server"]

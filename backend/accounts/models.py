@@ -16,6 +16,17 @@ def default_pat_expiry():
     return timezone.now() + timedelta(days=settings.PAT_DEFAULT_TTL_DAYS)
 
 
+# Phase 17 D9: PAT data scopes. `firm` is every token's default; `personal`
+# is an `mcp` token's opt-in (memory and session search over MCP).
+PAT_SCOPE_FIRM = "firm"
+PAT_SCOPE_PERSONAL = "personal"
+PAT_SCOPES = (PAT_SCOPE_FIRM, PAT_SCOPE_PERSONAL)
+
+
+def default_pat_scopes():
+    return [PAT_SCOPE_FIRM]
+
+
 class UserManager(BaseUserManager):
     use_in_migrations = True
 
@@ -118,6 +129,13 @@ class PersonalAccessToken(WorkspaceScopedModel, TimestampedModel):
         # CHANNEL_NODE_VOICE on the chat turn of live conversations and the
         # voice endpoints only.
         NODE_VOICE = "node_voice"
+        # Phase 17 D9 (ADR-021 decision 10): Friday's own MCP endpoint, for a
+        # local coding agent (Claude Code, Codex). Minted on the web by the
+        # installation owner only, bound to their personal workspace, at most
+        # MCP_TOKEN_MAX_TTL_DAYS. Accepted ONLY by `McpTokenAuthentication`
+        # (CHANNEL_MCP); every other authenticator refuses it, and that
+        # authenticator refuses every other kind.
+        MCP = "mcp"
 
     user = models.ForeignKey(
         settings.AUTH_USER_MODEL, on_delete=models.CASCADE, related_name="personal_access_tokens"
@@ -146,17 +164,27 @@ class PersonalAccessToken(WorkspaceScopedModel, TimestampedModel):
         on_delete=models.RESTRICT,
         related_name="voice_tokens",
     )
+    # Phase 17 D9: the data scopes the token may read. Every kind carries
+    # `["firm"]`; only an `mcp` token may carry anything else (`personal`,
+    # ticked by the owner at mint under a warning: it lets an EXTERNAL model
+    # read memory and past conversations). Set by the mint serializer; a
+    # check constraint pins the rule in the database too.
+    scopes = models.JSONField(default=default_pat_scopes)
 
     class Meta:
         ordering = ["-created_at"]
         constraints = [
+            models.CheckConstraint(
+                condition=models.Q(kind="mcp") | models.Q(scopes=["firm"]),
+                name="accounts_pat_scopes_only_mcp",
+            ),
             models.CheckConstraint(
                 condition=(
                     models.Q(kind="node_voice", node_device__isnull=False)
                     | (~models.Q(kind="node_voice") & models.Q(node_device__isnull=True))
                 ),
                 name="accounts_pat_node_device_iff_node_voice",
-            )
+            ),
         ]
 
     def __str__(self):
@@ -171,6 +199,8 @@ MINTABLE_PAT_KINDS = (
     PersonalAccessToken.Kind.CLI,
     PersonalAccessToken.Kind.OPENAI,
     PersonalAccessToken.Kind.HOOK,
+    # Phase 17 D9: owner only, personal workspace only (the mint view).
+    PersonalAccessToken.Kind.MCP,
 )
 
 

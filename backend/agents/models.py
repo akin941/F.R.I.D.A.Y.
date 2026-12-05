@@ -62,6 +62,59 @@ class Agent(WorkspaceScopedModel, TimestampedModel):
         # Resource/token budget brake (branch 3, brief §3 brake #2c): a new
         # read step would start at/over AGENT_MAX_GATEWAY_CALLS.
         GATEWAY_BUDGET_EXCEEDED = "gateway_budget_exceeded"
+        # Phase 17 D7 (delegate children only): the summary call failed or
+        # was refused, the wall clock ran out with no summary possible, no
+        # personal-data provider for a personal conversation, the parent
+        # conversation is gone, the worker running the child was lost, or
+        # an unexpected error ended the run.
+        SUMMARY_ERROR = "summary_error"
+        DELEGATE_ERROR = "delegate_error"
+        TIMED_OUT = "timed_out"
+        LOCAL_MODEL_REQUIRED = "local_model_required"
+        CONVERSATION_GONE = "conversation_gone"
+        WORKER_LOST = "worker_lost"
+
+    class Kind(models.TextChoices):
+        """Phase 17 D7: a `standard` agent is the MVP 7 planned run; a
+        `delegate` is the bounded child an `agent_delegate` read starts from
+        a chat turn (`agents.delegate`). The two never share an engine: the
+        step engine and its recovery scan touch `standard` rows only."""
+
+        STANDARD = "standard"
+        DELEGATE = "delegate"
+
+    kind = models.CharField(max_length=20, choices=Kind.choices, default=Kind.STANDARD)
+    # Phase 17 D7: 0 for a standard agent, 1 for a delegate child. A child
+    # can never start another delegate (its tool list is closed and never
+    # names `agent_delegate`), so 1 is the deepest a row can be.
+    depth = models.PositiveSmallIntegerField(default=0)
+    # Phase 17 D7: the chat turn that started the delegate. `parent_message`
+    # is the turn's user message: its id is fixed before the read starts
+    # but the row is saved later in the same request, so the column carries
+    # no database constraint (Django still applies SET_NULL on delete).
+    parent_conversation = models.ForeignKey(
+        "assistant.Conversation",
+        null=True,
+        blank=True,
+        on_delete=models.SET_NULL,
+        related_name="+",
+    )
+    parent_message = models.ForeignKey(
+        "assistant.Message",
+        null=True,
+        blank=True,
+        on_delete=models.SET_NULL,
+        db_constraint=False,
+        related_name="+",
+    )
+    # Phase 17 D7: the child's running token total (prompt + completion of
+    # every gateway call) against AGENT_DELEGATE_MAX_TOKENS, its wall-clock
+    # deadline, and its result: `{"summary": text}` once completed. The
+    # summary is untrusted (built from web pages); it reaches the parent
+    # conversation only through the fenced follow-up.
+    tokens_used = models.PositiveIntegerField(default=0)
+    deadline_at = models.DateTimeField(null=True, blank=True)
+    result = models.JSONField(default=dict, blank=True)
 
     goal = models.TextField()
     status = models.CharField(max_length=30, choices=Status.choices, default=Status.PLANNING)
@@ -103,6 +156,16 @@ class Agent(WorkspaceScopedModel, TimestampedModel):
         ordering = ["-created_at"]
         indexes = [
             models.Index(fields=["workspace", "status"]),
+            models.Index(fields=["workspace", "kind", "created_at"]),
+        ]
+        constraints = [
+            # Phase 17 D7: one running delegate per conversation, enforced
+            # by the database so two concurrent turns cannot both start one.
+            models.UniqueConstraint(
+                fields=["parent_conversation"],
+                condition=models.Q(kind="delegate", status="running"),
+                name="agents_agent_one_running_delegate_per_conversation",
+            ),
         ]
 
     def __str__(self):

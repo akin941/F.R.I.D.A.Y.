@@ -7,7 +7,9 @@ While a context is set, every effect's owning service calls
 gated dispatch, read-tool execution, connector reads and writes, task /
 memory / fact writes, node invocations, harness jobs -- and the gateway
 refuses any purpose outside the context's `allowed_purposes`. There is no
-allow list of unattended actions: nothing switches one on.
+switchable allow list of unattended actions; the one exception (ADR-019)
+is an owner-approved flow version's computed `allowed_effects`, matched
+as exact (effect, subject) pairs by the services that pass a subject.
 
 Who writes the audit row: `core` may not import `audit`, so the guard
 cannot. `unattended_run` takes a **required** `on_denied` callback
@@ -62,6 +64,9 @@ class UnattendedContext:
     on_denied: Callable[[UnattendedDenial], None]
     step: str = ""
     denials: list = field(default_factory=list)
+    # ADR-019 decision 2: (effect, subject) pairs an owner-approved flow
+    # version may perform. Empty for every proactive run.
+    allowed_effects: frozenset = frozenset()
 
 
 _current: contextvars.ContextVar = contextvars.ContextVar("friday_unattended_run", default=None)
@@ -73,6 +78,7 @@ def unattended_run(
     *,
     allowed_purposes: frozenset,
     on_denied: Callable[[UnattendedDenial], None],
+    allowed_effects: frozenset = frozenset(),
 ):
     """Open an unattended context. `on_denied` is required (keyword-only,
     no default: omitting it is a `TypeError`, so no run can be opened
@@ -85,6 +91,9 @@ def unattended_run(
         run_id=str(run_id),
         allowed_purposes=frozenset(allowed_purposes),
         on_denied=on_denied,
+        allowed_effects=frozenset(
+            (str(effect), str(subject)) for effect, subject in allowed_effects
+        ),
     )
     token = _current.set(context)
     try:
@@ -112,11 +121,16 @@ def unattended_step(name: str):
         context.step = previous
 
 
-def deny_if_unattended(effect: str) -> None:
+def deny_if_unattended(effect: str, subject: str | None = None) -> None:
     """No-op outside a run. Inside one: record the denial through the
-    run's `on_denied`, then raise `UnattendedDenied(effect)`."""
+    run's `on_denied`, then raise `UnattendedDenied(effect)` -- unless the
+    run's `allowed_effects` holds exactly `(effect, subject)` (ADR-019:
+    an owner-approved flow version's computed allowlist). Without a
+    subject nothing is ever allowed."""
     context = _current.get()
     if context is None:
+        return
+    if isinstance(subject, str) and (str(effect), subject) in context.allowed_effects:
         return
     denial = UnattendedDenial(effect=str(effect), run_id=context.run_id, step=context.step)
     context.denials.append(denial)

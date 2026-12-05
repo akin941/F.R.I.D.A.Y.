@@ -19,6 +19,7 @@ import {
   Terminal,
   TerminalSquare,
   Trash2,
+  Workflow,
   type LucideIcon,
 } from "lucide-react";
 import { tr } from "@/lib/i18n/tr";
@@ -85,6 +86,7 @@ export const NAV_GROUPS: NavGroup[] = [
     items: [
       { href: "/agents", label: items.agents, icon: Bot, badge: "agents" },
       { href: "/skills", label: items.skills, icon: ScrollText },
+      { href: "/flows", label: items.flows, icon: Workflow },
     ],
   },
   {

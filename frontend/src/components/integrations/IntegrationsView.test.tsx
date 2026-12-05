@@ -178,8 +178,89 @@ describe("IntegrationsView", () => {
       workspace: "w1",
       name: "short",
       kind: "cli",
+      scopes: ["firm"],
       expires_in_days: 30,
     });
+  });
+
+  // Phase 17 D9: the MCP token for Claude Code / Codex.
+  it("mints an mcp token firm-only by default and shows the Claude Code command", async () => {
+    const created = {
+      ...token({ id: "m1", name: "claude code", kind: "mcp", scopes: ["firm"] }),
+      token: "jpat_mcp_raw",
+    };
+    const fetchMock = fetchRouter({
+      "GET /api/auth/tokens": () => jsonResponse([]),
+      "POST /api/auth/tokens": () => jsonResponse(created, 201),
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
+    renderWithClient(<IntegrationsView />);
+    await screen.findByText("Henüz kişisel erişim token'ı yok.");
+    await userEvent.click(screen.getByRole("button", { name: "Yeni token" }));
+    // The scope box exists only for the mcp kind.
+    expect(screen.queryByTestId("token-mcp-scope")).not.toBeInTheDocument();
+    await userEvent.type(screen.getByLabelText("İsim"), "claude code");
+    await userEvent.click(screen.getByRole("combobox", { name: "Token türü" }));
+    await userEvent.click(
+      await screen.findByRole("option", { name: "MCP istemcisi (Claude Code / Codex)" }),
+    );
+    expect(screen.getByTestId("token-mcp-scope")).toBeInTheDocument();
+    const personal = screen.getByRole("checkbox", { name: /Kişisel verilere erişim/ });
+    expect(personal).not.toBeChecked();
+    expect(screen.getByText(/dışarıdaki bir modele/)).toBeInTheDocument();
+    // No lifetime above 90 days is offered for an mcp token.
+    await userEvent.click(screen.getByRole("combobox", { name: "Token geçerlilik süresi" }));
+    expect(screen.queryByRole("option", { name: "1 yıl" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("option", { name: "180 gün" })).not.toBeInTheDocument();
+    await userEvent.click(await screen.findByRole("option", { name: "90 gün" }));
+    await userEvent.click(screen.getByRole("combobox", { name: "Token çalışma alanı" }));
+    await userEvent.click(await screen.findByRole("option", { name: "Alice" }));
+    await userEvent.click(screen.getByRole("button", { name: "Token oluştur" }));
+
+    const command = await screen.findByLabelText("Claude Code MCP kurulum komutu");
+    expect(command.textContent).toBe(
+      'claude mcp add --transport http friday http://127.0.0.1:8001/api/v1/mcp --header "Authorization: Bearer jpat_mcp_raw"',
+    );
+    const postCall = fetchMock.mock.calls.find(([, init]) => init?.method === "POST");
+    expect(JSON.parse(postCall![1]!.body as string)).toEqual({
+      workspace: "w1",
+      name: "claude code",
+      kind: "mcp",
+      scopes: ["firm"],
+      expires_in_days: 90,
+    });
+  });
+
+  it("sends the personal scope only when the owner ticks it", async () => {
+    const created = {
+      ...token({ id: "m2", name: "codex", kind: "mcp", scopes: ["firm", "personal"] }),
+      token: "jpat_mcp_personal",
+    };
+    const fetchMock = fetchRouter({
+      "GET /api/auth/tokens": () => jsonResponse([]),
+      "POST /api/auth/tokens": () => jsonResponse(created, 201),
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
+    renderWithClient(<IntegrationsView />);
+    await screen.findByText("Henüz kişisel erişim token'ı yok.");
+    await userEvent.click(screen.getByRole("button", { name: "Yeni token" }));
+    await userEvent.type(screen.getByLabelText("İsim"), "codex");
+    await userEvent.click(screen.getByRole("combobox", { name: "Token türü" }));
+    await userEvent.click(
+      await screen.findByRole("option", { name: "MCP istemcisi (Claude Code / Codex)" }),
+    );
+    await userEvent.click(screen.getByRole("checkbox", { name: /Kişisel verilere erişim/ }));
+    await userEvent.click(screen.getByRole("combobox", { name: "Token çalışma alanı" }));
+    await userEvent.click(await screen.findByRole("option", { name: "Alice" }));
+    await userEvent.click(screen.getByRole("button", { name: "Token oluştur" }));
+    await screen.findByLabelText("Claude Code MCP kurulum komutu");
+
+    const postCall = fetchMock.mock.calls.find(([, init]) => init?.method === "POST");
+    expect(JSON.parse(postCall![1]!.body as string).scopes).toEqual(["firm", "personal"]);
+    // The list row flags the personal scope.
+    expect(await screen.findByTestId("token-personal-scope")).toBeInTheDocument();
   });
 
   it("defaults the expiry to 90 days", async () => {

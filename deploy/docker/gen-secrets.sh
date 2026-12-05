@@ -51,6 +51,17 @@ has_key FRIDAY_BFF_SHARED_SECRET || append FRIDAY_BFF_SHARED_SECRET "$(random_he
 # seed). Signs every node `invoke`; nodes pin its public half at pairing, so
 # replacing it means re-pairing every node (docs/runbooks, Phase 9).
 has_key NODE_SIGNING_KEY || append NODE_SIGNING_KEY "$(random_b64 32)"
+# SearXNG's own secret (Phase 17 D2): the `searxng` sidecar (profile
+# `search`) refuses to start with the settings file's placeholder key.
+has_key SEARXNG_SECRET || append SEARXNG_SECRET "$(random_hex 32)"
+# The browser sidecars' bearers (Phase 17 D4): the worker <-> `browser`
+# service token and the worker <-> `egress-proxy` registration token
+# (deliberately two: the browser never holds the proxy's).
+has_key BROWSER_SERVICE_TOKEN || append BROWSER_SERVICE_TOKEN "$(random_hex 32)"
+has_key BROWSER_PROXY_TOKEN || append BROWSER_PROXY_TOKEN "$(random_hex 32)"
+# The code runner's bearer (Phase 17 D8): the worker <-> `code-runner`
+# service token; no job the runner starts ever holds it.
+has_key CODE_RUNNER_TOKEN || append CODE_RUNNER_TOKEN "$(random_hex 32)"
 
 if ! has_key POSTGRES_PASSWORD; then
     # POSTGRES_PASSWORD only takes effect when the data volume is first

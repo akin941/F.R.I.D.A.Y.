@@ -29,6 +29,7 @@ from agents.execution import AgentServiceError
 from approvals.models import ApprovalRequest
 from approvals.services import ApprovalServiceError
 from assistant.wake_aliases import WakeAliasError
+from channels.services import ChannelServiceError
 from connectors.services import ConnectorServiceError
 from core.api_errors import (
     STATUS_FALLBACK_CODES,
@@ -46,13 +47,16 @@ from skills.services import SkillServiceError
 from tasks.services import TaskServiceError
 from voice.services import VoiceServiceError
 from workspaces.models import Workspace, WorkspaceMember
+from workspaces.rooms import LabelError
 from workspaces.services import WorkspacePermissionDenied
 
 PASSWORD = "Str0ngDevPass!42"
 
 _DOMAIN_BASES = [
     AgentServiceError,
+    LabelError,
     ApprovalServiceError,
+    ChannelServiceError,
     ConnectorServiceError,
     DeployServiceError,
     HarnessServiceError,

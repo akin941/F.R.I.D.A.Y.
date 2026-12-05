@@ -62,6 +62,9 @@ DOMAIN_ERROR_CODES = frozenset(
         "approval.expired",
         "connector.permission_denied",
         "connector.invalid_transition",
+        # Phase 17 D4: the owner's browser allowlist.
+        "browser_host.invalid",
+        "browser_host.conflict",
         "agent.permission_denied",
         "agent.invalid_transition",
         "deploy.permission_denied",
@@ -115,7 +118,34 @@ DOMAIN_ERROR_CODES = frozenset(
         "wake_alias.invalid_length",
         "wake_alias.conflict",
         "wake_alias.limit",
+        # Rooms and node labels (Phase 13 branch 1, D2/D3).
+        "label.invalid",
+        "label.limit",
+        "label.conflict",
+        "label.unknown_room",
+        "room.in_use",
+        # The Home Assistant entity allowlist (Phase 13 branch 5, D11).
+        "ha_entity.invalid",
+        "ha_entity.not_allowed",
+        "ha_entity.conflict",
+        "ha_entity.read_failed",
+        # The credential vault and the owner's feeds (Phase 15 D2/D4).
+        "credential.invalid",
+        "credential.conflict",
+        "credential_key_missing",
+        "feed.invalid",
+        "feed.conflict",
+        # The direct media class (Phase 13b branch 1b, ADR-018 D5/D6).
+        "ha_entity.direct_not_allowed",
+        "ha_direct.invalid",
         "workspace.permission_denied",
+        # Channels (Phase 16 D1/D2/D8).
+        "channel.invalid",
+        "channel.permission_denied",
+        "channel.conflict",
+        "channel.pairing_not_pending",
+        "channel.pairing_code_mismatch",
+        "channel.pairing_locked",
     }
 )
 

@@ -31,6 +31,7 @@ exercises JWT.
 """
 
 import hashlib
+import hmac
 import uuid
 
 from django.core.cache import cache
@@ -45,6 +46,7 @@ from audit.services import record_audit
 from core.channels import (
     CHANNEL_CLI,
     CHANNEL_HOOK,
+    CHANNEL_MCP,
     CHANNEL_NODE,
     CHANNEL_NODE_VOICE,
     CHANNEL_OPENAI,
@@ -78,6 +80,7 @@ KIND_CHANNELS = {
     PersonalAccessToken.Kind.OPENAI: CHANNEL_OPENAI,
     PersonalAccessToken.Kind.HOOK: CHANNEL_HOOK,
     PersonalAccessToken.Kind.NODE_VOICE: CHANNEL_NODE_VOICE,
+    PersonalAccessToken.Kind.MCP: CHANNEL_MCP,
 }
 
 
@@ -133,11 +136,17 @@ class PersonalAccessTokenAuthentication(BaseAuthentication):
         if scheme.lower() != "bearer" or not raw_token.startswith(TOKEN_PREFIX):
             return None  # not a PAT-shaped credential — fall through
 
+        presented_hash = hash_token(raw_token)
         token = (
-            PersonalAccessToken.objects.filter(token_hash=hash_token(raw_token))
+            PersonalAccessToken.objects.filter(token_hash=presented_hash)
             .select_related("user")
             .first()
         )
+        # Belt and braces (Phase 17 D9): the row was found by its indexed
+        # hash; the stored and presented digests are also compared in
+        # constant time, so no code path ever branches on a partial match.
+        if token is not None and not hmac.compare_digest(token.token_hash, presented_hash):
+            token = None
         now = timezone.now()
         # A deactivated user's still-unrevoked PAT is rejected exactly like
         # a revoked or unknown one — JWTAuthentication's own user lookup
@@ -157,6 +166,16 @@ class PersonalAccessTokenAuthentication(BaseAuthentication):
         if reason is not None:
             _audit_auth_failure(raw_token, reason, self.surface)
             raise AuthenticationFailed("Invalid, expired or revoked token.")
+        if token.kind == PersonalAccessToken.Kind.MCP and token.kind not in (
+            self.get_accepted_kinds()
+        ):
+            # Phase 17 D9: an `mcp` token reaches Friday's MCP endpoint and
+            # nothing else -- refused explicitly on every other surface
+            # (same 403 as any wrong kind, its own audit reason).
+            _audit_auth_failure(raw_token, "mcp_kind_refused", self.surface)
+            raise PermissionDenied(
+                "This token's kind cannot be used on this endpoint.", code="token_kind_forbidden"
+            )
         if token.kind not in self.get_accepted_kinds():
             # A genuine token presented to the wrong surface: 403, not 401 --
             # the credential is fine, this surface is not for its kind. Never
@@ -177,6 +196,12 @@ class PersonalAccessTokenAuthentication(BaseAuthentication):
                 channel=KIND_CHANNELS[token.kind],
                 bound_workspace_id=str(token.workspace_id),
                 token_id=str(token.pk),
+                node_device_id=(
+                    str(token.node_device_id) if token.node_device_id is not None else None
+                ),
+                scopes=(
+                    tuple(token.scopes or ()) if token.kind == PersonalAccessToken.Kind.MCP else ()
+                ),
             ),
         )
 
@@ -257,6 +282,33 @@ class NodeVoicePolicyAuthentication(NodeVoiceTokenAuthentication):
     accepted_kinds = frozenset({PersonalAccessToken.Kind.NODE_VOICE})
     surface = "node_voice_policy"
     enforce_live_mute = False
+
+
+class McpTokenAuthentication(PersonalAccessTokenAuthentication):
+    """Friday's MCP endpoint's only authenticator (Phase 17 D9, ADR-021
+    decision 10): `mcp`-kind tokens -> CHANNEL_MCP, carrying the token's
+    data scopes. Bearer-only; every other kind is a 403 here, and every
+    other authenticator refuses an `mcp` token.
+
+    On top of the generic checks (hash, revoked, expired, active user) the
+    binding is re-checked on EVERY request, not only at mint: the token's
+    user must still be the installation owner (human, not an agent) and its
+    workspace that owner's personal workspace. Ownership moving away
+    (`set_owner`) therefore kills the token on its next request."""
+
+    accepted_kind = PersonalAccessToken.Kind.MCP
+    surface = "mcp"
+
+    def check_token(self, token, raw_token, now):
+        from workspaces.models import Workspace
+
+        user = token.user
+        workspace_ok = Workspace.objects.filter(
+            pk=token.workspace_id, owner_id=user.pk, type=Workspace.Type.PERSONAL
+        ).exists()
+        if not (user.is_owner and not user.is_agent and workspace_ok):
+            _audit_auth_failure(raw_token, "mcp_binding", self.surface)
+            raise AuthenticationFailed("Invalid, expired or revoked token.")
 
 
 class DeviceJWTAuthentication(JWTAuthentication):

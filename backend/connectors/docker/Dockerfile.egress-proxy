@@ -1,0 +1,28 @@
+# The browser's egress proxy (Phase 17 D4, ADR-021 decision 6,
+# docs/mcp/browser.md): the Friday-written stdlib proxy
+# (backend/connectors/docker/egress_proxy.py) plus the pure-stdlib SSRF
+# guard it shares with Friday (backend/connectors/http_guard.py). No
+# package is installed.
+#
+# The base is a Python image pinned BY DIGEST by the owner:
+# EGRESS_PROXY_PYTHON_IMAGE=python:3.12-slim@sha256:<64 hex> in
+# deploy/docker/.env (compose passes it as the PYTHON_IMAGE build arg).
+# Unset, `FROM` is empty and the build fails; a value without a digest
+# fails the check below.
+ARG PYTHON_IMAGE
+FROM ${PYTHON_IMAGE}
+ARG PYTHON_IMAGE
+RUN echo "${PYTHON_IMAGE}" | grep -Eq '@sha256:[0-9a-f]{64}$' \
+    || (echo "PYTHON_IMAGE must be pinned by digest (repo@sha256:...)" >&2 && exit 1)
+
+RUN useradd --system --uid 10001 --home-dir /nonexistent --shell /usr/sbin/nologin proxy
+COPY backend/connectors/__init__.py /app/connectors/__init__.py
+COPY backend/connectors/http_guard.py /app/connectors/http_guard.py
+COPY backend/connectors/docker/__init__.py /app/connectors/docker/__init__.py
+COPY backend/connectors/docker/egress_proxy.py /app/connectors/docker/egress_proxy.py
+
+WORKDIR /app
+USER proxy
+ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1
+EXPOSE 3128
+ENTRYPOINT ["python", "-m", "connectors.docker.egress_proxy"]

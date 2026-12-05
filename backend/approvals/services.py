@@ -345,7 +345,9 @@ def create_request(
     HUMAN-origin request for a system-created gate. The HTTP view passes
     False unconditionally; nothing in a request body, header or origin
     value can reach this flag."""
-    deny_if_unattended("approval_request")
+    # ADR-019 decision 4: an approved flow version may propose exactly the
+    # gated tools its allowlist names; everything else stays denied.
+    deny_if_unattended("approval_request", subject=tool_name)
     if channel not in ApprovalRequest.RequestedChannel.values:
         raise InvalidTransition(f"Unknown request channel {channel!r}.")
     _require(get_role(actor, workspace) in _WRITER_ROLES, "requesting a gated action")
@@ -363,8 +365,35 @@ def create_request(
         raise InvalidTransition(f"{tool_name!r} can only be requested by the system.")
     # Phase 4 branch 2 (ADR-009): human-only tools (`purge_trash`) are never
     # requested by a machine.
-    if not getattr(tool, "proposable", True) and origin != ApprovalRequest.Origin.HUMAN:
+    # Phase 17 D5: a tool may narrow who proposes it and over which channel
+    # (`browser_act`: a person on the web, or an approved flow's approval
+    # step -- never an agent, the harness or the CLI).
+    origins = getattr(tool, "request_origins", None)
+    channels = getattr(tool, "request_channels", None)
+    # Phase 17 D9 (ADR-021 decision 10): an MCP card exists only for a tool
+    # that names `mcp` in BOTH its own `request_origins` and
+    # `request_channels` -- a tool never becomes MCP-proposable by default,
+    # whatever the MCP server's allowlist says.
+    if ApprovalRequest.Origin.MCP in (str(origin), str(channel)) and not (
+        origins is not None
+        and channels is not None
+        and ApprovalRequest.Origin.MCP in origins
+        and ApprovalRequest.RequestedChannel.MCP in channels
+    ):
+        raise InvalidTransition(f"{tool_name!r} cannot be proposed over MCP.")
+    # A non-proposable tool is requested by a person only -- or, Phase 17
+    # D9, by an origin the tool itself names in `request_origins` (the
+    # MCP-only `task_create`, which the chat router and agents never see).
+    if (
+        not getattr(tool, "proposable", True)
+        and origin != ApprovalRequest.Origin.HUMAN
+        and not (origins is not None and str(origin) in origins)
+    ):
         raise InvalidTransition(f"{tool_name!r} can only be requested by a person.")
+    if origins is not None and str(origin) not in origins:
+        raise InvalidTransition(f"{tool_name!r} cannot be requested from this origin.")
+    if channels is not None and str(channel) not in channels:
+        raise InvalidTransition(f"{tool_name!r} cannot be requested over this channel.")
     # getattr, not tool.validate_request: existing tests stub tools with a
     # bare SimpleNamespace(gated=True), predating this field.
     validate_request = getattr(tool, "validate_request", None)

@@ -10,3 +10,7 @@ class TasksConfig(AppConfig):
         from tasks.probes import register
 
         register()
+        # Phase 17 D9: the MCP-only gated `task_create` card.
+        from tasks.task_create import register as register_task_create
+
+        register_task_create()

@@ -279,6 +279,9 @@ def _read(name, server_tool, description, serializer):
         schema_sha256=schema_hash(SERVER_SCHEMAS[server_tool]),
         scope_check=github.scope_check,
         classify=github.classify,
+        # Phase 15 D1: approved flows may run it unattended (the repo and
+        # every other argument named literally in the flow).
+        flow_read=True,
     )
 
 

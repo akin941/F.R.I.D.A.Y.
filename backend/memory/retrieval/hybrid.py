@@ -244,17 +244,27 @@ def _select_within_budget(ranked):
     return selected
 
 
-def retrieve(*, actor, workspace, query_text, personal_data, as_of=None, k=DEFAULT_K):
+def retrieve(
+    *, actor, workspace, query_text, personal_data, as_of=None, k=DEFAULT_K, semantic=True
+):
+    """`semantic=False` (Phase 17 D9, the MCP `memory_search`): full text
+    only -- the query is never embedded, so no gateway call is made at all
+    (`query_vector=None`, both vector lists empty). The report then says
+    `retrieval_semantic: false`, not "degraded"."""
     reference = as_of or timezone.now()
     hops = configured_hops()
     query_vector = provider_id = None
     embed_degraded = False
     lists = {"memory_vector": [], "fact_vector": [], "memory_fulltext": [], "fact_fulltext": []}
     if query_text:
-        query_vector, provider_id = _embed(
-            actor=actor, workspace=workspace, query_text=query_text, personal_data=personal_data
-        )
-        embed_degraded = query_vector is None
+        if semantic:
+            query_vector, provider_id = _embed(
+                actor=actor,
+                workspace=workspace,
+                query_text=query_text,
+                personal_data=personal_data,
+            )
+            embed_degraded = query_vector is None
         lists = candidate_lists(
             actor=actor,
             workspace=workspace,
@@ -316,6 +326,7 @@ def retrieve(*, actor, workspace, query_text, personal_data, as_of=None, k=DEFAU
         "retrieval_hops": hops,
         "retrieval_hop_facts": len(reached),
         "retrieval_embed_degraded": embed_degraded,
+        "retrieval_semantic": bool(semantic),
         "fact_count": len(selected_facts),
         "fact_ids": [str(f.id) for f in selected_facts],
     }

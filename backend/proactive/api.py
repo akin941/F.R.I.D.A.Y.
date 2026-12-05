@@ -27,9 +27,14 @@ def _unread(actor, workspace):
     )
 
 
-def unread_notices(*, actor, workspace, limit=NOTICE_SECTION_LIMIT):
-    """The latest unread notices of one workspace (title, link, kind)."""
-    rows = _unread(actor, workspace).order_by("-created_at")[: max(0, int(limit))]
+def unread_notices(*, actor, workspace, limit=NOTICE_SECTION_LIMIT, data_classes=None):
+    """The latest unread notices of one workspace (title, link, kind).
+    `data_classes` (Phase 17 D9, the MCP `notices_list`): only notices of
+    these data classes; None = every class."""
+    rows = _unread(actor, workspace)
+    if data_classes is not None:
+        rows = rows.filter(data_class__in=list(data_classes))
+    rows = rows.order_by("-created_at")[: max(0, int(limit))]
     return [
         {
             "id": str(row.id),

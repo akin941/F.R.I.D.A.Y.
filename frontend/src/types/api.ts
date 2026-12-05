@@ -140,6 +140,144 @@ export interface ApiNodeSummary {
   advertised_count: number;
   invocable_count: number;
   snapshot_at: string | null;
+  /** Phase 13 D3: the owner's labels (server-side data; never sent to the node). */
+  name_key?: string;
+  room?: ApiRoomRef | null;
+  role?: ApiNodeRole;
+  platform?: ApiNodePlatform;
+  aliases?: string[];
+  last_active_at?: string | null;
+  /** Phase 13 D5: what the node can do, as two counts (never names). */
+  invocable_read_count?: number;
+  invocable_action_count?: number;
+}
+
+export type ApiNodeRole = "workstation" | "laptop" | "media" | "server" | "other";
+export type ApiNodePlatform = "macos" | "linux" | "windows";
+
+/** A room as a node carries it (Phase 13 D2). */
+export interface ApiRoomRef {
+  id: string;
+  name: string;
+  key: string;
+}
+
+/** `GET/POST /api/v1/workspaces/<id>/rooms` row (Phase 13 D2). */
+export interface ApiRoom extends ApiRoomRef {
+  aliases: string[];
+  sort_order: number;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface ApiRoomList {
+  workspace: string;
+  limits: { aliases: number; alias_min_chars: number; alias_max_chars: number; name_max_chars: number };
+  results: ApiRoom[];
+}
+
+/** One allowlisted Home Assistant entity (Phase 13 D11). */
+export interface ApiHomeEntity {
+  id: string;
+  entity_id: string;
+  domain: string;
+  label: string;
+  key: string;
+  aliases: string[];
+  services: string[];
+  enabled: boolean;
+  /**
+   * Phase 13b D5 (ADR-018): the owner-set "direct" flag (no approval card
+   * for the closed media services). Optional: absent from a backend
+   * predating branch 1b.
+   */
+  direct?: boolean;
+  /** The closed-class services the flag covers on this entity; empty = not eligible. */
+  direct_services?: string[];
+  room: ApiRoomRef | null;
+  created_at: string;
+  updated_at: string;
+}
+
+/** Phase 13b D6: `on` / off by the owner / off by the environment. */
+export type ApiHomeDirectState = "on" | "off_owner" | "off_env";
+
+/** `GET/PATCH /api/v1/connectors/home-assistant/direct` (Phase 13b D6). */
+export interface ApiHomeDirectSettings {
+  workspace: string;
+  kill_switch: boolean;
+  env_kill_switch: boolean;
+  state: ApiHomeDirectState;
+  volume_max: number;
+  rate_global_per_minute: number;
+  rate_entity_per_minute: number;
+  services: string[];
+  digest: string;
+  flagged_count: number;
+}
+
+/** One row of `GET /api/v1/connectors/home-assistant/direct/calls` (Phase 13b D11). */
+export interface ApiHomeDirectCall {
+  id: string;
+  home_entity_id: string | null;
+  entity_id: string;
+  service: string;
+  data: Record<string, unknown>;
+  requested_data: Record<string, unknown> | null;
+  origin: "voice" | "node" | "chat";
+  node: string | null;
+  status: "running" | "succeeded" | "failed" | "unknown_outcome";
+  error_type: string;
+  read_back: boolean;
+  started_at: string | null;
+  finished_at: string | null;
+  created_at: string;
+}
+
+export interface ApiHomeDirectCalls {
+  workspace: string;
+  results: ApiHomeDirectCall[];
+}
+
+/** `GET /api/v1/connectors/home-assistant/entities`. `services`: the code maximum per domain, narrowed. */
+export interface ApiHomeEntityList {
+  workspace: string;
+  limits: { aliases: number; alias_min_chars: number; alias_max_chars: number; label_max_chars: number };
+  services: Record<string, string[]>;
+  results: ApiHomeEntity[];
+}
+
+/** One row of the editor's pick list (a live `ha_states` read; HA text is display-only). */
+export interface ApiHomeEntityCandidate {
+  entity_id: string;
+  domain: string;
+  friendly_name: string;
+  state: string;
+  source_list: string[];
+  services: string[];
+  allowlisted: boolean;
+}
+
+export interface ApiHomeEntityCandidates {
+  results: ApiHomeEntityCandidate[];
+  omitted: number;
+}
+
+/** One row of `GET /api/v1/nodes/<id>/audit` (Phase 13 D8): a chain row or an event. */
+export type ApiNodeAuditRow =
+  | ({ kind: "invocation" } & ApiNodeInvocation)
+  | {
+      kind: "event";
+      id: string;
+      created_at: string;
+      action: string;
+      actor_type: string;
+      details: Record<string, string | number | boolean | null | string[]>;
+    };
+
+export interface ApiNodeAuditPage {
+  results: ApiNodeAuditRow[];
+  next_cursor: string | null;
 }
 
 /** One snapshot entry: availability is the Mac's own (read-only here). */
@@ -282,6 +420,14 @@ export interface ApiConnectorRead {
   data_class: "firm" | "personal";
   size: number;
   truncated: boolean;
+  // Phase 17 D4: Friday-authored references to something the read stored
+  // for the owner (a browser screenshot) -- never content.
+  attachments?: ApiReadAttachment[];
+}
+
+export interface ApiReadAttachment {
+  kind: "browser_capture";
+  id: string;
 }
 
 export interface ApiConversation {
@@ -305,6 +451,29 @@ export interface ApiConversation {
 }
 
 export type MessageRole = "user" | "assistant" | "system";
+
+/**
+ * Phase 17 D6: one hit of `GET /api/assistant/search` -- a message of one of
+ * the caller's own conversations. `snippet` is plain text with highlight
+ * spans delimited by `ApiSessionSearchResponse.highlight` markers (never
+ * markup).
+ */
+export interface ApiSessionSearchHit {
+  message_id: string;
+  conversation_id: string;
+  conversation_title: string;
+  role: MessageRole;
+  input_mode: string;
+  channel: string;
+  created_at: string;
+  snippet: string;
+}
+
+export interface ApiSessionSearchResponse {
+  workspace: string;
+  highlight: { start: string; stop: string };
+  results: ApiSessionSearchHit[];
+}
 export type MessageStatus = "complete" | "partial" | "failed";
 
 export interface ApiMessage {
@@ -383,6 +552,8 @@ export type ChatStreamEvent =
       source_message_id: string;
       tool_name: string;
       payload: Record<string, unknown>;
+      /** Phase 13b D7: why a `home.control` card is not direct (a closed code). */
+      direct_reason?: string;
     };
 
 // --- Memory (MVP 2) ---
@@ -452,7 +623,8 @@ export type TaskStatus = "open" | "done" | "cancelled";
 export type TaskPriority = "low" | "normal" | "high";
 // Mirrors MemorySource's exact vocabulary (MVP 6 §3). Server-controlled only
 // -- never accept this as client input; see TaskCreateForm's `draft_message_id`.
-export type TaskSource = "ai_suggested" | "user_created";
+// Phase 17 D9: `mcp` -- proposed over Friday's MCP endpoint, approved on web.
+export type TaskSource = "ai_suggested" | "user_created" | "mcp";
 
 export interface ApiTask {
   id: string;
@@ -551,6 +723,9 @@ export interface ApiNodeActionDisplaySummary {
   title: string;
   capability: string;
   node_name: string;
+  // Phase 13 D9: the target PC's room and platform (absent on older rows).
+  node_room?: string;
+  node_platform?: string;
   repo_name: string;
   trust_verdict: string;
   trust_reason: string;
@@ -600,11 +775,16 @@ export type ApiDisplaySummary =
   | ApiPurgeTrashDisplaySummary
   | ApiDeployDisplaySummary
   | ApiConnectorWriteDisplaySummary
+  | ApiBrowserActDisplaySummary
+  | ApiCodeRunDisplaySummary
+  | ApiTaskCreateDisplaySummary
   | null;
 
-export type ApprovalOrigin = "human" | "agent" | "harness";
+// Phase 17 D9: `mcp` -- a local coding agent proposed the card over
+// Friday's MCP endpoint ("Claude Code önerdi"); the owner still decides.
+export type ApprovalOrigin = "human" | "agent" | "harness" | "flow" | "mcp";
 
-export type ApprovalRequestedChannel = "web" | "cli" | "telegram" | "system" | "unknown";
+export type ApprovalRequestedChannel = "web" | "cli" | "telegram" | "mcp" | "system" | "unknown";
 
 export interface ApiApprovalRequest {
   id: string;
@@ -633,6 +813,9 @@ export interface ApiApprovalRequest {
     | ApiHarnessPushExecution
     | ApiDeployExecution
     | ApiConnectorWriteExecution
+    | ApiBrowserActExecution
+    | ApiCodeRunExecution
+    | ApiTaskCreateExecution
     | ApiNodeActionApprovalExecution
     | null;
   // Optional: absent on responses from a backend predating this field.
@@ -705,13 +888,21 @@ export interface ApiAgentDetail extends ApiAgent {
 // Which surface a token reaches (Phase 4 branch 6): `cli` the Friday CLI
 // endpoints, `openai` only the OpenAI-compatible facade (/v1), `hook` only
 // the Claude Code hook-event ingest (Phase 8A D6; owner's personal workspace
-// only). Fixed at mint.
-export type PatKind = "cli" | "openai" | "hook";
+// only). Fixed at mint. Phase 17 D9: `mcp` only Friday's MCP endpoint
+// (/api/v1/mcp, for Claude Code / Codex; owner's personal workspace only,
+// at most 90 days).
+export type PatKind = "cli" | "openai" | "hook" | "mcp";
+
+// Phase 17 D9: what a token may read. Every token carries `firm`; only an
+// `mcp` token may also carry `personal` (memory and past conversations
+// reach an external model).
+export type PatScope = "firm" | "personal";
 
 export interface ApiPersonalAccessToken {
   id: string;
   name: string;
   kind: PatKind;
+  scopes?: PatScope[];
   workspace: string;
   last_used_at: string | null;
   revoked_at: string | null;
@@ -957,6 +1148,9 @@ export interface ApiConnectorTool {
   // Friday-authored (manifest) -- never the server's own description.
   description: string;
   pin_status: string;
+  /** Phase 15 D1: an approved flow may run this read unattended. Optional:
+   * absent from a backend predating Phase 15. */
+  flow_read?: boolean;
 }
 
 export interface ApiConnectorBinding {
@@ -1024,6 +1218,100 @@ export interface ApiConnectorWriteDisplaySummary {
   context_rows: { label: string; value: string }[];
   arguments_json: string;
   arguments_sha256: string;
+}
+
+// connectors.browser_act.describe_request (Phase 17 D5): the gated browser
+// run, built from the snapshot only -- every step in Friday's words with
+// the value in full, plus the exact canonical JSON of the steps.
+export interface ApiBrowserActStep {
+  index: number;
+  action: "goto" | "click" | "fill" | "select" | "check" | "submit" | "wait_for";
+  summary: string;
+  selector: string;
+  value: string;
+  url: string;
+}
+
+export interface ApiBrowserActDisplaySummary {
+  kind: "browser_act";
+  tool: "browser_act";
+  tool_description: string;
+  start_url: string;
+  host: string;
+  hosts: string[];
+  steps: ApiBrowserActStep[];
+  arguments_json: string;
+  arguments_sha256: string;
+}
+
+// connectors.browser_act.describe_execution: closed codes only; the
+// screenshot of the final page (if any) is a capture id for the BFF.
+export interface ApiBrowserActExecution {
+  status: ConnectorWriteStatus;
+  error_type: string;
+  outcome: string;
+  steps_done: number;
+  steps_total: number;
+  capture_id: string | null;
+  started_at: string | null;
+  finished_at: string | null;
+}
+
+// sandbox.code_run.describe_request (Phase 17 D8): the full code (never
+// truncated), the input (display capped, full sha256) and the limits.
+export interface ApiCodeRunDisplaySummary {
+  kind: "code_run";
+  tool: "code_run";
+  tool_description: string;
+  language: string;
+  code: string;
+  code_lines: number;
+  code_sha256: string;
+  input_json: string;
+  input_chars: number;
+  input_truncated: boolean;
+  input_sha256: string;
+  arguments_sha256: string;
+  limits: {
+    cpu_seconds: number;
+    wall_seconds: number;
+    memory_mb: number;
+    output_kb: number;
+    network: boolean;
+  };
+}
+
+// tasks.task_create.describe_request (Phase 17 D9): the task an MCP client
+// proposed -- title and notes in full.
+export interface ApiTaskCreateDisplaySummary {
+  kind: "task_create";
+  tool: "task_create";
+  tool_description: string;
+  title: string;
+  notes: string;
+  source: "mcp";
+}
+
+// tasks.task_create.describe_execution: the task the approval created.
+export interface ApiTaskCreateExecution {
+  status: "created" | "trashed";
+  task_id: string;
+}
+
+// sandbox.code_run.describe_execution: a closed outcome code, the exit
+// code and the job's own output (<= 16 KB each), for the owner only.
+export interface ApiCodeRunExecution {
+  status: ConnectorWriteStatus;
+  error_type: string;
+  outcome: string;
+  exit_code: number | null;
+  stdout: string;
+  stderr: string;
+  stdout_truncated: boolean;
+  stderr_truncated: boolean;
+  duration_ms: number | null;
+  started_at: string | null;
+  finished_at: string | null;
 }
 
 // --- Deploys (Phase 5 branch 6) ---

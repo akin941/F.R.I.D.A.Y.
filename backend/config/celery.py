@@ -62,6 +62,21 @@ _BEAT_SCHEDULE = {
         "task": "agents.tasks.recover_stale_agents",
         "schedule": 60.0,
     },
+    # Phase 16 D1/D2 (N3): re-enqueue stuck inbound rows, delete week-old
+    # ones; expire pairing requests past their hour.
+    "channel-inbound-sweep": {
+        "task": "channels.tasks.sweep_inbound",
+        "schedule": 60.0,
+    },
+    "channel-pairing-expiry-sweep": {
+        "task": "channels.tasks.sweep_pairing_requests",
+        "schedule": 300.0,
+    },
+    # Phase 16 D7: lost `channel_send` dispatches and workers.
+    "channel-send-recovery-scan": {
+        "task": "channels.tasks.sweep_channel_sends",
+        "schedule": 60.0,
+    },
     "telegram-link-code-expiry-sweep": {
         "task": "integrations.tasks.sweep_expired_link_codes",
         "schedule": 60.0,
@@ -82,6 +97,12 @@ _BEAT_SCHEDULE = {
     # recovery for gated writes (never a re-send), and the 15-minute pin beat.
     "connector-write-recovery-scan": {
         "task": "connectors.tasks.recover_stale_connector_writes",
+        "schedule": 60.0,
+    },
+    # Phase 17 D8: approved `code_run` jobs -- a lost dispatch re-published
+    # (never started), a lost worker `unknown_outcome` (never run again).
+    "sandbox-code-run-recovery-scan": {
+        "task": "sandbox.tasks.recover_code_runs",
         "schedule": 60.0,
     },
     "connector-pin-check": {
@@ -118,6 +139,30 @@ _BEAT_SCHEDULE = {
     "trash-retention-purge-documents": {
         "task": "knowledge.tasks.purge_expired_trashed_documents_task",
         "schedule": 24 * 60 * 60.0,
+    },
+    # Phase 15 D2: trashed credentials (the ciphertext goes with the row).
+    "trash-retention-purge-credentials": {
+        "task": "connectors.tasks.purge_expired_trashed_credentials_task",
+        "schedule": 24 * 60 * 60.0,
+    },
+    # Phase 15 D4: trashed feeds.
+    "trash-retention-purge-feeds": {
+        "task": "connectors.tasks.purge_expired_trashed_feeds_task",
+        "schedule": 24 * 60 * 60.0,
+    },
+    # Phase 17 D3: the web tools' URL provenance digests live 24 h.
+    "web-seen-url-retention": {
+        "task": "connectors.tasks.purge_web_seen_urls_task",
+        "schedule": 60 * 60.0,
+    },
+    # Phase 17 D4: trashed browser hosts; screenshots live 7 days.
+    "trash-retention-purge-browser-hosts": {
+        "task": "connectors.tasks.purge_expired_trashed_browser_hosts_task",
+        "schedule": 24 * 60 * 60.0,
+    },
+    "browser-capture-retention": {
+        "task": "connectors.tasks.purge_browser_captures_task",
+        "schedule": 60 * 60.0,
     },
     # Phase 8A D8: re-assemble the deterministic `self` core block (no
     # model call; a new version only when its sources changed).
@@ -201,6 +246,16 @@ _BEAT_SCHEDULE = {
     "skills-playbook-distill-nightly": {
         "task": "skills.tasks.distill_playbooks",
         "schedule": crontab(minute=45, hour=4),
+    },
+    # Phase 14 branch 3 (ADR-019 decision 5): the one runner of approved
+    # flow schedules, outside any proactive context; and the run prune.
+    "flows-tick": {
+        "task": "flows.tasks.tick",
+        "schedule": 60.0,
+    },
+    "flows-prune": {
+        "task": "flows.tasks.prune",
+        "schedule": 24 * 60 * 60.0,
     },
     # Phase 12 D5: read/dismissed notices past PROACTIVE_NOTICE_RETENTION_DAYS.
     "proactive-notice-prune": {

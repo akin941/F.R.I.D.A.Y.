@@ -91,7 +91,8 @@ def list_bindings(*, workspace, actor):
     return [
         (manifest, rows.get(manifest.name))
         for manifest in list_manifests()
-        if workspace.type in manifest.workspace_types
+        # Vault-only stubs (Phase 16 N2) are not connectors to switch on.
+        if workspace.type in manifest.workspace_types and not manifest.stub
     ]
 
 

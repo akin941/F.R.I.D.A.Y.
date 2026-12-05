@@ -72,6 +72,12 @@ COMPRESSION_BYPASS = frozenset(
         # Phase 12 D18: the morning digest's number check needs the exact
         # facts it was given
         "proactive.digest",
+        # Phase 14 branch 2b: a flow step's owner instruction and fenced data
+        # must reach the model exactly as approved
+        "flows.llm",
+        # Phase 14 branch 5: the drafter's tool list and the owner's request
+        # must reach the model exactly
+        "flows.draft",
         # Phase 12 D15/D18: the skill matcher needs the exact approved names
         "skills.match",
         # Phase 12 D17/D18: the playbook distiller's quotes are checked
@@ -80,6 +86,11 @@ COMPRESSION_BYPASS = frozenset(
         # Phase 12 D11/D18: an async read's follow-up answers from the exact
         # fenced result it was given
         "chat.followup",
+        # Phase 17 D7: the delegate planner must see the exact closed tool
+        # list and argument names; its summary answers from the exact
+        # fenced read results it was given
+        "agent.delegate",
+        "agent.delegate_summary",
         # Phase 12 D16/D18: the curator's proposals must pass the SKILL.md
         # parser and name only the skills it was given
         "skills.curate",
@@ -108,6 +119,8 @@ COMPRESSION_NOT_APPLICABLE = frozenset(
         "knowledge.retrieval",
         "voice.stt",
         "voice.tts",
+        "voice.eval_stt",
+        "voice.eval_tts",
         "harness.discovery",
         "harness.implementation",
         "harness.review",

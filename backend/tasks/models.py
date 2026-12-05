@@ -38,6 +38,9 @@ class Task(WorkspaceScopedModel, TimestampedModel):
     class Source(models.TextChoices):
         USER_CREATED = "user_created"
         AI_SUGGESTED = "ai_suggested"
+        # Phase 17 D9: proposed by a local coding agent over Friday's MCP
+        # endpoint (`task_create` card) and approved by the owner on the web.
+        MCP = "mcp"
 
     title = models.CharField(max_length=255)
     description = models.TextField(blank=True, default="")
@@ -74,6 +77,11 @@ class Task(WorkspaceScopedModel, TimestampedModel):
         on_delete=models.SET_NULL,
         related_name="confirmed_task",
     )
+    # Phase 17 D9: the approved `task_create` card (an `ApprovalRequest`
+    # id; a bare UUID, `tasks` does not import `approvals`) this task was
+    # created from. UNIQUE: one card creates at most one task. Null for
+    # every other task.
+    source_approval_id = models.UUIDField(null=True, blank=True, unique=True)
     # Soft delete (ADR-009): deleting moves the task to the trash; it is
     # purged permanently TRASH_RETENTION_DAYS later (beat) or by an approved
     # `purge_trash` request. The default manager hides trashed rows.
