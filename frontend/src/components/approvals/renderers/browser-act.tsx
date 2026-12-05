@@ -108,6 +108,11 @@ function BrowserActExecutionLine({ request }: { request: ApiApprovalRequest }) {
           {copy.progress(execution.steps_done, execution.steps_total)}
         </p>
       ) : null}
+      {execution.status !== "succeeded" && execution.steps_done > 0 ? (
+        <p role="alert" className="font-medium text-danger" data-testid="browser-act-partial">
+          {copy.partial(execution.steps_done, execution.steps_total)}
+        </p>
+      ) : null}
       {execution.status === "unknown_outcome" ? (
         <p role="alert" className="font-medium text-danger">
           {tr.connectors.unknownOutcomeNote}

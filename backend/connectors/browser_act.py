@@ -136,8 +136,14 @@ OUTCOMES = frozenset(
         "protocol_error",
         "busy",
         "not_allowed",
+        "start_failed",
     }
 )
+# Steps that change something on the page. When one of them may have run
+# and the run then failed without a refusal (`step_failed`,
+# `step_timeout`, `timeout`), what happened is unknown.
+MUTATING_ACTIONS = frozenset({"click", "fill", "select", "check", "submit"})
+_UNCERTAIN_STEP_OUTCOMES = frozenset({"step_failed", "step_timeout", "timeout"})
 
 DESCRIPTION = (
     "Do something on one web page in Friday's own browser -- click, fill in a field, choose "
@@ -449,7 +455,9 @@ def _claim(run_id):
         return run, payload["arguments"]
 
 
-# Sidecar/bridge errors raised before anything on a page was touched.
+# Sidecar/bridge errors raised before any step could run. A
+# `navigation_failed` is not among them: from `/act` it means an unexpected
+# failure that may come after a step ran (only `start_failed` proves none did).
 _NOTHING_DONE = frozenset(
     {
         "not_configured",
@@ -458,9 +466,32 @@ _NOTHING_DONE = frozenset(
         "busy",
         "host_not_allowed",
         "not_allowed",
-        "navigation_failed",
+        "start_failed",
     }
 )
+
+
+def card_entries(arguments):
+    """The allowlist handed to the sidecar and the proxy for one run: only
+    the exact hosts the card names (start URL and every `goto`), never the
+    owner's whole list or its subdomain entries."""
+    hosts = [rules.check_url(arguments["start_url"])[1]]
+    hosts += [rules.check_url(s["url"])[1] for s in arguments["steps"] if s["action"] == "goto"]
+    return [(host, False) for host in sorted(set(hosts))]
+
+
+def outcome_status(outcome, steps, steps_done):
+    """`succeeded` for `done`; `unknown_outcome` when a page-changing step
+    may have run and the run then failed without a refusal (the step that
+    failed, or one before it); `failed` otherwise -- a refusal stops before
+    the refused step, and `steps_done` says what ran before it."""
+    if outcome == DONE:
+        return Status.SUCCEEDED
+    if outcome in _UNCERTAIN_STEP_OUTCOMES:
+        touched = steps[: steps_done + 1]
+        if any(isinstance(s, dict) and s.get("action") in MUTATING_ACTIONS for s in touched):
+            return Status.UNKNOWN_OUTCOME
+    return Status.FAILED
 
 
 def run(run_id):
@@ -472,7 +503,10 @@ def run(run_id):
     if claimed is None:
         return None
     row, arguments = claimed
-    entries = browser_hosts.live_entries(row.workspace)
+    try:
+        entries = card_entries(arguments)
+    except rules.ServiceError:
+        return _finalize_running(row, status=Status.FAILED, outcome=SNAPSHOT_CHANGED)
     try:
         result = bridge.act(
             arguments["start_url"],
@@ -493,7 +527,7 @@ def run(run_id):
     outcome = result.outcome if result.outcome in OUTCOMES else UNKNOWN
     return _finalize_running(
         row,
-        status=Status.SUCCEEDED if outcome == DONE else Status.FAILED,
+        status=outcome_status(outcome, arguments["steps"], result.steps_done),
         outcome=outcome,
         steps_done=result.steps_done,
         capture=result.capture,

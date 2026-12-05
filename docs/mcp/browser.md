@@ -71,7 +71,19 @@ reads). It needs the `browser` binding on and every host allowlisted.
   id, label, aria-label or placeholder in the credential/payment/identifier
   vocabulary (`browser_service.CREDENTIAL_TERMS`), a card-number (Luhn) or
   IBAN value. File inputs: `file_input`. A navigation off the allowlist:
-  `host_not_allowed` (the run stops).
+  `host_not_allowed` (the run stops). The element checked is the one the
+  step really acts on: a `<label>` (or an element inside one) is resolved
+  to its control (none → refused); `aria-labelledby` is read in the
+  element's own (shadow) root. Invisible format characters are refused in
+  URLs, selectors and values.
+- **Narrowed allowlist:** the run's proxy registration and the sidecar get
+  only the exact hosts the card names (start URL + `goto` hosts, no
+  subdomain entries), never the owner's whole list.
+- **Outcomes:** `start_failed` (browser/start page did not open) is the
+  only sidecar error that proves nothing ran (`failed`); any other error
+  after the start page, and `step_failed`/`step_timeout`/`timeout` at or
+  after a page-changing step, is `unknown_outcome`. The card shows how
+  many steps ran.
 - **Run once:** `BrowserActRun` (pending → running → succeeded / failed /
   unknown_outcome); never retried, no replay; the recovery sweep re-publishes
   a lost dispatch and ends a lost worker `unknown_outcome`.
@@ -145,8 +157,11 @@ reads). It needs the `browser` binding on and every host allowlisted.
   carried **exactly once**: the proxy forwards that one request, relays the
   answer and closes the client connection — a pipelined or kept-alive
   second request is never forwarded to the first host's pinned address.
-  At most 64 client connections are served at once (one thread each,
-  below `pids_limit`); one more is closed at accept (`reason=connection_limit`).
+  At most 64 page tunnels run at once (`reason=tunnel_limit`, 503 beyond);
+  the accept cap is 64 + 8 connections (one thread each, below
+  `pids_limit`; `reason=connection_limit` beyond), the 8 kept for the
+  worker's `/calls` registration and withdrawal, and a connection must send
+  its request line within 10 s.
 - Friday side (worker): `BROWSER_URL` / `BROWSER_PROXY_URL` refused at boot
   and at call time unless `http://` on loopback or the `browser` /
   `egress-proxy` service (`core/sidecar_url.py`). Before anything leaves:

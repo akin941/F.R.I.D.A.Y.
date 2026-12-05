@@ -330,10 +330,13 @@ class ActResult:
     capture: BrowserCapture | None = None
 
 
-# `/act` refusals the sidecar answers before touching anything (its own
-# validation of the call, the start page, one call at a time).
+# `/act` refusals the sidecar answers before any step could run: its own
+# validation of the call (400), one call at a time (503) and `start_failed`
+# (the browser or the start page did not open). Every other error -- a
+# `navigation_failed` from an unexpected exception, a `timeout`, a crash --
+# may come after a step ran: `sent`, so the run ends `unknown_outcome`.
 _ACT_NOTHING_DONE = frozenset(
-    {"bad_request", "busy", "host_not_allowed", "not_allowed", "navigation_failed"}
+    {"bad_request", "busy", "host_not_allowed", "not_allowed", "start_failed"}
     | {"credential_field", "file_input"}
 )
 
@@ -372,10 +375,19 @@ def act(start_url, steps, entries, *, workspace, timeout=DEADLINE_SECONDS) -> Ac
     `unknown_outcome`, never retried)."""
     if workspace is None:
         raise ConnectorError("not_allowed")
-    _, entries = _check_target(start_url, workspace)
+    # Every host must still be on the live allowlist; the sidecar and the
+    # proxy then get only the hosts the card names (`entries`, exact hosts),
+    # never the whole allowlist.
+    _check_target(start_url, workspace)
     for step in steps:
         if step.get("action") == "goto":
             _check_target(step.get("url", ""), workspace)
+    if not entries or not all(
+        browser_hosts.host_covered(host, entries)
+        for host in [web_fetch.split_fetch_url(start_url)[1]]
+        + [web_fetch.split_fetch_url(s["url"])[1] for s in steps if s.get("action") == "goto"]
+    ):
+        raise ConnectorError("host_not_allowed")
     service_endpoint()
     proxy_endpoint()
     service_token = _token("BROWSER_SERVICE_TOKEN")
@@ -423,8 +435,12 @@ def act(start_url, steps, entries, *, workspace, timeout=DEADLINE_SECONDS) -> Ac
                 # The sidecar's own static check refused what Friday's let
                 # through: nothing ran; reported as the run's outcome.
                 return ActResult(outcome=code, steps_done=0)
+            if code == "start_failed":
+                raise ConnectorError("start_failed")
             raise ConnectorError(code if code in SIDECAR_CODES else "protocol_error")
-        raise _sent(code if code in ("timeout", "too_large") else "protocol_error")
+        raise _sent(
+            code if code in ("timeout", "too_large", "navigation_failed") else "protocol_error"
+        )
     outcome, done = data.get("outcome"), data.get("steps_done")
     if (
         outcome not in act_rules.ACT_OUTCOMES

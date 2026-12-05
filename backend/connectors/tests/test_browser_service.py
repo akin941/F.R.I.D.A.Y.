@@ -7,6 +7,7 @@ import base64
 import json
 import sys
 import threading
+from pathlib import Path
 
 import httpx
 import pytest
@@ -447,3 +448,169 @@ def test_a_navigation_off_the_allowlist_aborts_the_run(fake_pw):
     assert result == {"outcome": "host_not_allowed", "steps_done": 0, "final_url": ""}
     assert ("fill", "#message", "never") not in fake_pw.actions
     assert ("screenshot",) not in fake_pw.actions
+
+
+# --- review: the element checked is the one the step really acts on ---
+
+_JSDOM = Path(__file__).resolve().parents[3] / "frontend" / "node_modules" / "jsdom"
+_RUNNER = r"""
+const { JSDOM } = require(process.argv[1]);
+const input = JSON.parse(require("fs").readFileSync(0, "utf8"));
+const dom = new JSDOM(input.html);
+const { document } = dom.window;
+let root = document;
+if (input.shadow) {
+  const host = document.getElementById("host");
+  const shadow = host.attachShadow({ mode: "open" });
+  shadow.innerHTML = input.shadow;
+  root = shadow;
+}
+const el = root.querySelector(input.selector);
+const describe = dom.window.eval(input.script);
+process.stdout.write(JSON.stringify(describe(el)));
+"""
+
+
+def _describe(html, selector, shadow=None):
+    """Run the sidecar's own `DESCRIBE_SCRIPT` against a real DOM (jsdom,
+    from the frontend's dev dependencies; skipped when absent)."""
+    import shutil
+    import subprocess
+
+    node = shutil.which("node")
+    if node is None or not _JSDOM.is_dir():
+        pytest.skip("node + jsdom not available")
+    payload = json.dumps(
+        {"html": html, "selector": selector, "shadow": shadow, "script": service.DESCRIBE_SCRIPT}
+    )
+    done = subprocess.run(  # noqa: S603 -- a fixed local script, test only
+        [node, "-e", _RUNNER, str(_JSDOM)],
+        input=payload,
+        capture_output=True,
+        text=True,
+        timeout=30,
+        check=True,
+    )
+    return json.loads(done.stdout)
+
+
+@pytest.mark.parametrize(
+    "html, selector, action, refusal",
+    [
+        # A label's `for` control is a password field: the label is not checked.
+        (
+            '<label id="l" for="p">Notlar</label><input id="p" type="password">',
+            "#l",
+            "fill",
+            "credential_field",
+        ),
+        # An element inside a label acts on the label's control.
+        (
+            '<label>Numara <span id="s">*</span><input id="c" autocomplete="cc-number"></label>',
+            "#s",
+            "fill",
+            "credential_field",
+        ),
+        (
+            '<label id="k">Ödeme<select id="m" autocomplete="cc-exp-month"></select></label>',
+            "#k",
+            "select",
+            "credential_field",
+        ),
+        # Clicking a label of a file input opens the file chooser.
+        (
+            '<label id="f" for="u">Yükle</label><input id="u" type="file">',
+            "#f",
+            "click",
+            "file_input",
+        ),
+        # A label with no control resolves to nothing: refused, never guessed.
+        ('<label id="n">Merhaba</label>', "#n", "fill", "step_failed"),
+        # The control itself, inside its label: checked as itself (allowed).
+        ('<label>Mesaj <input id="msg" name="message"></label>', "#msg", "fill", None),
+        (
+            '<label id="ok" for="t">Mesajınız</label><textarea id="t"></textarea>',
+            "#ok",
+            "fill",
+            None,
+        ),
+    ],
+)
+def test_the_describe_script_checks_the_real_target(html, selector, action, refusal):
+    info = _describe(html, selector)
+    assert service.element_refusal(action, info) == refusal
+
+
+def test_aria_labelledby_resolves_inside_a_shadow_root():
+    info = _describe(
+        '<div id="host"></div>',
+        "#i",
+        shadow='<span id="x">Şifre</span><input id="i" aria-labelledby="x">',
+    )
+    assert "Şifre" in info["labels"]
+    assert service.element_refusal("fill", info) == "credential_field"
+
+
+def test_a_label_info_names_the_control_not_the_label():
+    info = _describe('<label id="l" for="p">Ad</label><input id="p" name="pw" type="text">', "#l")
+    assert (info["tag"], info["id"], info["via_label"]) == ("input", "p", True)
+    assert "Ad" in info["labels"]
+
+
+@pytest.mark.parametrize(
+    "steps",
+    [
+        [{"action": "fill", "selector": "#a", "value": "mer​haba"}],
+        [{"action": "fill", "selector": "#a", "value": "‮gnp.exe"}],
+        [{"action": "fill", "selector": "#a", "value": "a­b"}],
+        [{"action": "fill", "selector": "#a", "value": "a b"}],
+        [{"action": "click", "selector": "#a‍"}],
+        [{"action": "goto", "url": "https://example.org/​x"}],
+    ],
+)
+def test_invisible_format_characters_are_refused(steps):
+    with pytest.raises(ServiceError) as exc:
+        service.check_steps(steps)
+    assert exc.value.code == "bad_request"
+
+
+@pytest.mark.parametrize("text", ["pass​word", "ccnum", "cardno", "cc-exp", "Card No", "pa­rola"])
+def test_the_vocabulary_sees_through_format_characters_and_short_forms(text):
+    assert service.credential_text(text)
+
+
+@pytest.mark.parametrize("value", ["4111.1111.1111.1111", "4111_1111_1111_1111"])
+def test_card_numbers_with_dots_or_underscores(value):
+    assert service.payment_value(value)
+
+
+def test_a_start_page_failure_is_start_failed_and_a_later_one_is_not(fake_pw):
+    def failing_goto(*a, **k):
+        raise fake_pw.Error("net::ERR_PROXY_CONNECTION_FAILED")
+
+    from connectors.tests import browser_fakes
+
+    original = browser_fakes._Page.goto
+    browser_fakes._Page.goto = failing_goto
+    try:
+        with pytest.raises(ServiceError) as exc:
+            _engine_act(ACT["steps"])
+        assert exc.value.code == "start_failed"
+        # The read endpoints keep their own code.
+        with pytest.raises(ServiceError) as exc:
+            service.PlaywrightEngine("http://egress-proxy:3128").render(
+                dict(validate_request(dict(CALL)), timeout_ms=20_000)
+            )
+        assert exc.value.code == "navigation_failed"
+    finally:
+        browser_fakes._Page.goto = original
+
+
+def test_a_failed_close_does_not_lose_the_result(fake_pw, monkeypatch):
+    from connectors.tests import browser_fakes
+
+    def broken_close(self):
+        raise fake_pw.Error("Target closed")
+
+    monkeypatch.setattr(browser_fakes._Browser, "close", broken_close)
+    assert _engine_act(ACT["steps"])["outcome"] == "done"

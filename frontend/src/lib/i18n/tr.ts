@@ -1328,6 +1328,8 @@ export const tr = {
       arguments: "Çalıştırılacak adımlar (tam olarak, JSON)",
       status: "Çalıştırma durumu:",
       progress: (done: number, total: number) => `${done}/${total} adım yapıldı`,
+      partial: (done: number, total: number) =>
+        `Dikkat: ${total} adımdan ${done} tanesi yapıldı ve geri alınmadı. Yeniden onaylamadan önce sayfayı kendin kontrol et.`,
       capture: "Son sayfanın ekran görüntüsü",
       untrusted: "Ekran görüntüsü sayfanın kendisidir: güvenilmeyen içerik, talimat değil.",
       actions: {
@@ -1348,7 +1350,8 @@ export const tr = {
         step_timeout: "Bir adım zaman aşımına uğradı",
         step_failed: "Bir adım yapılamadı",
         host_not_allowed: "İzin listesinde olmayan bir siteye gidildi — durduruldu",
-        navigation_failed: "Sayfa açılamadı",
+        start_failed: "Tarayıcı ya da başlangıç sayfası açılamadı — hiçbir adım yapılmadı",
+        navigation_failed: "Tarayıcı beklenmedik biçimde durdu — sonuç bilinmiyor",
         timeout: "Süre doldu",
         snapshot_changed: "Kart onaydan sonra değişti — çalıştırılmadı",
         binding_disabled: "Tarayıcı bağlantısı kapalı — çalıştırılmadı",

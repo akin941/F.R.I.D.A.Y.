@@ -29,7 +29,12 @@ Endpoints, each authenticated with `Authorization: Bearer
   `one-time-code`, a field whose name, id, label, aria-label or
   placeholder matches `CREDENTIAL_TERMS`, or a payment-card / IBAN value
   is `credential_field`; any file input is `file_input`; a navigation to
-  a host off the allowlist aborts the run (`host_not_allowed`).
+  a host off the allowlist aborts the run (`host_not_allowed`). The element
+  checked is the one the step really acts on: a `<label>` (or an element
+  inside one) is resolved to its control. Errors: `start_failed` (the
+  browser or the start page did not open: no step ran) is the only
+  failure that proves nothing happened; any other error after that
+  (`navigation_failed`, `timeout`, ...) leaves the outcome unknown.
 
 Every call is isolated: its own freshly **spawned process** (killed at a
 hard wall-clock cap, `timeout_ms` + `HARD_CAP_GRACE_MS`, below the
@@ -161,6 +166,8 @@ CODES = frozenset(
         "selector_ambiguous",
         "step_timeout",
         "step_failed",
+        # `/act`: the browser or the start page did not open -- no step ran.
+        "start_failed",
     }
 )
 
@@ -219,6 +226,11 @@ CREDENTIAL_TERMS = (
     "cc number",
     "ccnumber",
     "cc num",
+    "ccnum",
+    "cardno",
+    "card no",
+    "cc exp",
+    "ccexp",
     "kart numarasi",
     "kart no",
     "kredi karti",
@@ -255,7 +267,7 @@ _ALLOWED_ENGINES = frozenset({"css", "role"})
 _CONTROL_RE = re.compile(r"[\x00-\x1f\x7f]")
 _CAMEL_RE = re.compile(r"(?<=[a-z0-9])(?=[A-Z])")
 _FOLD = str.maketrans({"ı": "i", "İ": "i", "ş": "s", "ğ": "g", "ç": "c", "ö": "o", "ü": "u"})
-_DIGITS_RE = re.compile(r"(?<!\d)(?:\d[ -]?){12,18}\d(?!\d)")
+_DIGITS_RE = re.compile(r"(?<!\d)(?:\d[ ._-]?){12,18}\d(?!\d)")
 _IBAN_RE = re.compile(r"\b[A-Z]{2}\d{2}(?: ?[A-Z0-9]){11,30}\b")
 
 
@@ -273,6 +285,8 @@ def check_url(value):
         raise ServiceError("bad_request")
     value = value.strip()
     if not value or len(value) > MAX_URL_CHARS or any(ch in value for ch in "\r\n\t\\ "):
+        raise ServiceError("bad_request")
+    if has_format_chars(value):
         raise ServiceError("bad_request")
     try:
         parts = urlsplit(value)
@@ -327,10 +341,25 @@ def validate_request(body):
     }
 
 
+_FORMAT_CATEGORIES = frozenset({"Cf", "Zl", "Zp"})
+
+
+def has_format_chars(text) -> bool:
+    """Invisible format characters (bidi controls, zero-width spaces, the
+    soft hyphen, line/paragraph separators): never in a URL, selector or
+    value the owner is shown -- what they read must be what runs."""
+    return any(unicodedata.category(ch) in _FORMAT_CATEGORIES for ch in str(text or ""))
+
+
+def _strip_format(text) -> str:
+    return "".join(ch for ch in str(text or "") if unicodedata.category(ch) != "Cf")
+
+
 def _fold(text) -> str:
-    """Words of `text` for the vocabulary: camelCase split, NFKC, Turkish
-    letters folded to ASCII, case-folded, punctuation to spaces."""
-    text = _CAMEL_RE.sub(" ", str(text or ""))
+    """Words of `text` for the vocabulary: format characters dropped
+    (`pass\u200bword`), camelCase split, NFKC, Turkish letters folded to
+    ASCII, case-folded, punctuation to spaces."""
+    text = _CAMEL_RE.sub(" ", _strip_format(text))
     text = unicodedata.normalize("NFKC", text).translate(_FOLD).casefold()
     text = unicodedata.normalize("NFKD", text)
     text = "".join(ch for ch in text if not unicodedata.combining(ch))
@@ -387,6 +416,8 @@ def check_selector(value) -> str:
     selector = value.strip()
     if not selector or len(selector) > MAX_SELECTOR_CHARS or _CONTROL_RE.search(selector):
         raise ServiceError("bad_request")
+    if has_format_chars(selector):
+        raise ServiceError("bad_request")
     # `>>` chains engines; a leading `/`, `(` or `..` is XPath to
     # Playwright; a leading quote is a text selector.
     if ">>" in selector or selector[0] in "/(\"'" or selector.startswith(".."):
@@ -439,7 +470,7 @@ def check_steps(raw_steps) -> tuple:
             value = raw["value"]
             if not isinstance(value, str) or len(value) > MAX_VALUE_CHARS:
                 raise ServiceError("bad_request")
-            if _CONTROL_RE.search(value.replace("\n", "")):
+            if _CONTROL_RE.search(value.replace("\n", "")) or has_format_chars(value):
                 raise ServiceError("bad_request")
             folded = selector.casefold().replace(" ", "").replace("'", '"')
             if (
@@ -461,6 +492,10 @@ def element_refusal(action, info) -> str | None:
     the static rules refused, only to refuse more."""
     if not isinstance(info, dict):
         return "step_failed"
+    if info.get("unresolved"):
+        # A label (or an element inside one) whose control could not be
+        # resolved to exactly one element: never act on a guess.
+        return "step_failed"
     tag = str(info.get("tag") or "").casefold()
     kind = str(info.get("type") or "").casefold()
     if tag == "input" and kind == "file":
@@ -479,28 +514,53 @@ def element_refusal(action, info) -> str | None:
     return None
 
 
-# Reads the element's own attributes and its labels (never its value).
+# Describes the element a step will **really** act on (never its value).
+# Playwright's fill/select_option/check/click on a `<label>`, or on a
+# non-control element inside one, act on the label's associated control --
+# so that control is what is described and checked; a label without exactly
+# one control is `unresolved` (refused). Labels come from `target.labels`
+# and `aria-labelledby`, resolved in the target's own root (a shadow root
+# included). `via_label` says the target was reached through a label.
 DESCRIBE_SCRIPT = """
 (el) => {
   const text = (node) => ((node && node.textContent) || "").trim().slice(0, 200);
-  const labels = [];
-  if (el.labels) { for (const label of el.labels) labels.push(text(label)); }
-  const by = el.getAttribute("aria-labelledby");
-  if (by) {
-    for (const id of by.split(/\\s+/)) {
-      const node = document.getElementById(id);
-      if (node) labels.push(text(node));
+  const isControl = (node) => !!node && (
+    ["INPUT", "TEXTAREA", "SELECT", "BUTTON"].includes(node.tagName) || node.isContentEditable
+  );
+  let target = el;
+  let viaLabel = false;
+  if (!isControl(el)) {
+    const label = el.tagName === "LABEL" ? el : (el.closest ? el.closest("label") : null);
+    if (label) {
+      viaLabel = true;
+      target = label.control || null;
+      if (!target) return { unresolved: true, via_label: true };
     }
   }
+  const labels = [];
+  if (target.labels) { for (const label of target.labels) labels.push(text(label)); }
+  const root = target.getRootNode ? target.getRootNode() : document;
+  const byId = (id) => (root && root.getElementById ? root.getElementById(id) : null)
+    || document.getElementById(id);
+  for (const node of [target, el]) {
+    const by = node.getAttribute && node.getAttribute("aria-labelledby");
+    if (!by) continue;
+    for (const id of by.split(/\\s+/)) {
+      const ref = id ? byId(id) : null;
+      if (ref) labels.push(text(ref));
+    }
+  }
+  if (viaLabel) labels.push(text(el));
   return {
-    tag: el.tagName.toLowerCase(),
-    type: (el.getAttribute("type") || "").toLowerCase(),
-    autocomplete: (el.getAttribute("autocomplete") || "").toLowerCase(),
-    name: el.getAttribute("name") || "",
-    id: el.id || "",
-    aria_label: el.getAttribute("aria-label") || "",
-    placeholder: el.getAttribute("placeholder") || "",
+    tag: target.tagName.toLowerCase(),
+    type: (target.getAttribute("type") || "").toLowerCase(),
+    autocomplete: (target.getAttribute("autocomplete") || "").toLowerCase(),
+    name: target.getAttribute("name") || "",
+    id: target.id || "",
+    aria_label: target.getAttribute("aria-label") || "",
+    placeholder: target.getAttribute("placeholder") || "",
     labels: labels.slice(0, 10),
+    via_label: viaLabel,
   };
 }
 """
@@ -622,6 +682,10 @@ class PlaywrightEngine:
 
         hosts = call["hosts"]
         budget = Budget(call["timeout_ms"])
+        # `/act` only: until the steps start, a failure means no step ran
+        # (`start_failed`); after that every failure's outcome is unknown.
+        acting = "steps" in call
+        stage = {"started": False}
         try:
             with sync_playwright() as playwright:
                 browser = playwright.chromium.launch(
@@ -668,6 +732,7 @@ class PlaywrightEngine:
                     final_url = page.url
                     if not request_allowed(final_url, hosts):
                         raise ServiceError("host_not_allowed")
+                    stage["started"] = True
                     return action(
                         page,
                         final_url,
@@ -680,10 +745,18 @@ class PlaywrightEngine:
                         },
                     )
                 finally:
-                    browser.close()
-        except PlaywrightTimeout:
-            raise ServiceError("timeout") from None
-        except PlaywrightError:
+                    try:
+                        browser.close()
+                    except PlaywrightError:
+                        # A result already in hand is not lost to a failed close.
+                        pass
+        except (PlaywrightError, ServiceError) as exc:
+            if acting and not stage["started"]:
+                raise ServiceError("start_failed") from None
+            if isinstance(exc, ServiceError):
+                raise
+            if isinstance(exc, PlaywrightTimeout):
+                raise ServiceError("timeout") from None
             raise ServiceError("navigation_failed") from None
 
     def render(self, call):

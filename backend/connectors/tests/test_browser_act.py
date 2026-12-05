@@ -412,6 +412,10 @@ def test_a_page_asking_to_approve_creates_no_card(owner, workspace, on, allowed,
             "selector_not_found",
             0,
         ),
+        # A failure (not a refusal) at or after a page-changing step: unknown.
+        ({"outcome": "step_timeout", "steps_done": 0}, "unknown_outcome", "step_timeout", 0),
+        ({"outcome": "step_failed", "steps_done": 4}, "unknown_outcome", "step_failed", 4),
+        ({"outcome": "timeout", "steps_done": 3}, "unknown_outcome", "timeout", 3),
         ({"outcome": "weird", "steps_done": 0}, "unknown_outcome", "protocol_error", 0),
         ({"outcome": "done", "steps_done": 2}, "unknown_outcome", "protocol_error", 0),
     ],
@@ -430,7 +434,12 @@ def test_step_outcomes_are_closed_codes(
     "http_status, error, status, outcome",
     [
         (503, "busy", "failed", "busy"),
-        (422, "navigation_failed", "failed", "navigation_failed"),
+        # Review: only `start_failed` proves no step ran; any other sidecar
+        # failure (an unexpected exception reads `navigation_failed`) may
+        # come after a submit -- unknown, so the owner never re-approves a
+        # run that already went through.
+        (422, "start_failed", "failed", "start_failed"),
+        (422, "navigation_failed", "unknown_outcome", "navigation_failed"),
         (400, "credential_field", "failed", "credential_field"),
         (422, "timeout", "unknown_outcome", "timeout"),
         (500, "Traceback https://secret.example/x", "unknown_outcome", "protocol_error"),
@@ -705,3 +714,41 @@ def test_the_router_draft_applies_the_provenance_rule(owner, workspace, on, allo
     assert assistant_services.draft_tool_payload(
         conversation, actor=owner, content="listedeki formu doldur", tool_name="browser_act"
     ) == {"arguments": _arguments(start=listed)}
+
+
+def test_a_failure_before_any_page_changing_step_is_failed():
+    steps = [
+        {"action": "wait_for", "selector": ".a"},
+        {"action": "click", "selector": "#b"},
+    ]
+    assert browser_act.outcome_status("step_timeout", steps, 0) == "failed"
+    assert browser_act.outcome_status("step_timeout", steps, 1) == "unknown_outcome"
+    assert browser_act.outcome_status("credential_field", steps, 1) == "failed"
+    assert browser_act.outcome_status("done", steps, 2) == "succeeded"
+
+
+def test_the_sidecar_gets_only_the_hosts_on_the_card(
+    owner, workspace, on, allowed, committed, sidecars
+):
+    """Review: the run's allowlist is the card's exact hosts -- not the
+    owner's whole list, and not an entry's subdomains."""
+    for host, sub in (("example.net", False), ("example.com", True)):
+        browser_hosts.add_host(
+            actor=owner,
+            workspace=workspace,
+            channel=CHANNEL_WEB,
+            host=host,
+            include_subdomains=sub,
+        )
+    BrowserAllowedHost = allowed.__class__
+    BrowserAllowedHost.objects.filter(pk=allowed.pk).update(include_subdomains=True)
+    steps = [{"action": "goto", "url": "https://www.example.org/b"}, *_steps()]
+    _approve(_card(workspace, owner, _arguments(steps=steps)), owner, committed)
+    (call,) = sidecars.acts()
+    expected = [
+        {"host": "example.org", "include_subdomains": False},
+        {"host": "www.example.org", "include_subdomains": False},
+    ]
+    assert json.loads(call.content)["hosts"] == expected
+    (registration,) = sidecars.registered.values()
+    assert registration["hosts"] == expected

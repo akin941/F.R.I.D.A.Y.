@@ -491,7 +491,7 @@ def _wait_for(predicate, tries=100):
 
 
 def test_connections_beyond_the_cap_are_closed_at_accept(caplog):
-    instance = proxy.EgressProxy(("127.0.0.1", 0), token=TOKEN, max_connections=2)
+    instance = proxy.EgressProxy(("127.0.0.1", 0), token=TOKEN, max_tunnels=1, control_reserve=1)
     threading.Thread(target=instance.serve_forever, daemon=True).start()
     held = []
     try:
@@ -517,3 +517,32 @@ def test_connections_beyond_the_cap_are_closed_at_accept(caplog):
     finally:
         instance.shutdown()
         instance.server_close()
+
+
+def test_registration_still_works_with_every_tunnel_busy(server, caplog):
+    """Review: page tunnels cannot starve the worker's `/calls` control
+    path -- with the tunnel cap reached, a registration and a withdrawal
+    still succeed and a further proxied request is 503 `tunnel_limit`."""
+    held = 0
+    while server.tunnels.acquire(blocking=False):
+        held += 1
+    assert held == proxy.MAX_TUNNELS
+    try:
+        assert _status(_register(server)) == 201
+        with caplog.at_level("INFO", logger="friday.egress"):
+            assert _status(_connect(server, "example.org:443")) == 503
+        assert server.dialled == []
+        assert any("reason=tunnel_limit" in r.getMessage() for r in caplog.records)
+        delete = (
+            f"DELETE /calls/{CALL_ID} HTTP/1.1\r\nHost: egress-proxy\r\n"
+            f"Authorization: Bearer {TOKEN}\r\n\r\n"
+        ).encode()
+        assert _status(_raw(server, delete, read_all=True)) == 204
+    finally:
+        for _ in range(held):
+            server.tunnels.release()
+
+
+def test_the_accept_cap_keeps_a_control_reserve():
+    assert proxy.MAX_CONNECTIONS == proxy.MAX_TUNNELS + proxy.CONTROL_RESERVE
+    assert proxy.CONTROL_RESERVE >= 4 and proxy.MAX_CONNECTIONS < 128  # pids_limit

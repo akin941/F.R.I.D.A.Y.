@@ -117,6 +117,26 @@ describe("browser_act renderer", () => {
     render(<Execution request={request} />);
     expect(screen.getByTestId("browser-act-execution")).toHaveTextContent("Friday bunu doldurmaz");
     expect(screen.queryByTestId("browser-act-capture")).toBeNull();
+    // Steps that ran before the refusal are named prominently.
+    expect(screen.getByTestId("browser-act-partial")).toHaveTextContent("2 adımdan 1 tanesi yapıldı");
+  });
+
+  it("says when no step ran and when the outcome is unknown", () => {
+    const start = approvalRequest({
+      tool_name: "browser_act",
+      execution: execution({ status: "failed", outcome: "start_failed", steps_done: 0, capture_id: null }),
+    });
+    const { Execution } = rendererFor("browser_act");
+    const { unmount } = render(<Execution request={start} />);
+    expect(screen.getByTestId("browser-act-execution")).toHaveTextContent("hiçbir adım yapılmadı");
+    expect(screen.queryByTestId("browser-act-partial")).toBeNull();
+    unmount();
+    const lost = approvalRequest({
+      tool_name: "browser_act",
+      execution: execution({ status: "unknown_outcome", outcome: "navigation_failed", steps_done: 1, capture_id: null }),
+    });
+    render(<Execution request={lost} />);
+    expect(screen.getByTestId("browser-act-execution")).toHaveTextContent("sonuç bilinmiyor");
   });
 
   it("polls while the run is pending or running", () => {

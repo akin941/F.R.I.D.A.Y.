@@ -183,7 +183,24 @@ internet went through the Phase 15 declarative HTTP executor
      payment data.
    - **Allowlist and egress** as decision 6: every host on the owner's
      allowlist at request, approval and execution time, through the same
-     proxy; a navigation off the allowlist aborts the run.
+     proxy; a navigation off the allowlist aborts the run. The run itself
+     is registered with the proxy and the sidecar with **only the exact
+     hosts the card names** (start URL and every `goto`, no subdomain
+     entries) -- never the owner's whole allowlist.
+   - **The checked element is the acted-on element.** A `fill`/`select`/
+     `check`/`click` on a `<label>` (or on an element inside one) acts on
+     the label's control, so the sidecar describes and checks that control
+     (`label.control`; no single control → refused); `aria-labelledby` is
+     resolved in the element's own root (shadow DOM). Invisible format
+     characters (bidi, zero-width, soft hyphen, line/paragraph separators)
+     are refused in URLs, selectors and values: what the owner reads is
+     what runs.
+   - **Outcome honesty.** Only `start_failed` (the browser or start page did
+     not open) and request-time refusals prove that no step ran; any other
+     failure after the start page, and a `step_failed`/`step_timeout`/
+     `timeout` at or after a page-changing step, ends `unknown_outcome`;
+     the card names how many steps ran, so the owner never re-approves a
+     submit that already went through without seeing it.
    - **Results.** A closed outcome code, the number of steps that ran and
      a screenshot of the final page (`BrowserCapture`, shown to the owner
      on the card). **No page text** reaches a model or a conversation.

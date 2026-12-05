@@ -34,9 +34,15 @@ A plain-http request is carried **exactly once**: the proxy forwards that
 one request (`Connection: close` upstream), relays the response and closes
 the client connection -- a second, pipelined or kept-alive request on the
 same client connection is never forwarded to the first host's pinned
-address. At most `MAX_CONNECTIONS` client connections are served at once
-(one thread each); a connection beyond that is closed at accept, so a page
-cannot exhaust the sidecar's `pids_limit` with idle sockets.
+address. At most `MAX_TUNNELS` proxied requests (page tunnels) run at
+once; the accept cap is `MAX_TUNNELS + CONTROL_RESERVE` connections (one
+thread each, below the sidecar's `pids_limit`), so `CONTROL_RESERVE`
+connections always remain for the worker's `/calls` registration and
+withdrawal even with every tunnel busy. A connection beyond the accept cap
+is closed at once (`connection_limit`), a proxied request beyond the
+tunnel cap is 503 (`tunnel_limit`), and a connection must send its request
+line within `HEADER_TIMEOUT`, so idle sockets cannot hold slots for long.
+(Chromium itself opens at most 32 sockets per proxy.)
 
 Everything else is 403 with a closed reason. Each decision is logged as
 one line (`egress allow|deny`, call id prefix, host, port, reason) -- never
@@ -83,9 +89,13 @@ FORWARD_BODY_MAX = 1_048_576
 CONNECT_TIMEOUT = 10.0
 IDLE_TIMEOUT = 30.0
 TUNNEL_MAX_BYTES = 50 * 1024 * 1024
-# Concurrent client connections (one thread each); below the sidecar's
-# `pids_limit` (128).
-MAX_CONNECTIONS = 64
+# Concurrent page tunnels / proxied requests, plus connections kept for the
+# worker's control API; together below the sidecar's `pids_limit` (128).
+MAX_TUNNELS = 64
+CONTROL_RESERVE = 8
+MAX_CONNECTIONS = MAX_TUNNELS + CONTROL_RESERVE
+# The request line and headers must arrive this fast.
+HEADER_TIMEOUT = 10.0
 CALL_ID_RE = re.compile(r"\A[0-9a-f]{32}\Z")
 _HOP_HEADERS = frozenset(
     {
@@ -300,7 +310,7 @@ class ProxyHandler(BaseHTTPRequestHandler):
     server_version = "friday-egress"
     sys_version = ""
     protocol_version = "HTTP/1.1"
-    timeout = IDLE_TIMEOUT
+    timeout = HEADER_TIMEOUT
 
     def log_message(self, format, *args):  # noqa: A002 -- stdlib signature
         # Never the request line: it carries paths and queries.
@@ -377,10 +387,27 @@ class ProxyHandler(BaseHTTPRequestHandler):
     def _dial(self, address, port):
         return self.server.dial((address, port), timeout=CONNECT_TIMEOUT)
 
+    def _tunnel_slot(self, call_id):
+        """A page tunnel's slot, or a 503 (`tunnel_limit`): the last
+        `CONTROL_RESERVE` connections stay free for `/calls`."""
+        if self.server.tunnels.acquire(blocking=False):
+            return True
+        log_decision(False, call_id, "-", "-", "tunnel_limit")
+        self._send(503, {"error": "tunnel_limit"})
+        return False
+
     def do_CONNECT(self):  # noqa: N802 -- stdlib naming
         call, call_id = self._call()
         if call is None:
             return
+        if not self._tunnel_slot(call_id):
+            return
+        try:
+            self._connect(call, call_id)
+        finally:
+            self.server.tunnels.release()
+
+    def _connect(self, call, call_id):
         try:
             host, port = parse_authority(self.path)
             host, address = decide(call, host, port, resolver=self.server.resolver)
@@ -402,6 +429,14 @@ class ProxyHandler(BaseHTTPRequestHandler):
         call, call_id = self._call()
         if call is None:
             return
+        if not self._tunnel_slot(call_id):
+            return
+        try:
+            self._forward(call, call_id)
+        finally:
+            self.server.tunnels.release()
+
+    def _forward(self, call, call_id):
         try:
             parts = urlsplit(self.path)
             port = parts.port or 80
@@ -463,7 +498,8 @@ class EgressProxy(ThreadingHTTPServer):
         registry=None,
         resolver=socket.getaddrinfo,
         dial=None,
-        max_connections=MAX_CONNECTIONS,
+        max_tunnels=MAX_TUNNELS,
+        control_reserve=CONTROL_RESERVE,
     ):
         if not isinstance(token, str) or len(token) < TOKEN_MIN_CHARS:
             raise ValueError("BROWSER_PROXY_TOKEN must be at least 32 characters.")
@@ -471,11 +507,12 @@ class EgressProxy(ThreadingHTTPServer):
         self.registry = registry or CallRegistry()
         self.resolver = resolver
         self.dial = dial or socket.create_connection
-        self.slots = threading.BoundedSemaphore(max_connections)
+        self.slots = threading.BoundedSemaphore(max_tunnels + control_reserve)
+        self.tunnels = threading.BoundedSemaphore(max_tunnels)
         super().__init__(address, ProxyHandler)
 
     def process_request(self, request, client_address):
-        """Bounded threads: a connection beyond `MAX_CONNECTIONS` is closed
+        """Bounded threads: a connection beyond the accept cap is closed
         at once (logged, never queued)."""
         if not self.slots.acquire(blocking=False):
             log_decision(False, "", "-", "-", "connection_limit")
