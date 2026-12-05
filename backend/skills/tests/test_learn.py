@@ -378,3 +378,45 @@ def test_jobs_never_cross_workspaces(owner, workspace, learn_prompt, fake_provid
         start(firm, owner)
     assert exc.value.code == "owner_required"
     assert not SkillLearnJob.objects.exists()
+
+
+@pytest.mark.django_db(transaction=True)
+def test_the_daily_cap_holds_under_concurrent_starts(monkeypatch, settings):
+    """Genuine multi-connection race: six learn starts at once (each thread
+    its own database connection); the per-workspace row lock lets exactly
+    the cap through and refuses every other start `daily_cap`."""
+    import threading
+
+    from django.db import connection
+
+    from skills.tests.helpers import make_owner, personal_of
+
+    settings.SKILLS_LEARN_PER_DAY = 2
+    racer = make_owner(email="learn-racer@test.dev")
+    space = personal_of(racer)
+    # The build itself is not under test: nothing is enqueued.
+    monkeypatch.setattr(ports, "_enqueue_learn", lambda job_id: None)
+    barrier = threading.Barrier(6)
+    outcomes, errors = [], []
+
+    def worker():
+        try:
+            barrier.wait(timeout=10)
+            try:
+                start(space, racer)
+                outcomes.append("started")
+            except ports.LearnRefused as exc:
+                outcomes.append(exc.code)
+        except Exception as exc:  # pragma: no cover - surfaced via `errors`
+            errors.append(exc)
+        finally:
+            connection.close()
+
+    threads = [threading.Thread(target=worker) for _ in range(6)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join(timeout=30)
+    assert not errors, errors
+    assert sorted(outcomes) == ["daily_cap"] * 4 + ["started"] * 2
+    assert SkillLearnJob.objects.filter(workspace=space).count() == 2

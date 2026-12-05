@@ -73,6 +73,8 @@ DOMAIN_ERROR_CODES = frozenset(
         "harness.permission_denied",
         "harness.invalid_transition",
         "harness.skill_not_attachable",
+        # Phase 18 D4: a learned (knowledge) skill is never mounted.
+        "harness.knowledge_skill_not_attachable",
         # `github_open_pr` from a pushed job (Phase 5 branch 5).
         "harness.pull_request_not_ready",
         "harness.pull_request_exists",

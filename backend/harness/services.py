@@ -90,6 +90,14 @@ class HarnessSkillNotAttachable(HarnessInvalidTransition):
         super().__init__(message)
 
 
+class HarnessKnowledgeSkillNotAttachable(HarnessSkillNotAttachable):
+    """Phase 18 D4 (ADR-022 decision 3): a named skill version belongs to a
+    learned (`origin=learn`) knowledge skill, whose references are
+    third-party page text -> 400; nothing is created."""
+
+    code = "harness.knowledge_skill_not_attachable"
+
+
 def get_role(actor, workspace):
     membership = (
         WorkspaceMember.objects.for_actor(actor, workspace=workspace).filter(user=actor).first()
@@ -551,6 +559,12 @@ def create_harness_implementation_job(
             workspace=workspace, version_ids=skill_version_ids or []
         )
     except skills_ports.SkillVersionNotAttachable as exc:
+        if exc.reason == "knowledge_skill":
+            raise HarnessKnowledgeSkillNotAttachable(
+                f"Skill version {exc.version_id} is a learned knowledge skill; "
+                "it cannot be attached to a job.",
+                version_id=exc.version_id,
+            ) from None
         raise HarnessSkillNotAttachable(
             f"Skill version {exc.version_id} cannot be attached to this job.",
             version_id=exc.version_id,

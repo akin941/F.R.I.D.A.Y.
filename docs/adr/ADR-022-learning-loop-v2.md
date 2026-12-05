@@ -228,10 +228,24 @@ which makes a content check before any insert a precondition.
    `create_version` refuses (`skill.knowledge_reference_changed`) any
    non-learn version of a learned skill that changes or drops a learned
    reference (a bundle upload, a curator text-only patch), and a learn
-   proposal never adds a version to an existing skill. Deviations: an
-   owner-added reference path on a learned skill also renders untrusted
-   (stricter than the brief); the learn call uses personal-data providers
-   for a personal workspace (the experience rule), even for a public page.
+   proposal never adds a version to an existing skill. **A learned skill is
+   never attached to a harness implementation job**: its references are
+   third-party page text a coding agent with repo write access would read
+   as its own skill files, so `skills.ports.get_attachable_versions` raises
+   `SkillVersionNotAttachable(..., "knowledge_skill")` for `origin=learn`;
+   the request (`skill_versions`) answers 400
+   `harness.knowledge_skill_not_attachable` with nothing created, a job that
+   still names one fails before the agent starts
+   (`knowledge_skill_refused`, nothing written), and the `/harness` skill
+   picker does not offer learned skills (review fix). Deviations: the
+   owner **cannot edit** a learned reference -- an owner text edit inherits
+   the references verbatim and a bundle that changes or drops one is
+   refused `knowledge_reference_changed` -- which is stricter than the
+   brief's "the owner may edit them; they stay untrusted" (the owner edits
+   the index; a changed source is a new `/öğren`); an owner-added reference
+   path on a learned skill also renders untrusted (stricter than the
+   brief); the learn call uses personal-data providers for a personal
+   workspace (the experience rule), even for a public page.
 4. **`core.events`** (branch 4, D5): an in-process registry like
    `core.probes` (no kernel-app import), dispatch on commit, each handler
    isolated and bounded; owning apps register kinds with `subjects` /

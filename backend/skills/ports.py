@@ -544,7 +544,8 @@ def get_attachable_versions(*, workspace, version_ids):
     Raises `SkillVersionNotAttachable` naming the first id that is not
     attachable (unknown, malformed, pending/rejected/superseded, not the
     skill's current version, an archived/rejected skill, another
-    workspace), or when more than `SKILLS_ATTACH_MAX` are named."""
+    workspace, a learned `origin=learn` skill -- `knowledge_skill`, Phase 18
+    D4), or when more than `SKILLS_ATTACH_MAX` are named."""
     ordered = []
     for raw in version_ids or []:
         try:
@@ -574,6 +575,11 @@ def get_attachable_versions(*, workspace, version_ids):
         if row.pk in blocked:
             raise SkillVersionNotAttachable(version_id, "scan_blocked")
         skill = row.skill
+        if skill.origin == InstructionSkill.Origin.LEARN:
+            # Phase 18 D4 (ADR-022 decision 3): a learned skill's references
+            # are third-party page text -- untrusted data, never files a
+            # coding agent with repo write access reads as its own skill.
+            raise SkillVersionNotAttachable(version_id, "knowledge_skill")
         if (
             row.decision != InstructionSkillVersion.Decision.APPROVED
             or skill.current_version_id != row.pk

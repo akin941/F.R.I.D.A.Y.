@@ -57,7 +57,10 @@ export function ImplementationJobForm({
             list.skills.filter(
               (skill) =>
                 (skill.status === "active" || skill.status === "stale") &&
-                skill.current_version !== null,
+                skill.current_version !== null &&
+                // Phase 18 D4: a learned (knowledge) skill's references are
+                // third-party page text; it is never mounted for an agent.
+                skill.origin !== "learn",
             ),
           );
         }
