@@ -346,6 +346,21 @@ which makes a content check before any insert a precondition.
    API (`/api/v1/intents`, kinds/subjects, edit, cancel, restore) lands here;
    the `/journey` page, its form and the trash view rows for intents land
    with branch 6.
+   **Review minors (landed with branch 6, `feat/p18-journey`):** a fire the
+   daily cap drops is logged (`intents.handlers`, WARNING
+   `intents.fire_dropped_by_daily_cap` with the workspace id, the kind, the
+   dropped count and the cap -- never a label or a subject). The firing path
+   stays one statement; only when it fired nothing does one more indexed
+   `count()` of the same match tell a cap drop from "nothing matched" (the
+   correlated cap count is evaluated against the statement's snapshot, so a
+   drop is all-or-nothing). "A draft is confirmed at most once" is strict
+   even after its intent is purged: the confirm records the consumed draft
+   on the message itself (`intent_payload["confirmed_intent"]`, an id only)
+   and checks it under the message row lock before `create_intent`; the
+   message list reads it back as `confirmed_intent` when the intent row is
+   gone. The draft payload and its stream event carry `condition_label`
+   (`intents.services.condition_phrase`, the Turkish phrase of the closed
+   condition), so the card never shows the raw `status=failed` token.
 6. **One learning timeline, actions delegated** (branch 6, D7). **As
    landed** (`feat/p18-journey`): a new kernel app `journey` with no model
    (imports core, workspaces, accounts, audit, skills, memory, intents --

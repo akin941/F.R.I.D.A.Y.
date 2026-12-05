@@ -300,3 +300,52 @@ def test_a_voice_turn_may_draft_and_is_confirmed_on_the_web(
     assert not StandingIntent.all_objects.exists()
     url = f"/api/v1/ai/intent-drafts/{draft['source_message_id']}/confirm"
     assert client.post(url, {}, format="json").status_code == 201
+
+
+def test_the_draft_carries_the_turkish_condition_phrase(
+    owner, workspace, conversation, web_client, drafter_answer
+):
+    drafter_answer(
+        {
+            "event_kind": "flows.run_finished",
+            "subject": None,
+            "condition": "status=failed",
+            "ttl_hours": None,
+        }
+    )
+    client = web_client(owner)
+    draft = next(e for e in _turn(client, conversation) if e["type"] == "draft")
+    assert draft["condition"] == "status=failed"
+    assert draft["condition_label"] == "başarısız"
+    message = Message.objects.get(pk=draft["source_message_id"])
+    assert message.intent_payload["condition_label"] == "başarısız"
+
+
+def test_a_draft_is_confirmed_at_most_once_even_after_a_purge(
+    owner, workspace, conversation, web_client
+):
+    from django.db import transaction
+
+    from core.channels import CHANNEL_WEB
+    from intents import services
+
+    client = web_client(owner)
+    draft = next(e for e in _turn(client, conversation) if e["type"] == "draft")
+    url = f"/api/v1/ai/intent-drafts/{draft['source_message_id']}/confirm"
+    assert client.post(url, {}, format="json").status_code == 201
+    intent = StandingIntent.objects.get()
+    services.cancel_intent(intent=intent, actor=owner, channel=CHANNEL_WEB)
+    with transaction.atomic():
+        row = StandingIntent.all_objects.get(pk=intent.pk)
+        assert services.purge_trashed_intent(row, reason="retention")
+    assert not StandingIntent.all_objects.exists()
+
+    again = client.post(url, {}, format="json")
+    assert again.status_code == 409 and again.data["code"] == "intent.draft_already_confirmed"
+    assert not StandingIntent.all_objects.exists()
+    message = Message.objects.get(pk=draft["source_message_id"])
+    assert message.intent_payload["confirmed_intent"] == str(intent.pk)
+    listed = client.get(f"/api/v1/ai/conversations/{conversation.pk}/messages").data
+    assert next(m for m in listed if m["id"] == str(message.pk))["confirmed_intent"] == str(
+        intent.pk
+    )

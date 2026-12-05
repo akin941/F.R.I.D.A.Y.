@@ -15,9 +15,15 @@ matching event -- a reconnect storm of `nodes.came_online` -- updates
 nothing), plus a per-workspace cap: when `INTENTS_MAX_FIRED_PER_DAY`
 intents of the workspace already fired in the last 24 h, the same
 statement updates nothing (a correlated count in the UPDATE's WHERE, so it
-stays one statement).
+stays one statement). A dropped fire is logged (workspace id, kind and a
+count only -- never a label or a subject): when the statement fired
+nothing, one more indexed `count()` of the same match tells a cap drop
+from "nothing matched" (the correlated count is evaluated against the
+statement's snapshot, so a drop is all-or-nothing). The firing path itself
+stays one statement.
 """
 
+import logging
 from datetime import timedelta
 
 from django.conf import settings
@@ -26,6 +32,8 @@ from django.db.models.functions import Coalesce
 from django.utils import timezone
 
 from intents.models import StandingIntent
+
+logger = logging.getLogger(__name__)
 
 
 def _conditions(event):
@@ -44,16 +52,15 @@ def fire_matching(event, *, now=None) -> int:
         .annotate(n=Count("id"))
         .values("n")[:1]
     )
-    return (
-        StandingIntent.objects.filter(
-            workspace_id=event.workspace_id,
-            event_kind=event.kind,
-            status=StandingIntent.Status.ACTIVE,
-            expires_at__gt=now,
-            condition__in=_conditions(event),
-        )
-        .filter(Q(subject="") | Q(subject=event.subject))
-        .alias(
+    matching = StandingIntent.objects.filter(
+        workspace_id=event.workspace_id,
+        event_kind=event.kind,
+        status=StandingIntent.Status.ACTIVE,
+        expires_at__gt=now,
+        condition__in=_conditions(event),
+    ).filter(Q(subject="") | Q(subject=event.subject))
+    fired = (
+        matching.alias(
             fired_recently=Coalesce(Subquery(fired_recently, output_field=IntegerField()), Value(0))
         )
         .filter(fired_recently__lt=cap)
@@ -64,6 +71,17 @@ def fire_matching(event, *, now=None) -> int:
             updated_at=now,
         )
     )
+    if fired == 0:
+        dropped = matching.count()
+        if dropped:
+            logger.warning(
+                "intents.fire_dropped_by_daily_cap workspace=%s kind=%s dropped=%d cap=%d",
+                event.workspace_id,
+                event.kind,
+                dropped,
+                cap,
+            )
+    return fired
 
 
 def on_event(event) -> None:

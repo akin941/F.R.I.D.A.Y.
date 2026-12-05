@@ -88,8 +88,7 @@ def _error(exc):
 
 
 def condition_label(condition):
-    _, _, value = (condition or "").partition("=")
-    return services.CONDITION_PHRASES.get(value, value) if value else ""
+    return services.condition_phrase(condition)
 
 
 def intent_payload(intent):

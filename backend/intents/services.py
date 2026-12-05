@@ -134,6 +134,13 @@ def default_label(event_kind, condition=""):
     return phrase
 
 
+def condition_phrase(condition):
+    """The Turkish phrase of a closed condition (`status=failed` ->
+    "başarısız"); "" for no condition."""
+    _, _, value = (condition or "").partition("=")
+    return CONDITION_PHRASES.get(value, value) if value else ""
+
+
 def clean_label(label, event_kind, condition=""):
     cleaned = " ".join(str(label or "").split())
     if not cleaned:

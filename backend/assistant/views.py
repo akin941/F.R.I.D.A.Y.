@@ -54,6 +54,7 @@ from core.channels import (
 )
 from core.throttling import ScopedRateThrottle
 from core.tracing import request_trace_id, trace_report
+from intents import services as intent_services
 from intents.models import StandingIntent
 from knowledge.models import KnowledgeChunk
 from tools.registry import ToolCallContext
@@ -635,6 +636,8 @@ class ConversationMessageListView(APIView):
                 "event_kind": payload["event_kind"],
                 "subject_label": payload["subject_label"],
                 "condition": payload["condition"],
+                "condition_label": payload.get("condition_label")
+                or intent_services.condition_phrase(payload["condition"]),
                 "label": payload["label"],
                 "ttl_hours": payload["ttl_hours"],
                 "notices_enabled": notices_enabled,

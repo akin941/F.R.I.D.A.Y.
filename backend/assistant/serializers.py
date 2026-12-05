@@ -114,7 +114,13 @@ class MessageSerializer(serializers.ModelSerializer):
 
     def get_confirmed_intent(self, obj):
         intent_id = getattr(obj, "confirmed_intent_ref", None)
-        return str(intent_id) if intent_id else None
+        if intent_id:
+            return str(intent_id)
+        # The consumed-draft marker (kept after the intent was purged), so a
+        # reloaded chat never offers a second confirm.
+        payload = obj.intent_payload if isinstance(obj.intent_payload, dict) else {}
+        consumed = payload.get("confirmed_intent")
+        return str(consumed) if consumed and obj.intent == "standing_intent" else None
 
 
 class MessageCreateSerializer(serializers.Serializer):

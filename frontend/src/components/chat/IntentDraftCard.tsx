@@ -127,7 +127,10 @@ export function IntentDraftCard({
         {draft.condition ? (
           <p className="text-sm">
             <span className="text-muted-foreground">{copy.condition}: </span>
-            <span>{draft.condition}</span>
+            {/* The backend's Turkish phrase, never the raw `status=failed`. */}
+            <span data-testid="intent-draft-condition">
+              {draft.conditionLabel || draft.condition}
+            </span>
           </p>
         ) : null}
         <div className="flex flex-col gap-1">
