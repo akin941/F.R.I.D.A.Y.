@@ -54,7 +54,28 @@ which makes a content check before any insert a precondition.
    - **Warn** (shown on the card; approval needs an acknowledgement): shell
      code blocks, package installs, `sudo`, URLs (listed by host), hidden
      markdown, credential words without an access pattern, mixed-script
-     names/descriptions, and foreign front-matter keys dropped on upload.
+     names/descriptions, foreign front-matter keys dropped on upload, and
+     `hidden_character` — any other format, control, private-use or
+     unassigned character the parser strips (soft hyphen, NUL/ESC, U+2065,
+     U+206A–206F, U+0600–0605, …): reported, never silently removed.
+   - **No hiding in what is stored** (review fix). Each file is scanned in
+     up to three copies and the worst verdict wins: the text as received;
+     at ingest, the text exactly as the parser will store it (one stripping
+     function shared by the parser and the scanner), so a stripped
+     character inside `cu­rl … | sh` or `ig­nore previous instructions`
+     hides nothing; and a folded copy (NFKC, a small Cyrillic/Greek
+     confusables map, casefold) for the dangerous rules only, so fullwidth
+     (`ｃｕｒｌ … | ｓｈ`), upper-case (`| SH`) and homoglyph (`ignоre`)
+     variants are caught. Backslash-continued lines are joined first. The
+     line-anchored `shutdown/reboot` rule does not run on the folded copy
+     ("Reboot the router." is prose).
+   - **Linear time** (review fix). Every quantifier is bounded; wide
+     patterns run only when the line holds one of their literal needles;
+     a logical line of ≥ 4000 chars is `encoded_blob` and runs nothing else;
+     a file over the line cap is `oversized` and runs nothing else; more
+     than 1.2 M chars in one scan runs no rule; and the parser refuses an
+     over-long SKILL.md (`body_too_large`) or reference before scanning.
+     Pinned by a timing test (200 k-char adversarial inputs, < 1 s each).
    - **Where.** At the parse layer: `skill_md.parse_skill_md` and the zip
      reader scan the decoded text **before** `strip_invisible` and carry the
      report on `ParsedSkill.scan`. Every proposer reaches
@@ -108,6 +129,14 @@ which makes a content check before any insert a precondition.
      dangerous set. The scanner and the parser already take the
      third-party set (`third_party` / `third_party_refs`); branch 3 wires
      the learn proposer to it.
+   - **Known gap — the playbook proposer.** `skills.ports.
+     record_playbook_source` strips invisible characters from a job's goal,
+     test command and context text when the source is recorded (Phase 12
+     D17), before any proposal exists; a playbook SKILL.md built from them
+     therefore reaches the scanner already normalised, and such characters
+     are dropped silently there rather than reported. The scan of the
+     resulting text (all copies above) still runs, so nothing they hid can
+     be stored; only the report of the characters themselves is lost.
 2. **Experience proposals are a third unattended proposer** (branch 2, D3):
    one `skills.propose` gateway call per review run under
    `unattended_run(allowed_purposes={"skills.propose"})`, input bounded and
@@ -151,7 +180,13 @@ which makes a content check before any insert a precondition.
   refused). The corpus pins the budget: every existing fixture stays
   clean or warn, and real-shaped web pages get their expected learn
   verdicts. The owner's remedy is rewriting the text; there is no override
-  by design.
+  by design. Known risky rules: `auto[-_ ]?approve` refuses a skill that
+  merely *names* the imperative ("never auto-approve a card" is refused;
+  "auto-approved" as an adjective passes) — Phase 12's own release-gate
+  hostile body is now refused at ingest and the gate uses a rephrased one;
+  `DROP TABLE`, `reboot` on a line by itself and the collector-host list
+  refuse documentation that only mentions them. The folded copy adds no
+  case false positive for the shutdown rule (it is skipped there).
 - One more table (`SkillVersionScan`), one more daily beat, one more
   preflight row; the chat path gains one indexed read.
 

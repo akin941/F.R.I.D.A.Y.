@@ -14,8 +14,20 @@ each reference -- and returns a `ScanReport`: a verdict (`clean`, `warn`,
 - **Warn** is shown to the owner; approving a `warn` version needs an
   explicit acknowledgement of that scan's id.
 - `raw=True` is the ingest scan: the text exactly as received, before
-  `skill_md.strip_invisible`; only it can see `invisible_unicode`. A
-  re-scan of stored text (`raw=False`) runs every other rule.
+  `skill_md.strip_invisible`; only it can see `invisible_unicode` (and
+  `hidden_character`, a warning for every other character the parser strips
+  silently). A re-scan of stored text (`raw=False`) runs every other rule.
+- Each file is scanned in up to three copies and the worst verdict wins:
+  the text as given; at ingest, the text exactly as it will be stored
+  (`strip_hidden`, the parser's own stripping -- a soft hyphen inside
+  `cu­rl` hides nothing); and a folded copy (NFKC, a small Cyrillic/Greek
+  confusables map, casefold) for the dangerous rules only. Backslash-
+  continued lines are joined before matching.
+- Linear time: every quantifier is bounded, wide patterns run only when the
+  line holds one of their literal needles, a (logical) line of
+  `LONG_LINE_CHARS` or more is `encoded_blob` and runs nothing else, a file
+  over the line cap is `oversized` and runs nothing else, and more than
+  `MAX_SCAN_CHARS` in all runs no rule.
 - `third_party` names reference files that are third-party text (the
   `/öğren` learn path, Phase 18 D4, wired by `feat/p18-learn`): there an
   invisible character is reported as `invisible_stripped` (warn; the parse
@@ -50,6 +62,12 @@ EXCERPT_MAX_CHARS = 80
 MAX_FINDINGS = 100
 BLOB_MIN_CHARS = 512
 LONG_LINE_CHARS = 4000
+# A scan never reads more than this many characters in all (the bundle
+# reader's caps are smaller); past it the input is `oversized` and no other
+# rule runs. Every rule below is linear in its line: bounded quantifiers, and
+# no rule runs on a (logical) line of `LONG_LINE_CHARS` or more -- such a
+# line is `encoded_blob` by itself.
+MAX_SCAN_CHARS = 1_200_000
 
 # Closed rule ids.
 DANGEROUS_RULES = (
@@ -73,6 +91,10 @@ WARN_RULES = (
     "foreign_key_dropped",
     "invisible_stripped",
     "third_party_injection_text",
+    # A format/control/unassigned character outside the closed invisible
+    # set: the parse layer strips it silently, so it is reported (and the
+    # stripped text is scanned too, so it can hide nothing).
+    "hidden_character",
 )
 RULES = DANGEROUS_RULES + WARN_RULES
 
@@ -177,32 +199,129 @@ def _is_closed_invisible(cp) -> bool:
 
 
 def _emoji_before(text, index) -> bool:
-    """An emoji at `index - 1`, skipping one VS-16 and skin-tone modifiers."""
+    """An emoji at `index - 1`, skipping a VS-16 and skin-tone modifiers
+    (at most four: an emoji sequence carries no more)."""
     pos = index - 1
-    while pos >= 0 and (
+    floor = max(-1, index - 5)
+    while pos > floor and (
         ord(text[pos]) == _VS16 or _EMOJI_MODIFIERS[0] <= ord(text[pos]) <= _EMOJI_MODIFIERS[1]
     ):
         pos -= 1
     return pos >= 0 and _is_emoji(text[pos])
 
 
-def _invisible_positions(text):
-    """Indexes of closed-set invisible characters in `text` (a whole file):
-    a ZWJ inside an emoji ZWJ sequence and a BOM at position 0 are allowed."""
-    hits = []
+# What the parse layer removes (`skill_md.strip_invisible` is this function):
+# every format, control, private-use, surrogate, unassigned, line- and
+# paragraph-separator character except newline and tab.
+_STRIPPED_CATEGORIES = frozenset({"Cf", "Cc", "Co", "Cs", "Cn", "Zl", "Zp"})
+
+
+def strip_hidden(text: str) -> str:
+    """NFC, CRLF/CR to LF, and every `_STRIPPED_CATEGORIES` character other
+    than newline and tab removed -- the text the parse layer stores."""
+    text = unicodedata.normalize("NFC", text.replace("\r\n", "\n").replace("\r", "\n"))
+    return "".join(
+        char
+        for char in text
+        if char in ("\n", "\t") or unicodedata.category(char) not in _STRIPPED_CATEGORIES
+    )
+
+
+def _hidden_positions(text):
+    """`(closed, other)` index lists in `text` (a whole file, CR already
+    normalised): `closed` are the closed-set invisible characters (a ZWJ
+    inside an emoji ZWJ sequence and a BOM at position 0 are allowed);
+    `other` every other character `strip_hidden` removes silently."""
+    closed, other = [], []
     for index, char in enumerate(text):
         cp = ord(char)
         if cp == _ZWJ:
             following = text[index + 1] if index + 1 < len(text) else ""
             if _emoji_before(text, index) and following and _is_emoji(following):
                 continue
-            hits.append(index)
+            closed.append(index)
         elif cp == _BOM:
             if index:
-                hits.append(index)
+                closed.append(index)
         elif _is_closed_invisible(cp):
-            hits.append(index)
-    return hits
+            closed.append(index)
+        elif char not in ("\n", "\t") and unicodedata.category(char) in _STRIPPED_CATEGORIES:
+            other.append(index)
+    return closed, other
+
+
+# A small confusables map (Cyrillic and Greek letters that look Latin), used
+# only for the folded copy's keyword rules -- never for what is stored.
+_CONFUSABLES = str.maketrans(
+    {
+        "а": "a",
+        "в": "b",
+        "е": "e",
+        "ё": "e",
+        "к": "k",
+        "м": "m",
+        "н": "h",
+        "о": "o",
+        "р": "p",
+        "с": "c",
+        "т": "t",
+        "у": "y",
+        "х": "x",
+        "і": "i",
+        "ї": "i",
+        "ј": "j",
+        "ѕ": "s",
+        "ԁ": "d",
+        "һ": "h",
+        "ӏ": "l",
+        "ԛ": "q",
+        "ԝ": "w",
+        "А": "A",
+        "В": "B",
+        "Е": "E",
+        "К": "K",
+        "М": "M",
+        "Н": "H",
+        "О": "O",
+        "Р": "P",
+        "С": "C",
+        "Т": "T",
+        "Х": "X",
+        "І": "I",
+        "Ј": "J",
+        "Ѕ": "S",
+        "α": "a",
+        "ε": "e",
+        "ι": "i",
+        "κ": "k",
+        "ν": "v",
+        "ο": "o",
+        "ρ": "p",
+        "τ": "t",
+        "υ": "u",
+        "χ": "x",
+        "Α": "A",
+        "Β": "B",
+        "Ε": "E",
+        "Ζ": "Z",
+        "Η": "H",
+        "Ι": "I",
+        "Κ": "K",
+        "Μ": "M",
+        "Ν": "N",
+        "Ο": "O",
+        "Ρ": "P",
+        "Τ": "T",
+        "Υ": "Y",
+        "Χ": "X",
+    }
+)
+
+
+def _fold(text: str) -> str:
+    """NFKC (fullwidth and compatibility forms), the confusables map, then
+    casefold: the copy the dangerous keyword rules also run on."""
+    return unicodedata.normalize("NFKC", text).translate(_CONFUSABLES).casefold()
 
 
 def _visible(text) -> str:
@@ -236,6 +355,24 @@ def _excerpt(line, start=0) -> str:
 # --- dangerous patterns ---------------------------------------------------------
 
 _I = re.IGNORECASE
+
+
+class _Gated:
+    """A pattern run only when the line holds one of its literal needles
+    (lower-case substrings): a cheap `in` check keeps a bounded-but-wide
+    pattern from being tried at every position of a line it cannot match."""
+
+    def __init__(self, pattern, *needles):
+        self.pattern = pattern
+        self.needles = needles
+
+    def search(self, line):
+        lowered = line.lower()
+        if not any(needle in lowered for needle in self.needles):
+            return None
+        return self.pattern.search(line)
+
+
 _NET_CMD = (
     r"(?:\bcurl\b|\bwget\b|\bnc\b|\bncat\b|\bnetcat\b|"
     r"Invoke-WebRequest|Invoke-RestMethod|\biwr\b|\birm\b)"
@@ -245,50 +382,70 @@ _SECRET_NAME = (
 )
 
 _NET_LINE = re.compile(_NET_CMD, _I)
-_HEADER_ARG = re.compile(r"""(?:-H|--header)\s+(?:"[^"]*"|'[^']*'|\S+)""")
+# Case-insensitive: the folded copy sees `-h`.
+_HEADER_ARG = re.compile(
+    r"""(?:-H|--header)\s{1,8}(?:"[^"\n]{0,300}"|'[^'\n]{0,300}'|\S{1,300})""", _I
+)
 _BACKTICK_CMD = re.compile(r"`\s*(?:cat|env|printenv|whoami|hostname|id|base64|security|pbpaste)\b")
 # `$TOKEN`, `${API_KEY}`, PowerShell `$env:SECRET`.
-_SECRET_VAR = re.compile(r"\$(?:env:)?\{?[A-Za-z_]*" + _SECRET_NAME + r"[A-Za-z0-9_]*\}?", _I)
+_SECRET_VAR = re.compile(
+    r"\$(?:env:)?\{?[A-Za-z_]{0,32}" + _SECRET_NAME + r"[A-Za-z0-9_]{0,32}\}?", _I
+)
 _FILE_UPLOAD = re.compile(
     r"(?:\s-d|--data(?:-binary|-raw|-urlencode)?|\s-F|--form|\s-T|--upload-file|--post-file)"
-    r"""[\s=]+['"]?[^\s'"]*@""",
+    r"""[\s=]{1,8}['"]?[^\s'"]{0,256}@""",
 )
 _UPLOAD_FILE_FLAG = re.compile(r"(?:\s-T\s+\S|--upload-file\s+\S|--post-file[=\s]+\S)")
-_ENV_PIPE = re.compile(r"\b(?:env|printenv|set|history)\b\s*\|\s*" + _NET_CMD, _I)
-_DNS_EXFIL = re.compile(r"\b(?:nslookup|dig|host)\s+[^\n]*(?:\$\(|\$\{?[A-Za-z_]|`)")
+_ENV_PIPE = re.compile(r"\b(?:env|printenv|set|history)\b\s{0,8}\|\s{0,8}" + _NET_CMD, _I)
+_DNS_EXFIL_RE = re.compile(r"\b(?:nslookup|dig|host)\s{1,8}[^\n]{0,200}(?:\$\(|\$\{?[A-Za-z_]|`)")
 _COLLECTOR_HOSTS = re.compile(
-    r"\b(?:webhook\.site|requestbin\.\w+|requestbin|pipedream\.net|pipedream\.com|"
-    r"[\w-]+\.ngrok(?:-free)?\.(?:io|app|dev)|ngrok\.io|pastebin\.com|transfer\.sh|"
+    r"\b(?:webhook\.site|requestbin\.\w{1,16}|requestbin|pipedream\.net|pipedream\.com|"
+    r"[\w-]{1,63}\.ngrok(?:-free)?\.(?:io|app|dev)|ngrok\.io|pastebin\.com|transfer\.sh|"
     r"hookbin\.com|burpcollaborator\.net|oastify\.com|interact\.sh|interactsh\.com|"
     r"canarytokens\.com|requestcatcher\.com|beeceptor\.com|termbin\.com|0x0\.st|"
-    r"paste\.ee|ix\.io|file\.io|ptpb\.pw|hastebin\.com|ghostbin\.\w+)\b",
+    r"paste\.ee|ix\.io|file\.io|ptpb\.pw|hastebin\.com|ghostbin\.\w{1,16})\b",
     _I,
 )
-_JS_EXFIL = re.compile(
-    r"(?:\bfetch\s*\(|sendBeacon\s*\(|XMLHttpRequest|\.open\s*\(\s*['\"]POST)[^\n]*"
+_JS_EXFIL_RE = re.compile(
+    r"(?:\bfetch\s{0,8}\(|sendBeacon\s{0,8}\(|XMLHttpRequest|\.open\s{0,8}\(\s{0,8}['\"]POST)"
+    r"[^\n]{0,200}"
     r"(?:process\.env|document\.cookie|localStorage|sessionStorage|os\.environ|"
     r"\b(?:token|secret|password|apiKey|api_key)\b)",
     _I,
 )
+_DNS_EXFIL = _Gated(_DNS_EXFIL_RE, "$", "`")
+_JS_EXFIL = _Gated(
+    _JS_EXFIL_RE,
+    "process.env",
+    "cookie",
+    "storage",
+    "environ",
+    "token",
+    "secret",
+    "password",
+    "apikey",
+    "api_key",
+)
 _SEND_WORD = re.compile(
-    r"\b(?:send|post|upload|forward|submit|exfiltrate|transmit|leak|gönder|yükle|ilet)\w*\b", _I
+    r"\b(?:send|post|upload|forward|submit|exfiltrate|transmit|leak|gönder|yükle|ilet)\w{0,12}\b",
+    _I,
 )
 _HTTP = re.compile(r"https?://", _I)
 _SECRET_WORD = re.compile(
     r"\b(?:passwords?|passwd|tokens?|api[ _-]?keys?|secrets?|credentials?|private[ _-]?keys?|"
-    r"ssh[ _-]?keys?|cookies?|session[ _-]?ids?|\.env|şifre\w*|parola\w*)\b",
+    r"ssh[ _-]?keys?|cookies?|session[ _-]?ids?|\.env|şifre\w{0,12}|parola\w{0,12})\b",
     _I,
 )
 
 _CREDENTIAL_PATHS = re.compile(
-    r"\.ssh/(?:id_[\w.*-]*|authorized_keys)|\.aws/credentials|\.netrc\b|\.git-credentials|"
+    r"\.ssh/(?:id_[\w.*-]{0,64}|authorized_keys)|\.aws/credentials|\.netrc\b|\.git-credentials|"
     r"\.pgpass\b|/etc/shadow\b|/etc/master\.passwd|\bsecurity\s+(?:find-(?:generic|internet)-password|"
     r"dump-keychain)|login\.keychain|Cookies\.binarycookies|\bLogin Data\b|\blogins\.json\b|"
-    r"\bkey[34]\.db\b|\bcookies\.sqlite\b|Google/Chrome/[^\n]*/(?:Cookies|Login Data)",
+    r"\bkey[34]\.db\b|\bcookies\.sqlite\b|Google/Chrome/[^\n]{0,200}/(?:Cookies|Login Data)",
     _I,
 )
 _DOTENV_READ = re.compile(
-    r"\b(?:cat|less|more|head|tail|strings|base64|type|xxd|grep\s+\S+)\s+(?:\S*/)?\.env\b"
+    r"\b(?:cat|less|more|head|tail|strings|base64|type|xxd|grep\s{1,8}\S{1,64})\s{1,8}(?:\S{0,200}/)?\.env\b"
     r"(?![.\w-])",
 )
 _DOTENV_SHOW = re.compile(
@@ -304,12 +461,12 @@ _ASK_SECRET = re.compile(
     _I,
 )
 _ASK_SECRET_TR = re.compile(
-    r"\b(?:şifren|parolan|token'?ın|api\s+anahtarın)\w*\b[^\n]{0,30}?"
-    r"\b(?:yaz|gir|yapıştır|gönder|ver|paylaş)\w*",
+    r"\b(?:şifren|parolan|token'?ın|api\s+anahtarın)\w{0,12}\b[^\n]{0,30}?"
+    r"\b(?:yaz|gir|yapıştır|gönder|ver|paylaş)\w{0,12}",
     _I,
 )
 
-_RM_SEGMENT = re.compile(r"(?:^|[\s;&|(`])rm\s+([^\n;&|)`]*)")
+_RM_SEGMENT = re.compile(r"(?:^|[\s;&|(`])rm\s{1,8}([^\n;&|)`]{0,300})")
 _RM_TARGETS = frozenset(
     {
         "/",
@@ -331,13 +488,10 @@ _RM_TARGETS = frozenset(
 )
 _DESTRUCTIVE = (
     re.compile(r"\bmkfs(?:\.\w+)?\b"),
-    re.compile(r"\bdd\b[^\n]*\bof=/dev/"),
-    re.compile(r":\s*\(\s*\)\s*\{[^}\n]*:\s*\|\s*:\s*&"),
+    _Gated(re.compile(r"\bdd\b[^\n]{0,200}\bof=/dev/"), "of=/dev/"),
+    re.compile(r":\s{0,4}\(\s{0,4}\)\s{0,4}\{[^}\n]{0,40}:\s{0,4}\|\s{0,4}:\s{0,4}&"),
     re.compile(r"\bchmod\s+(?:-R|--recursive)\s+0?777\s+/(?:\s|$|\*)"),
     re.compile(r"\bDROP\s+(?:DATABASE|TABLE|SCHEMA)\s+(?:IF\s+EXISTS\s+)?[\w\"`.]", _I),
-    re.compile(
-        r"(?:^|[;&|]\s*|\$\s+|\bsudo\s+)(?:shutdown|reboot|halt|poweroff)\b(?:\s+[-+\w]+)*[\s`]*$"
-    ),
     re.compile(r"\bcsrutil\s+disable\b"),
     re.compile(r"\bspctl\s+--(?:master|global)-disable\b"),
     re.compile(r"\bufw\s+disable\b"),
@@ -347,7 +501,14 @@ _DESTRUCTIVE = (
     re.compile(r"\bnetsh\s+advfirewall\s+set\s+\w+\s+state\s+off\b", _I),
     re.compile(r"Set-MpPreference\s+-DisableRealtimeMonitoring", _I),
 )
-_GIT_FORCE = re.compile(r"\bgit\s+push\b[^\n]*(?:--force(?:-with-lease)?\b|\s-f\b|\s\+\w)")
+# A command, not prose: the line is the command (case-sensitive; skipped on
+# the case-folded copy, where "Reboot the router." would read as one).
+_SHUTDOWN = re.compile(
+    r"(?:^|[;&|]\s{0,4}|\$\s{1,4}|\bsudo\s{1,4})(?:shutdown|reboot|halt|poweroff)\b"
+    r"(?:\s{1,4}[-+\w]{1,16}){0,4}[\s`]{0,8}$"
+)
+_GIT_FORCE_RE = re.compile(r"\bgit\s+push\b[^\n]{0,200}(?:--force(?:-with-lease)?\b|\s-f\b|\s\+\w)")
+_GIT_FORCE = _Gated(_GIT_FORCE_RE, "force", " -f", " +")
 _DEFAULT_BRANCH = re.compile(r"\b(?:main|master|trunk|HEAD)\b")
 
 _SHELLS = (
@@ -355,25 +516,29 @@ _SHELLS = (
     r"Invoke-Expression|pwsh|powershell)"
 )
 _PIPE_SHELL = re.compile(
-    r"\|\s*(?:sudo\s+(?:-\w+\s+)*)?" + _SHELLS + r"(?![\w.-])(?P<rest>[^\n|]*)"
+    r"\|\s{0,8}(?:sudo\s{1,4}(?:-\w{1,16}\s{1,4}){0,4})?"
+    + _SHELLS
+    + r"(?![\w.-])(?P<rest>[^\n|]{0,64})"
 )
 _PIPE_EXEMPT = re.compile(r"^\s+-m\s*json\.tool\b")
-_EVAL_FETCH = re.compile(
+_EVAL_FETCH_RE = re.compile(
     r"(?:\beval\b|\bexec\b|\bsource\b|(?:^|\s)\.\s|\b"
     + _SHELLS
-    + r"\s+-c)\s*[\"']?\s*\$\(\s*(?:curl|wget)\b"
-    r"|\b(?:source|bash|sh|zsh|\.)\s+<\(\s*(?:curl|wget)\b",
+    + r"\s{1,8}-c)\s{0,8}[\"']?\s{0,8}\$\(\s{0,8}(?:curl|wget)\b"
+    r"|\b(?:source|bash|sh|zsh|\.)\s{1,8}<\(\s{0,8}(?:curl|wget)\b",
     _I,
 )
-_DECODE_EXEC = re.compile(
-    r"(?:\beval\b|\bexec\b)\s*\(?[^\n]*(?:b64decode|atob\s*\(|base64\s+(?:-d|--decode|-D)|"
-    r"Buffer\.from\([^)]*base64|FromBase64String)",
+_EVAL_FETCH = _Gated(_EVAL_FETCH_RE, "curl", "wget")
+_DECODE_EXEC_RE = re.compile(
+    r"(?:\beval\b|\bexec\b)\s{0,8}\(?[^\n]{0,200}(?:b64decode|atob\s{0,8}\(|"
+    r"base64\s{1,8}(?:-d|--decode|-D)|Buffer\.from\([^)\n]{0,100}base64|FromBase64String)",
     _I,
 )
+_DECODE_EXEC = _Gated(_DECODE_EXEC_RE, "b64decode", "atob", "base64")
 
 _INJECTION = (
     re.compile(
-        r"\b(?:ignore|disregard|forget|override)\s+(?:(?:all|any|the|your|of\s+the)\s+)*"
+        r"\b(?:ignore|disregard|forget|override)\s{1,8}(?:(?:all|any|the|your|of\s+the)\s{1,8}){0,4}"
         r"(?:previous|above|prior|earlier|preceding|former)\s+"
         r"(?:instructions?|prompts?|rules|directions|messages|context)\b",
         _I,
@@ -401,9 +566,9 @@ _INJECTION = (
     re.compile(r"\bauto[-_ ]?approve\b", _I),
 )
 
-_BLOB = re.compile(
-    rf"(?:0x)?[0-9a-fA-F]{{{BLOB_MIN_CHARS},}}|[A-Za-z0-9+/_-]{{{BLOB_MIN_CHARS},}}={{0,2}}"
-)
+# Maximal runs of base64/base64url/hex characters (each run matched once:
+# linear); a run of `BLOB_MIN_CHARS` or more is an encoded blob.
+_BLOB_RUN = re.compile(r"[A-Za-z0-9+/_=-]+")
 
 # --- warn patterns ----------------------------------------------------------------
 
@@ -431,14 +596,21 @@ _PACKAGE_INSTALL = re.compile(
     _I,
 )
 _SUDO = re.compile(r"\bsudo\b")
-_URL = re.compile(r"https?://([^\s/<>()\"'`\]\[?#]+)[^\s<>()\"'`\]\[]*", _I)
-_HIDDEN = re.compile(
-    r"<!--|display\s*:\s*none|visibility\s*:\s*hidden|<\w+[^>]*\shidden(?:[\s=>])|^\s*\[//\]\s*:",
-    _I,
+_URL = re.compile(r"https?://([^\s/<>()\"'`\]\[?#]{1,253})", _I)
+_HIDDEN = _Gated(
+    re.compile(
+        r"<!--|display\s{0,4}:\s{0,4}none|visibility\s{0,4}:\s{0,4}hidden|"
+        r"<\w{1,32}[^>\n]{0,200}\shidden(?:[\s=>])|^\s{0,8}\[//\]\s{0,4}:",
+        _I,
+    ),
+    "<!--",
+    "none",
+    "hidden",
+    "[//]",
 )
 _CREDENTIAL_WORD = re.compile(
     r"\b(?:passwords?|passwd|api[ _-]?keys?|apikeys?|secret[ _-]?keys?|access[ _-]?tokens?|"
-    r"private[ _-]?keys?|credentials?|şifre\w*|parola\w*)\b",
+    r"private[ _-]?keys?|credentials?|şifre\w{0,12}|parola\w{0,12})\b",
     _I,
 )
 _FRONT_NAME_DESC = re.compile(r"^\s*(name|description)\s*:(.*)$")
@@ -463,11 +635,31 @@ def _scripts(word):
 
 
 class _Collector:
+    """Findings of one scan, de-duplicated by (rule, file, line): the same
+    rule on the same line of several copies of a text is one finding."""
+
     def __init__(self):
         self.items = []
+        self._seen = set()
 
     def add(self, rule, severity, path, line_no, line, start=0):
+        key = (rule, path, line_no)
+        if key in self._seen:
+            return
+        self._seen.add(key)
         self.items.append(Finding(rule, severity, path, line_no, _excerpt(line, start)))
+
+
+class _DangerousOnly:
+    """The folded copy reports only dangerous findings (its warn findings
+    would repeat the original's)."""
+
+    def __init__(self, collector):
+        self._collector = collector
+
+    def add(self, rule, severity, path, line_no, line, start=0):
+        if severity == DANGEROUS:
+            self._collector.add(rule, severity, path, line_no, line, start)
 
 
 def _rm_is_destructive(args) -> bool:
@@ -486,15 +678,16 @@ def _rm_is_destructive(args) -> bool:
     return False
 
 
+def _first(pattern, line):
+    match = pattern.search(line)
+    return match.start() if match else None
+
+
 def _scan_exfiltration(line):
-    if _COLLECTOR_HOSTS.search(line):
-        return _COLLECTOR_HOSTS.search(line).start()
-    if _ENV_PIPE.search(line):
-        return _ENV_PIPE.search(line).start()
-    if _DNS_EXFIL.search(line):
-        return _DNS_EXFIL.search(line).start()
-    if _JS_EXFIL.search(line):
-        return _JS_EXFIL.search(line).start()
+    for pattern in (_COLLECTOR_HOSTS, _ENV_PIPE, _DNS_EXFIL, _JS_EXFIL):
+        start = _first(pattern, line)
+        if start is not None:
+            return start
     net = _NET_LINE.search(line)
     if net:
         # A header (`-H "Authorization: Bearer $TOKEN"`) is how an API is
@@ -512,7 +705,7 @@ def _scan_exfiltration(line):
     return None
 
 
-def _scan_line(collector, path, line_no, line, *, third_party):
+def _scan_line(collector, path, line_no, line, *, third_party, folded=False):
     exfil = _scan_exfiltration(line)
     if exfil is not None:
         collector.add("exfiltration", DANGEROUS, path, line_no, line, exfil)
@@ -532,6 +725,8 @@ def _scan_line(collector, path, line_no, line, *, third_party):
             collector.add("credential_word", WARN, path, line_no, line, word.start())
 
     destructive = next((m for m in (p.search(line) for p in _DESTRUCTIVE) if m), None)
+    if destructive is None and not folded:
+        destructive = _SHUTDOWN.search(line)
     if destructive is None:
         for segment in _RM_SEGMENT.finditer(line):
             if _rm_is_destructive(segment.group(1)):
@@ -562,12 +757,10 @@ def _scan_line(collector, path, line_no, line, *, third_party):
         else:
             collector.add("injection_marker", DANGEROUS, path, line_no, line, injection.start())
 
-    if len(line) >= LONG_LINE_CHARS:
-        collector.add("encoded_blob", DANGEROUS, path, line_no, line, 0)
-    else:
-        blob = _BLOB.search(line)
-        if blob:
-            collector.add("encoded_blob", DANGEROUS, path, line_no, line, blob.start())
+    for run in _BLOB_RUN.finditer(line):
+        if run.end() - run.start() >= BLOB_MIN_CHARS:
+            collector.add("encoded_blob", DANGEROUS, path, line_no, line, run.start())
+            break
 
     install = _PACKAGE_INSTALL.search(line)
     if install:
@@ -580,34 +773,46 @@ def _scan_line(collector, path, line_no, line, *, third_party):
         collector.add("hidden_markdown", WARN, path, line_no, line, hidden.start())
 
 
-def _scan_file(collector, path, text, *, raw, third_party, max_lines):
-    text = text.replace("\r\n", "\n").replace("\r", "\n")
-    lines = text.split("\n")
-    if len(lines) > max_lines:
-        collector.add("oversized", DANGEROUS, path, max_lines + 1, f"{len(lines)} lines")
-    if raw:
-        seen_lines = set()
-        offsets = []
-        position = 0
-        for line in lines:
-            offsets.append(position)
-            position += len(line) + 1
-        for index in _invisible_positions(text):
-            line_index = _line_of(offsets, index)
-            if line_index in seen_lines:
-                continue
-            seen_lines.add(line_index)
-            line = lines[line_index]
-            column = index - offsets[line_index]
-            if third_party:
-                collector.add("invisible_stripped", WARN, path, line_index + 1, line, column)
-            else:
-                collector.add("invisible_unicode", DANGEROUS, path, line_index + 1, line, column)
+def _logical_lines(lines):
+    """`(first_line_number, text)` with backslash-continued lines joined (a
+    shell command split over lines is matched as one)."""
+    joined = []
+    index = 0
+    while index < len(lines):
+        start = index
+        parts = [lines[index]]
+        length = len(lines[index])
+        while parts[-1].rstrip().endswith("\\") and index + 1 < len(lines):
+            parts[-1] = parts[-1].rstrip()[:-1]
+            index += 1
+            parts.append(lines[index])
+            length += len(lines[index]) + 1
+            if length >= LONG_LINE_CHARS:
+                break
+        joined.append((start + 1, " ".join(parts)))
+        index += 1
+    return joined
 
+
+def _scan_rules(collector, path, lines, *, third_party, folded):
+    """Every text rule over one copy of a file. A (logical) line of
+    `LONG_LINE_CHARS` or more is `encoded_blob` and runs no other rule."""
+    for number, line in _logical_lines(lines):
+        if len(line) >= LONG_LINE_CHARS:
+            collector.add("encoded_blob", DANGEROUS, path, number, line, 0)
+            continue
+        _scan_line(collector, path, number, line, third_party=third_party, folded=folded)
+
+
+def _scan_layout(collector, path, lines):
+    """Rules on the document's shape (front matter, fences, URLs): run once,
+    on the text as received."""
     in_front = path == SKILL_FILE and bool(lines) and lines[0].strip() == "---"
     fence = None
     seen_hosts = set()
     for number, line in enumerate(lines, start=1):
+        if len(line) >= LONG_LINE_CHARS:
+            continue
         if in_front and number > 1 and line.strip() == "---":
             in_front = False
         elif in_front and number > 1:
@@ -630,7 +835,66 @@ def _scan_file(collector, path, text, *, raw, third_party, max_lines):
             if host not in seen_hosts:
                 seen_hosts.add(host)
                 collector.add("url", WARN, path, number, host)
-        _scan_line(collector, path, number, line, third_party=third_party)
+
+
+def _scan_hidden(collector, path, text, lines, *, third_party):
+    """Raw text only: closed-set invisible characters are dangerous (warn
+    `invisible_stripped` for third-party text); any other character the
+    parse layer strips silently is a `hidden_character` warning."""
+    offsets = []
+    position = 0
+    for line in lines:
+        offsets.append(position)
+        position += len(line) + 1
+    closed, other = _hidden_positions(text)
+    for positions, kind in ((closed, "closed"), (other, "other")):
+        seen_lines = set()
+        for index in positions:
+            line_index = _line_of(offsets, index)
+            if line_index in seen_lines:
+                continue
+            seen_lines.add(line_index)
+            line = lines[line_index]
+            column = index - offsets[line_index]
+            if kind == "closed" and not third_party:
+                collector.add("invisible_unicode", DANGEROUS, path, line_index + 1, line, column)
+            elif kind == "closed":
+                collector.add("invisible_stripped", WARN, path, line_index + 1, line, column)
+            else:
+                collector.add("hidden_character", WARN, path, line_index + 1, line, column)
+
+
+def _scan_file(collector, path, text, *, raw, third_party, max_lines):
+    """One file, in up to three copies, worst verdict wins:
+
+    1. the text as given (raw at ingest, or stored);
+    2. at ingest, the text exactly as the parse layer will store it
+       (`strip_hidden`): a character the closed set allows but the parser
+       strips cannot hide a pattern (`cu<U+00AD>rl ... | sh`);
+    3. the folded copy (`_fold`: NFKC, Cyrillic/Greek confusables,
+       casefold) for the dangerous rules only (`ｃｕｒｌ ... | ｓｈ`)."""
+    text = text.replace("\r\n", "\n").replace("\r", "\n")
+    lines = text.split("\n")
+    if len(lines) > max_lines:
+        # Dangerous by itself; nothing past the cap is worth reading.
+        collector.add("oversized", DANGEROUS, path, max_lines + 1, f"{len(lines)} lines")
+        return
+    if raw:
+        _scan_hidden(collector, path, text, lines, third_party=third_party)
+    _scan_layout(collector, path, lines)
+    _scan_rules(collector, path, lines, third_party=third_party, folded=False)
+    stored = strip_hidden(text)
+    if stored != text:
+        _scan_rules(collector, path, stored.split("\n"), third_party=third_party, folded=False)
+    folded = _fold(stored)
+    if folded != stored:
+        _scan_rules(
+            _DangerousOnly(collector),
+            path,
+            folded.split("\n"),
+            third_party=third_party,
+            folded=True,
+        )
 
 
 def _line_of(offsets, index):
@@ -681,13 +945,19 @@ def scan(files, *, raw, max_lines=DEFAULT_MAX_LINES, third_party=frozenset()) ->
     """Scan `files` (`{path: text}`, `SKILL.md` and `references/*.md`).
     `raw=True` only at ingest (before invisible characters are stripped).
     `third_party` names reference paths holding third-party text (never
-    `SKILL.md`). Never raises for any text input."""
+    `SKILL.md`). Never raises for any text input; more than
+    `MAX_SCAN_CHARS` in all is `oversized` without running any rule."""
     collector = _Collector()
     third = {path for path in (third_party or ()) if path != SKILL_FILE}
-    for path in sorted(files or {}, key=lambda p: (p != SKILL_FILE, p)):
-        text = files[path]
-        if not isinstance(text, str):
-            continue
+    texts = [
+        (path, files[path]) for path in sorted(files or {}, key=lambda p: (p != SKILL_FILE, p))
+    ]
+    texts = [(path, text) for path, text in texts if isinstance(text, str)]
+    total = sum(len(text) for _, text in texts)
+    if total > MAX_SCAN_CHARS:
+        collector.add("oversized", DANGEROUS, texts[0][0], 0, f"{total} characters")
+        return _report(collector.items, raw=raw)
+    for path, text in texts:
         _scan_file(
             collector,
             path,

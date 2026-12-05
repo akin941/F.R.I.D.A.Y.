@@ -88,6 +88,7 @@ export const SCAN_RULE_LABELS: Record<string, string> = {
   foreign_key_dropped: "Başka biçimden gelen alan atıldı",
   invisible_stripped: "Görünmeyen karakter temizlendi",
   third_party_injection_text: "Alıntılanan sayfada talimat ifadesi",
+  hidden_character: "Gizli karakter (kaydederken silinir)",
 };
 
 export function scanRuleLabel(rule: string): string {

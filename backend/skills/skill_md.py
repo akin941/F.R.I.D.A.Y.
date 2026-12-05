@@ -60,7 +60,6 @@ import io
 import json
 import re
 import stat
-import unicodedata
 import zipfile
 from dataclasses import dataclass, field
 
@@ -112,6 +111,10 @@ FOREIGN_KEYS = frozenset(
 )
 
 MAX_DESCRIPTION_CHARS = 1024
+# The raw SKILL.md may exceed `SKILLS_BODY_MAX_CHARS` by at most this much
+# (front matter, invisible characters the parser strips) before it is
+# refused unread as `body_too_large`.
+FRONT_MATTER_ALLOWANCE_CHARS = 16384
 MAX_LICENSE_CHARS = 100
 MAX_METADATA_KEYS = 10
 MAX_METADATA_VALUE_CHARS = 256
@@ -249,18 +252,10 @@ def render_skill_md(front_matter: dict, body: str) -> str:
 def strip_invisible(text: str) -> str:
     """NFC, CRLF to LF, and every format character (zero-width, bidi
     controls, BOM) and control character other than newline and tab
-    removed."""
-    text = unicodedata.normalize("NFC", text.replace("\r\n", "\n").replace("\r", "\n"))
-    kept = []
-    for char in text:
-        if char in ("\n", "\t"):
-            kept.append(char)
-            continue
-        category = unicodedata.category(char)
-        if category in ("Cf", "Cc", "Co", "Cs", "Cn") or category in ("Zl", "Zp"):
-            continue
-        kept.append(char)
-    return "".join(kept)
+    removed. One implementation with the scanner (`scanner.strip_hidden`),
+    which also scans the stripped text at ingest: what is stored is exactly
+    what was scanned (Phase 18 D2)."""
+    return scanner.strip_hidden(text)
 
 
 def _is_permission_key(key: str) -> bool:
@@ -407,6 +402,16 @@ def parse_skill_md(
     rules apply to those files only."""
     if not isinstance(text, str):
         raise SkillParseError("encoding", "SKILL.md is not text.")
+    # Size limits before the scan (the scan is linear, but nothing oversized
+    # is worth reading): the whole text may exceed the body cap only by a
+    # front-matter allowance; references keep their byte cap and count.
+    if len(text) > int(settings.SKILLS_BODY_MAX_CHARS) + FRONT_MATTER_ALLOWANCE_CHARS:
+        raise SkillParseError("body_too_large", "The body is too long.")
+    if len(references or {}) > MAX_REFERENCES:
+        raise SkillParseError("too_many_references", "Too many references.")
+    for content in (references or {}).values():
+        if isinstance(content, str) and len(content) > MAX_REFERENCE_BYTES:
+            raise SkillParseError("reference_too_large", "A reference is too large.")
     report = scan_raw(text, references, third_party_refs=third_party_refs)
     text = strip_invisible(text)
     lines = text.split("\n")

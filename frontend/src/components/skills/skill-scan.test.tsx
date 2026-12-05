@@ -131,6 +131,35 @@ describe("SkillDetailView scan", () => {
     expect(call.body).toEqual({ sha256: SHA2, acknowledged_scan: "scan-2" });
   });
 
+  it("clears the acknowledgement when the scan changes (a re-scan under newer rules)", async () => {
+    const rescanned = { ...WARN_SCAN, id: "scan-3", scanner_version: 2 };
+    let loads = 0;
+    const calls = stub({
+      "GET /api/skills/s1": () => {
+        loads += 1;
+        return new Response(JSON.stringify(detail(loads === 1 ? WARN_SCAN : rescanned)), { status: 200 });
+      },
+      "POST /api/skills/versions/v2/approve": json(
+        { detail: "x", code: "skill.scan_unacknowledged", version_id: "v2", scan_id: "scan-3", sha256: SHA2 },
+        409,
+      ),
+    });
+    render(<SkillDetailView skillId="s1" />);
+    let card = await screen.findByTestId("pending-version-2");
+    await userEvent.click(within(card).getByLabelText("Uyarıları okudum"));
+    await userEvent.click(within(card).getByRole("button", { name: "Bu sürümü onayla" }));
+    expect(await screen.findByText(/Uyarıları okuyup onaylamadan onaylanamaz/)).toBeInTheDocument();
+    expect(calls.find((c) => c.url.endsWith("/approve"))!.body).toEqual({
+      sha256: SHA2,
+      acknowledged_scan: "scan-2",
+    });
+    // The page reloaded with the new scan: the box is clear, Approve is off.
+    expect(loads).toBe(2);
+    card = screen.getByTestId("pending-version-2");
+    expect(within(card).getByLabelText("Uyarıları okudum")).not.toBeChecked();
+    expect(within(card).getByRole("button", { name: "Bu sürümü onayla" })).toBeDisabled();
+  });
+
   it("approves a clean version without an acknowledgement", async () => {
     const clean = { ...WARN_SCAN, verdict: "clean", findings: [] };
     const calls = stub({

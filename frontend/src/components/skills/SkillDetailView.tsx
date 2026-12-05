@@ -9,7 +9,7 @@ import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { PageHeader } from "@/components/ui/page-header";
 import { Textarea } from "@/components/ui/textarea";
 import { VIEW_SCROLL_ROOT } from "@/components/shell/view-scroll";
-import { errorMessage } from "@/lib/api-client";
+import { ApiError, errorMessage } from "@/lib/api-client";
 import {
   DECISION_LABELS,
   PROPOSER_LABELS,
@@ -66,6 +66,9 @@ export function SkillDetailView({ skillId }: { skillId: string }) {
       await load();
     } catch (err) {
       setError(errorMessage(err, failure));
+      // Phase 18 D2: a re-scan (or a warn edit stored pending) changed what
+      // is on the page; reload so the owner reads the current scan.
+      if (err instanceof ApiError && err.code === "skill.scan_unacknowledged") await load();
     } finally {
       setBusy(false);
     }
@@ -214,8 +217,11 @@ function PendingVersion({
 }) {
   const [editing, setEditing] = useState(false);
   const [text, setText] = useState(version.text);
-  const [acknowledged, setAcknowledged] = useState(false);
+  // The acknowledgement belongs to one scan: a new scan (a re-scan under
+  // newer rules) clears it, so the owner reads the new warnings first.
+  const [acknowledgedScan, setAcknowledgedScan] = useState<string | null>(null);
   const scan = version.scan;
+  const acknowledged = !!scan?.id && acknowledgedScan === scan.id;
   const needsAck = scan?.verdict === "warn";
   const blocked = scan?.verdict === "dangerous";
   const canApprove = !blocked && (!needsAck || acknowledged);
@@ -263,7 +269,7 @@ function PendingVersion({
               type="checkbox"
               checked={acknowledged}
               disabled={busy}
-              onChange={(event) => setAcknowledged(event.target.checked)}
+              onChange={(event) => setAcknowledgedScan(event.target.checked ? (scan?.id ?? null) : null)}
               data-testid={`scan-ack-${version.version}`}
             />
             Uyarıları okudum
