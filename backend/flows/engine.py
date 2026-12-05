@@ -20,7 +20,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass, field
 
 from django.conf import settings
-from django.db import connection
+from django.db import connection, transaction
 from django.utils import timezone
 
 from ai_core.exceptions import BudgetExceeded, GatewayError
@@ -31,6 +31,7 @@ from core.channels import CHANNEL_FLOW, CHANNEL_SYSTEM, CHANNEL_WEB
 from core.context import request_id_var
 from core.unattended import UnattendedDenied, unattended_run
 from flows import templates
+from flows.event_kinds import emit_run_finished
 from flows.models import FlowRun, FlowStepRun
 from memory.ingestion.scrubber import scrub_text, scrub_value, truncate_scrubbed
 from tools import registry
@@ -556,15 +557,21 @@ def execute(run: FlowRun, *, resume=None) -> FlowRun:
 
 
 def _fail_before_start(run, code):
-    FlowRun.objects.filter(
-        pk=run.pk, status__in=[FlowRun.Status.QUEUED, FlowRun.Status.WAITING]
-    ).update(
-        status=FlowRun.Status.FAILED,
-        error_code=code,
-        started_at=run.started_at or timezone.now(),
-        finished_at=timezone.now(),
-        waiting_request_id=None,
-    )
+    with transaction.atomic():
+        failed = FlowRun.objects.filter(
+            pk=run.pk, status__in=[FlowRun.Status.QUEUED, FlowRun.Status.WAITING]
+        ).update(
+            status=FlowRun.Status.FAILED,
+            error_code=code,
+            started_at=run.started_at or timezone.now(),
+            finished_at=timezone.now(),
+            waiting_request_id=None,
+        )
+        if failed:
+            # Phase 18 D5: once, only when this write ended the run.
+            emit_run_finished(
+                workspace_id=run.workspace_id, flow_id=run.flow_id, status=FlowRun.Status.FAILED
+            )
     run.refresh_from_db()
     return run
 
@@ -659,14 +666,23 @@ def _execute(run: FlowRun, *, unattended, allowed_tools=None, resume=None) -> Fl
         redispatch_if_decided(run.pk)
         run.refresh_from_db()
         return run
-    FlowRun.objects.filter(pk=run.pk).exclude(status=FlowRun.Status.CANCELLED).update(
-        status=status,
-        error_code=error,
-        finished_at=timezone.now(),
-        messages=engine.state.messages if engine else [],
-        step_count=engine.state.executed if engine else 0,
-        state={},
-    )
+    with transaction.atomic():
+        finished = (
+            FlowRun.objects.filter(pk=run.pk)
+            .exclude(status=FlowRun.Status.CANCELLED)
+            .update(
+                status=status,
+                error_code=error,
+                finished_at=timezone.now(),
+                messages=engine.state.messages if engine else [],
+                step_count=engine.state.executed if engine else 0,
+                state={},
+            )
+        )
+        if finished:
+            # Phase 18 D5: an owner cancel already emitted for this run
+            # (`services.cancel_run`); this write is excluded then.
+            emit_run_finished(workspace_id=run.workspace_id, flow_id=run.flow_id, status=status)
     FlowRun.objects.filter(pk=run.pk, status=FlowRun.Status.CANCELLED, finished_at=None).update(
         finished_at=timezone.now(), step_count=engine.state.executed if engine else 0, state={}
     )

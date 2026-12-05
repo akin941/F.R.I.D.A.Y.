@@ -49,6 +49,7 @@ from core.channels import CHANNEL_WEB
 from core.unattended import deny_if_unattended
 from memory.models import Memory
 from memory.services import DuplicateMemory, record_work_log
+from tasks.event_kinds import emit_completed
 from tasks.models import Task
 from workspaces.models import WorkspaceMember
 
@@ -292,6 +293,8 @@ def complete_task(*, task, actor):
     task.save(update_fields=["status", "updated_at"])
     _record(task, "task.completed", actor)
     _record_outcome_work_log(task, "completed")
+    # Phase 18 D5: dispatched after this transaction commits.
+    emit_completed(task)
     return task
 
 

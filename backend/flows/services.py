@@ -17,6 +17,7 @@ from core.owner_web import OwnerWebRequired, require_owner_web
 from core.unattended import deny_if_unattended
 from flows import schema
 from flows.engine import _scrubbed, proposable_gated_tools, readable_tools
+from flows.event_kinds import emit_run_finished
 from flows.models import Flow, FlowRun, FlowVersion
 from workspaces.models import Workspace
 
@@ -315,9 +316,12 @@ def _reap_stuck(workspace):
         )
     )
     for run_id, run_status in stuck:
-        reaped = FlowRun.objects.filter(pk=run_id, status=run_status).update(
-            status=FlowRun.Status.FAILED, error_code="timeout", finished_at=timezone.now()
-        )
+        with transaction.atomic():
+            reaped = FlowRun.objects.filter(pk=run_id, status=run_status).update(
+                status=FlowRun.Status.FAILED, error_code="timeout", finished_at=timezone.now()
+            )
+            if reaped:
+                _emit_finished(run_id, FlowRun.Status.FAILED)
         if reaped:
             record_finished(FlowRun.objects.get(pk=run_id))
     _resume_decided(workspace)
@@ -450,9 +454,12 @@ def _dispatch(run_id):
     try:
         execute_run.delay(str(run_id))
     except Exception:  # noqa: BLE001 -- a lost publish fails the run, audited
-        failed = FlowRun.objects.filter(pk=run_id, status=FlowRun.Status.QUEUED).update(
-            status=FlowRun.Status.FAILED, error_code="internal", finished_at=timezone.now()
-        )
+        with transaction.atomic():
+            failed = FlowRun.objects.filter(pk=run_id, status=FlowRun.Status.QUEUED).update(
+                status=FlowRun.Status.FAILED, error_code="internal", finished_at=timezone.now()
+            )
+            if failed:
+                _emit_finished(run_id, FlowRun.Status.FAILED)
         if failed:
             record_finished(FlowRun.objects.get(pk=run_id))
 
@@ -460,10 +467,13 @@ def _dispatch(run_id):
 def cancel_run(run, *, actor, channel):
     _require_owner(actor=actor, workspace=run.workspace, channel=channel)
     waiting_on = run.waiting_request_id
-    updated = FlowRun.objects.filter(
-        pk=run.pk,
-        status__in=[FlowRun.Status.QUEUED, FlowRun.Status.RUNNING, FlowRun.Status.WAITING],
-    ).update(status=FlowRun.Status.CANCELLED, waiting_request_id=None)
+    with transaction.atomic():
+        updated = FlowRun.objects.filter(
+            pk=run.pk,
+            status__in=[FlowRun.Status.QUEUED, FlowRun.Status.RUNNING, FlowRun.Status.WAITING],
+        ).update(status=FlowRun.Status.CANCELLED, waiting_request_id=None)
+        if updated:
+            _emit_finished(run.pk, FlowRun.Status.CANCELLED)
     if not updated:
         raise FlowsError("This run has already finished.")
     if waiting_on is not None:
@@ -479,6 +489,14 @@ def cancel_run(run, *, actor, channel):
     _audit("flow.run_cancelled", actor=actor, workspace=run.workspace, resource=run)
     run.refresh_from_db()
     return run
+
+
+def _emit_finished(run_id, status):
+    """Phase 18 D5: `flows.run_finished`, called inside the transaction of
+    the write that just made the run terminal (and only when it did)."""
+    row = FlowRun.objects.filter(pk=run_id).values("workspace_id", "flow_id").first()
+    if row is not None:
+        emit_run_finished(workspace_id=row["workspace_id"], flow_id=row["flow_id"], status=status)
 
 
 def record_finished(run):

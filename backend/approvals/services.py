@@ -48,6 +48,7 @@ from django.conf import settings
 from django.db import transaction
 from django.utils import timezone
 
+from approvals.event_kinds import emit_decided
 from approvals.models import ApprovalRequest
 from audit.models import AuditLog
 from audit.services import record_audit
@@ -175,6 +176,8 @@ def _expire_if_stale(approval_request):
         approval_request.status = ApprovalRequest.Status.EXPIRED
         approval_request.save(update_fields=["status", "updated_at"])
         record_expired(approval_request)
+        # Phase 18 D5: this write commits (the caller raises afterwards).
+        emit_decided(approval_request)
         return True
     return False
 
@@ -225,6 +228,8 @@ def revoke_request(*, approval_request, actor=None):
             return
         locked.status = ApprovalRequest.Status.EXPIRED
         locked.save(update_fields=["status", "updated_at"])
+        # Phase 18 D5: a revoke is stored, and reported, as `expired`.
+        emit_decided(locked)
     record_revoked(locked, actor)
 
 
@@ -521,6 +526,7 @@ def approve_request(*, approval_request, actor, channel):
                 update_fields=["status", "decided_by", "decided_at", "updated_at"]
             )
             _record(approval_request, "approval.approved", actor, channel)
+            emit_decided(approval_request)  # Phase 18 D5, after commit
             if tool is not None:
                 execution_id = tool.create_execution(approval_request)
                 transaction.on_commit(lambda: tool.dispatch(execution_id))
@@ -549,6 +555,7 @@ def reject_request(*, approval_request, actor, channel):
                 update_fields=["status", "decided_by", "decided_at", "updated_at"]
             )
             _record(approval_request, "approval.rejected", actor, channel)
+            emit_decided(approval_request)  # Phase 18 D5, after commit
     if expired:
         raise ApprovalExpired("This request has expired.")
     return approval_request
