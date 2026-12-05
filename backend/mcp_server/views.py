@@ -121,7 +121,9 @@ def _declared_length(request) -> int:
     """The request's `Content-Length` (0 when absent; a malformed value is
     0 too -- Django then reads no body, so the JSON parse fails)."""
     value = (request.META.get("CONTENT_LENGTH") or "").strip()
-    return int(value) if value.isdigit() else 0
+    if not (value.isascii() and value.isdigit()):
+        return 0
+    return int(value)
 
 
 def _too_large():

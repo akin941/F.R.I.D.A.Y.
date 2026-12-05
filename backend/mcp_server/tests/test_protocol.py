@@ -228,6 +228,19 @@ def test_an_oversized_declared_length_is_refused_before_the_body_is_read(
     assert json.loads(response.content)["error"]["code"] == -32600
 
 
+@pytest.mark.parametrize("value", ["", "abc", "\u00b2", "\u0661\u0662", " 12x", "-5"])
+def test_a_malformed_declared_length_counts_as_zero(value):
+    """Non-ASCII digits (`²`, Arabic-Indic) pass `str.isdigit` but not
+    `int`; a malformed length must never raise (it reads as 0)."""
+    from django.test import RequestFactory
+
+    from mcp_server.views import _declared_length
+
+    request = RequestFactory().post(URL)
+    request.META["CONTENT_LENGTH"] = value
+    assert _declared_length(request) == 0
+
+
 def test_get_has_no_sse_stream(mcp_token):
     assert bearer(mcp_token).get(URL).status_code == 405
 
