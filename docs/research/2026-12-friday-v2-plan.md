@@ -341,7 +341,11 @@ amends ADR-016 D2.
 - **Skill proposals from experience**: after a multi-step chat or flow
   run, a background review (gateway, budget, `skills.propose` purpose)
   may propose a new SKILL.md or a patch to an existing one; the owner
-  approves per version (the existing skills path).
+  approves per version (the existing skills path). Note (Phase 18
+  brief D3): v1 learns from chats only; flow runs as experience are
+  deferred, because `flows` and `skills` may not import each other
+  (Phase 14 D1 / Phase 12 D19 contracts) and an approved flow is already
+  an owner-reviewed procedure.
 - **`/öğren <URL|dosya>`**: build a knowledge skill (index + references)
   from a document; the fetch goes through `web.fetch`.
 - **Skill import**: from a local file or zip only; a static scanner
@@ -443,3 +447,11 @@ on the audit view.
   workspaces, delegates from channels and depth > 1, semantic session
   search; live runs against the real sidecars are the owner's go/no-go.
   Next: Phase 18.
+- 2026-12-05: Phase 18 brief written
+  (`docs/prompts/phase-18-learning-v2/brief.md`, branch `docs/p18-brief`):
+  a static skill scanner with no override on every proposal path (the
+  file/zip upload already existed), skill proposals from chat experience
+  (`skills.propose`), `/öğren` knowledge skills through `web_fetch` with
+  untrusted references, a `core.events` registry, notice-only standing
+  intents, the `/journey` timeline; ADR-022 (Proposed) lands with the
+  scanner branch. Next: `feat/p18-skill-scanner`.
