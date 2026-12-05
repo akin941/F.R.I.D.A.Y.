@@ -38,3 +38,7 @@ class ConnectorsConfig(AppConfig):
         from connectors.home_direct import register as register_home_direct
 
         register_home_direct()
+        # Phase 17 D5: the gated `browser_act` tool and its draft check.
+        from connectors.browser_act import register as register_browser_act
+
+        register_browser_act()

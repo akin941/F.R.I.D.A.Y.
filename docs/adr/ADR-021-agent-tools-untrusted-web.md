@@ -7,7 +7,9 @@ Proposed 2026-12-05 — drafted with Phase 17 branch 2
 only through a sandbox, gated" and v2-d6 "SearXNG sidecar locally first").
 This first version records the **web** decisions (brief D2 web search,
 D3 web fetch); branch 4 (`feat/p17-browser`) amended it with decision 6
-(the browser egress allowlist, D4). Branches 5–8 amend it in the same branch that lands each
+(the browser egress allowlist, D4); branch 5 (`feat/p17-browser-act`)
+amended it with decision 7 (the gated `browser_act` and its
+credential-field refusal, D5). Branches 6–8 amend it in the same branch that lands each
 mechanism: the browser egress allowlist (D4), credential-field refusal
 (D5), delegate bounds (D7), the sandbox threat model (D8) and the `mcp`
 channel/origin with the `personal` scope warning (D9). The D9 amendment
@@ -152,6 +154,41 @@ internet went through the Phase 15 declarative HTTP executor
      row, and the worker hands it to `remember` on an ok result. A native
      bridge's Friday-authored `attachments` (a capture id) ride on the row
      and the follow-up's `connector_reads` bookkeeping, never in a prompt.
+7. **The browser changes a page only through a gated card, and never types
+   a credential** (branch 5, `feat/p17-browser-act`, D5; amendment
+   2026-12-05). `browser_act(start_url, steps)` is a gated `ToolSpec` of
+   `connectors` (`connectors/browser_act.py`, the `channel_send` pattern):
+   at most 10 steps (`goto`, `click`, `fill`, `select`, `check`, `submit`,
+   `wait_for`) with a CSS or `role=` selector (no other Playwright engine,
+   no chaining, no XPath) and, for `fill`/`select`, the literal value. The
+   card shows every step in Friday's words with the value in full; it is
+   decided on the web only (ADR-004, unchanged) by the personal
+   workspace's owner, and run **once** (no replay; a lost worker or a
+   timeout after the sidecar was asked is `unknown_outcome`, never retried).
+   - **Who proposes.** The chat router from a web turn (the draft check
+     applies decision 5's provenance rule to the start URL and every
+     `goto` URL, plus the allowlist), a person on the web, or an
+     owner-approved flow version through an `approval` step (every
+     argument a literal). `ToolSpec.request_origins` /
+     `request_channels` (new, narrowing only) refuse an agent, the
+     harness and the CLI. It never runs unattended (ADR-019).
+   - **Credential refusal**, at request time and again in the sidecar
+     against the live element: a `fill`/`select` into a password input,
+     an `autocomplete` of `cc-*`, `current-password`, `new-password` or
+     `one-time-code`, a field whose selector, name, id, label, aria-label
+     or placeholder matches the closed credential/payment/identifier
+     vocabulary (`browser_service.CREDENTIAL_TERMS`), or a value that is a
+     Luhn-valid card number or an IBAN → `credential_field`. File inputs
+     are refused for every step. Friday never types credentials or
+     payment data.
+   - **Allowlist and egress** as decision 6: every host on the owner's
+     allowlist at request, approval and execution time, through the same
+     proxy; a navigation off the allowlist aborts the run.
+   - **Results.** A closed outcome code, the number of steps that ran and
+     a screenshot of the final page (`BrowserCapture`, shown to the owner
+     on the card). **No page text** reaches a model or a conversation.
+     Audited `connector.browser_act` with the host, the step actions and
+     counts — never a selector or a typed value.
 
 ## Consequences
 - **Residual risk: the search query is an outbound channel.** Whatever the
@@ -198,6 +235,12 @@ internet went through the Phase 15 declarative HTTP executor
   what the opened page sends. The model never sees a screenshot, and
   browser reads carry no cookies or credentials, so a page holds nothing
   of the owner's beyond the URL itself.
+- **Residual risk: a typed value leaves to an allowlisted site**
+  (decision 7). A `fill` value the owner approved is sent to the page, by
+  design; the card shows it in full, and the credential vocabulary is a
+  deny-list (a field labelled in an unforeseen way is not caught by the
+  label rule — the password type and `autocomplete` rules still apply).
+  Accepted for v1: the owner reads every value before approving.
 - Memory: the `browser` profile (1 GB + 256 MB shm) is not run together
   with the voice, `signal`, `search` or `sandbox` profiles on the 8 GB Mac
   (runbook, closeout).

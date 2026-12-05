@@ -367,6 +367,15 @@ def create_request(
     # requested by a machine.
     if not getattr(tool, "proposable", True) and origin != ApprovalRequest.Origin.HUMAN:
         raise InvalidTransition(f"{tool_name!r} can only be requested by a person.")
+    # Phase 17 D5: a tool may narrow who proposes it and over which channel
+    # (`browser_act`: a person on the web, or an approved flow's approval
+    # step -- never an agent, the harness or the CLI).
+    origins = getattr(tool, "request_origins", None)
+    if origins is not None and str(origin) not in origins:
+        raise InvalidTransition(f"{tool_name!r} cannot be requested from this origin.")
+    channels = getattr(tool, "request_channels", None)
+    if channels is not None and str(channel) not in channels:
+        raise InvalidTransition(f"{tool_name!r} cannot be requested over this channel.")
     # getattr, not tool.validate_request: existing tests stub tools with a
     # bare SimpleNamespace(gated=True), predating this field.
     validate_request = getattr(tool, "validate_request", None)

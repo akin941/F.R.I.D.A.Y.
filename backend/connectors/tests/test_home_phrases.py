@@ -490,7 +490,7 @@ def test_the_vocabulary_is_owner_rows_as_data(home, workspace, owner, firm):
 
 def test_connectors_registers_the_home_ports():
     assert home_ports.home_resolver() is home_phrases.resolve_home_command
-    assert home_ports._DRAFT_CHECKS["ha_call_service"] is home_phrases.check_call_draft
+    assert home_ports._DRAFT_CHECKS["ha_call_service"] == (home_phrases.check_call_draft, False)
     assert home_ports._DRAFT_VOCABULARY["ha_call_service"] is home_phrases.call_vocabulary
 
 
@@ -499,7 +499,7 @@ def test_a_failing_port_is_a_miss_or_a_refusal(monkeypatch):
         raise RuntimeError("x")
 
     monkeypatch.setattr(home_ports, "_RESOLVER", [boom])
-    monkeypatch.setattr(home_ports, "_DRAFT_CHECKS", {"t": boom})
+    monkeypatch.setattr(home_ports, "_DRAFT_CHECKS", {"t": (boom, False)})
     monkeypatch.setattr(home_ports, "_DRAFT_VOCABULARY", {"t": boom})
     assert home_ports.resolve_home_command(workspace=None, actor=None, text="x") is None
     assert (

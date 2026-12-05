@@ -739,6 +739,9 @@ def draft_tool_payload(
         actor=actor,
         arguments=cleaned,
         source_text=content if source_text is None else source_text,
+        # Phase 17 D5: `browser_act`'s provenance rule (b) -- a URL a web
+        # result of this conversation listed.
+        conversation_id=str(conversation.pk),
     )
     if refusal is not None:
         raise DraftRefused(refusal)

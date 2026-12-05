@@ -49,8 +49,36 @@
 Each pin is the sha256 of its operation's declared shape
 (`bridges/browser.py` `SHAPES`: URL rules, isolation rules, deadline, caps,
 viewport, the model text); widening one is a reviewed change of the pin and
-the manifest version (`connectors/tests/test_browser.py`). `/act` (the gated
-`browser_act`, D5) is a later branch and not served.
+the manifest version (`connectors/tests/test_browser.py`).
+
+## `browser_act` — the gated browser run (Phase 17 D5, ADR-021 decision 7)
+Not a manifest tool: a gated `ToolSpec` registered by `connectors`
+(`backend/connectors/browser_act.py`), run by the sidecar's `/act`
+endpoint (same token, proxy registration, isolation and hard cap as the
+reads). It needs the `browser` binding on and every host allowlisted.
+- **Card:** start URL + at most 10 steps (`goto` URL; `click`, `check`,
+  `submit`, `wait_for` selector; `fill`, `select` selector + literal
+  value). A selector is CSS or `role=<role>[name="…"]` — no `text=`,
+  `xpath=`, `internal:` engine, no `>>`. Shown step by step with the value
+  in full on `/approvals`; decided on the web only, by the owner.
+- **Proposed by:** the chat router from a web turn (draft check: every URL
+  under the web provenance rule and the allowlist), a person on the web,
+  an approved flow's `approval` step. Never an agent, the harness, the CLI
+  or a channel turn; never run unattended.
+- **Refused** (`credential_field`), at request time and by the sidecar on
+  the live element: password inputs, `autocomplete` `cc-*` /
+  `current-password` / `new-password` / `one-time-code`, a selector, name,
+  id, label, aria-label or placeholder in the credential/payment/identifier
+  vocabulary (`browser_service.CREDENTIAL_TERMS`), a card-number (Luhn) or
+  IBAN value. File inputs: `file_input`. A navigation off the allowlist:
+  `host_not_allowed` (the run stops).
+- **Run once:** `BrowserActRun` (pending → running → succeeded / failed /
+  unknown_outcome); never retried, no replay; the recovery sweep re-publishes
+  a lost dispatch and ends a lost worker `unknown_outcome`.
+- **Result:** a closed outcome, steps done / total, a screenshot of the
+  final page (`BrowserCapture`, on the card). No page text is kept or
+  shown to a model. Audit `connector.browser_act`: host, step actions,
+  counts, outcome, arguments sha256 — never a selector or a value.
 
 ## Credentials
 - None for any website: no cookies, no logged-in browsing, no persistent

@@ -48,6 +48,7 @@ import re
 import secrets
 import socket
 import time
+from dataclasses import dataclass
 from urllib.parse import urlsplit
 
 import httpx
@@ -57,6 +58,7 @@ from django.core.cache import cache
 from connectors import browser_hosts, http_guard
 from connectors.bridges import http as http_bridge
 from connectors.bridges import web_fetch
+from connectors.docker import browser_service as act_rules
 from connectors.mcp_client import CallResult, ConnectorError
 from connectors.models import BrowserCapture
 from core.sidecar_url import SidecarUrlRefused, sidecar_base_url
@@ -315,6 +317,132 @@ def render(url, entries, *, timeout=DEADLINE_SECONDS) -> dict:
     return web_fetch._fit(
         {"url": final_url, "title": title, "text": text, "links": links, "truncated": False}
     )
+
+
+@dataclass(frozen=True)
+class ActResult:
+    """What a `/act` run came back with: a closed outcome
+    (`browser_service.ACT_OUTCOMES`), how many steps ran, and the stored
+    screenshot of the final page (or None). Never page text."""
+
+    outcome: str
+    steps_done: int
+    capture: BrowserCapture | None = None
+
+
+# `/act` refusals the sidecar answers before touching anything (its own
+# validation of the call, the start page, one call at a time).
+_ACT_NOTHING_DONE = frozenset(
+    {"bad_request", "busy", "host_not_allowed", "not_allowed", "navigation_failed"}
+    | {"credential_field", "file_input"}
+)
+
+
+def _store_capture(data, entries, workspace):
+    """The final page's PNG as a `BrowserCapture`, or None when there is
+    none, it is malformed or the page is off the allowlist."""
+    encoded = data.get("png_base64")
+    if not isinstance(encoded, str):
+        return None
+    try:
+        final_url = _final_url(data, entries)
+        png = base64.b64decode(encoded, validate=True)
+    except (ConnectorError, binascii.Error, ValueError):
+        return None
+    if len(png) > MAX_PNG_BYTES or not png.startswith(PNG_SIGNATURE):
+        return None
+    return BrowserCapture.objects.create(
+        workspace=workspace,
+        host=urlsplit(final_url).hostname or "",
+        image=png,
+        size=len(png),
+        sha256=hashlib.sha256(png).hexdigest(),
+    )
+
+
+def act(start_url, steps, entries, *, workspace, timeout=DEADLINE_SECONDS) -> ActResult:
+    """One gated `browser_act` run (Phase 17 D5; called only by
+    `connectors.browser_act.run` after an approval on the web). The same
+    checks as the reads before anything leaves the worker -- the start URL's
+    static rules, every host (start and `goto`) on the workspace's
+    allowlist with every resolved address public, the sidecar configuration,
+    the hourly budget -- then one call registered with the proxy and run by
+    the sidecar's `/act`. A `ConnectorError` carries `sent=True` once the
+    sidecar may have started on the steps (the run then ends
+    `unknown_outcome`, never retried)."""
+    if workspace is None:
+        raise ConnectorError("not_allowed")
+    _, entries = _check_target(start_url, workspace)
+    for step in steps:
+        if step.get("action") == "goto":
+            _check_target(step.get("url", ""), workspace)
+    service_endpoint()
+    proxy_endpoint()
+    service_token = _token("BROWSER_SERVICE_TOKEN")
+    _token("BROWSER_PROXY_TOKEN")
+    _take_rate_slot(workspace)
+    deadline = int(max(1, min(float(timeout or DEADLINE_SECONDS), DEADLINE_SECONDS)))
+    call_id = secrets.token_hex(16)
+    secret = secrets.token_urlsafe(32)
+    register_call(call_id, secret, entries, ttl=deadline + 10)
+    body = {
+        "url": start_url.strip(),
+        "call_id": call_id,
+        "call_secret": secret,
+        "hosts": _hosts_payload(entries),
+        "timeout_ms": deadline * 1000,
+        "steps": [dict(step) for step in steps],
+    }
+    try:
+        try:
+            with _client(deadline + SIDECAR_HTTP_MARGIN_SECONDS) as client:
+                response = client.post(
+                    f"{service_endpoint()}/act",
+                    json=body,
+                    headers={"Authorization": f"Bearer {service_token}"},
+                )
+                raw = response.content
+        except httpx.TimeoutException:
+            raise _sent("timeout") from None
+        except httpx.HTTPError:
+            raise _sent("transport_error") from None
+    finally:
+        withdraw_call(call_id)
+    if len(raw) > MAX_PNG_BYTES * 2:
+        raise _sent("too_large")
+    try:
+        data = json.loads(raw)
+    except ValueError:
+        raise _sent("protocol_error") from None
+    if not isinstance(data, dict):
+        raise _sent("protocol_error")
+    if response.status_code != 200:
+        code = data.get("error")
+        if code in _ACT_NOTHING_DONE:
+            if code in ("credential_field", "file_input"):
+                # The sidecar's own static check refused what Friday's let
+                # through: nothing ran; reported as the run's outcome.
+                return ActResult(outcome=code, steps_done=0)
+            raise ConnectorError(code if code in SIDECAR_CODES else "protocol_error")
+        raise _sent(code if code in ("timeout", "too_large") else "protocol_error")
+    outcome, done = data.get("outcome"), data.get("steps_done")
+    if (
+        outcome not in act_rules.ACT_OUTCOMES
+        or not isinstance(done, int)
+        or isinstance(done, bool)
+        or not 0 <= done <= len(steps)
+        or (outcome == "done" and done != len(steps))
+    ):
+        raise _sent("protocol_error")
+    return ActResult(
+        outcome=outcome, steps_done=done, capture=_store_capture(data, entries, workspace)
+    )
+
+
+def _sent(code) -> ConnectorError:
+    exc = ConnectorError(code)
+    exc.sent = True
+    return exc
 
 
 def screenshot(url, entries, *, workspace, timeout=DEADLINE_SECONDS) -> BrowserCapture:

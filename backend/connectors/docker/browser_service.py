@@ -16,7 +16,20 @@ Endpoints, each authenticated with `Authorization: Bearer
 - `POST /screenshot` (same body) -> `{"final_url", "png_base64"}` (one
   viewport PNG, at most `MAX_PNG_BYTES`).
 
-(`/act`, the gated form-filling run, is Phase 17 D5 -- a later branch.)
+- `POST /act` (Phase 17 D5, the gated `browser_act`): the same body plus
+  `steps` (at most `MAX_STEPS`) -> `{"final_url", "outcome", "steps_done",
+  "png_base64"?}`: the start page is opened, then the steps run in order;
+  the first refused or failed step stops the run with a closed `outcome`
+  (`ACT_OUTCOMES`), a screenshot of the page is taken when it is still on
+  the allowlist. **No page text is returned.** The steps are checked again
+  here (`check_steps`: shape, selectors, the credential/payment rules) and
+  every element against the live page before it is touched
+  (`element_refusal`): a `fill`/`select` into a password field, an
+  `autocomplete` of `cc-*` / `current-password` / `new-password` /
+  `one-time-code`, a field whose name, id, label, aria-label or
+  placeholder matches `CREDENTIAL_TERMS`, or a payment-card / IBAN value
+  is `credential_field`; any file input is `file_input`; a navigation to
+  a host off the allowlist aborts the run (`host_not_allowed`).
 
 Every call is isolated: its own freshly **spawned process** (killed at a
 hard wall-clock cap, `timeout_ms` + `HARD_CAP_GRACE_MS`, below the
@@ -64,6 +77,7 @@ import os
 import re
 import threading
 import time
+import unicodedata
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlsplit
 
@@ -73,7 +87,7 @@ from connectors.docker.egress_proxy import CALL_ID_RE, host_allowed
 logger = logging.getLogger("friday.browser")
 
 TOKEN_MIN_CHARS = 32
-MAX_BODY = 32_768
+MAX_BODY = 65_536
 MAX_URL_CHARS = 2000
 MAX_HOSTS = 50
 MAX_HTML_BYTES = 2_097_152
@@ -140,8 +154,109 @@ CODES = frozenset(
         "host_not_allowed",
         "too_large",
         "not_allowed",
+        # Phase 17 D5 (`/act`): a step's refusal or failure.
+        "credential_field",
+        "file_input",
+        "selector_not_found",
+        "selector_ambiguous",
+        "step_timeout",
+        "step_failed",
     }
 )
+
+# --- `/act` (Phase 17 D5) ---
+
+MAX_STEPS = 10
+MAX_SELECTOR_CHARS = 300
+MAX_VALUE_CHARS = 2000
+STEP_MS = 10_000
+ACTIONS = ("goto", "click", "fill", "select", "check", "submit", "wait_for")
+VALUE_ACTIONS = frozenset({"fill", "select"})
+# The closed outcomes of a run (`done` = every step ran).
+ACT_OUTCOMES = frozenset(
+    {
+        "done",
+        "credential_field",
+        "file_input",
+        "selector_not_found",
+        "selector_ambiguous",
+        "step_timeout",
+        "step_failed",
+        "host_not_allowed",
+        "navigation_failed",
+        "timeout",
+    }
+)
+# `autocomplete` tokens of credential and payment fields.
+CREDENTIAL_AUTOCOMPLETE = frozenset({"current-password", "new-password", "one-time-code"})
+# The closed credential / payment / government-identifier vocabulary
+# (Turkish and English, ASCII-folded). A term matches at the start of a word;
+# a term of 6+ characters also inside a word (`userPassword`).
+CREDENTIAL_TERMS = (
+    "password",
+    "passwd",
+    "passphrase",
+    "passcode",
+    "parola",
+    "sifre",
+    "pin",
+    "otp",
+    "one time",
+    "onetime",
+    "tek kullanimlik",
+    "dogrulama kodu",
+    "verification code",
+    "2fa",
+    "mfa",
+    "totp",
+    "cvv",
+    "cvc",
+    "csc",
+    "security code",
+    "guvenlik kodu",
+    "card number",
+    "cardnumber",
+    "cc number",
+    "ccnumber",
+    "cc num",
+    "kart numarasi",
+    "kart no",
+    "kredi karti",
+    "banka karti",
+    "credit card",
+    "debit card",
+    "expiry",
+    "expiration",
+    "exp date",
+    "son kullanma",
+    "iban",
+    "account number",
+    "hesap numarasi",
+    "hesap no",
+    "routing number",
+    "sort code",
+    "swift",
+    "ssn",
+    "social security",
+    "tc kimlik",
+    "tckn",
+    "kimlik no",
+    "kimlik numarasi",
+    "passport",
+    "pasaport",
+    "api key",
+    "apikey",
+    "access token",
+    "secret",
+    "private key",
+)
+_ENGINE_RE = re.compile(r"\A\s*([A-Za-z_][\w:-]*)\s*=")
+_ALLOWED_ENGINES = frozenset({"css", "role"})
+_CONTROL_RE = re.compile(r"[\x00-\x1f\x7f]")
+_CAMEL_RE = re.compile(r"(?<=[a-z0-9])(?=[A-Z])")
+_FOLD = str.maketrans({"ı": "i", "İ": "i", "ş": "s", "ğ": "g", "ç": "c", "ö": "o", "ü": "u"})
+_DIGITS_RE = re.compile(r"(?<!\d)(?:\d[ -]?){12,18}\d(?!\d)")
+_IBAN_RE = re.compile(r"\b[A-Z]{2}\d{2}(?: ?[A-Z0-9]){11,30}\b")
 
 
 class ServiceError(Exception):
@@ -210,6 +325,195 @@ def validate_request(body):
         "hosts": tuple(hosts),
         "timeout_ms": max(1000, min(timeout_ms, MAX_TIMEOUT_MS)),
     }
+
+
+def _fold(text) -> str:
+    """Words of `text` for the vocabulary: camelCase split, NFKC, Turkish
+    letters folded to ASCII, case-folded, punctuation to spaces."""
+    text = _CAMEL_RE.sub(" ", str(text or ""))
+    text = unicodedata.normalize("NFKC", text).translate(_FOLD).casefold()
+    text = unicodedata.normalize("NFKD", text)
+    text = "".join(ch for ch in text if not unicodedata.combining(ch))
+    return " ".join(re.sub(r"[^a-z0-9]+", " ", text).split())
+
+
+def credential_text(*texts) -> bool:
+    """Whether any of `texts` names a credential or payment field."""
+    for raw in texts:
+        folded = _fold(raw)
+        if not folded:
+            continue
+        padded = " " + folded
+        for term in CREDENTIAL_TERMS:
+            compact = term.replace(" ", "")
+            if " " + term in padded or (len(compact) >= 6 and compact in folded.replace(" ", "")):
+                return True
+    return False
+
+
+def _luhn(digits) -> bool:
+    total = 0
+    for index, char in enumerate(reversed(digits)):
+        value = int(char)
+        if index % 2:
+            value *= 2
+            if value > 9:
+                value -= 9
+        total += value
+    return total % 10 == 0
+
+
+def payment_value(value) -> bool:
+    """A value that looks like a payment card (13-19 digits, Luhn) or an IBAN."""
+    text = str(value or "")
+    for match in _DIGITS_RE.finditer(text):
+        digits = re.sub(r"\D", "", match.group(0))
+        if 13 <= len(digits) <= 19 and _luhn(digits):
+            return True
+    return bool(_IBAN_RE.search(text.upper()))
+
+
+def _selector_mentions_file(selector) -> bool:
+    folded = selector.casefold().replace(" ", "").replace("'", '"')
+    return 'type="file"' in folded or "type=file" in folded
+
+
+def check_selector(value) -> str:
+    """A CSS selector or a `role=` selector, else `bad_request`: no other
+    Playwright engine (`text=`, `xpath=`, `internal:`), no chaining (`>>`),
+    no XPath, no quoted text selector, no control characters."""
+    if not isinstance(value, str):
+        raise ServiceError("bad_request")
+    selector = value.strip()
+    if not selector or len(selector) > MAX_SELECTOR_CHARS or _CONTROL_RE.search(selector):
+        raise ServiceError("bad_request")
+    # `>>` chains engines; a leading `/`, `(` or `..` is XPath to
+    # Playwright; a leading quote is a text selector.
+    if ">>" in selector or selector[0] in "/(\"'" or selector.startswith(".."):
+        raise ServiceError("bad_request")
+    engine = _ENGINE_RE.match(selector)
+    if engine and engine.group(1).casefold() not in _ALLOWED_ENGINES:
+        raise ServiceError("bad_request")
+    if "internal:" in selector.casefold():
+        raise ServiceError("bad_request")
+    return selector
+
+
+def check_steps(raw_steps) -> tuple:
+    """The checked steps of an `/act` call (also Friday's own request-time
+    check, `connectors.browser_act`): each `{"action": "goto", "url"}`,
+    `{"action", "selector"}` or, for `fill`/`select`, `{"action",
+    "selector", "value"}` -- no other key. Refuses (`ServiceError`) a
+    malformed step (`bad_request`), a goto URL off the static rules
+    (`not_allowed`), a file input (`file_input`) and a credential or
+    payment field or value (`credential_field`). The goto hosts are checked
+    against the allowlist by the caller."""
+    if not isinstance(raw_steps, list | tuple) or not 1 <= len(raw_steps) <= MAX_STEPS:
+        raise ServiceError("bad_request")
+    steps = []
+    for raw in raw_steps:
+        if not isinstance(raw, dict) or raw.get("action") not in ACTIONS:
+            raise ServiceError("bad_request")
+        action = raw["action"]
+        if action == "goto":
+            if set(raw) != {"action", "url"}:
+                raise ServiceError("bad_request")
+            url, _ = check_url(raw["url"])
+            steps.append({"action": action, "url": url})
+            continue
+        expected = (
+            {"action", "selector", "value"}
+            if action in VALUE_ACTIONS
+            else {
+                "action",
+                "selector",
+            }
+        )
+        if set(raw) != expected:
+            raise ServiceError("bad_request")
+        selector = check_selector(raw["selector"])
+        if _selector_mentions_file(selector):
+            raise ServiceError("file_input")
+        step = {"action": action, "selector": selector}
+        if action in VALUE_ACTIONS:
+            value = raw["value"]
+            if not isinstance(value, str) or len(value) > MAX_VALUE_CHARS:
+                raise ServiceError("bad_request")
+            if _CONTROL_RE.search(value.replace("\n", "")):
+                raise ServiceError("bad_request")
+            folded = selector.casefold().replace(" ", "").replace("'", '"')
+            if (
+                credential_text(selector)
+                or "password" in folded
+                or 'autocomplete="cc-' in folded
+                or "autocomplete=cc-" in folded
+                or payment_value(value)
+            ):
+                raise ServiceError("credential_field")
+            step["value"] = value
+        steps.append(step)
+    return tuple(steps)
+
+
+def element_refusal(action, info) -> str | None:
+    """The live element's refusal (a closed code) or None. `info` is what
+    `DESCRIBE_SCRIPT` read from the page: never trusted to allow anything
+    the static rules refused, only to refuse more."""
+    if not isinstance(info, dict):
+        return "step_failed"
+    tag = str(info.get("tag") or "").casefold()
+    kind = str(info.get("type") or "").casefold()
+    if tag == "input" and kind == "file":
+        return "file_input"
+    if action not in VALUE_ACTIONS:
+        return None
+    if tag == "input" and kind == "password":
+        return "credential_field"
+    tokens = str(info.get("autocomplete") or "").casefold().split()
+    if any(t.startswith("cc-") or t in CREDENTIAL_AUTOCOMPLETE for t in tokens):
+        return "credential_field"
+    labels = info.get("labels") if isinstance(info.get("labels"), list) else []
+    texts = [info.get(k) for k in ("name", "id", "aria_label", "placeholder")] + labels[:10]
+    if credential_text(*(str(t)[:500] for t in texts if t)):
+        return "credential_field"
+    return None
+
+
+# Reads the element's own attributes and its labels (never its value).
+DESCRIBE_SCRIPT = """
+(el) => {
+  const text = (node) => ((node && node.textContent) || "").trim().slice(0, 200);
+  const labels = [];
+  if (el.labels) { for (const label of el.labels) labels.push(text(label)); }
+  const by = el.getAttribute("aria-labelledby");
+  if (by) {
+    for (const id of by.split(/\\s+/)) {
+      const node = document.getElementById(id);
+      if (node) labels.push(text(node));
+    }
+  }
+  return {
+    tag: el.tagName.toLowerCase(),
+    type: (el.getAttribute("type") || "").toLowerCase(),
+    autocomplete: (el.getAttribute("autocomplete") || "").toLowerCase(),
+    name: el.getAttribute("name") || "",
+    id: el.id || "",
+    aria_label: el.getAttribute("aria-label") || "",
+    placeholder: el.getAttribute("placeholder") || "",
+    labels: labels.slice(0, 10),
+  };
+}
+"""
+
+
+def validate_act_request(body):
+    """`validate_request` plus the steps; every goto host on the allowlist."""
+    call = validate_request(body)
+    steps = check_steps(body.get("steps"))
+    for step in steps:
+        if step["action"] == "goto" and not request_allowed(step["url"], call["hosts"]):
+            raise ServiceError("host_not_allowed")
+    return dict(call, steps=steps)
 
 
 def request_allowed(url, hosts) -> bool:
@@ -342,14 +646,17 @@ class PlaywrightEngine:
                         viewport=VIEWPORT,
                     )
                     context.add_init_script(INIT_SCRIPT)
-                    context.route(
-                        "**/*",
-                        lambda route: (
-                            route.continue_()
-                            if request_allowed(route.request.url, hosts)
-                            else route.abort("blockedbyclient")
-                        ),
-                    )
+                    guard = {"blocked_navigation": False}
+
+                    def filter_request(route):
+                        if request_allowed(route.request.url, hosts):
+                            return route.continue_()
+                        if route.request.is_navigation_request():
+                            # `/act`: a step that leaves the allowlist aborts the run.
+                            guard["blocked_navigation"] = True
+                        return route.abort("blockedbyclient")
+
+                    context.route("**/*", filter_request)
                     page = context.new_page()
                     context.on("page", lambda other: other.close() if other != page else None)
                     page.on("dialog", lambda dialog: dialog.dismiss())
@@ -361,7 +668,17 @@ class PlaywrightEngine:
                     final_url = page.url
                     if not request_allowed(final_url, hosts):
                         raise ServiceError("host_not_allowed")
-                    return action(page, final_url, budget)
+                    return action(
+                        page,
+                        final_url,
+                        budget,
+                        {
+                            "guard": guard,
+                            "hosts": hosts,
+                            "Error": PlaywrightError,
+                            "Timeout": PlaywrightTimeout,
+                        },
+                    )
                 finally:
                     browser.close()
         except PlaywrightTimeout:
@@ -370,7 +687,7 @@ class PlaywrightEngine:
             raise ServiceError("navigation_failed") from None
 
     def render(self, call):
-        def action(page, final_url, budget):
+        def action(page, final_url, budget, env):
             budget.ms()
             html = page.content()
             if len(html.encode("utf-8", "replace")) > MAX_HTML_BYTES:
@@ -380,11 +697,91 @@ class PlaywrightEngine:
         return self.run(call, action)
 
     def screenshot(self, call):
-        def action(page, final_url, budget):
+        def action(page, final_url, budget, env):
             png = page.screenshot(type="png", full_page=False, timeout=budget.ms())
             if len(png) > MAX_PNG_BYTES:
                 raise ServiceError("too_large")
             return {"final_url": final_url, "png_base64": base64.b64encode(png).decode("ascii")}
+
+        return self.run(call, action)
+
+    @staticmethod
+    def _step(page, step, budget, env):
+        """One step; a refusal or failure raises `ServiceError(code)`."""
+        action = step["action"]
+        if action == "goto":
+            page.goto(step["url"], wait_until="load", timeout=budget.ms())
+            return
+        locator = page.locator(step["selector"])
+        if action == "wait_for":
+            locator.first.wait_for(state="visible", timeout=budget.ms(STEP_MS))
+            return
+        count = locator.count()
+        if count == 0:
+            raise ServiceError("selector_not_found")
+        if count > 1:
+            raise ServiceError("selector_ambiguous")
+        info = locator.evaluate(DESCRIBE_SCRIPT)
+        refusal = element_refusal(action, info)
+        if refusal is not None:
+            raise ServiceError(refusal)
+        timeout = budget.ms(STEP_MS)
+        if action == "click":
+            locator.click(timeout=timeout)
+        elif action == "fill":
+            locator.fill(step["value"], timeout=timeout)
+        elif action == "select":
+            locator.select_option(step["value"], timeout=timeout)
+        elif action == "check":
+            locator.check(timeout=timeout)
+        elif action == "submit":
+            if info.get("tag") == "form":
+                locator.evaluate("(form) => form.requestSubmit()")
+            else:
+                locator.click(timeout=timeout)
+            try:
+                page.wait_for_load_state("load", timeout=budget.ms(STEP_MS))
+            except env["Timeout"]:
+                pass
+
+    def act(self, call):
+        """The start page, then each step in order; the first refused or
+        failed step stops the run. Returns the closed outcome, how many
+        steps ran and (when the page is still on the allowlist) a
+        screenshot -- never page text."""
+
+        def action(page, final_url, budget, env):
+            done, outcome = 0, "done"
+            for step in call["steps"]:
+                try:
+                    self._step(page, step, budget, env)
+                except ServiceError as exc:
+                    outcome = exc.code if exc.code in ACT_OUTCOMES else "step_failed"
+                except env["Timeout"]:
+                    outcome = "step_timeout"
+                except env["Error"]:
+                    outcome = "step_failed"
+                left = not request_allowed(page.url, env["hosts"])
+                if env["guard"]["blocked_navigation"] or (outcome == "done" and left):
+                    outcome = "host_not_allowed"
+                if outcome != "done":
+                    break
+                done += 1
+            result = {"outcome": outcome, "steps_done": done, "final_url": ""}
+            if outcome == "host_not_allowed" or not request_allowed(page.url, env["hosts"]):
+                return result
+            result["final_url"] = page.url
+            try:
+                try:
+                    page.wait_for_load_state("networkidle", timeout=budget.ms(SETTLE_MS))
+                except env["Timeout"]:
+                    pass
+                png = page.screenshot(type="png", full_page=False, timeout=budget.ms())
+            except (ServiceError, env["Error"]):
+                return result
+            if len(png) <= MAX_PNG_BYTES:
+                result["png_base64"] = base64.b64encode(png).decode("ascii")
+            return result
 
         return self.run(call, action)
 
@@ -418,14 +815,15 @@ class BrowserHandler(BaseHTTPRequestHandler):
     def do_POST(self):  # noqa: N802 -- stdlib naming
         if not self._authorized():
             return self._send(401, {"error": "unauthorized"})
-        action = {"/render": "render", "/screenshot": "screenshot"}.get(self.path)
+        action = {"/render": "render", "/screenshot": "screenshot", "/act": "act"}.get(self.path)
         if action is None:
             return self._send(404, {"error": "bad_request"})
         length = self.headers.get("Content-Length", "")
         if not length.isdigit() or int(length) > MAX_BODY:
             return self._send(400, {"error": "bad_request"})
         try:
-            call = validate_request(json.loads(self.rfile.read(int(length)) or b"null"))
+            body = json.loads(self.rfile.read(int(length)) or b"null")
+            call = (validate_act_request if action == "act" else validate_request)(body)
         except ValueError:
             return self._send(400, {"error": "bad_request"})
         except ServiceError as exc:

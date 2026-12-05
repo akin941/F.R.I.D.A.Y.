@@ -99,7 +99,7 @@ class HomeResolution:
 
 
 _RESOLVER: list[Callable[..., Any]] = []
-_DRAFT_CHECKS: dict[str, Callable[..., Any]] = {}
+_DRAFT_CHECKS: dict[str, tuple] = {}
 _DRAFT_VOCABULARY: dict[str, Callable[..., Any]] = {}
 
 
@@ -130,8 +130,11 @@ def resolve_home_command(*, workspace, actor, text):
     return result if isinstance(result, HomeResolution) else None
 
 
-def register_draft_check(tool_name, fn):
-    _DRAFT_CHECKS[tool_name] = fn
+def register_draft_check(tool_name, fn, *, wants_conversation=False):
+    """`wants_conversation` (Phase 17 D5, `browser_act`): the check also
+    gets `conversation_id=` -- the chat's conversation id (an opaque
+    string, empty outside a conversation), for the web provenance rule."""
+    _DRAFT_CHECKS[tool_name] = (fn, bool(wants_conversation))
 
 
 def unregister_draft_check(tool_name):
@@ -139,14 +142,22 @@ def unregister_draft_check(tool_name):
     _DRAFT_CHECKS.pop(tool_name, None)
 
 
-def check_draft(tool_name, *, workspace, actor, arguments, source_text):
+def check_draft(tool_name, *, workspace, actor, arguments, source_text, conversation_id=""):
     """`None` when the draft may be shown, else the refusal text. A check
     that raises refuses (fail closed)."""
-    fn = _DRAFT_CHECKS.get(tool_name)
-    if fn is None:
+    entry = _DRAFT_CHECKS.get(tool_name)
+    if entry is None:
         return None
+    fn, wants_conversation = entry
+    extra = {"conversation_id": str(conversation_id or "")} if wants_conversation else {}
     try:
-        refusal = fn(workspace=workspace, actor=actor, arguments=arguments, source_text=source_text)
+        refusal = fn(
+            workspace=workspace,
+            actor=actor,
+            arguments=arguments,
+            source_text=source_text,
+            **extra,
+        )
     except Exception as exc:  # noqa: BLE001 -- fail closed: no draft
         logger.warning("draft check for %s failed: %s", tool_name, type(exc).__name__)
         return CHECK_FAILED_REPLY

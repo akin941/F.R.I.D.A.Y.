@@ -3,6 +3,7 @@ browser_service`) -- request validation, the in-page request filter and
 the real HTTP handler served in-process on loopback with a fake engine.
 Playwright is never imported (no browser in default CI)."""
 
+import base64
 import json
 import sys
 import threading
@@ -92,6 +93,10 @@ class FakeEngine:
         self.calls.append(("screenshot", call))
         return {"final_url": call["url"], "png_base64": "iVBORw0KGgo="}
 
+    def act(self, call):
+        self.calls.append(("act", call))
+        return {"final_url": call["url"], "outcome": "done", "steps_done": len(call["steps"])}
+
 
 @pytest.fixture
 def running():
@@ -130,9 +135,37 @@ def test_render_and_screenshot_run_the_engine(running):
     assert [name for name, _ in engine.calls] == ["render", "screenshot"]
 
 
-def test_act_is_not_served_in_this_branch(running):
+ACT = dict(
+    CALL,
+    steps=[
+        {"action": "fill", "selector": "#message", "value": "merhaba"},
+        {"action": "click", "selector": "button[type=submit]"},
+    ],
+)
+
+
+def test_act_runs_the_checked_steps(running):
     base, engine, _ = running
-    assert _post(base, "/act", CALL).status_code == 404
+    response = _post(base, "/act", ACT)
+    assert response.status_code == 200 and response.json()["outcome"] == "done"
+    ((name, call),) = engine.calls
+    assert name == "act" and call["steps"] == tuple(ACT["steps"])
+
+
+@pytest.mark.parametrize(
+    "steps, status, code",
+    [
+        ([{"action": "fill", "selector": "#password", "value": "x"}], 400, "credential_field"),
+        ([{"action": "click", "selector": "input[type=file]"}], 400, "file_input"),
+        ([{"action": "goto", "url": "https://example.net/"}], 400, "host_not_allowed"),
+        ([{"action": "click", "selector": "xpath=//a"}], 400, "bad_request"),
+        ([], 400, "bad_request"),
+    ],
+)
+def test_act_refuses_before_the_engine(running, steps, status, code):
+    base, engine, _ = running
+    response = _post(base, "/act", dict(ACT, steps=steps))
+    assert (response.status_code, response.json()) == (status, {"error": code})
     assert engine.calls == []
 
 
@@ -266,3 +299,151 @@ def test_chromium_is_launched_without_the_containers_environment(monkeypatch):
     assert set(launch["env"]) <= set(service.CHILD_ENV_NAMES)
     assert 0 < launch["timeout"] <= 20_000
     assert launch["proxy"] == {"server": "http://egress-proxy:3128", "bypass": ""}
+
+
+# --- Phase 17 D5: `/act` rules and the engine's run (fake Playwright) ---
+
+
+@pytest.mark.parametrize(
+    "text, hit",
+    [
+        ("password", True),
+        ("userPassword", True),
+        ("Şifreniz", True),
+        ("Kart numarası", True),
+        ("card-number", True),
+        ("cc_number", True),
+        ("PIN kodu", True),
+        ("Tek kullanımlık kod", True),
+        ("IBAN", True),
+        ("T.C. Kimlik No", True),
+        ("api_key", True),
+        ("message", False),
+        ("Adınız", False),
+        ("shipping address", False),
+        ("e-posta", False),
+        ("topic", False),
+    ],
+)
+def test_the_credential_vocabulary(text, hit):
+    assert service.credential_text(text) is hit
+
+
+@pytest.mark.parametrize(
+    "value, hit",
+    [
+        ("4111 1111 1111 1111", True),
+        ("4111-1111-1111-1111", True),
+        ("5500005555555559", True),
+        ("TR330006100519786457841326", True),
+        ("4111 1111 1111 1112", False),  # not Luhn
+        ("Sipariş no 1234567890123", False),
+        ("merhaba", False),
+    ],
+)
+def test_payment_values(value, hit):
+    assert service.payment_value(value) is hit
+
+
+@pytest.mark.parametrize(
+    "action, info, refusal",
+    [
+        ("fill", {"tag": "input", "type": "password"}, "credential_field"),
+        ("fill", {"tag": "input", "autocomplete": "cc-number"}, "credential_field"),
+        ("select", {"tag": "select", "autocomplete": "billing cc-exp-month"}, "credential_field"),
+        ("fill", {"tag": "input", "autocomplete": "one-time-code"}, "credential_field"),
+        ("fill", {"tag": "input", "autocomplete": "new-password"}, "credential_field"),
+        ("fill", {"tag": "input", "labels": ["Kart numarası"]}, "credential_field"),
+        ("fill", {"tag": "input", "aria_label": "Parola"}, "credential_field"),
+        ("fill", {"tag": "input", "placeholder": "CVV"}, "credential_field"),
+        ("fill", {"tag": "input", "name": "otp"}, "credential_field"),
+        ("click", {"tag": "input", "type": "file"}, "file_input"),
+        ("fill", {"tag": "input", "type": "file"}, "file_input"),
+        ("fill", {"tag": "input", "name": "message", "labels": ["Mesajınız"]}, None),
+        # A click on a password field types nothing: allowed.
+        ("click", {"tag": "input", "type": "password"}, None),
+        ("fill", "not a dict", "step_failed"),
+    ],
+)
+def test_the_live_element_check(action, info, refusal):
+    assert service.element_refusal(action, info) == refusal
+
+
+def _act_call(steps, timeout_ms=20_000):
+    return dict(service.validate_act_request(dict(ACT, steps=steps)), timeout_ms=timeout_ms)
+
+
+@pytest.fixture
+def fake_pw(monkeypatch):
+    from connectors.tests.browser_fakes import install_fake_playwright
+
+    fake = install_fake_playwright(monkeypatch)
+    fake.elements = {
+        "#message": [{"tag": "textarea", "name": "message", "labels": ["Mesajınız"]}],
+        "button[type=submit]": [{"tag": "button", "navigates_to": "https://example.org/thanks"}],
+        "#box2": [{"tag": "input", "name": "q", "labels": ["Şifre"]}],
+        ".row": [{"tag": "div"}, {"tag": "div"}],
+        "#upload": [{"tag": "input", "type": "file"}],
+        "#away": [{"tag": "a", "navigates_to": "https://example.net/x"}],
+        "#stuck": [{"tag": "button", "raises": True}],
+        "form#f": [{"tag": "form"}],
+    }
+    return fake
+
+
+def _engine_act(steps):
+    return service.PlaywrightEngine("http://egress-proxy:3128").act(_act_call(steps))
+
+
+def test_the_engine_runs_every_step_and_returns_only_a_screenshot(fake_pw):
+    result = _engine_act(ACT["steps"])
+    assert result["outcome"] == "done" and result["steps_done"] == 2
+    assert result["final_url"] == "https://example.org/thanks"
+    assert base64.b64decode(result["png_base64"]) == fake_pw.png
+    assert set(result) == {"outcome", "steps_done", "final_url", "png_base64"}  # no page text
+    assert ("fill", "#message", "merhaba") in fake_pw.actions
+    assert ("click", "button[type=submit]") in fake_pw.actions
+    assert fake_pw.actions[-1] == ("close",)
+
+
+def test_submitting_a_form_uses_request_submit(fake_pw):
+    result = _engine_act([{"action": "submit", "selector": "form#f"}])
+    assert result["outcome"] == "done"
+    assert ("submit_form", "form#f") in fake_pw.actions
+
+
+@pytest.mark.parametrize(
+    "steps, outcome, done",
+    [
+        # A field whose live label is a credential: never typed into.
+        (
+            [
+                {"action": "fill", "selector": "#message", "value": "a"},
+                {"action": "fill", "selector": "#box2", "value": "x"},
+            ],
+            "credential_field",
+            1,
+        ),
+        ([{"action": "click", "selector": ".row"}], "selector_ambiguous", 0),
+        ([{"action": "click", "selector": "#nothing"}], "selector_not_found", 0),
+        ([{"action": "check", "selector": "#upload"}], "file_input", 0),
+        ([{"action": "click", "selector": "#stuck"}], "step_timeout", 0),
+        ([{"action": "wait_for", "selector": "#nothing"}], "step_timeout", 0),
+    ],
+)
+def test_a_refused_or_failed_step_stops_the_run(fake_pw, steps, outcome, done):
+    result = _engine_act(steps)
+    assert (result["outcome"], result["steps_done"]) == (outcome, done)
+    assert not any(a[0] == "fill" and a[1] == "#box2" for a in fake_pw.actions)
+
+
+def test_a_navigation_off_the_allowlist_aborts_the_run(fake_pw):
+    result = _engine_act(
+        [
+            {"action": "click", "selector": "#away"},
+            {"action": "fill", "selector": "#message", "value": "never"},
+        ]
+    )
+    assert result == {"outcome": "host_not_allowed", "steps_done": 0, "final_url": ""}
+    assert ("fill", "#message", "never") not in fake_pw.actions
+    assert ("screenshot",) not in fake_pw.actions
