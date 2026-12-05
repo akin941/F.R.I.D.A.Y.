@@ -19,6 +19,11 @@ channel/origin and the `personal` scope warning, D9). The D9 amendment
 approval origin, no new decider). Becomes Accepted on the owner's review
 after the Phase 17 closeout. Builds on ADR-001, ADR-003, ADR-004, ADR-010
 (and its Phase 15 amendments for declarative HTTP bridges) and ADR-019.
+**Amended by ADR-022 (Proposed 2026-12-05):** decision 5's "URL hashes
+only" gains one exception — for an `/öğren` URL typed verbatim by the owner
+(rule (a) only), its display form, fetch time and the extracted text's
+sha256 may be stored in `SkillLearnJob` and the learned version's
+provenance.
 
 ## Context
 Friday should have the working tools agent frameworks such as OpenClaw and

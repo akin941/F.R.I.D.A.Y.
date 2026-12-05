@@ -26,6 +26,7 @@ import {
   type SkillVersion,
 } from "@/lib/api/skills";
 import { diffLines } from "@/lib/skills/diff";
+import { ScanFindings } from "./ScanFindings";
 import { cn } from "@/lib/utils";
 
 /**
@@ -132,8 +133,12 @@ export function SkillDetailView({ skillId }: { skillId: string }) {
           version={version}
           current={current}
           busy={busy}
-          onApprove={() =>
-            run(() => approveVersion(version.id, version.sha256), "Onaylandı.", "Onaylanamadı.")
+          onApprove={(acknowledgedScan) =>
+            run(
+              () => approveVersion(version.id, version.sha256, acknowledgedScan),
+              "Onaylandı.",
+              "Onaylanamadı.",
+            )
           }
           onEditApprove={(text) =>
             run(
@@ -154,6 +159,13 @@ export function SkillDetailView({ skillId }: { skillId: string }) {
           </CardHeader>
           <CardContent className="flex flex-col gap-3">
             <pre className="whitespace-pre-wrap rounded-md bg-muted p-3 text-xs">{current.text}</pre>
+            <ScanFindings scan={current.scan} testId="current-scan" />
+            {current.scan?.verdict === "dangerous" ? (
+              <p className="text-sm text-red-700 dark:text-red-400" data-testid="current-scan-blocked">
+                Güncel tarama kuralları bu sürümü tehlikeli buldu: Friday bu beceriyi kullanmıyor.
+                Arşivle ya da temiz bir düzenleme önerip onayla.
+              </p>
+            ) : null}
             <PlaybookProvenance provenance={current.provenance} />
             {skill.status !== "archived" ? (
               <NewVersionForm
@@ -196,12 +208,17 @@ function PendingVersion({
   version: SkillVersion;
   current: SkillVersion | null;
   busy: boolean;
-  onApprove: () => void;
+  onApprove: (acknowledgedScan: string | null) => void;
   onEditApprove: (text: string) => void;
   onReject: () => void;
 }) {
   const [editing, setEditing] = useState(false);
   const [text, setText] = useState(version.text);
+  const [acknowledged, setAcknowledged] = useState(false);
+  const scan = version.scan;
+  const needsAck = scan?.verdict === "warn";
+  const blocked = scan?.verdict === "dangerous";
+  const canApprove = !blocked && (!needsAck || acknowledged);
   const lines = diffLines(current?.text ?? "", version.text);
   const references = Object.keys(version.references ?? {});
   return (
@@ -239,6 +256,19 @@ function PendingVersion({
           <p className="text-xs text-muted-foreground">Ekler: {references.join(", ")}</p>
         ) : null}
         <PlaybookProvenance provenance={version.provenance} />
+        <ScanFindings scan={scan} testId={`scan-${version.version}`} />
+        {needsAck && !editing ? (
+          <label className="flex items-center gap-2 text-sm">
+            <input
+              type="checkbox"
+              checked={acknowledged}
+              disabled={busy}
+              onChange={(event) => setAcknowledged(event.target.checked)}
+              data-testid={`scan-ack-${version.version}`}
+            />
+            Uyarıları okudum
+          </label>
+        ) : null}
         {editing ? (
           <>
             <label htmlFor={`edit-${version.id}`} className="sr-only">
@@ -259,7 +289,11 @@ function PendingVersion({
               Düzenlemeyi onayla
             </Button>
           ) : (
-            <Button type="button" disabled={busy} onClick={onApprove}>
+            <Button
+              type="button"
+              disabled={busy || !canApprove}
+              onClick={() => onApprove(needsAck && scan?.id ? scan.id : null)}
+            >
               Bu sürümü onayla
             </Button>
           )}

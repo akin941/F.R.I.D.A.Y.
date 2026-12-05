@@ -10,14 +10,17 @@ import { PageHeader } from "@/components/ui/page-header";
 import { Textarea } from "@/components/ui/textarea";
 import { VIEW_SCROLL_ROOT } from "@/components/shell/view-scroll";
 import { CuratorPanel } from "@/components/skills/CuratorPanel";
+import { ScanFindings } from "@/components/skills/ScanFindings";
 import { useWorkspace } from "@/contexts/workspace-context";
 import { errorMessage } from "@/lib/api-client";
 import {
   STATUS_LABELS,
   createSkillFromText,
   fetchSkills,
+  scanFromError,
   uploadSkill,
   type SkillList,
+  type SkillScan,
   type SkillStatus,
   type SkillSummary,
 } from "@/lib/api/skills";
@@ -46,6 +49,9 @@ export function SkillsView() {
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  // Phase 18 D2: the last upload's or typed text's scan (a refused text's
+  // findings, or the stored version's warnings).
+  const [lastScan, setLastScan] = useState<SkillScan | null>(null);
   const [draft, setDraft] = useState(NEW_SKILL_TEMPLATE);
   const [file, setFile] = useState<File | null>(null);
   const current = useRef<string | null>(null);
@@ -73,11 +79,15 @@ export function SkillsView() {
     setBusy(true);
     setError(null);
     setNotice(null);
+    setLastScan(null);
     try {
-      await action();
+      const result = await action();
+      const scan = (result as { scan?: SkillScan | null } | null)?.scan ?? null;
+      if (scan && scan.verdict !== "clean") setLastScan(scan);
       setNotice(success);
       await load(workspaceId);
     } catch (err) {
+      setLastScan(scanFromError(err));
       setError(errorMessage(err, failure));
     } finally {
       setBusy(false);
@@ -113,6 +123,7 @@ export function SkillsView() {
           <AlertDescription>{notice}</AlertDescription>
         </Alert>
       ) : null}
+      {lastScan ? <ScanFindings scan={lastScan} testId="last-scan" /> : null}
       {data === null && !error ? <p className="text-sm text-muted-foreground">Yükleniyor…</p> : null}
       {data !== null && data.skills.length === 0 ? (
         <p className="text-sm text-muted-foreground" data-testid="skills-empty">

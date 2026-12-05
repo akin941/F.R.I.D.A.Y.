@@ -4,6 +4,8 @@ the owner sees the full text of every version (that is what they approve)."""
 from rest_framework import serializers
 
 from skills.models import InstructionSkill, InstructionSkillVersion
+from skills.scanner import SCANNER_VERSION
+from skills.selectors import latest_scans
 from skills.skill_md import render_skill_md
 
 TEXT_MAX_CHARS = 200_000
@@ -15,6 +17,9 @@ class SkillTextSerializer(serializers.Serializer):
 
 class DecisionSerializer(serializers.Serializer):
     sha256 = serializers.RegexField(r"^[0-9a-f]{64}$")
+    # Phase 18 D2: the id of the `warn` scan the owner read (required for a
+    # `warn` verdict; a stale id is refused).
+    acknowledged_scan = serializers.UUIDField(required=False, allow_null=True)
 
 
 class RejectSerializer(serializers.Serializer):
@@ -80,7 +85,39 @@ def version_summary(version):
     }
 
 
-def version_payload(version):
+def scan_payload(scan):
+    """A stored scan for the owner's card (Phase 18 D2): verdict, rules'
+    findings (file, line, escaped-on-render excerpt) and whether it was made
+    under the current rules."""
+    if scan is None:
+        return None
+    return {
+        "id": str(scan.pk),
+        "verdict": scan.verdict,
+        "scanner_version": scan.scanner_version,
+        "current": scan.scanner_version == SCANNER_VERSION,
+        "findings": list(scan.findings or []),
+        "created_at": scan.created_at.isoformat(),
+    }
+
+
+def report_payload(report):
+    """An unstored `ScanReport` (a refused text: nothing was inserted)."""
+    if report is None:
+        return None
+    return {
+        "verdict": report.verdict,
+        "scanner_version": report.scanner_version,
+        "findings": report.findings_payload(),
+    }
+
+
+_LOOKUP = object()
+
+
+def version_payload(version, scan=_LOOKUP):
+    if scan is _LOOKUP:
+        scan = latest_scans([version.pk]).get(version.pk)
     return {
         **version_summary(version),
         "skill_id": str(version.skill_id),
@@ -89,6 +126,7 @@ def version_payload(version):
         "references": version.references,
         "text": render_skill_md(version.front_matter, version.body),
         "provenance": version.provenance,
+        "scan": scan_payload(scan),
     }
 
 
@@ -108,11 +146,12 @@ def skill_summary(skill, *, pending=0):
 
 
 def skill_detail(skill):
-    versions = InstructionSkillVersion.objects.filter(skill=skill).order_by("-version")
+    versions = list(InstructionSkillVersion.objects.filter(skill=skill).order_by("-version"))
     pending = sum(1 for v in versions if v.decision == InstructionSkillVersion.Decision.PENDING)
+    scans = latest_scans([v.pk for v in versions])
     return {
         **skill_summary(skill, pending=pending),
-        "versions": [version_payload(version) for version in versions],
+        "versions": [version_payload(version, scans.get(version.pk)) for version in versions],
     }
 
 

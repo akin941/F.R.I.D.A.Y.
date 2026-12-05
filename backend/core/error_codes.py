@@ -113,6 +113,9 @@ DOMAIN_ERROR_CODES = frozenset(
         "skill.invalid_state",
         "skill.limit",
         "skill.name_mismatch",
+        # The static skill scanner (Phase 18 D2, ADR-022).
+        "skill.scan_dangerous",
+        "skill.scan_unacknowledged",
         # Wake-route aliases (Phase 12 branch 3, D8).
         "wake_alias.unknown_route",
         "wake_alias.invalid_length",

@@ -14,8 +14,14 @@ through `for_actor()`; another workspace's row is a 404.
 - `GET  /api/v1/skills/<id>` -- the skill and every version (full text)
 - `POST /api/v1/skills/<id>/versions` `{"text"}` -- an edit = a new version
 - `POST /api/v1/skills/<id>/archive`, `/restore`
-- `POST /api/v1/skills/versions/<id>/approve` `{"sha256"}`
+- `POST /api/v1/skills/versions/<id>/approve` `{"sha256", "acknowledged_scan"?}`
 - `POST /api/v1/skills/versions/<id>/edit-approve` `{"sha256", "text"}`
+
+Phase 18 D2: every version payload carries its latest `scan`. A text the
+scanner finds dangerous is 422 `skill.scan_dangerous` (with the findings;
+nothing inserted). Approving a `warn` version without its scan id is 409
+`skill.scan_unacknowledged` (`version_id`, `sha256`, `scan_id`, `scan`); a
+`warn` edit-approve answers the same 409 for the new pending version.
 - `POST /api/v1/skills/versions/<id>/reject` `{"sha256"?}`
 - `GET  /api/v1/skills/curator[?workspace=]` -- the latest curator run and
   its open archive suggestions (D16)
@@ -48,6 +54,8 @@ from skills.serializers import (
     RejectSerializer,
     SkillTextSerializer,
     curator_run_payload,
+    report_payload,
+    scan_payload,
     skill_detail,
     skill_summary,
     suggestion_payload,
@@ -80,9 +88,33 @@ def _not_found():
     return Response(status=status.HTTP_404_NOT_FOUND)
 
 
+def _unacknowledged(version, scan):
+    """409 `skill.scan_unacknowledged`: the version (pending, kept) and the
+    scan id the owner must acknowledge on approve."""
+    exc = services.SkillScanUnacknowledged(version=version, scan=scan)
+    response = service_error_response(exc, status.HTTP_409_CONFLICT)
+    response.data.update(
+        {
+            "version_id": str(version.pk),
+            "sha256": version.content_sha256,
+            "scan_id": str(scan.pk),
+            "scan": scan_payload(scan),
+        }
+    )
+    return response
+
+
 def _error(exc):
     if isinstance(exc, services.SkillPermissionDenied):
         return service_error_response(exc, status.HTTP_403_FORBIDDEN)
+    if isinstance(exc, services.SkillScanDangerous):
+        # Phase 18 D2: nothing was inserted; the owner sees why.
+        response = service_error_response(exc, status.HTTP_422_UNPROCESSABLE_ENTITY)
+        response.data["reason"] = exc.reason
+        response.data["scan"] = report_payload(exc.report)
+        return response
+    if isinstance(exc, services.SkillScanUnacknowledged):
+        return _unacknowledged(exc.version, exc.scan)
     response = service_error_response(exc, status.HTTP_400_BAD_REQUEST)
     reason = getattr(exc, "reason", "")
     if reason:
@@ -267,6 +299,7 @@ class VersionApproveView(APIView):
                 channel=request_channel(request),
                 version=version,
                 expected_sha256=serializer.validated_data["sha256"],
+                acknowledged_scan=serializer.validated_data.get("acknowledged_scan"),
             )
         except (services.SkillServiceError, services.SkillPermissionDenied) as exc:
             return _error(exc)
@@ -292,6 +325,10 @@ class VersionEditApproveView(APIView):
             )
         except (services.SkillServiceError, services.SkillPermissionDenied) as exc:
             return _error(exc)
+        if isinstance(version, services.ScanAcknowledgementRequired):
+            # Phase 18 D2: a `warn` edit was stored `pending` (committed);
+            # the owner approves it with `acknowledged_scan`.
+            return _unacknowledged(version.version, version.scan)
         return Response(version_payload(version))
 
 

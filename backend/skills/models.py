@@ -154,6 +154,53 @@ class InstructionSkillVersion(WorkspaceScopedModel, TimestampedModel):
         return f"{self.skill_id} v{self.version}"
 
 
+class SkillVersionScan(WorkspaceScopedModel, TimestampedModel):
+    """One static scan of one skill version (Phase 18 D2, ADR-022).
+
+    Versions are immutable, so a scan is its own row: at most one per
+    (version, `scanner_version`). The ingest scan (`skills.scanner`, raw
+    text) is written with the version in the same transaction; a re-scan
+    under a newer `SCANNER_VERSION` (the `scan_usable` beat, or the
+    pre-approve re-scan) adds a row. **Append-only**: a stored scan never
+    changes and is never deleted. `findings` is the scanner's list of
+    `{rule, severity, file, line, excerpt}` (excerpt <= 80 chars). No
+    `dangerous` row ever has a version: a dangerous text is never inserted
+    (only an existing version re-scanned under newer rules can turn
+    `dangerous`, and that blocks it from every turn)."""
+
+    class Verdict(models.TextChoices):
+        CLEAN = "clean"
+        WARN = "warn"
+        DANGEROUS = "dangerous"
+
+    version = models.ForeignKey(
+        InstructionSkillVersion, on_delete=models.PROTECT, related_name="scans"
+    )
+    scanner_version = models.PositiveIntegerField()
+    verdict = models.CharField(max_length=16, choices=Verdict.choices)
+    findings = models.JSONField(default=list, blank=True)
+
+    class Meta:
+        ordering = ["-created_at"]
+        constraints = [
+            models.UniqueConstraint(
+                fields=["version", "scanner_version"], name="skills_version_scan_once_per_rules"
+            )
+        ]
+        indexes = [models.Index(fields=["version", "-created_at"])]
+
+    def save(self, *args, **kwargs):
+        if not self._state.adding:
+            raise VersionImmutable("A stored scan never changes; scan again.")
+        super().save(*args, **kwargs)
+
+    def delete(self, *args, **kwargs):
+        raise VersionImmutable("Skill scans are never deleted.")
+
+    def __str__(self):
+        return f"{self.version_id} scan v{self.scanner_version} {self.verdict}"
+
+
 class SkillCuratorRun(WorkspaceScopedModel, TimestampedModel):
     """One weekly curator pass over a workspace (Phase 12 D16): at most one
     per workspace per ISO week (`week`, e.g. `2026-W47`).

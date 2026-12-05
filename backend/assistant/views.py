@@ -487,18 +487,24 @@ class ConversationMessageListView(APIView):
                 connector_turn=connector_turn,
                 context_report=turn_report or None,
             )
-            gateway_stream, usage_holder, memory_ids, chunk_ids, overlay_source_workspaces = (
-                build_gateway_stream(
-                    conversation,
-                    actor=request.user,
-                    content=turn_content,
-                    channel=channel,
-                    intent=classification["intent"],
-                    connector_turn=connector_turn,
-                    report_extra=turn_report or None,
-                    skill_turn=skill_turn,
+            if skill_turn.blocked_reply:
+                # Phase 18 D2: the forced skill's latest scan is dangerous --
+                # Friday's template, no chat completion, no skill text.
+                gateway_stream, usage_holder = static_reply_stream(skill_turn.blocked_reply), {}
+                memory_ids, chunk_ids, overlay_source_workspaces = [], [], {}
+            else:
+                gateway_stream, usage_holder, memory_ids, chunk_ids, overlay_source_workspaces = (
+                    build_gateway_stream(
+                        conversation,
+                        actor=request.user,
+                        content=turn_content,
+                        channel=channel,
+                        intent=classification["intent"],
+                        connector_turn=connector_turn,
+                        report_extra=turn_report or None,
+                        skill_turn=skill_turn,
+                    )
                 )
-            )
         route_name = routed.route if routed is not None else None
         if typed_direct is not None and home_direct:
             # The typed home step answered: recorded as the home route (a

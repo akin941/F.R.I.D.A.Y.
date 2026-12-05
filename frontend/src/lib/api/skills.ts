@@ -26,6 +26,32 @@ export interface SkillVersionSummary {
   decided_at: string | null;
 }
 
+/**
+ * Phase 18 D2: the static scanner's verdict on a version. `dangerous` text is
+ * never stored (the server refuses it with `skill.scan_dangerous` and the
+ * findings); a `warn` version is approved only with its scan id
+ * acknowledged ("Uyarıları okudum").
+ */
+export type ScanVerdict = "clean" | "warn" | "dangerous";
+
+export interface ScanFinding {
+  rule: string;
+  severity: "warn" | "dangerous";
+  file: string;
+  line: number;
+  /** <= 80 chars, invisible characters as U+XXXX; rendered as text only. */
+  excerpt: string;
+}
+
+export interface SkillScan {
+  id?: string;
+  verdict: ScanVerdict;
+  scanner_version: number;
+  current?: boolean;
+  findings: ScanFinding[];
+  created_at?: string;
+}
+
 export interface SkillVersion extends SkillVersionSummary {
   skill_id: string;
   front_matter: Record<string, unknown>;
@@ -33,6 +59,39 @@ export interface SkillVersion extends SkillVersionSummary {
   references: Record<string, string>;
   text: string;
   provenance: Record<string, unknown>;
+  scan: SkillScan | null;
+}
+
+export const VERDICT_LABELS: Record<ScanVerdict, string> = {
+  clean: "Tarama temiz",
+  warn: "Tarama uyarıları var",
+  dangerous: "Tarama: tehlikeli",
+};
+
+/** Each scanner rule in Friday's words (closed rule ids, `skills/scanner.py`). */
+export const SCAN_RULE_LABELS: Record<string, string> = {
+  exfiltration: "Veriyi dışarı gönderme",
+  credential_access: "Parola, anahtar ya da çerez okuma",
+  destructive: "Yıkıcı komut",
+  pipe_to_shell: "İndirileni doğrudan çalıştırma",
+  invisible_unicode: "Görünmeyen karakter",
+  injection_marker: "Talimatları ele geçirme ifadesi",
+  encoded_blob: "Kodlanmış uzun veri",
+  oversized: "Çok uzun dosya",
+  shell_code_block: "Kabuk kodu bloğu",
+  package_install: "Paket kurulumu",
+  sudo: "Yönetici yetkisi (sudo)",
+  url: "Bağlantı",
+  hidden_markdown: "Gizli içerik (HTML yorumu)",
+  credential_word: "Parola/anahtar sözcüğü",
+  mixed_script: "Karışık alfabe (benzer harf)",
+  foreign_key_dropped: "Başka biçimden gelen alan atıldı",
+  invisible_stripped: "Görünmeyen karakter temizlendi",
+  third_party_injection_text: "Alıntılanan sayfada talimat ifadesi",
+};
+
+export function scanRuleLabel(rule: string): string {
+  return SCAN_RULE_LABELS[rule] ?? rule;
 }
 
 export interface SkillSummary {
@@ -104,8 +163,26 @@ export function proposeVersion(skillId: string, text: string): Promise<SkillVers
   return apiPostJson(`/api/skills/${id(skillId)}/versions`, { text });
 }
 
-export function approveVersion(versionId: string, sha256: string): Promise<SkillVersion> {
-  return apiPostJson(`/api/skills/versions/${id(versionId)}/approve`, { sha256 });
+export function approveVersion(
+  versionId: string,
+  sha256: string,
+  acknowledgedScan?: string | null,
+): Promise<SkillVersion> {
+  const body: Record<string, string> = { sha256 };
+  if (acknowledgedScan) body.acknowledged_scan = acknowledgedScan;
+  return apiPostJson(`/api/skills/versions/${id(versionId)}/approve`, body);
+}
+
+/** The scan carried by a refused text's error body (`skill.scan_dangerous`). */
+export function scanFromError(err: unknown): SkillScan | null {
+  if (!err || typeof err !== "object" || !("body" in err)) return null;
+  const body = (err as { body: unknown }).body;
+  if (!body || typeof body !== "object") return null;
+  const scan = (body as Record<string, unknown>).scan;
+  if (!scan || typeof scan !== "object") return null;
+  const candidate = scan as Partial<SkillScan>;
+  if (typeof candidate.verdict !== "string" || !Array.isArray(candidate.findings)) return null;
+  return candidate as SkillScan;
 }
 
 export function editAndApprove(versionId: string, sha256: string, text: string): Promise<SkillVersion> {

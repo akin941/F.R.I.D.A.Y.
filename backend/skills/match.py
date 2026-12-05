@@ -54,6 +54,9 @@ OUTCOME_NO_PROMPT = "no_prompt"
 OUTCOME_FORCED = "forced"
 OUTCOME_FORCED_UNKNOWN = "forced_unknown"
 OUTCOME_NO_SKILLS = "no_skills"
+# Phase 18 D2: the skill's current version's latest stored scan is
+# `dangerous` (a rule bump after approval). Read, never computed here.
+OUTCOME_SCAN_BLOCKED = "scan_blocked"
 
 SKILL_FRAMING = (
     "\n\nThe block below holds owner-approved instructions for this kind of "
@@ -131,20 +134,42 @@ def _selected(skill, outcome, *, called):
 
 
 def forced_selection(*, actor, workspace, name):
-    """A `skill.<name>` wake route or a `/skill <name>` prefix: no call."""
+    """A `skill.<name>` wake route or a `/skill <name>` prefix: no call.
+    A skill whose current version's latest scan is `dangerous` is not used
+    (outcome `scan_blocked`, the skill named so the reply can link it)."""
     skill = selectors.usable_skill_by_name(actor, workspace, name)
     if skill is None:
         return SkillSelection(
             outcome=OUTCOME_FORCED_UNKNOWN,
             report={"outcome": OUTCOME_FORCED_UNKNOWN, "called": False},
         )
+    if selectors.scan_blocked_version_ids([skill.current_version_id]):
+        return SkillSelection(
+            skill=skill,
+            outcome=OUTCOME_SCAN_BLOCKED,
+            report={"outcome": OUTCOME_SCAN_BLOCKED, "called": False},
+        )
     return _selected(skill, OUTCOME_FORCED, called=False)
 
 
 def match_skill(*, actor, workspace, content, voice, personal_data, context_report=None):
     """One `skills.match` call over the workspace's usable skills, or none
-    when there are none. Never raises for a model or gateway failure."""
+    when there are none. Never raises for a model or gateway failure.
+    Skills whose current version's latest stored scan is `dangerous` are
+    never candidates (Phase 18 D2; read only -- the hot path never scans)."""
     skills = selectors.usable_skills(actor, workspace)
+    blocked = selectors.scan_blocked_version_ids([s.current_version_id for s in skills])
+    if blocked:
+        skills = [s for s in skills if s.current_version_id not in blocked]
+        if not skills:
+            return SkillSelection(
+                outcome=OUTCOME_SCAN_BLOCKED,
+                report={
+                    "outcome": OUTCOME_SCAN_BLOCKED,
+                    "called": False,
+                    "scan_blocked": len(blocked),
+                },
+            )
     if not skills:
         return SkillSelection(outcome=OUTCOME_NO_SKILLS, report={})
     prompt_version = _prompt_version()

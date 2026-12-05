@@ -41,6 +41,16 @@ the whole upload. Nothing here executes, imports or writes anything.
 
 Errors are `SkillParseError` / `SkillBundleError` with a closed `code`;
 the messages never echo the refused content.
+
+**Scan (Phase 18 D2).** `parse_skill_md` runs the static scanner
+(`skills.scanner`, `raw=True`) over the text and every reference exactly as
+received -- **before** `strip_invisible` -- and carries the report on
+`ParsedSkill.scan`; the clean text is then parsed as before. Every proposer
+reaches `skills.services.create_version` with a `ParsedSkill`, which refuses
+a `dangerous` report before any insert. An upload (`read_bundle`) also
+drops the closed list of foreign front-matter keys (`FOREIGN_KEYS`, e.g. an
+OpenClaw/Hermes `version` or `tags`) with a `foreign_key_dropped` warn
+finding; permission keys stay refused.
 """
 
 from __future__ import annotations
@@ -55,6 +65,8 @@ import zipfile
 from dataclasses import dataclass, field
 
 from django.conf import settings
+
+from skills import scanner
 
 NAME_RE = re.compile(r"^[a-z][a-z0-9-]{1,63}$")
 _KEY_RE = re.compile(r"^[A-Za-z][A-Za-z0-9_-]{0,63}$")
@@ -90,6 +102,13 @@ PERMISSION_KEYS = frozenset(
         "commands",
         "hosts",
     }
+)
+
+# Phase 18 D2 import normalisation (upload only): foreign front-matter keys
+# other skill formats carry, dropped with a `foreign_key_dropped` warning.
+# Any other key stays `unknown_key`; permission keys stay refused.
+FOREIGN_KEYS = frozenset(
+    {"version", "tags", "author", "homepage", "repository", "keywords", "category", "emoji"}
 )
 
 MAX_DESCRIPTION_CHARS = 1024
@@ -175,6 +194,9 @@ class ParsedSkill:
     metadata: dict = field(default_factory=dict)
     body: str = ""
     references: dict = field(default_factory=dict)
+    # The ingest scan of the raw text (Phase 18 D2); not part of the
+    # version's identity (`content_sha256`).
+    scan: scanner.ScanReport | None = field(default=None, compare=False)
 
     @property
     def front_matter(self) -> dict:
@@ -294,12 +316,19 @@ def _check_key_shape(key: str) -> None:
         raise SkillParseError("yaml_feature_refused", "YAML features are not supported.")
 
 
-def parse_front_matter(lines: list[str]) -> dict:
+def parse_front_matter(lines: list[str], *, dropped: list | None = None) -> dict:
+    """`dropped`, when given (an upload), collects `(key, line_index)` for
+    each `FOREIGN_KEYS` key, which is skipped (with its indented lines)
+    instead of refused as `unknown_key`."""
     result: dict = {}
     metadata_open = False
-    for raw_line in lines:
+    skipping_foreign = False
+    for index, raw_line in enumerate(lines):
         if not raw_line.strip() or raw_line.lstrip().startswith("#"):
             continue
+        if skipping_foreign and raw_line[:1] in (" ", "\t"):
+            continue
+        skipping_foreign = False
         if "\t" in raw_line[: len(raw_line) - len(raw_line.lstrip())]:
             raise SkillParseError("yaml_feature_refused", "Tabs are not allowed for indentation.")
         stripped = raw_line.strip()
@@ -332,6 +361,10 @@ def parse_front_matter(lines: list[str]) -> dict:
             raise SkillParseError("invalid_line", "A front-matter key is malformed.")
         if _is_permission_key(key):
             raise SkillParseError("permission_key_refused", "Permission keys are refused.")
+        if key not in ALLOWED_KEYS and dropped is not None and key.lower() in FOREIGN_KEYS:
+            dropped.append((key, index))
+            skipping_foreign = True
+            continue
         if key not in ALLOWED_KEYS:
             raise SkillParseError("unknown_key", "Unknown front-matter key.")
         if key in result:
@@ -346,10 +379,35 @@ def parse_front_matter(lines: list[str]) -> dict:
     return result
 
 
-def parse_skill_md(text, *, references=None) -> ParsedSkill:
-    """Parse and validate one SKILL.md; raises `SkillParseError`."""
+def scan_raw(text, references=None, *, third_party_refs=frozenset()) -> scanner.ScanReport:
+    """The ingest scan (`raw=True`) of a SKILL.md text and its references
+    exactly as received."""
+    files = {scanner.SKILL_FILE: text}
+    for path, content in (references or {}).items():
+        if isinstance(path, str) and path != scanner.SKILL_FILE and isinstance(content, str):
+            files[path] = content
+    return scanner.scan(
+        files,
+        raw=True,
+        max_lines=int(settings.SKILLS_SCAN_MAX_LINES),
+        third_party=third_party_refs,
+    )
+
+
+def parse_skill_md(
+    text, *, references=None, normalize_foreign=False, third_party_refs=frozenset()
+) -> ParsedSkill:
+    """Parse and validate one SKILL.md; raises `SkillParseError`.
+
+    The raw text and references are scanned first (Phase 18 D2) and the
+    report is carried on `ParsedSkill.scan`. `normalize_foreign` (uploads
+    only) drops `FOREIGN_KEYS` with a warning. `third_party_refs` names
+    reference paths holding third-party text (the learn path,
+    `feat/p18-learn`; no caller passes it yet): the scanner's third-party
+    rules apply to those files only."""
     if not isinstance(text, str):
         raise SkillParseError("encoding", "SKILL.md is not text.")
+    report = scan_raw(text, references, third_party_refs=third_party_refs)
     text = strip_invisible(text)
     lines = text.split("\n")
     if not lines or lines[0].strip() != "---":
@@ -358,7 +416,13 @@ def parse_skill_md(text, *, references=None) -> ParsedSkill:
         end = next(index for index in range(1, len(lines)) if lines[index].strip() == "---")
     except StopIteration:
         raise SkillParseError("missing_front_matter", "The front matter is not closed.") from None
-    front = parse_front_matter(lines[1:end])
+    dropped: list | None = [] if normalize_foreign else None
+    front = parse_front_matter(lines[1:end], dropped=dropped)
+    if dropped:
+        report = report.with_findings(
+            scanner.finding("foreign_key_dropped", line=index + 2, excerpt=key)
+            for key, index in dropped
+        )
     body = "\n".join(lines[end + 1 :]).strip("\n")
     first_body_line = next((line.strip() for line in body.split("\n") if line.strip()), "")
     if first_body_line == "---":
@@ -398,6 +462,7 @@ def parse_skill_md(text, *, references=None) -> ParsedSkill:
         metadata=dict(front.get("metadata") or {}),
         body=body,
         references=clean_references,
+        scan=report,
     )
 
 
@@ -480,7 +545,7 @@ def read_bundle(data: bytes, *, filename: str = "SKILL.md") -> ParsedSkill:
             raise SkillBundleError("bundle_refused", "Upload a SKILL.md or a .zip bundle.")
         if _looks_binary(bytes(data)):
             raise SkillBundleError("bundle_refused", "The file is not text.")
-        return parse_skill_md(_decode(bytes(data)))
+        return parse_skill_md(_decode(bytes(data)), normalize_foreign=True)
     return _read_zip(bytes(data))
 
 
@@ -541,4 +606,5 @@ def _read_zip(data: bytes) -> ParsedSkill:
             references[info.filename] = _decode(raw)
     if _looks_binary(skill_bytes):
         raise SkillBundleError("bundle_refused", "SKILL.md is not text.")
-    return parse_skill_md(_decode(skill_bytes), references=references)
+    # Decoded, not yet stripped: `parse_skill_md` scans the raw text first.
+    return parse_skill_md(_decode(skill_bytes), references=references, normalize_foreign=True)

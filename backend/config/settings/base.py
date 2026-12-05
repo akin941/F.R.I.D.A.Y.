@@ -1482,6 +1482,10 @@ SKILLS_PLAYBOOK_MAX_STEPS = env.int("SKILLS_PLAYBOOK_MAX_STEPS", default=12)
 SKILLS_PLAYBOOK_MIN_QUOTE_CHARS = env.int("SKILLS_PLAYBOOK_MIN_QUOTE_CHARS", default=8)
 # At most this many skill versions attached to one implementation job.
 SKILLS_ATTACH_MAX = env.int("SKILLS_ATTACH_MAX", default=5)
+# Phase 18 D2 (ADR-022): the static skill scanner refuses (`oversized`,
+# dangerous) any SKILL.md or reference with more than this many lines; the
+# byte caps stay the bundle reader's.
+SKILLS_SCAN_MAX_LINES = env.int("SKILLS_SCAN_MAX_LINES", default=2000)
 
 # A value WE choose and register with Telegram via `setWebhook`
 # (`manage.py register_telegram_webhook`) -- Telegram echoes it back on
