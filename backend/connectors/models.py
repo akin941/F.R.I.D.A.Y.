@@ -189,6 +189,12 @@ class ConnectorAsyncRead(WorkspaceScopedModel, TimestampedModel):
     result_text = models.TextField(blank=True, default="")
     result_size = models.PositiveIntegerField(default=0)
     truncated = models.BooleanField(default=False)
+    # Phase 17 D4: the starting turn's opaque conversation id (a context
+    # read only, "" otherwise) for the policy's `remember` hook, and the
+    # Friday-authored references the bridge returned (a `BrowserCapture`
+    # id), shown to the owner beside the follow-up -- never model input.
+    conversation_id = models.CharField(max_length=64, blank=True, default="")
+    attachments = models.JSONField(default=list, blank=True)
 
     class Meta:
         indexes = [
@@ -492,6 +498,8 @@ class WebSeenUrl(WorkspaceScopedModel):
     class Source(models.TextChoices):
         SEARCH = "search", "web_search"
         FETCH = "fetch", "web_fetch"
+        # Phase 17 D4: the links a `browser_read` listed.
+        BROWSER = "browser", "browser_read"
 
     conversation_id = models.CharField(max_length=64)
     url_digest = models.CharField(max_length=64)
@@ -509,3 +517,62 @@ class WebSeenUrl(WorkspaceScopedModel):
     def __repr__(self):
         # Never the digest: it is a fingerprint of a URL the owner read.
         return f"<WebSeenUrl {self.source} {self.seen_at:%Y-%m-%d %H:%M}>"
+
+
+BROWSER_HOST_MAX_CHARS = 253
+
+
+class BrowserAllowedHost(WorkspaceScopedModel, TimestampedModel):
+    """One host the owner lets Friday's browser reach (Phase 17 D4,
+    ADR-021 decision 6).
+
+    Edited only by the installation owner over the web, personal workspace
+    only (`connectors.browser_hosts`, audited `connector.browser_host_*`
+    with the host). `browser_read`/`browser_screenshot` refuse a URL whose
+    host is not covered, and the worker hands the live list to the
+    `egress-proxy` sidecar with each call: the proxy refuses every other
+    host -- subresources included -- and every non-public address. A row
+    covers its own host, plus its subdomains when `include_subdomains`.
+    Deleting is the ADR-009 trash move."""
+
+    host = models.CharField(max_length=BROWSER_HOST_MAX_CHARS)
+    include_subdomains = models.BooleanField(default=False)
+    created_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL, on_delete=models.PROTECT, related_name="+"
+    )
+    deleted_at = models.DateTimeField(null=True, blank=True, db_index=True)
+
+    objects = LiveWorkspaceScopedManager()
+    all_objects = WorkspaceScopedManager()
+
+    class Meta:
+        ordering = ["host"]
+        constraints = [
+            models.UniqueConstraint(
+                fields=["workspace", "host"], name="connectors_browserallowedhost_unique"
+            ),
+        ]
+
+    def __str__(self):
+        return self.host
+
+
+class BrowserCapture(WorkspaceScopedModel, TimestampedModel):
+    """One PNG screenshot `browser_screenshot` took (Phase 17 D4): shown to
+    the owner in the chat (`GET /api/v1/connectors/browser/captures/<id>`,
+    own workspace only), **never** to a model -- the read's model text is
+    only "ekran görüntüsü alındı" (no vision path in v1). At most
+    `connectors.bridges.browser.MAX_PNG_BYTES`; only the page's host is
+    kept beside it. Deleted after `connectors.browser_hosts.CAPTURE_RETENTION`
+    (7 days) by the `connectors.tasks.purge_browser_captures_task` beat."""
+
+    host = models.CharField(max_length=BROWSER_HOST_MAX_CHARS)
+    image = models.BinaryField()
+    size = models.PositiveIntegerField()
+    sha256 = models.CharField(max_length=64)
+
+    class Meta:
+        indexes = [models.Index(fields=["created_at"])]
+
+    def __repr__(self):
+        return f"<BrowserCapture {self.pk} {self.size}B>"

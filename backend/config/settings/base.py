@@ -1569,3 +1569,38 @@ WEB_SEARCH_TIMEOUT_SECONDS = env.int("WEB_SEARCH_TIMEOUT_SECONDS", default=10)
 WEB_FETCH_PER_HOUR = env.int("WEB_FETCH_PER_HOUR", default=60)
 if WEB_FETCH_PER_HOUR < 1:
     raise ImproperlyConfigured("WEB_FETCH_PER_HOUR must be at least 1.")
+
+# --- Browser (Phase 17 D4, ADR-021 decision 6) ---
+# The `browser` connector's async reads ask the `browser` sidecar (compose
+# profile `browser`, off by default) over the internal `browser` network;
+# the browser's only way out is the `egress-proxy` sidecar, which enforces
+# the owner allowlist per call. Both URLs: http:// on loopback or their own
+# compose service only (the Signal D5 rule).
+BROWSER_URL = env("BROWSER_URL", default="http://browser:8080")
+try:
+    sidecar_base_url(BROWSER_URL, service="browser", default_port=8080)
+except SidecarUrlRefused as exc:
+    raise ImproperlyConfigured(
+        f"BROWSER_URL must be http:// on loopback or the `browser` service ({exc})."
+    ) from None
+BROWSER_PROXY_URL = env("BROWSER_PROXY_URL", default="http://egress-proxy:3128")
+try:
+    sidecar_base_url(BROWSER_PROXY_URL, service="egress-proxy", default_port=3128)
+except SidecarUrlRefused as exc:
+    raise ImproperlyConfigured(
+        f"BROWSER_PROXY_URL must be http:// on loopback or the `egress-proxy` service ({exc})."
+    ) from None
+# Shared secrets, env only (`make secrets`), set for the worker and their
+# own sidecar only (compose): the browser service's bearer and the proxy's
+# call-registration bearer. Empty -> the browser reads fail `not_configured`.
+BROWSER_SERVICE_TOKEN = env("BROWSER_SERVICE_TOKEN", default="")
+BROWSER_PROXY_TOKEN = env("BROWSER_PROXY_TOKEN", default="")
+# One browser call's deadline in seconds (the shape caps it at 30).
+BROWSER_TIMEOUT_SECONDS = env.int("BROWSER_TIMEOUT_SECONDS", default=30)
+if not 1 <= BROWSER_TIMEOUT_SECONDS <= 30:
+    raise ImproperlyConfigured("BROWSER_TIMEOUT_SECONDS must be between 1 and 30.")
+# Browser calls per workspace per hour (fixed window; more fail
+# `rate_limited`, and a cache outage refuses).
+BROWSER_PER_HOUR = env.int("BROWSER_PER_HOUR", default=30)
+if BROWSER_PER_HOUR < 1:
+    raise ImproperlyConfigured("BROWSER_PER_HOUR must be at least 1.")

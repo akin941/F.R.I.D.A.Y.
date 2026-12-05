@@ -17,6 +17,13 @@ minutes) is not run in the chat request thread:
    `timed_out`. Never retried: a second delivery finds the row claimed.
    One `connector.read` audit row (`mode=async`), never arguments or
    content. Then `tools.registry.notify_async_read(handle)`.
+   A read with `accepts_context` (Phase 17 D4, the browser) runs its
+   `context_check` at start, after the serializer and before any row (a
+   refusal is audited and creates nothing); the start keeps only the
+   turn's opaque `conversation_id` on the row, and the worker hands it to
+   the policy's `remember` hook on an ok result. A native bridge's
+   `attachments` (a stored `BrowserCapture`'s id) are kept on the row and
+   returned with the result -- never model input.
 3. **Recovery** (`recover_async_reads`, every minute): a `pending` row whose
    dispatch was lost is re-published (it was never sent) until its
    deadline, then `failed`/`dispatch_lost`; a `running` row past its
@@ -56,6 +63,7 @@ from tools.registry import (
     AsyncReadOutcome,
     ReadResult,
     ReadToolError,
+    ToolCallContext,
     notify_async_read,
 )
 
@@ -96,7 +104,33 @@ def _audit(*, actor, workspace, binding, metadata):
     )
 
 
-def start_async_read(manifest, policy, *, workspace, actor, args, channel):
+CONVERSATION_ID_MAX_CHARS = 64
+MAX_ATTACHMENTS = 4
+ATTACHMENT_KINDS = frozenset({"browser_capture"})
+
+
+def _conversation_id(context) -> str:
+    value = str(getattr(context, "conversation_id", "") or "")
+    return value if len(value) <= CONVERSATION_ID_MAX_CHARS else ""
+
+
+def clean_attachments(values) -> list:
+    """Only Friday's own `{"kind", "id"}` references survive (closed kinds,
+    a UUID id), at most `MAX_ATTACHMENTS`."""
+    clean = []
+    for value in values or ():
+        if not isinstance(value, dict) or value.get("kind") not in ATTACHMENT_KINDS:
+            continue
+        parsed = _uuid_or_none(value.get("id"))
+        if parsed is None:
+            continue
+        clean.append({"kind": value["kind"], "id": str(parsed)})
+        if len(clean) >= MAX_ATTACHMENTS:
+            break
+    return clean
+
+
+def start_async_read(manifest, policy, *, workspace, actor, args, channel, context=None):
     """`ReadToolSpec.start_async` of an async connector read (see module
     docstring). Raises `ReadToolError` on any refusal."""
     deny_if_unattended("connector_read", subject=getattr(policy, "name", None))
@@ -121,6 +155,10 @@ def start_async_read(manifest, policy, *, workspace, actor, args, channel):
             channel=channel,
             audit=audit,
         )
+        if policy.accepts_context and policy.context_check is not None:
+            # Refused here, no row and no dispatch (e.g. the browser's URL
+            # provenance rule or its owner allowlist).
+            policy.context_check(workspace, actor, clean, context)
     except ReadToolError as exc:
         audit["outcome"] = exc.code
         _audit(actor=actor, workspace=workspace, binding=binding, metadata=audit)
@@ -138,6 +176,7 @@ def start_async_read(manifest, policy, *, workspace, actor, args, channel):
             arguments=clean,
             arguments_sha256=arguments_digest(clean),
             data_class=data_class,
+            conversation_id=_conversation_id(context) if policy.accepts_context else "",
         )
         read_id = str(row.id)
         transaction.on_commit(lambda: dispatch_async_read(read_id))
@@ -172,6 +211,7 @@ def fetch_async_read(handle):
             size=row.result_size,
             truncated=row.truncated,
             data_class=row.data_class,
+            attachments=tuple(clean_attachments(row.attachments)),
         )
     return AsyncReadOutcome(
         status=status, result=result, error_code=row.error_code, data_class=row.data_class
@@ -247,6 +287,16 @@ def execute_claimed_read(row):
         return _finish(row, status=status, error_code=exc.code, started=started)
     if result.is_error:
         return _finish(row, status=Status.FAILED, error_code="tool_error", started=started)
+    if policy.accepts_context and policy.remember is not None and result.structured is not None:
+        # Phase 17 D4: the turn's conversation id, kept at start, scopes
+        # what the result makes fetchable later (the hook swallows its own
+        # database failures and then fails closed).
+        policy.remember(
+            row.workspace,
+            row.requested_by,
+            result.structured,
+            ToolCallContext(conversation_id=row.conversation_id),
+        )
     text, size, truncated = compose_result_text(result.texts, result.structured)
     return _finish(
         row,
@@ -255,10 +305,13 @@ def execute_claimed_read(row):
         text=strip_invisible_formatting(text.replace("\r", "")),
         size=size,
         truncated=truncated,
+        attachments=clean_attachments(getattr(result, "attachments", ())),
     )
 
 
-def _finish(row, *, status, started, error_code="", text="", size=0, truncated=False):
+def _finish(
+    row, *, status, started, error_code="", text="", size=0, truncated=False, attachments=None
+):
     """Terminal write for a `running` row (fenced on `running`), its audit
     row and the listeners' notification after commit. Returns whether this
     call ended the row."""
@@ -271,7 +324,13 @@ def _finish(row, *, status, started, error_code="", text="", size=0, truncated=F
         if locked is None:
             return False
         _terminal_write(
-            locked, status=status, error_code=error_code, text=text, size=size, truncated=truncated
+            locked,
+            status=status,
+            error_code=error_code,
+            text=text,
+            size=size,
+            truncated=truncated,
+            attachments=attachments,
         )
         _audit(
             actor=locked.requested_by,
@@ -295,8 +354,11 @@ def _finish(row, *, status, started, error_code="", text="", size=0, truncated=F
     return True
 
 
-def _terminal_write(row, *, status, error_code="", text="", size=0, truncated=False):
+def _terminal_write(
+    row, *, status, error_code="", text="", size=0, truncated=False, attachments=None
+):
     row.status = status
+    row.attachments = list(attachments or [])
     row.error_code = error_code
     row.result_text = text
     row.result_size = size
@@ -313,6 +375,7 @@ def _terminal_write(row, *, status, error_code="", text="", size=0, truncated=Fa
             "truncated",
             "finished_at",
             "arguments",
+            "attachments",
             "updated_at",
         ]
     )

@@ -6,6 +6,7 @@ import { useState } from "react";
 import { HomeDirectSettings } from "@/components/connectors/HomeDirectSettings";
 import { CredentialsPanel } from "@/components/connectors/CredentialsPanel";
 import { FeedsPanel } from "@/components/connectors/FeedsPanel";
+import { BrowserHostsPanel } from "@/components/connectors/BrowserHostsPanel";
 import { HomeEntitiesEditor } from "@/components/connectors/HomeEntitiesEditor";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -266,6 +267,9 @@ function ConnectorsForWorkspace({ workspaceId, personal = false }: { workspaceId
       ) : null}
       {personal && query.data?.some((b) => b.connector === "feeds" && b.bindable) ? (
         <FeedsPanel workspaceId={workspaceId} />
+      ) : null}
+      {personal && query.data?.some((b) => b.connector === "browser" && b.bindable) ? (
+        <BrowserHostsPanel workspaceId={workspaceId} />
       ) : null}
       {personal ? <CredentialsPanel workspaceId={workspaceId} /> : null}
       <RecentReads workspaceId={workspaceId} />

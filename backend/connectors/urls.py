@@ -1,6 +1,10 @@
 from django.urls import path
 
 from connectors.views import (
+    BrowserCaptureView,
+    BrowserHostDetailView,
+    BrowserHostListView,
+    BrowserHostRestoreView,
     ConnectorBindingDetailView,
     ConnectorBindingListView,
     ConnectorRecentReadsView,
@@ -28,6 +32,23 @@ urlpatterns = [
         "connectors/feeds/<uuid:feed_id>/restore",
         FeedRestoreView.as_view(),
         name="connector-feed-restore",
+    ),
+    # Phase 17 D4: the browser allowlist and the screenshots.
+    path("connectors/browser/hosts", BrowserHostListView.as_view(), name="connector-browser-hosts"),
+    path(
+        "connectors/browser/hosts/<uuid:host_id>",
+        BrowserHostDetailView.as_view(),
+        name="connector-browser-host-detail",
+    ),
+    path(
+        "connectors/browser/hosts/<uuid:host_id>/restore",
+        BrowserHostRestoreView.as_view(),
+        name="connector-browser-host-restore",
+    ),
+    path(
+        "connectors/browser/captures/<uuid:capture_id>",
+        BrowserCaptureView.as_view(),
+        name="connector-browser-capture",
     ),
     # Phase 15 D2: the credential vault.
     path("connectors/credentials", CredentialListView.as_view(), name="connector-credentials"),

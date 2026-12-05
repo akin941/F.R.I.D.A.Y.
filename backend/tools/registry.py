@@ -345,6 +345,11 @@ class ReadResult:
     size: int = 0
     truncated: bool = False
     data_class: str = ""
+    # Phase 17 D4: Friday-authored references to something the read stored
+    # for the owner to see (`{"kind": "browser_capture", "id": "<uuid>"}`),
+    # never content and never part of a prompt: the follow-up copies them
+    # into the message's `connector_reads` bookkeeping for the chat to show.
+    attachments: tuple = ()
 
 
 @dataclass(frozen=True)

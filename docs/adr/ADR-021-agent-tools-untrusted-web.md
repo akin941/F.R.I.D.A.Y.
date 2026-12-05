@@ -6,7 +6,8 @@ Proposed 2026-12-05 — drafted with Phase 17 branch 2
 (`docs/prompts/phase-17-agent-tools/brief.md`, owner decisions v2-d2 "code
 only through a sandbox, gated" and v2-d6 "SearXNG sidecar locally first").
 This first version records the **web** decisions (brief D2 web search,
-D3 web fetch). Branches 4–8 amend it in the same branch that lands each
+D3 web fetch); branch 4 (`feat/p17-browser`) amended it with decision 6
+(the browser egress allowlist, D4). Branches 5–8 amend it in the same branch that lands each
 mechanism: the browser egress allowlist (D4), credential-field refusal
 (D5), delegate bounds (D7), the sandbox threat model (D8) and the `mcp`
 channel/origin with the `personal` scope warning (D9). The D9 amendment
@@ -98,6 +99,59 @@ internet went through the Phase 15 declarative HTTP executor
    words" are the step's literal argument text (`ReadToolSpec.flow_context`):
    a URL rendered from an earlier step's output is refused. The fetched
    URL is never audited (keyed argument digest only).
+6. **The browser reaches only the owner's allowlist, through Friday's own
+   proxy** (branch 4, `feat/p17-browser`, D4; amendment 2026-12-05).
+   `browser_read(url)` and `browser_screenshot(url)` are async reads of the
+   native `browser` manifest (firm, personal workspace only, web channel
+   only, off until the owner switches the binding on). They run in the
+   worker against two Friday-written sidecars under the compose profile
+   `browser` (off by default, no published port): `browser` (Playwright
+   Chromium on the owner's digest-pinned official Playwright Python base;
+   `mem_limit: 1g`, `shm_size: 256m`, `pids_limit`, read-only root, tmpfs,
+   `cap_drop: ALL`, `no-new-privileges`, non-root) on the internal
+   `browser` network **only**, and `egress-proxy` (stdlib, the shared
+   `http_guard`) on `browser` plus its own egress network. The browser's
+   only way out is the proxy.
+   - **Allowlist.** `BrowserAllowedHost` rows, edited by the owner over the
+     web on `/connectors` (personal workspace only, trash-restorable,
+     audited). A host covers itself, and its subdomains only when the owner
+     says so. Checked at start (`context_check`, after the D3 provenance
+     rule: both must pass, else `url_not_provided` / `host_not_allowed` with
+     a Friday reply and nothing started), again in the worker, and on the
+     page's final URL.
+   - **Per-call proxy registration.** For each call the worker registers a
+     random call id and secret with the current allowlist at the proxy
+     (TTL ≤ 60 s, withdrawn when the call ends) and hands both to the
+     browser; Chromium authenticates with them. *Deviation from the brief
+     (tighter):* the brief had Chromium authenticate with
+     `BROWSER_SERVICE_TOKEN`; as landed the registration uses a second
+     token, `BROWSER_PROXY_TOKEN`, held only by the worker and the proxy,
+     and Chromium holds only the per-call secret — so a compromised page
+     or renderer, which can read the browser container's environment,
+     still cannot register a wider allowlist.
+   - **Every request** — the page, every subresource, every WebSocket —
+     is carried only for a live call, to a DNS name on its allowlist, on
+     port 80 or 443, when every resolved address is public (the
+     `http_guard` rule of decision 5), dialled at the validated address
+     (pinned: no DNS rebinding). Chromium runs with
+     `--proxy-bypass-list=<-loopback>`, WebRTC limited to proxied traffic
+     and removed from the page, a fresh browser process and incognito
+     context per call, downloads, permissions and service workers off.
+     Each proxy decision is one log line (host and reason, never a path):
+     the go/no-go's "no unexpected egress" is read there.
+   - **Results.** `browser_read` returns the rendered DOM through the D3
+     extractor, fenced as `<connector_result source="browser">` by the
+     follow-up (decision 1), and records its links for the conversation
+     like `web_fetch`. `browser_screenshot` stores a PNG (≤ 2 MB) as
+     `BrowserCapture` (7-day retention) shown to the owner in the chat;
+     **the model is told only "ekran görüntüsü alındı"** — no vision path.
+   - **Async context plumbing.** Connector manifests may now set
+     `accepts_context` on async reads: `context_check` runs at start
+     (before the row; a refusal is audited and creates nothing), only the
+     turn's opaque `conversation_id` is kept on the `ConnectorAsyncRead`
+     row, and the worker hands it to `remember` on an ok result. A native
+     bridge's Friday-authored `attachments` (a capture id) ride on the row
+     and the follow-up's `connector_reads` bookkeeping, never in a prompt.
 
 ## Consequences
 - **Residual risk: the search query is an outbound channel.** Whatever the
@@ -126,6 +180,27 @@ internet went through the Phase 15 declarative HTTP executor
   the input, but a hostile page can hold the calling web request or worker
   for its parse. Accepted for v1; a subprocess or worker-side soft limit is
   possible later.
+- **Residual risk: the browser is a full renderer** (decision 6). A
+  hostile page on an allowlisted host runs JavaScript in Chromium, whose
+  own sandbox is off (it needs user namespaces the hardened container does
+  not grant); the container (non-root, read-only, no capabilities, no
+  route out) is the boundary. A renderer compromise can read the browser's
+  `BROWSER_SERVICE_TOKEN` and its current call secret: it can then reach
+  only what the proxy allows for that call (the allowlisted hosts, public
+  addresses, ≤ 60 s) and answer the worker with crafted HTML — still
+  untrusted data, re-extracted, fenced and re-checked against the
+  allowlist. It cannot register a wider allowlist (no proxy token).
+  Accepted for v1; the allowlist keeps the reachable set to sites the
+  owner chose.
+- **Residual risk: allowlisted hosts are an outbound channel.** Anything
+  a page script sends to an allowlisted host (including query strings it
+  builds) leaves; the provenance rule bounds which URL is *opened*, not
+  what the opened page sends. The model never sees a screenshot, and
+  browser reads carry no cookies or credentials, so a page holds nothing
+  of the owner's beyond the URL itself.
+- Memory: the `browser` profile (1 GB + 256 MB shm) is not run together
+  with the voice, `signal`, `search` or `sandbox` profiles on the 8 GB Mac
+  (runbook, closeout).
 - Search quality depends on the engines SearXNG reaches; an engine may
   block or rate-limit the instance. Preflight `web_search` probes the
   sidecar with a fixed, non-personal query when a binding is on.

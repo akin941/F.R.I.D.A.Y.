@@ -152,9 +152,11 @@ class ToolPolicy:
     # serializer and before the network (raises `ReadToolError`, e.g. the
     # web tools' URL provenance rule), and `remember(workspace, actor,
     # structured, context)`, run on an ok result (e.g. recording the URLs a
-    # search returned for this conversation). Sync reads only in v1. A
-    # context read that is also a flow read gets the flow step's literal
-    # argument text as its context (`ReadToolSpec.flow_context`).
+    # search returned for this conversation). Async reads too since Phase
+    # 17 D4: `context_check` runs at start, `remember` in the worker on an
+    # ok result with the conversation id the start kept. A context read
+    # that is also a flow read gets the flow step's literal argument text
+    # as its context (`ReadToolSpec.flow_context`).
     accepts_context: bool = False
     context_check: Callable[[Any, Any, dict, Any], None] | None = None
     remember: Callable[[Any, Any, Any, Any], None] | None = None
@@ -317,8 +319,10 @@ def _validate_tool(manifest, policy):
         policy.accepts_context
     ):
         raise ValueError(f"{where}: context hooks need accepts_context.")
-    if policy.accepts_context and (policy.kind != TOOL_READ or policy.mode != READ_MODE_SYNC):
-        raise ValueError(f"{where}: only a sync read may accept a context.")
+    if policy.accepts_context and policy.kind != TOOL_READ:
+        # Phase 17 D4: async reads too (the browser), the context checked
+        # at start and its conversation id kept on the async row.
+        raise ValueError(f"{where}: only a read may accept a context.")
     if policy.timeout_setting and not _ENV_RE.match(policy.timeout_setting):
         raise ValueError(f"{where}: {policy.timeout_setting!r} is not a settings name.")
     if policy.label and (len(policy.label) > 60 or not policy.label.strip()):

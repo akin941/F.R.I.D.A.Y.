@@ -238,3 +238,15 @@ def purge_expired(now=None) -> int:
     cutoff = (now or timezone.now()) - RETENTION
     deleted, _ = WebSeenUrl.objects.filter(seen_at__lt=cutoff).delete()
     return deleted
+
+
+def remember_browser(workspace, actor, structured, context) -> None:
+    """`ToolPolicy.remember` of `browser_read` (Phase 17 D4, run in the
+    worker with the conversation id its start kept): the page's final URL
+    and its listed links. A listed link on a host the owner did not
+    allowlist is still refused by the browser; it may become a `web_fetch`
+    target of this conversation, exactly like a `web_fetch` link."""
+    if not isinstance(structured, dict):
+        return
+    urls = [structured.get("url")] + list(structured.get("links") or [])
+    remember_urls(workspace, [u for u in urls if u], context, source=WebSeenUrl.Source.BROWSER)

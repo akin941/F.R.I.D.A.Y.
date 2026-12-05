@@ -252,7 +252,10 @@ def test_the_channels_poller_publishes_nothing_and_stays_small():
     assert "ports" not in channels and "expose" not in channels
     assert channels.get("network_mode") is None
     assert channels["build"] == worker["build"]
-    assert channels["environment"] == worker["environment"]
+    # The worker's env, minus the browser settings and bearers only the
+    # worker holds (Phase 17 D4).
+    worker_env = {k: v for k, v in worker["environment"].items() if not k.startswith("BROWSER_")}
+    assert channels["environment"] == worker_env
     assert channels["command"] == "uv run python manage.py run_channels"
     assert channels["mem_limit"] == "256m"
     assert channels["environment"]["TELEGRAM_MODE"] == "${TELEGRAM_MODE:-poll}"
@@ -364,3 +367,67 @@ def test_the_searxng_settings_turn_json_on_and_fetching_extras_off():
     # The placeholder SearXNG refuses; the real key comes from SEARXNG_SECRET.
     assert config["server"]["secret_key"] == "ultrasecretkey"
     assert "SEARXNG_SECRET" in (REPO / "deploy" / "docker" / "gen-secrets.sh").read_text()
+
+
+def test_the_browser_sidecars_are_opt_in_unpublished_and_owner_pinned():
+    """Phase 17 D4: `browser` and `egress-proxy` run only under the
+    `browser` profile, publish nothing, use no host network, keep every
+    capability dropped with no new privileges and a read-only root, stay
+    within their memory budget; the browser sits on the internal `browser`
+    network ONLY (no route out except the proxy), the proxy alone joins
+    `browser-egress`; both base images come from owner env build args that
+    are empty by default (the build fails unpinned) and each Dockerfile
+    refuses a value without a digest. The bearers are the worker's only."""
+    docker = REPO / "deploy" / "docker"
+    document = _load(docker / "compose.yml")
+    services = document["services"]
+    browser, proxy = services["browser"], services["egress-proxy"]
+    for spec in (browser, proxy):
+        assert spec["profiles"] == ["browser"]
+        assert "ports" not in spec and "expose" not in spec
+        assert spec.get("network_mode") is None
+        assert spec["read_only"] is True
+        assert spec["cap_drop"] == ["ALL"] and "cap_add" not in spec
+        assert "no-new-privileges:true" in spec["security_opt"]
+        assert spec.get("privileged") is not True
+        assert isinstance(spec["pids_limit"], int)
+        assert "image" not in spec
+    assert browser["mem_limit"] == "1g" and browser["shm_size"] == "256m"
+    assert proxy["mem_limit"] == "128m"
+    assert browser["build"]["args"] == {"PLAYWRIGHT_IMAGE": "${BROWSER_PLAYWRIGHT_IMAGE:-}"}
+    assert proxy["build"]["args"] == {"PYTHON_IMAGE": "${EGRESS_PROXY_PYTHON_IMAGE:-}"}
+    for dockerfile, arg in (
+        ("Dockerfile.browser", "PLAYWRIGHT_IMAGE"),
+        ("Dockerfile.egress-proxy", "PYTHON_IMAGE"),
+    ):
+        text = (REPO / "backend" / "connectors" / "docker" / dockerfile).read_text()
+        assert f"FROM ${{{arg}}}" in text
+        assert "@sha256:[0-9a-f]{64}$" in text
+    assert browser["networks"] == ["browser"]
+    assert sorted(proxy["networks"]) == ["browser", "browser-egress"]
+    assert document["networks"]["browser"] == {"internal": True}
+
+    def members(network):
+        return sorted(
+            name
+            for name, spec in services.items()
+            if network in ((spec or {}).get("networks") or [])
+        )
+
+    assert members("browser") == ["browser", "egress-proxy", "worker"]
+    assert members("browser-egress") == ["egress-proxy"]
+    assert set(browser["environment"]) == {"BROWSER_SERVICE_TOKEN", "BROWSER_PROXY_SERVER"}
+    assert set(proxy["environment"]) == {"BROWSER_PROXY_TOKEN"}
+    # Only the worker (besides the sidecars) holds the bearers.
+    for name, spec in services.items():
+        env = (spec or {}).get("environment") or {}
+        holds = {"BROWSER_SERVICE_TOKEN", "BROWSER_PROXY_TOKEN"} & set(env)
+        if name == "worker":
+            assert holds == {"BROWSER_SERVICE_TOKEN", "BROWSER_PROXY_TOKEN"}
+        elif name not in ("browser", "egress-proxy"):
+            assert not holds, name
+    for override in ("compose.daily.yml", "compose.mac.yml", "compose.home.yml"):
+        overridden = _load(docker / override).get("services") or {}
+        assert "browser" not in overridden and "egress-proxy" not in overridden
+    secrets = (docker / "gen-secrets.sh").read_text()
+    assert "BROWSER_SERVICE_TOKEN" in secrets and "BROWSER_PROXY_TOKEN" in secrets

@@ -5,6 +5,7 @@ import { Button } from "@/components/ui/button";
 import { CopyButton, Markdown } from "@/components/ui/markdown";
 import { ChannelBadge, SourceBadges, VoiceInputBadge } from "@/components/chat/badges";
 import { SourcesList } from "@/components/chat/SourcesList";
+import { BrowserCaptures } from "@/components/chat/BrowserCaptures";
 import type { ChatMessageView } from "@/components/chat/types";
 import { tr } from "@/lib/i18n/tr";
 
@@ -62,6 +63,7 @@ export function MessageBubble({
       ) : streaming ? (
         <TypingDots />
       ) : null}
+      <BrowserCaptures reads={message.connectorReads} />
       {interrupted ? (
         <div
           role="status"

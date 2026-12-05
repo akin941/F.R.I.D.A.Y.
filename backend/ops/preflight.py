@@ -13,9 +13,9 @@ Every outside contact goes through a module-level seam (`http_get`,
 `served_spki_sha256`, `node_conformance_drift`, `gateway_factory`,
 `pin_report`, `run_command`, `node_conformance_case_counts`,
 `escape_suite_report`, `approve_request_source`, `drf_routes`,
-`friday_voice_dir`, `web_search_probe`) so the unit tests replace exactly that and
-nothing else -- no test reaches a real provider, MCP server, browser or
-broker.
+`friday_voice_dir`, `web_search_probe`, `browser_probe_report`) so the
+unit tests replace exactly that and nothing else -- no test reaches a real
+provider, MCP server, browser or broker.
 
 Phase 6 closeout (brief A7) adds the voice checks: one STT call on a
 fixture WAV and one TTS call on a fixed sentence per speech provider row
@@ -317,6 +317,17 @@ def web_search_probe(*, timeout):
     from connectors.bridges.web_search import probe
 
     return probe(timeout=timeout)
+
+
+def browser_probe_report(*, timeout):
+    """Phase 17 D4/D10: the worker's closed-code report on the browser
+    sidecars (`connectors.browser_preflight`: `/healthz` with the token,
+    and two CONNECTs the proxy must refuse). Only the worker shares the
+    `browser` network with them. A broker or result-backend failure, or no
+    worker answering in time, propagates (the caller maps it)."""
+    from celery import current_app
+
+    return current_app.send_task("connectors.browser_preflight").get(timeout=timeout)
 
 
 def run_command(argv, *, timeout):
@@ -4685,13 +4696,109 @@ def _check_web_search():
     )
 
 
+_BROWSER_START = "start it with `docker compose --profile browser up -d browser egress-proxy`"
+
+
+def _browser_bindings():
+    from connectors.models import ConnectorBinding
+
+    return ConnectorBinding.objects.filter(connector="browser", enabled=True).count()
+
+
+def _browser_report(cache):
+    """The worker's report, asked once per preflight run (both rows share
+    it). Returns `(report, None)` or `(None, problem)`."""
+    if "report" not in cache:
+        try:
+            cache["report"] = (browser_probe_report(timeout=_timeout() + 10), None)
+        except Exception as exc:  # noqa: BLE001 -- no worker, broker down, timeout
+            cache["report"] = (None, f"the worker did not answer the probe ({type(exc).__name__})")
+    return cache["report"]
+
+
+def _check_browser_sidecar(cache):
+    """Phase 17 D4/D10: with a `browser` binding on, both pins match, the
+    sidecar answers `/healthz` with the token (asked by the worker) and the
+    owner allowlist is not empty (empty -> WARN: every page is refused).
+    No binding -> PASS "not enabled"."""
+    from connectors.bridges import browser
+    from connectors.manifest import get_manifest
+    from connectors.models import BrowserAllowedHost
+
+    name = "browser_sidecar"
+    enabled = _browser_bindings()
+    if not enabled:
+        return CheckResult(name, PASS, "not enabled (no `browser` binding switched on)")
+    manifest = get_manifest("browser")
+    for policy in manifest.tools if manifest is not None else ():
+        if policy.schema_sha256 != browser.shape_pin(policy.server_tool):
+            return CheckResult(name, FAIL, f"{policy.name} pin does not match its declared shape")
+    report, problem = _browser_report(cache)
+    if report is None:
+        return CheckResult(name, FAIL, problem)
+    health = report.get("health") if isinstance(report, dict) else None
+    if health == "not_configured":
+        return CheckResult(
+            name,
+            FAIL,
+            "BROWSER_URL/BROWSER_PROXY_URL refused or a token unset in the worker (`make secrets`)",
+        )
+    if health != "ok":
+        return CheckResult(
+            name, FAIL, f"the browser sidecar did not answer ({health}); {_BROWSER_START}"
+        )
+    from connectors.models import ConnectorBinding
+
+    bound = ConnectorBinding.objects.filter(connector="browser", enabled=True).values(
+        "workspace_id"
+    )
+    hosts = BrowserAllowedHost.objects.filter(workspace_id__in=bound).count()
+    if not hosts:
+        return CheckResult(
+            name, WARN, "the browser answers but the allowlist is empty (every page is refused)"
+        )
+    return CheckResult(
+        name, PASS, f"{enabled} binding(s); sidecar healthy; {hosts} allowed host(s)"
+    )
+
+
+def _check_browser_egress(cache):
+    """Phase 17 D4/D10: with a `browser` binding on, the egress proxy
+    refuses a CONNECT to a private address and to a host off the call's
+    allowlist (asked by the worker with a probe-only registration)."""
+    name = "browser_egress"
+    if not _browser_bindings():
+        return CheckResult(name, PASS, "not enabled (no `browser` binding switched on)")
+    report, problem = _browser_report(cache)
+    if report is None:
+        return CheckResult(name, FAIL, problem)
+    egress = report.get("egress") if isinstance(report, dict) else None
+    egress = egress if isinstance(egress, dict) else {}
+    private, other = egress.get("private"), egress.get("not_allowlisted")
+    if private == "refused" and other == "refused":
+        return CheckResult(
+            name, PASS, "the proxy refused a private address and a host off the allowlist"
+        )
+    return CheckResult(
+        name,
+        FAIL,
+        f"egress proxy: private address -> {private}, host off the allowlist -> {other}; "
+        f"{_BROWSER_START}",
+    )
+
+
 def check_agent_tools():
     """Phase 17 D10 (agent tools), read-only: `session_search_index`
-    (database only) and `web_search` (one probe query to the local SearXNG
-    sidecar when a `web` binding is on)."""
+    (database only), `web_search` (one probe query to the local SearXNG
+    sidecar when a `web` binding is on), `browser_sidecar` and
+    `browser_egress` (one worker-side probe of the browser sidecars when a
+    `browser` binding is on)."""
+    cache = {}
     return [
         _guarded("session_search_index", _check_session_search_index),
         _guarded("web_search", _check_web_search),
+        _guarded("browser_sidecar", lambda: _check_browser_sidecar(cache)),
+        _guarded("browser_egress", lambda: _check_browser_egress(cache)),
     ]
 
 
