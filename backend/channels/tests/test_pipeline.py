@@ -528,3 +528,19 @@ def test_a_hostile_display_is_scrubbed_and_never_audited(
     dumped = json.dumps([[r.action, r.metadata] for r in AuditLog.objects.all()])
     assert "ghp_SECRETLOOKING" not in dumped and RAW_ID not in dumped
     assert "ghp_SECRETLOOKING" not in caplog.text
+
+
+def test_a_learn_command_is_web_only(make_account, owner, llm, adapters, deliver):
+    """Phase 18 D4: `/öğren <url>` over a channel answers Friday's template;
+    nothing is read, no model is called and no learn job starts."""
+    from assistant.learn import REPLY_WEB_ONLY
+    from skills.models import SkillLearnJob
+
+    account = make_account(personal=True)
+    pair(account, owner)
+    row = deliver(account, envelope(text="/öğren https://example.org/kahve"))
+    assert _outcome(row) == InboundMessage.Outcome.ANSWERED
+    assert adapters["telegram"].sent[-1][2] == REPLY_WEB_ONLY
+    assert not ModelUsage.objects.exists()
+    assert not SkillLearnJob.objects.exists()
+    assert not Message.objects.exists()

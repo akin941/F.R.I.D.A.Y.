@@ -31,7 +31,9 @@ plain text with markdown-style headings, invisible formatting stripped,
 whitespace collapsed; links are dropped from the text, and only a capped
 list of absolute `http(s)` URLs that pass the same rules as a search
 result (`web_search.safe_result_url`) survives. The whole structured result
-is sized to fit `CONNECTOR_RESULT_MAX_CHARS`.
+is sized to fit `CONNECTOR_RESULT_MAX_CHARS` -- or, for the `/öğren` learn
+path's opt-in only (Phase 18 D4), `ToolCallContext.result_max_chars` capped
+at `SKILLS_LEARN_SOURCE_MAX_CHARS`.
 
 Residual (ADR-021): parsing and readability scoring have no time bound of
 their own. The input is bounded (2 MB) and libxml2 keeps its default depth
@@ -418,11 +420,22 @@ def extract(body: bytes, *, content_type: str, charset: str, base_url: str):
     return title, content, links
 
 
-def _fit(result: dict) -> dict:
+def result_limit(context=None) -> int:
+    """The result cap of one fetch: `CONNECTOR_RESULT_MAX_CHARS`, or -- for
+    the `/öğren` learn path's opt-in (Phase 18 D4,
+    `ToolCallContext.result_max_chars`) -- that value capped at
+    `SKILLS_LEARN_SOURCE_MAX_CHARS` (40 000)."""
+    wanted = int(getattr(context, "result_max_chars", 0) or 0)
+    if wanted > 0:
+        return min(wanted, int(settings.SKILLS_LEARN_SOURCE_MAX_CHARS))
+    return int(settings.CONNECTOR_RESULT_MAX_CHARS)
+
+
+def _fit(result: dict, limit: int | None = None) -> dict:
     """Cut `text` so the whole result, serialised exactly as the read
-    pipeline does, fits `CONNECTOR_RESULT_MAX_CHARS` (nothing is cut
-    mid-JSON later)."""
-    limit = int(settings.CONNECTOR_RESULT_MAX_CHARS)
+    pipeline does, fits `limit` (default `CONNECTOR_RESULT_MAX_CHARS`;
+    nothing is cut mid-JSON later)."""
+    limit = int(settings.CONNECTOR_RESULT_MAX_CHARS) if limit is None else int(limit)
 
     def size(value):
         return len(json.dumps(value, ensure_ascii=False, sort_keys=True, default=str))
@@ -441,8 +454,9 @@ def _fit(result: dict) -> dict:
     return result
 
 
-def read_page(url, *, timeout=DEADLINE_SECONDS) -> dict:
-    """Fetch and extract: the structured result of one `web_fetch`."""
+def read_page(url, *, timeout=DEADLINE_SECONDS, limit=None) -> dict:
+    """Fetch and extract: the structured result of one `web_fetch`, fitted
+    to `limit` (`result_limit`)."""
     page = fetch_page(url, timeout=timeout)
     if "redirected_to" in page:
         return {
@@ -466,12 +480,14 @@ def read_page(url, *, timeout=DEADLINE_SECONDS) -> dict:
             "text": text,
             "links": links,
             "truncated": False,
-        }
+        },
+        limit,
     )
 
 
-def call(*, arguments, schema_sha256, timeout, workspace):
-    """The `fetch` operation of the `web` bridge."""
+def call(*, arguments, schema_sha256, timeout, workspace, context=None):
+    """The `fetch` operation of the `web` bridge. `context` carries only the
+    learn path's `result_max_chars` opt-in (Phase 18 D4)."""
     if schema_sha256 != shape_pin():
         raise ConnectorError("pin_mismatch")
     if workspace is None:
@@ -479,5 +495,5 @@ def call(*, arguments, schema_sha256, timeout, workspace):
     url = arguments.get("url", "")
     split_fetch_url(url)  # a refused URL never spends the budget
     _take_rate_slot(workspace)
-    result = read_page(url, timeout=timeout)
+    result = read_page(url, timeout=timeout, limit=result_limit(context))
     return CallResult(texts=(), structured=result, is_error=False, dropped_blocks=0, listing=None)

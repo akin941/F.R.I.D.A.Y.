@@ -1504,7 +1504,11 @@ def select_turn_skill(
         )
     if selection.version is None:
         return TurnSkill(outcome=dict(selection.report))
-    block, entry = skill_match.render_skill_block(selection.version)
+    # Phase 18 D4: a learned skill's references render as untrusted data,
+    # picked by term overlap with the owner's own words of this turn.
+    block, entry = skill_match.render_skill_block(
+        selection.version, skill=selection.skill, content=content
+    )
     record_use(selection.skill.pk)
     return TurnSkill(block=block, entries=[entry], outcome=dict(selection.report))
 

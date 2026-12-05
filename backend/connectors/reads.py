@@ -92,18 +92,30 @@ def validate_arguments(manifest, policy, workspace, arguments):
     return clean
 
 
-def compose_result_text(texts, structured):
+def compose_result_text(texts, structured, *, cut=True):
     """Text blocks, then `structuredContent` as canonical JSON, one text.
-    Returns `(bounded_text, size, truncated)`."""
+    Returns `(bounded_text, size, truncated)`. `cut=False` (Phase 18 D4,
+    the learn path's `result_max_chars` opt-in only) skips the
+    `CONNECTOR_RESULT_MAX_CHARS` cut: the bridge already fitted the result
+    to the larger opt-in cap, and the text never reaches a chat prompt."""
     parts = [text for text in texts if text]
     if structured is not None:
         parts.append(json.dumps(structured, ensure_ascii=False, sort_keys=True, default=str))
     text = "\n\n".join(parts)
     size = len(text)
     limit = settings.CONNECTOR_RESULT_MAX_CHARS
-    if size > limit:
+    if cut and size > limit:
         return text[:limit], size, True
     return text, size, False
+
+
+def learn_opt_in(policy, context) -> bool:
+    """The `/öğren` opt-in (Phase 18 D4): a context-accepting read whose
+    `ToolCallContext.result_max_chars` is set. Only the learn path sets it."""
+    return bool(
+        getattr(policy, "accepts_context", False)
+        and int(getattr(context, "result_max_chars", 0) or 0) > 0
+    )
 
 
 def parse_json_result(result):
@@ -170,7 +182,13 @@ def perform_read(manifest, policy, *, workspace, actor, args, channel, as_data=F
     `context` (Phase 17 D3, a `tools.registry.ToolCallContext` or None)
     reaches a policy with `accepts_context` only: its `context_check` runs
     after the serializer and before the network, its `remember` on an ok
-    result."""
+    result.
+
+    Phase 18 D4: with the learn opt-in (`ToolCallContext.result_max_chars`
+    on a context-accepting read), the context reaches the bridge, the
+    `CONNECTOR_RESULT_MAX_CHARS` cut is skipped and `ReadResult.structured`
+    is the bridge's (already fitted) structured result, `text` empty; the
+    audit row records the real size."""
     # ADR-019: allowed only for a read an approved flow version names
     # (`flows.approval.allowlist_effects` derives this pair).
     deny_if_unattended("connector_read", subject=getattr(policy, "name", None))
@@ -205,6 +223,10 @@ def perform_read(manifest, policy, *, workspace, actor, args, channel, as_data=F
             # Refused here, nothing reaches the network (e.g. a URL the
             # owner never wrote and no result of this conversation listed).
             policy.context_check(workspace, actor, clean, context)
+        learn = learn_opt_in(policy, context)
+        # Phase 18 D4: only the learn opt-in hands the context on (and only
+        # a bridge with `accepts_context` ever sees it).
+        extra = {"context": context} if learn else {}
         try:
             result = bridges.call_tool(
                 manifest,
@@ -213,6 +235,7 @@ def perform_read(manifest, policy, *, workspace, actor, args, channel, as_data=F
                 schema_sha256=policy.schema_sha256,
                 timeout=read_timeout(policy),
                 workspace=workspace,
+                **extra,
             )
         except mcp_client.ConnectorError as exc:
             if exc.listing is not None:
@@ -232,6 +255,23 @@ def perform_read(manifest, policy, *, workspace, actor, args, channel, as_data=F
             data = parse_json_result(result)
             audit["size"] = len(canonical_json(data)) if data is not None else 0
             return ReadResult(text="", structured=data, data_class=data_class)
+        if learn:
+            # Phase 18 D4: the `/öğren` path -- no 8000-char cut; the
+            # structured result itself is returned (the caller takes only
+            # its extracted `text` and never builds a chat prompt from it).
+            # The audit's size is the real size of the whole result.
+            _, size, _ = compose_result_text(result.texts, result.structured, cut=False)
+            truncated = bool(
+                isinstance(result.structured, dict) and result.structured.get("truncated")
+            )
+            audit.update({"size": size, "truncated": truncated, "learn": True})
+            return ReadResult(
+                text="",
+                size=size,
+                truncated=truncated,
+                data_class=data_class,
+                structured=result.structured,
+            )
         text, size, truncated = compose_result_text(result.texts, result.structured)
         audit.update({"size": size, "truncated": truncated})
         # Phase 15 D4: an approved flow's read also gets the reduced

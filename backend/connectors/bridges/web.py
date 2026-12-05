@@ -25,6 +25,9 @@ class WebBridge:
 
     server_name: str = "web"
     needs_workspace: bool = True
+    # Phase 18 D4: the turn's `ToolCallContext` reaches `fetch` only (its
+    # `result_max_chars` opt-in for `/öğren`); `search` never sees it.
+    accepts_context: bool = True
 
     def call_tool(
         self,
@@ -36,10 +39,19 @@ class WebBridge:
         timeout,
         workspace=None,
         write=False,
+        context=None,
     ):
         operation = OPERATIONS.get(server_tool)
         if operation is None or write:
             raise ConnectorError("tool_missing")
+        if operation is web_fetch:
+            return operation.call(
+                arguments=arguments,
+                schema_sha256=schema_sha256,
+                timeout=timeout,
+                workspace=workspace,
+                context=context,
+            )
         return operation.call(
             arguments=arguments,
             schema_sha256=schema_sha256,

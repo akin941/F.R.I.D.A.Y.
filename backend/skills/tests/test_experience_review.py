@@ -508,7 +508,7 @@ def test_prune_deletes_sources_past_retention(workspace):
     ExperienceSource.objects.filter(pk=old.pk).update(
         created_at=timezone.now() - timezone.timedelta(days=days)
     )
-    assert prune() == {"experience_sources": 1}
+    assert prune() == {"experience_sources": 1, "learn_texts": 0}
     assert list(ExperienceSource.objects.values_list("pk", flat=True)) == [recent.pk]
 
 

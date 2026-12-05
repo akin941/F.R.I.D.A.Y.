@@ -608,6 +608,8 @@ def test_seed_local_speech_rows_with_voice_key_and_idempotent(monkeypatch):
         "skills_playbook_daily",
         # Phase 18 D3 (ai_core 0017): the experience review's daily cap.
         "skills_propose_daily",
+        # Phase 18 D4 (ai_core 0018): the learn jobs' daily cap.
+        "skills_learn_daily",
         # Phase 6 branch 3a: the evaluation set's own audio cap.
         "voice_eval",
     }

@@ -21,9 +21,14 @@ Phase 18 D3):
   approved current versions an implementation job may mount, all or none;
 - `record_experience` / `forget_experience` -- `assistant` records one
   finished multi-step conversation as a bounded experience source, and
-  forgets it when the conversation is marked private (Phase 18 D3).
+  forgets it when the conversation is marked private (Phase 18 D3);
+- `start_learn` -- `assistant`'s `/öğren` turn (and the `/skills` "Dosyadan
+  öğren" upload) hands over the extracted source text of one to three
+  owner-named pages or one file; a `SkillLearnJob` builds a pending
+  knowledge skill from it (Phase 18 D4, `skills.learn`).
 """
 
+import hashlib
 import re
 import uuid
 from dataclasses import dataclass
@@ -31,13 +36,17 @@ from datetime import timedelta
 
 from django.conf import settings
 from django.db import IntegrityError, transaction
+from django.utils import timezone
 
+from core.owner_web import OwnerWebRequired, require_owner_web
+from core.unattended import deny_if_unattended
 from skills import selectors, services
 from skills.models import (
     ExperienceSource,
     InstructionSkill,
     InstructionSkillVersion,
     PlaybookSource,
+    SkillLearnJob,
 )
 from skills.skill_md import NAME_RE, render_skill_md, strip_invisible
 
@@ -48,6 +57,8 @@ _PROPOSERS = {
     ProposedBy.PLAYBOOK: (InstructionSkill.Origin.PLAYBOOK, "SKILLS_MAX_PENDING_PLAYBOOK"),
     # Phase 18 D3: the daily experience review (`skills.experience`).
     ProposedBy.EXPERIENCE: (InstructionSkill.Origin.EXPERIENCE, "SKILLS_MAX_PENDING_EXPERIENCE"),
+    # Phase 18 D4: a `/öğren` learn job (`skills.learn`).
+    ProposedBy.LEARN: (InstructionSkill.Origin.LEARN, "SKILLS_MAX_PENDING_LEARN"),
 }
 
 
@@ -92,11 +103,10 @@ def propose_version(
     # dangerous proposal is dropped (`scan_dangerous`, counted by the
     # proposer) and audited; nothing is inserted.
     #
-    # Seam (`feat/p18-learn`, D4): the learn proposer will hand its
-    # deterministic `references` and the `third_party_refs` set through
+    # Phase 18 D4: the learn proposer hands its deterministic `references`
+    # and the `third_party_refs` set (every learned reference path) through
     # here to the parser, so the scanner's third-party rules apply to those
-    # reference files only (`skill_md.parse_skill_md(third_party_refs=...)`
-    # already supports it); no current proposer passes references.
+    # reference files only; SKILL.md keeps the full dangerous set.
     if parsed.scan is not None and parsed.scan.dangerous:
         services.audit_scan_refused(
             workspace=workspace,
@@ -138,9 +148,9 @@ def inherited_references(version):
     if version is None:
         return {}, frozenset()
     references = dict(version.references or {})
-    marked = (version.provenance or {}).get("untrusted_references") or []
-    untrusted = frozenset(p for p in marked if isinstance(p, str) and p in references)
-    return references, untrusted
+    # Phase 18 D4: decided in code -- every reference of an `origin=learn`
+    # skill is untrusted, whatever the version's metadata says.
+    return references, services.untrusted_reference_paths(version)
 
 
 # --- experience sources (Phase 18 D3) ---------------------------------------------
@@ -285,6 +295,137 @@ def prune_experience(*, now):
     cutoff = now - timedelta(days=int(settings.SKILLS_EXPERIENCE_RETENTION_DAYS))
     deleted, _ = ExperienceSource.objects.filter(created_at__lt=cutoff).delete()
     return deleted
+
+
+# --- learn jobs (Phase 18 D4) ------------------------------------------------------
+
+LEARN_MAX_SOURCES = 3
+LEARN_LABEL_MAX_CHARS = 200
+LEARN_URL_MAX_CHARS = 2048
+LEARN_KINDS = (SkillLearnJob.Kind.WEB, SkillLearnJob.Kind.FILE)
+
+
+class LearnRefused(Exception):
+    """`start_learn` refused; `code` is a closed token: `owner_required`,
+    `channel_forbidden`, `daily_cap`, `invalid`, `sha_mismatch`, `empty`."""
+
+    def __init__(self, code):
+        self.code = code
+        super().__init__(code)
+
+
+def text_sha256(text) -> str:
+    """The provenance hash of one extracted source text, exactly as stored."""
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+
+def learn_jobs_today(workspace, *, now=None):
+    """Learn jobs this workspace started in the last 24 h (the
+    `SKILLS_LEARN_PER_DAY` cap)."""
+    now = now or timezone.now()
+    return SkillLearnJob.objects.filter(
+        workspace=workspace, created_at__gte=now - timedelta(hours=24)
+    ).count()
+
+
+def learn_allowed(workspace, *, now=None) -> bool:
+    """True while the workspace is under its daily learn cap (checked by the
+    chat turn before it fetches anything)."""
+    return learn_jobs_today(workspace, now=now) < int(settings.SKILLS_LEARN_PER_DAY)
+
+
+def _clean_learn_source(raw, kind):
+    if not isinstance(raw, dict):
+        raise LearnRefused("invalid")
+    text = raw.get("text")
+    if not isinstance(text, str) or not text.strip():
+        raise LearnRefused("empty")
+    if len(text) > int(settings.SKILLS_LEARN_SOURCE_MAX_CHARS):
+        raise LearnRefused("invalid")
+    sha = raw.get("sha256")
+    if not isinstance(sha, str) or sha != text_sha256(text):
+        raise LearnRefused("sha_mismatch")
+    label = strip_invisible(str(raw.get("label") or "")).replace("\n", " ").strip()
+    url = ""
+    if kind == SkillLearnJob.Kind.WEB:
+        url = str(raw.get("url") or "").strip()
+        if not url or len(url) > LEARN_URL_MAX_CHARS or any(c.isspace() for c in url):
+            raise LearnRefused("invalid")
+        label = label or url
+    if not label:
+        raise LearnRefused("invalid")
+    meta = {
+        "label": label[:LEARN_LABEL_MAX_CHARS],
+        "sha256": sha,
+        "chars": len(text),
+        "fetched_at": timezone.now().isoformat(),
+        # The page or file was longer than what was read (40 000 chars).
+        "truncated": bool(raw.get("truncated")),
+    }
+    if url:
+        meta["url"] = url
+    return meta, text
+
+
+def start_learn(*, workspace, actor, channel, sources, kind):
+    """Start one learn job (Phase 18 D4): the owner, over the web, named one
+    to three pages (`kind=web`; `assistant`'s `/öğren` turn already fetched
+    them through `web_fetch` and hands over only the extracted `text`) or
+    uploaded one file (`kind=file`). Each source is `{label, url?, text,
+    sha256}`; `sha256` is over `text` exactly as stored (checked here).
+
+    Stores a `SkillLearnJob` (the text deleted when the job ends, or after
+    `SKILLS_LEARN_TEXT_RETENTION_HOURS`) and enqueues `skills.tasks.learn`
+    after commit. Never inside an unattended run. At most
+    `SKILLS_LEARN_PER_DAY` jobs per workspace in 24 h. Returns the job;
+    raises `LearnRefused`."""
+    deny_if_unattended("skill_learn")
+    try:
+        require_owner_web(actor=actor, workspace=workspace, channel=channel)
+    except OwnerWebRequired as exc:
+        raise LearnRefused(exc.code) from None
+    if kind not in LEARN_KINDS:
+        raise LearnRefused("invalid")
+    items = list(sources or [])
+    if not items or len(items) > (LEARN_MAX_SOURCES if kind == SkillLearnJob.Kind.WEB else 1):
+        raise LearnRefused("invalid")
+    cleaned = [_clean_learn_source(raw, kind) for raw in items]
+    with transaction.atomic():
+        services.lock_workspace(workspace)
+        if not learn_allowed(workspace):
+            raise LearnRefused("daily_cap")
+        job = SkillLearnJob.objects.create(
+            workspace=workspace,
+            kind=kind,
+            sources=[meta for meta, _ in cleaned],
+            source_texts=[text for _, text in cleaned],
+            created_by=actor,
+        )
+        job_id = str(job.pk)
+        transaction.on_commit(lambda: _enqueue_learn(job_id))
+    services.audit_learn_started(job)
+    return job
+
+
+def _enqueue_learn(job_id):
+    from skills.tasks import learn
+
+    learn.delay(job_id)
+
+
+def prune_learn_text(*, now):
+    """Delete the source text of every learn job older than
+    `SKILLS_LEARN_TEXT_RETENTION_HOURS` that still holds it (a job the worker
+    never finished is marked `failed`/`expired`). Returns the count."""
+    cutoff = now - timedelta(hours=int(settings.SKILLS_LEARN_TEXT_RETENTION_HOURS))
+    rows = SkillLearnJob.objects.filter(created_at__lt=cutoff, text_deleted_at__isnull=True)
+    stale = rows.filter(status__in=[SkillLearnJob.Status.QUEUED, SkillLearnJob.Status.RUNNING])
+    stale.update(
+        status=SkillLearnJob.Status.FAILED,
+        outcome=SkillLearnJob.Outcome.EXPIRED,
+        finished_at=now,
+    )
+    return rows.update(source_texts=[], text_deleted_at=now)
 
 
 # --- playbook sources (D17) ---------------------------------------------------

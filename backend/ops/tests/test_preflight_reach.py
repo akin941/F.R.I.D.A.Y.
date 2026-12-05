@@ -41,6 +41,7 @@ SEED_MIGRATIONS = (
         "create_prompt_and_budgets",
     ),
     ("ai_core.migrations.0017_skills_propose_prompt_and_budget", "create_prompt_and_budgets"),
+    ("ai_core.migrations.0018_skills_learn_prompt_and_budget", "create_prompt_and_budgets"),
 )
 REFERENCE_TOOLS = "wf_Ab12Cd34Ef56Gh78,wf_Hb34Kd56Mf78Np90"
 
@@ -515,7 +516,7 @@ def test_skills_ai_passes_when_seeded():
     assert row.status == PASS
     assert row.detail.startswith(
         "skills.match (cheap), skills.curate (mid), skills.playbook_distill (mid), "
-        "skills.propose (mid); "
+        "skills.propose (mid), skills.learn (mid); "
     )
 
 

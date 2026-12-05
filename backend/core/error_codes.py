@@ -116,6 +116,10 @@ DOMAIN_ERROR_CODES = frozenset(
         # The static skill scanner (Phase 18 D2, ADR-022).
         "skill.scan_dangerous",
         "skill.scan_unacknowledged",
+        # Knowledge skills from `/öğren` (Phase 18 D4, ADR-022 decision 3).
+        "skill.knowledge_reference_changed",
+        "skill.learn_limit",
+        "skill.learn_unsupported_file",
         # Wake-route aliases (Phase 12 branch 3, D8).
         "wake_alias.unknown_route",
         "wake_alias.invalid_length",

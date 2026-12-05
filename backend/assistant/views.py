@@ -15,6 +15,7 @@ from accounts.authentication import (
     PersonalAccessTokenAuthentication,
 )
 from assistant.followups import create_followup
+from assistant.learn import LEARN_ROUTE, run_learn_turn, split_learn_prefix
 from assistant.models import Conversation, Message
 from assistant.serializers import (
     ConversationCreateSerializer,
@@ -335,6 +336,20 @@ class ConversationMessageListView(APIView):
         if input_mode == Message.InputMode.VOICE:
             turn_report["input_mode"] = input_mode
 
+        # Phase 18 D4: `/öğren <url>` -- read the owner-typed pages and start
+        # a learn job. No router call and no chat completion: the reply is a
+        # Friday template, and the page text never enters a chat prompt.
+        is_learn, learn_rest = split_learn_prefix(content)
+        if is_learn:
+            return self._learn_turn(
+                request,
+                conversation,
+                content=content,
+                rest=learn_rest,
+                channel=channel,
+                input_mode=input_mode,
+            )
+
         # Classify before building the reply context (MVP 6 §1) — a wholly
         # new step inserted ahead of the existing build_gateway_stream/persist
         # pair below, whose relative order is unchanged: build_gateway_stream
@@ -616,6 +631,55 @@ class ConversationMessageListView(APIView):
                 channel=channel,
                 connector_reads=connector_turn.reads if connector_turn else None,
                 route=route_name,
+            ),
+            content_type="text/event-stream",
+        )
+        response["Cache-Control"] = "no-cache"
+        response["X-Accel-Buffering"] = "no"
+        return response
+
+    @staticmethod
+    def _learn_turn(request, conversation, *, content, rest, channel, input_mode):
+        """One `/öğren` turn (Phase 18 D4): the reads and the learn job run
+        here; the user message and Friday's fixed reply are stored like a
+        routed turn (`route="skills.learn"`: no model call, no memory
+        extraction)."""
+        user_message_id = uuid.uuid4()
+        learn_turn = run_learn_turn(
+            conversation,
+            actor=request.user,
+            content=content,
+            rest=rest,
+            channel=channel,
+            input_mode=input_mode,
+            message_id=user_message_id,
+        )
+        Message.objects.create(
+            id=user_message_id,
+            workspace=conversation.workspace,
+            conversation=conversation,
+            role=Message.Role.USER,
+            content=content,
+            status=Message.Status.COMPLETE,
+            created_by=request.user,
+            intent=Message.Intent.CONNECTOR_READ,
+            intent_payload=learn_turn.intent_payload,
+            channel=channel,
+            input_mode=input_mode,
+            route=LEARN_ROUTE,
+        )
+        response = StreamingHttpResponse(
+            stream_assistant_reply(
+                conversation,
+                static_reply_stream(learn_turn.reply),
+                {},
+                request_id=request.request_id,
+                memory_ids=[],
+                chunk_ids=[],
+                overlay_source_workspaces={},
+                channel=channel,
+                connector_reads=learn_turn.reads,
+                route=LEARN_ROUTE,
             ),
             content_type="text/event-stream",
         )

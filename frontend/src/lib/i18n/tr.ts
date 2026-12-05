@@ -309,6 +309,20 @@ export const ERROR_MESSAGES = {
     message: "Bu sürümün tarama uyarıları var. Uyarıları okuyup onaylamadan onaylanamaz.",
     specific: true,
   },
+  // Knowledge skills from /öğren (Phase 18 D4).
+  "skill.knowledge_reference_changed": {
+    message:
+      "Öğrenilen kaynak metinleri (references) değiştirilemez ya da çıkarılamaz; yalnızca dizin metnini düzenleyebilirsin.",
+    specific: true,
+  },
+  "skill.learn_limit": {
+    message: "Bugünlük öğrenme sınırına ulaşıldı. Yarın yeniden dene.",
+    specific: true,
+  },
+  "skill.learn_unsupported_file": {
+    message: "Yalnızca en fazla 1 MB'lık UTF-8 .md ya da .txt dosyasından öğrenebilirim.",
+    specific: true,
+  },
   // Wake-route aliases (Phase 12 D8).
   "wake_alias.unknown_route": { message: "Böyle bir sesli komut yok.", specific: true },
   "wake_alias.invalid_length": {

@@ -274,5 +274,11 @@ def test_the_task_entry_point_and_the_beat_entry(workspace, distill_prompt, fake
     assert entry["task"] == "skills.tasks.distill_playbooks"
     assert "skills-playbook-distill-nightly" not in current_app.conf.friday_beat_schedules["runner"]
     assert json.dumps(sorted(django_settings.AI_SKILLS_PURPOSES)) == json.dumps(
-        ["skills.curate", "skills.match", "skills.playbook_distill", "skills.propose"]
+        [
+            "skills.curate",
+            "skills.learn",
+            "skills.match",
+            "skills.playbook_distill",
+            "skills.propose",
+        ]
     )

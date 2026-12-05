@@ -98,6 +98,9 @@ COMPRESSION_BYPASS = frozenset(
         # name only the skills it was given and are checked against the exact
         # owner text for verbatim copies
         "skills.propose",
+        # Phase 18 D4: the learn job's answer is strict JSON ({name,
+        # description, index}) checked in code; the page follows it fenced
+        "skills.learn",
         # preflight probes a provider; its payload must be exactly as written
         "ops.preflight",
     }
