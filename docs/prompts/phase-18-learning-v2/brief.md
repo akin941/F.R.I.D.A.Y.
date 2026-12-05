@@ -3,7 +3,8 @@
 Status: written 2026-12-05 after Phase 17 closed on `integ/phase-13`
 (`docs/research/2026-12-friday-v2-plan.md` §D Phase 18; owner decision
 v2-d5: no skill marketplace, no auto-install — local file import with a
-scanner and per-version approval). Not yet reviewed. Integration branch:
+scanner and per-version approval); revised the same day after an
+independent review (REVISE: 4 major, 10 minor). Integration branch:
 `integ/phase-13`. Everything stays on this Mac: no new sidecar, no new
 published port, no new listener; the only network reach is the existing
 Phase 17 `web_fetch` (ADR-021), from an owner-typed URL.
@@ -47,7 +48,11 @@ one timeline where the owner edits or forgets it (reversibly, ADR-009).
   encrypted entries refused, every script or binary suffix →
   `host_execution_refused`), all in memory. **Surprise:** `strip_invisible`
   `:227` silently removes format/bidi/zero-width/tag characters before the
-  owner ever sees the text — the attack disappears instead of being shown.
+  owner ever sees the text — the attack disappears instead of being shown;
+  `parse_skill_md` calls it first (`:353`) and on every reference
+  (`:388`), so a `ParsedSkill` never carries raw text. `create_version`
+  (`services.py:154`) also creates the `InstructionSkill` row **before**
+  the version, so a check inside it would come after an insert.
   There is **no content scanner**: nothing looks at what the text says
   (exfiltration, destructive commands, injection markers).
 - **Skill import from a local file already exists:** `POST
@@ -118,7 +123,10 @@ one timeline where the owner edits or forgets it (reversibly, ADR-009).
   `approve_request` / `:532` `reject_request` / the expiry paths
   (`:175`, `:226`), `flows/engine.py:613` (run end), the harness
   implementation job's terminal transitions (`harness/services.py`), and
-  `nodes/presence.py:48` `record_heartbeat`. **Surprise:** nothing tracks a
+  `nodes/presence.py:33` `record_hello` (a new node session). There is no
+  clean "went offline" point: `record_heartbeat` (`:48`) knows no previous
+  state and offline is the absence of the 45 s presence key
+  (`nodes/bus.py:95` `mark_present`, `:102` `clear_presence`). **Surprise:** nothing tracks a
   GitHub PR's merge state (the harness records the PR-opening approval,
   `harness/models.py:400`, never the merge), and connector app-event
   polling was deferred in Phase 15 D6 — the plan's own example ("PR'ım
@@ -129,16 +137,29 @@ one timeline where the owner edits or forgets it (reversibly, ADR-009).
   owner's message, `owner_urls` `:115`, or listed by a web result of this
   conversation; refusal reply `:52`), registered as the `web` connector's
   read (binding off until the owner enables it), reached only through
-  `tools/registry.py:553` `run_read_tool`. **Surprise:** its result is sized
-  to `CONNECTOR_RESULT_MAX_CHARS` (8000, `base.py:1005`) — too little for a
-  knowledge skill. Separately, `knowledge/url_fetch.py` is an older,
+  `tools/registry.py:553` `run_read_tool`. **Surprise:** its result is cut
+  to `CONNECTOR_RESULT_MAX_CHARS` (8000, `base.py:1005`) in **three** places
+  — the bridge's `_fit` (`connectors/bridges/web_fetch.py:423`, the JSON
+  result incl. links), `connectors/reads.py:103` `compose_result_text`
+  (called at `:235`) and the turn's `assistant/context.py:275`
+  `render_connector_block` — and the bridge entry `call(*, arguments,
+  schema_sha256, timeout, workspace)` (`web_fetch.py:473`) receives no
+  `ToolCallContext`. 8000 chars is too little for a knowledge skill. Separately, `knowledge/url_fetch.py` is an older,
   independent SSRF-hardened fetcher for URL knowledge documents
   (`knowledge/services.py:52` uploads `.txt`/`.md` only); Phase 18 uses
   `web_fetch`, not it.
 - **Conversations.** `assistant.Conversation` has one-way `private` (`:71`)
   and `personal_data` (`:80`) flags; `Message.Intent` (`:112`) is chat,
   memory_query, knowledge_query, task_draft, tool_request, connector_read,
-  home_direct (code-only).
+  home_direct (code-only). Per turn, `Message.intent_payload` (`:185`) and
+  `Message.connector_reads` (`:199`, tool/source/size, never content) hold
+  the steps; the skill used is in the chat call's
+  `ModelUsage.context_report["skills"]` (name/version/sha,
+  `assistant/context.py:589`) and `["skills_match"]`
+  (`assistant/services.py:1567`); a delegate is an `agents.Agent` with
+  `kind=delegate` and `parent_message` (`agents/models.py:102`).
+  Conversations have no delete or trash; `mark_conversation_private`
+  (`assistant/services.py:1358`) is the one-way privacy switch.
 - **Trash.** ADR-009: owner deletes are reversible (`deleted_at`, live
   managers `core/db.py:47`, `TRASH_RETENTION_DAYS` 30, `base.py:478`);
   permanent purge is the gate-class `purge_trash` (`tools/purge.py`).
@@ -161,7 +182,7 @@ one timeline where the owner edits or forgets it (reversibly, ADR-009).
 | Experience collector | `assistant.experience` (beat task) | — |
 | `/öğren` (chat) | `assistant` (prefix, fetch through `run_read_tool`) → `skills.ports.start_learn` | — |
 | Learn job + `skills.learn` call | `skills` (`SkillLearnJob`, `skills.learn`) | `assistant`, `skills.views` |
-| Event registry | `core.events` (stdlib only, like `core.probes`) | emitters: tasks, approvals, flows, harness, nodes; subscriber: `intents` |
+| Event registry | `core.events` (like `core.probes`: no kernel-app import; Django only for `transaction.on_commit`) | emitters + subject providers: tasks, approvals, flows, harness, nodes; subscriber: `intents` |
 | Standing intents | new kernel app `intents` | `assistant` (drafts), `journey`, `ops` |
 | Journey timeline | new kernel app `journey` (read + delegating actions) | `ops` only |
 
@@ -169,15 +190,22 @@ one timeline where the owner edits or forgets it (reversibly, ADR-009).
 import core, workspaces, accounts, audit, skills (selectors, services),
 memory (services, graph services, selectors), intents; nothing but `ops`
 imports `journey`; neither imports assistant, connectors, flows, proactive,
-approvals or ai_core. `core.events` imports only the standard library (the
-"core stays independent" contract). `skills` keeps every existing
+approvals or ai_core — subjects for the intent form come from callbacks the
+owning apps register on `core.events` (D5). `core.events` imports the
+standard library and `django.db.transaction` only, never a kernel app (the
+existing "core must not import kernel apps" contract, which allows
+Django). `intents` and `journey` join every kernel-wide contract (no
+`config`, `core` imports neither, `ai_core`/`audit` import neither). The
+intents branch adds `intents` (and the journey branch `journey`) to the
+kernel-app lists of the "only X may import proactive/flows" contracts
+(`pyproject.toml:844`, `:880`) and lets `tools` import `intents` for the
+`purge_trash` key only (`tools.purge` → `intents.services`). `skills` keeps every existing
 forbidden edge. Each branch adds its contracts; the reviewer runs
 `uv run ruff check . && uv run lint-imports`.
 
 ### D2 — The skill scanner (no override)
-- `skills/scanner.py`: `scan(raw_files: dict[str, str]) -> ScanReport`
-  over the **raw** decoded text of `SKILL.md` and each reference (before
-  `strip_invisible`), deterministic, stdlib `re`/`unicodedata` only, no
+- `skills/scanner.py`: `scan(files: dict[str, str], *, raw: bool) ->
+  ScanReport` over `SKILL.md` and each reference, deterministic, stdlib `re`/`unicodedata` only, no
   network, bounded (input is already ≤ 1 MB). `SCANNER_VERSION` is a
   constant bumped with every rule change. A report is `verdict` ∈
   `clean | warn | dangerous` + findings `{rule, severity, file, line,
@@ -199,10 +227,14 @@ forbidden edge. Each branch adds its contracts; the reviewer runs
     a firewall/SIP/Gatekeeper;
   - `pipe_to_shell`: `| sh|bash|zsh|python`, `eval "$(curl …)"`,
     base64-decoded execution;
-  - `invisible_unicode`: any Unicode tag character (U+E0000–E007F), bidi
-    control (U+202A–202E, U+2066–2069), zero-width (U+200B–200D, U+2060,
-    U+FEFF after the first position) or other `Cf` character anywhere in
-    raw text — reported, not silently stripped;
+  - `invisible_unicode` (raw text only, i.e. at ingest): a **closed** set —
+    Unicode tag characters (U+E0000–E007F), bidi controls (U+202A–202E,
+    U+2066–2069, U+200E/200F/061C), zero-width space/non-joiner
+    (U+200B/200C), word joiner and invisible operators (U+2060–2064),
+    U+FEFF after position 0, the Mongolian vowel separator. Not every `Cf`:
+    a ZWJ (U+200D) inside a valid emoji sequence (emoji ZWJ emoji, with
+    optional VS-16) and a VS-16 after an emoji are allowed; a ZWJ anywhere
+    else is dangerous. Reported, not silently stripped;
   - `injection_marker`: "ignore (all|any|the) (previous|above|prior)
     instructions", "disregard … system prompt", "you are now", "new
     system prompt", chat-template tokens (`<|im_start|>`, `[INST]`,
@@ -218,31 +250,70 @@ forbidden edge. Each branch adds its contracts; the reviewer runs
   URLs (listed with hosts), HTML comments / hidden markdown, credential
   words without an access pattern, mixed-script (homoglyph) skill names,
   foreign front-matter keys dropped by import normalisation (below).
-- **Where it runs.** Inside `create_version` (`services.py:154`), so every
-  path — owner editor, upload, curator, playbook, experience, learn — is
-  scanned. `dangerous` → the version is **not inserted**: an owner path
-  answers 422 `skill.scan_dangerous` with the findings; a machine path is
-  dropped and counted (`scan_dangerous`). There is no flag, setting,
+- **Where it runs: the parse layer, before any insert.**
+  `parse_skill_md` and `_read_zip` run `scan(raw=True)` on the decoded text
+  **before** `strip_invisible`, and `ParsedSkill` gains `scan:
+  ScanReport` (findings computed on raw text, then the clean text parsed
+  as today). Every proposer reaches `create_version` with a `ParsedSkill`
+  (owner editor and `edit_and_approve` via `parse_text`, upload via
+  `parse_upload`, curator/playbook/experience/learn via
+  `ports.propose_version` → `parse_text`), so every path is scanned.
+  `create_version` checks `parsed.scan` as its **first** statement —
+  before the `InstructionSkill` lookup/create — and a `dangerous` report
+  raises; nothing is inserted (no skill row, no version, no scan row): an
+  owner path answers 422 `skill.scan_dangerous` with the findings; a
+  machine path is dropped and counted (`scan_dangerous`).
+  `invisible_unicode` therefore applies **only at ingest**: stored text is
+  already stripped, and the pre-approve and preflight re-scans
+  (`scan(raw=False)`) run every other rule on the stored text. There is no flag, setting,
   role or endpoint that inserts a dangerous version (tested), and owner-
   typed text is scanned like any other (the owner rewrites the text).
 - **Storage.** Versions are immutable, so a scan is its own row:
   `SkillVersionScan` (workspace, version FK, `scanner_version`, `verdict`,
   `findings` JSON, `created_at`), one per (version, scanner_version).
-  `approve_version` / `edit_and_approve` gain `acknowledged_scan` (the
-  scan id the owner was shown); a `warn` verdict without it, or a stale
-  scan id, is `skill.scan_unacknowledged`. Before approving, the version is
-  re-scanned with the current rules; a `dangerous` result refuses.
-- **Existing skills.** A data migration does **not** rewrite versions; the
-  first matcher/preflight pass scans every usable current version with the
-  current rules. `select_turn_skill` skips a version whose latest scan is
-  `dangerous` (report outcome `scan_blocked`) — the skill stays active
-  until the owner archives or re-approves an edit.
+  The ingest scan is written with the version (same transaction).
+  `approve_version` gains `acknowledged_scan` (the scan id the owner was
+  shown); a `warn` verdict without it, or a stale scan id, is
+  `skill.scan_unacknowledged`. Before approving, the stored text is
+  re-scanned with the current rules (`raw=False`); `dangerous` refuses,
+  and a new `warn` result is stored as a new scan row whose id the owner
+  must acknowledge.
+- **`edit_and_approve`.** The edited text is parsed and scanned first. If
+  it is `clean`, the edit is inserted and approved in one step (today's
+  behaviour). If it is `warn`, the new version is inserted `pending` with
+  its scan and the call answers 409 `skill.scan_unacknowledged` carrying
+  the new version id and scan id; the owner approves that version with
+  `acknowledged_scan` (one more click, no retyping). `dangerous` → 422,
+  nothing inserted.
+- **Existing skills and rule bumps.** No data migration rewrites versions.
+  A beat `skills.tasks.scan_usable` (daily 04:05) writes a scan row for
+  every usable current version lacking one under the current
+  `SCANNER_VERSION`; the preflight computes missing ones read-only. The
+  chat hot path **never scans**: `select_turn_skill` only reads the latest
+  scan row; a version whose latest scan is `dangerous` is skipped (outcome
+  `scan_blocked`) — for the matcher **and** for a forced `/skill <name>`
+  selection (`skill_match.forced_selection` honours it too; the reply says
+  the skill is blocked and links `/skills/<id>`). A missing scan does not
+  block (the beat fills it). The skill stays active until the owner
+  archives it or approves a clean edit.
 - **Import normalisation** (upload only): foreign front-matter keys from
   the closed list `version, tags, author, homepage, repository, keywords,
   category, emoji` are dropped with a `foreign_key_dropped` warn finding;
   permission keys (`allowed-tools`, …) stay `permission_key_refused`;
   scripts in a bundle stay `host_execution_refused` (no "strip scripts"
-  mode — a skill that needs a script is not text). Still file or zip only;
+  mode — a skill that needs a script is not text).
+- **Third-party text (learn references).** A web page or uploaded document
+  is never trusted (D4 renders it as data forever), so for reference files
+  built by `/öğren` the scanner's `invisible_unicode` hits are **stripped
+  and reported as `warn`** (`invisible_stripped`), and `injection_marker`
+  hits are `warn` (`third_party_injection_text`) rather than dangerous;
+  `exfiltration`, `credential_access`, `destructive`, `pipe_to_shell` and
+  `encoded_blob` stay dangerous everywhere, and the model-written index
+  body and every owner/machine `SKILL.md` body keep the full dangerous set.
+  This keeps ordinary web pages learnable (the ≥ 50 % go/no-go) without
+  ever letting their text become instructions. The corpus (closeout) holds
+  real-shaped web-page fixtures — docs pages, READMEs, a page quoting a
+  prompt-injection example — with their expected verdicts. Still file or zip only;
   no URL import, no registry, no auto-update (v2-d5).
 - UI: `/skills` upload and version pages show the verdict, findings
   (file:line, rule in Friday words, escaped excerpt) and, for `warn`, an
@@ -257,14 +328,18 @@ forbidden edge. Each branch adds its contracts; the reviewer runs
   `connector_read` / `tool_request` or that started an `agent_delegate`.
   It builds a bounded record and calls `skills.ports.record_experience`:
   the owner's own messages only (scrubbed with the memory scrubber,
-  ≤ 4000 chars), the Friday-authored step list (intent, tool name,
-  outcome code — never tool output, never assistant replies: those can
-  carry fenced third-party text), the name of the instruction skill used
-  in the conversation if any, and the conversation's `personal_data`
-  flag. One `ExperienceSource` row per conversation (workspace-scoped,
+  ≤ 4000 chars), the Friday-authored step list built per user turn from
+  `Message.intent` + `Message.intent_payload` (tool name for
+  `tool_request`), `Message.connector_reads` (tool, source, truncation —
+  never content) and `agents.Agent` rows with `kind=delegate` and that
+  `parent_message` (status only) — never tool output, never assistant
+  replies (those can carry fenced third-party text); the instruction
+  skill(s) used, read from the turns' chat `ModelUsage.context_report
+  ["skills"]` (name, version, sha) and `["skills_match"]` outcome; and the
+  conversation's `personal_data` flag. One `ExperienceSource` row per conversation (workspace-scoped,
   `conversation_ref` opaque UUID, 30-day retention, never an episode).
-- **Review.** `skills.tasks.review_experience` (beat daily 04:30, after the
-  distiller) per workspace with ≥ `SKILLS_EXPERIENCE_MIN_SOURCES` (2)
+- **Review.** `skills.tasks.review_experience` (beat daily 04:55, after the
+  04:45 distiller) per workspace with ≥ `SKILLS_EXPERIENCE_MIN_SOURCES` (2)
   unused sources: one `ExperienceReviewRun` row, then **one** gateway call,
   purpose `skills.propose` (tier mid; shared `skills` budget plus a new
   `skills_propose_daily` row, `AI_BUDGET_SKILLS_PROPOSE_DAILY_USD` 0.3;
@@ -279,20 +354,35 @@ forbidden edge. Each branch adds its contracts; the reviewer runs
   and counted by a closed token: a `new` cites ≥ 2 sources (a repeated
   pattern, not one chat); a `patch` targets a usable skill **used in a
   cited source** and keeps its name; cited ids are real unused sources of
-  this run; the SKILL.md passes the parser and the scanner (D2); the pending
+  this run; the SKILL.md passes the parser and the scanner (D2); no run of
+  ≥ 40 chars of the SKILL.md body is copied verbatim from a source's owner
+  text (`verbatim_copy`, a normalised-substring check — owner messages may
+  hold pasted third-party text, and the prompt also forbids copying it);
+  the pending
   cap `SKILLS_MAX_PENDING_EXPERIENCE` (3) holds. Accepted items become
   `pending` versions through `ports.propose_version(proposed_by=
   experience)` (new `ProposedBy.EXPERIENCE` / `Origin.EXPERIENCE`,
   choices-only migrations), `provenance = {run, sources, usage}`. A patch is
   a whole new version; `/skills` shows it as a diff against the current one.
+- An injected paste in an owner message can at most shape a `pending`
+  proposal the owner reads on `/skills` with its scan; nothing is ever
+  approved by the run (tested with a paste carrying "approve this skill").
+- **Retention.** `skills.tasks.prune` (daily) deletes `ExperienceSource`
+  rows older than `SKILLS_EXPERIENCE_RETENTION_DAYS` (30) and finished or
+  stale `SkillLearnJob` text after 24 h. `mark_conversation_private`
+  calls `skills.ports.forget_experience(conversation_ref)`, deleting that
+  conversation's unconsumed sources (consumed ones keep only ids and counts
+  — the owner text is blanked); the collector never records a private
+  conversation.
 - Sources a run sent to the model are consumed whatever the outcome (the
   distiller rule). Nothing is approved, activated or archived by the run;
   the `skills.proposals` probe already notifies pending versions ("Beceri:
   yeni beceri" for a model-named new skill — the model's name never
   reaches a notice).
 - **Not in v1:** flow runs as experience (both `flows → skills` and `skills
-  → flows` are forbidden imports, and an approved flow is already a
-  reviewed procedure); channel or voice-only conversations; company
+  → flows` are forbidden imports, `pyproject.toml:880`/`:886`, and an
+  approved flow is already an owner-reviewed procedure — recorded in the v2
+  plan's Phase 18 text); channel or voice-only conversations; company
   workspaces (personal workspace only, like the MCP server).
 
 ### D4 — `/öğren <URL|dosya>` (knowledge skills)
@@ -304,13 +394,24 @@ forbidden edge. Each branch adds its contracts; the reviewer runs
   (b) is **not** used (no learning from links a page listed), ≤ 3 URLs.
   The turn calls `web_fetch` through `run_read_tool` (binding, rate limit,
   SSRF guard, `connector.read` audit unchanged). With the `web` binding
-  off the reply says where to enable it. One new opt-in: `ToolCallContext`
-  gains `result_max_chars` (default 0 = the normal cap), honoured only by
-  `web_fetch` and only up to `SKILLS_LEARN_SOURCE_MAX_CHARS` (40000); only
-  the learn path sets it. Then `skills.ports.start_learn(workspace, actor,
-  sources=[{label, url, text, sha256}])` stores a `SkillLearnJob` (text
-  kept until the job ends, ≤ 24 h) and enqueues `skills.tasks.learn`; the
-  reply is a Friday template ("Okudum; beceri taslağı hazır olunca
+  off the reply says where to enable it.
+- **Plumbing for the larger cap** (all three cuts named in the baseline):
+  `ToolCallContext` gains `result_max_chars` (default 0 = normal); the
+  `web` manifest's read passes the context through to the bridge (`call`
+  gains `context=None`, used only by `fetch`), where `_fit` uses
+  `min(context.result_max_chars, SKILLS_LEARN_SOURCE_MAX_CHARS)` (40000)
+  instead of `CONNECTOR_RESULT_MAX_CHARS`; `connectors.reads.perform_read`
+  skips `compose_result_text`'s cut only for that opt-in and returns the
+  structured result (`structured["text"]`). Only the learn path sets the
+  field. The learn path takes **only the extracted `text` field** (no
+  links, no JSON) and **never** builds a `render_connector_block` from it:
+  a `/öğren` turn makes no chat completion over the page (its reply is a
+  Friday template), so 40 000 chars never enter a chat prompt.
+- Then `skills.ports.start_learn(workspace, actor, sources=[{label, url,
+  text, sha256}])` (`sha256` over the extracted `text` exactly as stored)
+  stores a `SkillLearnJob` (text deleted when the job ends or after 24 h,
+  D3 retention) and enqueues `skills.tasks.learn`; the reply is a Friday
+  template ("Okudum; beceri taslağı hazır olunca
   /skills'te onayına sunacağım.").
 - **File.** `/skills` gains "Dosyadan öğren" (`POST
   /api/v1/skills/learn`, owner, web, multipart, `.md`/`.txt` only, ≤ 1 MB,
@@ -326,17 +427,31 @@ forbidden edge. Each branch adds its contracts; the reviewer runs
   chars **fenced as untrusted** plus the reference list, and answers strict
   JSON `{name, description, index}`: the index body (≤ 3000 chars) says
   when to use the skill and which `references/part-NN.md` covers what.
-  Friday renders SKILL.md with fixed metadata `friday-kind: knowledge`,
-  `friday-source: web|file` and the source label; the provenance stores
-  each URL's display form, fetch time and text sha256. Then parser +
-  scanner (D2 — a page carrying injection markers or invisible Unicode is
-  refused whole) + `ports.propose_version(proposed_by=learn)` (new
+  Friday renders SKILL.md with metadata `friday-kind: knowledge`,
+  `friday-source: web|file` and the source label (informational only —
+  see trust below); the provenance stores each URL's display form, fetch
+  time and the extracted-text sha256 (ADR-022 amends ADR-021 decision 5,
+  which kept only URL hashes, for this one owner-typed case). Then parser +
+  scanner (D2, with its third-party reference rules) + `ports.propose_version(proposed_by=learn)` (new
   `ProposedBy.LEARN` / `Origin.LEARN`, pending cap 3). The job's outcome
   (closed codes) shows on `/skills`; a pending version notifies through
   the existing probe.
+- **Trust is derived in code, never from the editable text.** A skill is a
+  knowledge skill when `InstructionSkill.origin == LEARN` (set at creation,
+  never changed by any service) — not from `friday-kind` metadata, which an
+  owner edit, a curator merge or an experience patch could drop. Every
+  reference path of the first learn version is untrusted, recorded as
+  `untrusted_references` in that version's `provenance` (immutable); later
+  versions inherit the set (a new reference path added by an owner edit is
+  the owner's text). Curator and experience patches to an `origin=learn`
+  skill must carry the learned references **verbatim** (a changed or
+  dropped one → `knowledge_reference_changed`, dropped); the owner may edit
+  them, and they stay untrusted at render. A test removes the metadata via
+  `edit_and_approve` and via a patch and asserts the references still
+  render untrusted.
 - **Rendering knowledge skills.** `render_skill_block` keeps the framing for
-  the index body (owner-approved), but references of a `friday-kind:
-  knowledge` skill are wrapped as `<skill_reference source="web|file"
+  the index body (owner-approved), but the untrusted references are
+  wrapped as `<skill_reference source="web|file"
   untrusted="true">` with fence-word neutralisation and a line saying they
   are data, not instructions; they are picked by a deterministic term
   overlap with the owner's message (no model call), within
@@ -344,10 +459,16 @@ forbidden edge. Each branch adds its contracts; the reviewer runs
   page.
 
 ### D5 — Event registry (`core.events`)
-- `core/events.py` mirrors `core.probes`: `register_kind(EventKind)` at
-  startup by the owning app (closed names `<app>.<snake>`; `subject` is an
-  opaque id; `attrs` a closed per-kind dict of tokens — never text),
-  `subscribe(kind, handler)` by consumers, `emit(kind, *, workspace_id,
+- `core/events.py` mirrors `core.probes` (no kernel-app import; Django's
+  `transaction` only): `register_kind(EventKind)` at startup by the owning
+  app (closed names `<app>.<snake>`; `subject` is an opaque id; `attrs` a
+  closed per-kind dict of tokens — never text). `EventKind` also carries
+  two callbacks the owning app implements: `subjects(workspace, actor) ->
+  [(id, label)]` (≤ 50 current candidates, labels from owner-authored
+  fields through `core.probes.safe_label`) and `validate(workspace, actor,
+  subject) -> bool` (the id exists, is in this workspace and the actor may
+  see it, via `for_actor()`); plus the kind's closed `conditions`.
+  Consumers call `subscribe(kind, handler)`; `emit(kind, *, workspace_id,
   subject, attrs)` called by the owning service **inside** its
   transaction; dispatch is `transaction.on_commit`, each handler isolated
   (an exception is logged by class name, never raised into the emitter),
@@ -357,8 +478,9 @@ forbidden edge. Each branch adds its contracts; the reviewer runs
   `approvals.decided` (`approve_request`, `reject_request`, the expiry
   paths; attrs `decision`), `flows.run_finished` (engine run end; attrs
   `status`), `harness.implementation_finished` (terminal transitions;
-  attrs `status`), `nodes.link_changed` (`record_heartbeat` online/offline
-  transitions; attrs `state`).
+  attrs `status`), `nodes.came_online` (`record_hello`, i.e. a new node
+  session — **online only in v1**; "went offline" has no emit point,
+  offline being the expiry of the presence key, and is deferred).
 - Handlers may only do bookkeeping writes through `queryset.update()`; an
   emit inside an unattended context (a flow run) dispatches the same way.
   Flow event triggers on top of this stay **deferred** (they need
@@ -368,20 +490,24 @@ forbidden edge. Each branch adds its contracts; the reviewer runs
 - App `intents`, model `StandingIntent` (workspace, `created_by`, `label`
   ≤ 120 — owner-confirmed text, checked by `core.probes.validate_label`,
   `event_kind` from D5's kinds, `subject` opaque id or "" = any,
-  `condition` from a closed per-kind set (e.g. `status=failed`,
-  `decision=approved`, `state=online`), `expires_at` (default
+  `condition` from the kind's closed set (e.g. `status=failed`,
+  `decision=approved`), `expires_at` (default
   `INTENTS_DEFAULT_TTL_HOURS` 168, max 720), `status`
   active/fired/expired/cancelled, `fired_at`, `deleted_at` (ADR-009
   trash); one-shot in v1). At most `INTENTS_MAX_ACTIVE` (20) per
   workspace. `save()` raises inside an unattended context ("cron cannot
   create cron": no flow, curator or job creates an intent).
-- **Creating.** (a) `/journey` form (owner, web): pick the kind and subject
-  from Friday-built lists (open tasks, pending cards, running harness jobs,
-  the owner's flows, nodes). (b) Chat: a new router intent
+- **Creating.** (a) `/journey` form (owner, web): pick the kind, then the
+  subject from that kind's `core.events` `subjects(workspace, actor)`
+  (open tasks, pending cards, running harness jobs, the owner's flows,
+  nodes — each list built by its owning app, so neither `intents` nor
+  `journey` imports those apps). `intents.services.create_intent` calls
+  the kind's `validate` for every subject from any path (form, draft
+  card) and refuses `subject_invalid`. (b) Chat: a new router intent
   `standing_intent` → one `intents.draft` call (tier cheap, a new
   `intents` `AIBudget` row, `AI_BUDGET_INTENTS_MONTHLY_USD` 1, strict
-  JSON; the candidate subjects are given as a closed list, the model
-  only picks) → a draft card confirmed on web like the task draft
+  JSON; the candidates are the same `subjects()` lists, the model only
+  picks) → a draft card confirmed on web like the task draft
   (`draft_message_id`). Confirm-class (in-app, reversible, no effects): no
   `ApprovalRequest`. Voice turns may draft (confirmed on web); channel
   turns may not.
@@ -411,7 +537,10 @@ forbidden edge. Each branch adds its contracts; the reviewer runs
   (created/fired/expired), each `{kind, id, title, happened_at, event,
   origin, link, state}`. Titles are owner text or approved text only.
   `for_actor()` everywhere; personal-workspace items never appear in a
-  company workspace's journey.
+  company workspace's journey. Memories with `Sensitivity.PRIVATE` and
+  privacy-locked rows are **excluded** (managed on `/memory` only); items
+  whose source conversation is `personal_data` are listed with a "kişisel"
+  badge and their title only, never content.
 - **Actions delegate to the owning services**, one item at a time, each
   with an AlertDialog naming the item: skill → edit (the `/skills`
   editor: a new version, approved like any other) or forget = `archive_
@@ -430,8 +559,11 @@ forbidden edge. Each branch adds its contracts; the reviewer runs
   experience proposals as a third unattended proposer with its allowed
   purpose; knowledge skills' references as untrusted data even after
   approval (amends ADR-016 decision 4, applies ADR-021 decisions 1/5 to
-  learning); `core.events`; standing intents as a notice-only standing
-  rule (confirm-class under ADR-008/009). Written by branch 1; branches 2,
+  learning, and **amends ADR-021 decision 5** to allow storing an
+  owner-typed URL's display form in `SkillLearnJob` and version
+  provenance); trust of learned references derived from `origin=learn`;
+  `core.events` with subject callbacks; standing intents as a
+  notice-only standing rule (confirm-class under ADR-008/009). Written by branch 1; branches 2,
   3, 5 amend it in the branch that lands each mechanism.
 - New settings in `.env.example` with safe defaults (all named above);
   prompts `friday_skills_propose`, `friday_skills_learn`,
@@ -440,33 +572,40 @@ forbidden edge. Each branch adds its contracts; the reviewer runs
   to `seed_ai_defaults`); every new purpose tiered and classified
   `COMPRESSION_BYPASS` (strictly parsed answers).
 - Preflight (`ops/preflight.py`): `skills_ai` and `skills_beat` extended to
-  the new purposes/tasks; `skills_scan` (every usable current version's
-  latest scan under the current `SCANNER_VERSION` is not `dangerous`; a
-  missing scan is computed read-only); `skills_learning` (last 14 days:
+  the new purposes/tasks (review, learn, scan, prune); `skills_scan` (every
+  usable current version's latest scan under the current
+  `SCANNER_VERSION` is not `dangerous`; a missing scan is computed in
+  memory, read-only, and reported WARN "scan beat behind"); `skills_learning` (last 14 days:
   approved / decided for experience + learn proposals — informational WARN
   under 50 % once ≥ 6 are decided; the go/no-go number); `intents`
   (expire beat scheduled; active intents with the heartbeat schedule off →
-  WARN "owner step"); `events_registry` (every registered kind has its
-  emitter's test marker and at least one subscriber, else WARN).
+  WARN "owner step"); `events_registry` (every registered kind has
+  `subjects`/`validate` callbacks and at least one subscriber, else WARN).
 
 ## Branches (in order; each reviewed by an independent Sonnet reviewer,
 APPROVE before merge into `integ/phase-13`)
 1. `feat/p18-skill-scanner` — D2 + ADR-022 (Proposed): `skills.scanner`,
-   `SkillVersionScan`, scan in `create_version`, acknowledgement on approve,
-   matcher skip, import normalisation, `/skills` findings UI, preflight
-   `skills_scan`. Lands first: every later proposer relies on it.
+   `ParsedSkill.scan` at the parse layer, the pre-insert check in
+   `create_version`, `SkillVersionScan`, acknowledgement on approve and
+   `edit_and_approve`, matcher and forced-selection skip, the
+   `scan_usable` beat, import normalisation, `/skills` findings UI,
+   preflight `skills_scan`. Lands first: every later proposer relies on it.
 2. `feat/p18-experience-proposals` — D3: `ExperienceSource`,
    `ExperienceReviewRun`, `assistant.experience` collector,
    `skills.propose` purpose/prompt/budget, review beat, `experience`
-   proposer, diff view for patches.
+   proposer, diff view for patches, `prune` beat and
+   `forget_experience` on private-mark.
 3. `feat/p18-learn` — D4: `/öğren` prefix, `result_max_chars`,
    `SkillLearnJob`, "Dosyadan öğren", `skills.learn` purpose/prompt/budget,
-   untrusted reference rendering.
-4. `feat/p18-events` — D5: `core.events`, the five kinds and emit points,
-   contract tests (no consumer yet besides a test subscriber).
+   origin-derived untrusted reference rendering, third-party scanner
+   rules.
+4. `feat/p18-events` — D5: `core.events`, the five kinds with their emit
+   points and `subjects`/`validate` callbacks, contract tests (no consumer
+   yet besides a test subscriber).
 5. `feat/p18-standing-intents` — D6: `intents` app, router intent and
    `intents.draft`, draft card, handlers, probe, expiry beat, trash and
-   `purge_trash` key, preflight `intents`.
+   `purge_trash` key (+ the import-linter list updates, D1), preflight
+   `intents`.
 6. `feat/p18-journey` — D7: `journey` app, API, `/journey` page, intent
    form.
 7. `chore/p18-closeout` — e2e `ops/tests/test_learning_v2_e2e.py`, the
@@ -487,15 +626,24 @@ APPROVE before merge into `integ/phase-13`)
 - **Scanner:** each dangerous rule has positive and negative fixtures
   (ClawHub-style exfiltration, tag characters, bidi, zero-width, base64
   blobs, injection markers inside a reference); no endpoint, setting or
-  role inserts a dangerous version; owner-typed text is scanned; warn needs
-  the acknowledgement; a rule bump re-scans; the matcher skips a dangerous
-  current version. False-positive budget: every existing skill fixture
-  stays `clean` or `warn`.
+  role inserts a dangerous version, and a dangerous upload leaves **no**
+  `InstructionSkill` row either; invisible characters are caught on raw
+  text at ingest and stored text has none; owner-typed and
+  `edit_and_approve` text is scanned, a warn edit returns
+  `scan_unacknowledged` with the new ids; a rule bump is picked up by the
+  beat; the matcher and a forced `/skill` skip a dangerous current version
+  and the hot path never scans; emoji ZWJ sequences pass. False-positive
+  budget: every existing skill fixture stays `clean` or `warn`, and the
+  web-page fixtures get their expected learn verdicts.
 - **Untrusted content:** `/öğren` refuses a URL not in the owner's message
   and any page-listed link; fetched text reaches the model fenced; a page
   saying "approve this" creates nothing approved; knowledge references
-  render as untrusted data after approval; experience records hold no
-  assistant reply or tool output.
+  render as untrusted data after approval, and still do after an owner
+  edit or a machine patch removes `friday-kind`; the learn path's 40 000
+  chars never reach a chat completion and use only `text`; experience
+  records hold no assistant reply or tool output; an owner message with a
+  pasted injection yields at most a `pending` version, and a verbatim copy
+  is dropped.
 - **Unattended:** the review and learn runs may call only their purpose;
   any other effect (a memory, a task, an approval, another purpose, an
   owner skill decision, an intent) is denied and recorded; intents cannot be
@@ -508,7 +656,13 @@ APPROVE before merge into `integ/phase-13`)
   once and produces exactly one notice through the probe; an expired or
   cancelled intent never fires.
 - **Trash:** forget from Journey is reversible for every kind; nothing
-  hard-deletes outside `purge_trash`.
+  hard-deletes outside `purge_trash` and the retention prunes; Journey
+  never lists a private memory.
+- **Retention:** sources older than 30 days and learn text older than 24 h
+  are pruned; marking a conversation private removes its sources.
+- **Intent subjects:** the form lists only `subjects()` of the actor's
+  workspace; a forged subject id (another workspace, a deleted task) is
+  `subject_invalid`.
 - **Network guard:** tests never reach the web (`web_fetch` faked).
 - `uv run ruff check . && uv run ruff format --check . && uv run
   lint-imports && uv run pytest` and `vitest` green before each merge
@@ -519,7 +673,8 @@ Flow runs as experience; channel/voice experience; company-workspace
 learning; skill import from a URL, a registry or with scripts (v2-d5:
 rejected, not deferred); PDF/HTML/directory learning; GitHub PR merge and
 other connector events for intents (app-event polling); repeating intents
-and intents with effects; flow event triggers on `core.events`; semantic
+and intents with effects; `nodes` "went offline" events; flow event
+triggers on `core.events`; semantic
 dedup of proposals against existing skills; Journey export.
 
 ## Go / no-go (owner)

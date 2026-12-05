@@ -341,7 +341,11 @@ amends ADR-016 D2.
 - **Skill proposals from experience**: after a multi-step chat or flow
   run, a background review (gateway, budget, `skills.propose` purpose)
   may propose a new SKILL.md or a patch to an existing one; the owner
-  approves per version (the existing skills path).
+  approves per version (the existing skills path). Note (Phase 18
+  brief D3): v1 learns from chats only; flow runs as experience are
+  deferred, because `flows` and `skills` may not import each other
+  (Phase 14 D1 / Phase 12 D19 contracts) and an approved flow is already
+  an owner-reviewed procedure.
 - **`/öğren <URL|dosya>`**: build a knowledge skill (index + references)
   from a document; the fetch goes through `web.fetch`.
 - **Skill import**: from a local file or zip only; a static scanner
