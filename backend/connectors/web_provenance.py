@@ -86,16 +86,27 @@ def normalize_url(value) -> str:
     return f"{scheme}://{netloc}{path}" + (f"?{parts.query}" if parts.query else "")
 
 
+def _rstrip_punctuation(token: str) -> str:
+    """Trailing punctuation off, except a `)` that closes a `(` inside the
+    token (`https://en.wikipedia.org/wiki/Foo_(bar)` keeps its `)`; the
+    `)` of `(see https://example.org/x)` goes)."""
+    while token and token[-1] in _TRAILING:
+        if token[-1] == ")" and token.count("(") >= token.count(")"):
+            break
+        token = token[:-1]
+    return token
+
+
 def _trimmed(token: str) -> list[str]:
     """The token without trailing punctuation, plus its form cut at a
     Turkish suffix apostrophe (`example.com'u` -> `example.com`)."""
     forms = []
-    token = token.rstrip(_TRAILING)
+    token = _rstrip_punctuation(token)
     if token:
         forms.append(token)
     for mark in _APOSTROPHES:
         if mark in token:
-            head = token.split(mark, 1)[0].rstrip(_TRAILING)
+            head = _rstrip_punctuation(token.split(mark, 1)[0])
             if head:
                 forms.append(head)
     return forms

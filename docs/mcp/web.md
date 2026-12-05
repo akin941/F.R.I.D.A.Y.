@@ -140,6 +140,13 @@ of the pin and the manifest version (`connectors/tests/test_web_search.py`,
   survive in `links`. The whole result is cut to fit
   `CONNECTOR_RESULT_MAX_CHARS` (`truncated: true`), so it is never cut
   mid-JSON.
+- Charset: the header's, else a `<meta charset>` in the first 4 KB, else
+  UTF-8; an unknown name or a non-text codec (`zlib`, `base64`, `hex`,
+  `rot13`, …) and a codec that still raises (`idna`) fall back to UTF-8
+  with replacement — never an error.
+- Residual (ADR-021): parsing/extraction has no time bound of its own
+  (the 10 s deadline covers the download); bounded by the 2 MB input and
+  libxml2's default limits.
 
 ## Outbound data
 - The search query (≤ 200 characters) leaves Friday for the sidecar, and

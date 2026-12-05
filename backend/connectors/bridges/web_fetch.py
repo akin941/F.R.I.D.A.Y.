@@ -33,6 +33,11 @@ list of absolute `http(s)` URLs that pass the same rules as a search
 result (`web_search.safe_result_url`) survives. The whole structured result
 is sized to fit `CONNECTOR_RESULT_MAX_CHARS`.
 
+Residual (ADR-021): parsing and readability scoring have no time bound of
+their own. The input is bounded (2 MB) and libxml2 keeps its default depth
+and size limits (no `huge_tree`), so the cost is bounded by input size, but
+a hostile 2 MB page can hold the calling request/worker for its parse.
+
 Whether a URL may be fetched at all is decided before this module runs:
 `connectors.web_provenance.check_fetch_url` (the owner wrote it, or a web
 result of this conversation listed it). Everything returned here is
@@ -304,17 +309,25 @@ class _SafeDocument(Document):
 
 def _decode(body: bytes, charset: str) -> str:
     """The header's charset, else a `<meta charset>` in the first 4 KB,
-    else UTF-8; undecodable bytes are replaced, never an error."""
+    else UTF-8; undecodable bytes are replaced, never an error. The charset
+    is page-controlled: an unknown name or a non-text codec (`zlib`,
+    `base64`, `hex`, `rot13`, ...) falls back to UTF-8, and a text codec
+    that still raises (`idna`) does too."""
     if not charset:
         match = _CHARSET_RE.search(body[:4096].decode("ascii", "replace"))
         charset = match.group(1) if match else ""
-    name = ""
+    name = "utf-8"
     if charset:
         try:
-            name = codecs.lookup(charset).name
+            info = codecs.lookup(charset)
         except LookupError:
-            name = ""
-    return body.decode(name or "utf-8", "replace")
+            info = None
+        if info is not None and getattr(info, "_is_text_encoding", False):
+            name = info.name
+    try:
+        return body.decode(name, "replace")
+    except (LookupError, UnicodeError, ValueError, TypeError):
+        return body.decode("utf-8", "replace")
 
 
 def _collapse(text: str) -> str:

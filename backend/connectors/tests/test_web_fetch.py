@@ -238,6 +238,24 @@ def test_the_page_charset_is_honoured(on, workspace, owner, net, ctype, meta):
     assert text == "Ağaç ışık"
 
 
+@pytest.mark.parametrize(
+    "ctype, meta",
+    [
+        ("text/html; charset=zlib", ""),
+        ("text/html; charset=idna", ""),
+        ("text/html; charset=base64", ""),
+        ("text/html; charset=rot13", ""),
+        ("text/html", '<meta charset="hex">'),
+        ("text/html", '<meta charset="zlib">'),
+    ],
+)
+def test_a_non_text_charset_falls_back_to_utf8(on, workspace, owner, net, ctype, meta):
+    body = f"<html><head>{meta}</head><body><p>Ağaç ışık</p></body></html>"
+    net.page("example.org", "/odd", body.encode("utf-8"), ctype=ctype)
+    text = _data(_fetch(workspace, owner, "https://example.org/odd"))["text"]
+    assert text == "Ağaç ışık"
+
+
 def test_an_xml_entity_or_doctype_is_never_resolved(on, workspace, owner, net):
     net.page(
         "example.org",
@@ -307,11 +325,15 @@ def test_no_context_at_all_is_refused(on, workspace, owner, net):
         ("example.org/page'ı aç", "https://example.org/page"),
         ("example.org", "http://example.org/"),
         ("https://example.org", "https://example.org/"),
+        ("https://example.org/wiki/Foo_(bar)", "https://example.org/wiki/Foo_(bar)"),
+        ("oku: https://example.org/wiki/Foo_(bar).", "https://example.org/wiki/Foo_(bar)"),
+        ("(bak https://example.org/wiki/Foo_(bar))", "https://example.org/wiki/Foo_(bar)"),
     ],
 )
 def test_owner_typed_forms_match(on, workspace, owner, net, typed, requested):
     net.page("example.org", "/page", "<p>ok</p>")
     net.page("example.org", "/", "<p>ok</p>")
+    net.page("example.org", "/wiki/Foo_(bar)", "<p>ok</p>")
     _fetch(workspace, owner, requested, text=typed)
     assert len(net.requests) == 1
 

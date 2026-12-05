@@ -112,7 +112,20 @@ internet went through the Phase 15 declarative HTTP executor
   result or page can still list a few URLs that later become fetchable in
   the same conversation — a low-bandwidth channel (the URL itself is the
   payload). Accepted for v1 and kept small by the 1 h window and the
-  per-conversation scope.
+  per-conversation scope. Concretely (branch 3): every `web_fetch` makes
+  its listed links (≤ 15, attacker-chosen when the page is hostile), its
+  final URL and a not-followed redirect target fetchable in the same
+  conversation for an hour; a search adds ≤ 8 result URLs. The model
+  still needs a later turn's read to open one, and each URL is only what
+  the page itself wrote — it can carry nothing the page did not already
+  know.
+- **Residual risk: parse time.** HTML parsing and readability scoring in
+  `web_fetch` have no time bound of their own (the 10 s deadline covers the
+  download only). The input is capped at 2 MB and libxml2 keeps its
+  default depth/size limits (no `huge_tree`), so the cost is bounded by
+  the input, but a hostile page can hold the calling web request or worker
+  for its parse. Accepted for v1; a subprocess or worker-side soft limit is
+  possible later.
 - Search quality depends on the engines SearXNG reaches; an engine may
   block or rate-limit the instance. Preflight `web_search` probes the
   sidecar with a fixed, non-personal query when a binding is on.
