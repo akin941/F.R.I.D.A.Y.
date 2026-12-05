@@ -51,6 +51,9 @@ has_key FRIDAY_BFF_SHARED_SECRET || append FRIDAY_BFF_SHARED_SECRET "$(random_he
 # seed). Signs every node `invoke`; nodes pin its public half at pairing, so
 # replacing it means re-pairing every node (docs/runbooks, Phase 9).
 has_key NODE_SIGNING_KEY || append NODE_SIGNING_KEY "$(random_b64 32)"
+# SearXNG's own secret (Phase 17 D2): the `searxng` sidecar (profile
+# `search`) refuses to start with the settings file's placeholder key.
+has_key SEARXNG_SECRET || append SEARXNG_SECRET "$(random_hex 32)"
 
 if ! has_key POSTGRES_PASSWORD; then
     # POSTGRES_PASSWORD only takes effect when the data volume is first

@@ -307,3 +307,60 @@ def test_the_signal_daemon_is_opt_in_unpublished_and_pinned_by_the_owner():
         assert "signal-cli" not in (
             _load(REPO / "deploy" / "docker" / override).get("services") or {}
         )
+
+
+def test_the_search_sidecar_is_opt_in_unpublished_and_pinned_by_the_owner():
+    """Phase 17 D2: the SearXNG sidecar runs only under the `search`
+    profile, publishes nothing, is reachable only over the internal
+    `search` network (joined by `web` and `worker` alone), has its own
+    egress network, stays under 256 MB, is read-only with every capability
+    dropped, mounts only its settings file read-only, and its image is
+    either digest-pinned or the owner's SEARXNG_IMAGE (empty by default, so
+    the profile refuses to start unpinned)."""
+    document = _load(REPO / "deploy" / "docker" / "compose.yml")
+    services = document["services"]
+    search = services["searxng"]
+    assert search["profiles"] == ["search"]
+    assert "ports" not in search and "expose" not in search
+    assert search.get("network_mode") is None
+    assert search["mem_limit"] == "256m"
+    assert search["read_only"] is True
+    assert search["cap_drop"] == ["ALL"]
+    assert "cap_add" not in search
+    assert "no-new-privileges:true" in search["security_opt"]
+    image = search["image"]
+    assert image == "${SEARXNG_IMAGE:-}" or re.search(r"@sha256:[0-9a-f]{64}$", image)
+    assert search["volumes"] == ["../searxng/settings.yml:/etc/searxng/settings.yml:ro"]
+    assert all("noexec" in mount for mount in search["tmpfs"])
+    assert sorted(search["networks"]) == ["search", "search-egress"]
+    assert document["networks"]["search"] == {"internal": True}
+
+    def members(network):
+        return sorted(
+            name
+            for name, spec in services.items()
+            if network in ((spec or {}).get("networks") or [])
+        )
+
+    assert members("search") == ["searxng", "web", "worker"]
+    assert members("search-egress") == ["searxng"]
+    assert services["web"]["environment"]["WEB_SEARCH_URL"] == (
+        "${WEB_SEARCH_URL:-http://searxng:8080}"
+    )
+    for override in ("compose.daily.yml", "compose.mac.yml", "compose.home.yml"):
+        assert "searxng" not in (_load(REPO / "deploy" / "docker" / override).get("services") or {})
+
+
+def test_the_searxng_settings_turn_json_on_and_fetching_extras_off():
+    config = _load(REPO / "deploy" / "searxng" / "settings.yml")
+    assert "json" in config["search"]["formats"]
+    assert config["server"]["limiter"] is False
+    assert config["server"]["image_proxy"] is False
+    assert config["server"]["public_instance"] is False
+    assert config["search"]["favicon_resolver"] == ""
+    assert config["general"]["enable_metrics"] is False
+    engines = config["use_default_settings"]["engines"]["keep_only"]
+    assert 1 <= len(engines) <= 6
+    # The placeholder SearXNG refuses; the real key comes from SEARXNG_SECRET.
+    assert config["server"]["secret_key"] == "ultrasecretkey"
+    assert "SEARXNG_SECRET" in (REPO / "deploy" / "docker" / "gen-secrets.sh").read_text()

@@ -29,6 +29,7 @@ BUILTIN = (
     "ntfy",
     "todoist",
     "weather",
+    "web",
     "wikipedia",
 )
 
