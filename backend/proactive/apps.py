@@ -41,3 +41,9 @@ class ProactiveConfig(AppConfig):
         from proactive.probes import register
 
         register()
+        # Phase 18 D6: standing intents (which may not import `proactive`)
+        # show the owner whether their notices are delivered.
+        from core.probes import register_notice_delivery
+        from proactive.api import notices_delivered
+
+        register_notice_delivery(notices_delivered)

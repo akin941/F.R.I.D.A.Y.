@@ -75,6 +75,29 @@ function parseFrame(frame: string): ChatStreamEvent | { type: "protocol_error" }
             : {}),
         };
       }
+      if (
+        payload.type === "draft" &&
+        payload.kind === "intent" &&
+        typeof payload.source_message_id === "string" &&
+        typeof payload.event_kind === "string" &&
+        typeof payload.subject_label === "string" &&
+        typeof payload.condition === "string" &&
+        typeof payload.label === "string" &&
+        typeof payload.ttl_hours === "number"
+      ) {
+        return {
+          type: "draft",
+          kind: "intent",
+          source_message_id: payload.source_message_id,
+          event_kind: payload.event_kind,
+          subject_label: payload.subject_label,
+          condition: payload.condition,
+          label: payload.label,
+          ttl_hours: payload.ttl_hours,
+          notices_enabled:
+            typeof payload.notices_enabled === "boolean" ? payload.notices_enabled : null,
+        };
+      }
       // Unknown event type: ignore without crashing.
       return null;
     }

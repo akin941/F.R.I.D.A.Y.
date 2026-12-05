@@ -13,6 +13,7 @@ from django.db import transaction
 from ai_core.exceptions import GatewayError, NoProviderAvailable
 from ai_core.gateway import InferenceGateway
 from ai_core.models import PromptTemplate
+from assistant import intent_draft
 from assistant.context import build_context, render_connector_block
 from assistant.intent import IntentParseError, parse_intent
 from assistant.models import Conversation, Message
@@ -330,6 +331,13 @@ def classify_intent(
     if allowed is None or Message.Intent.TOOL_REQUEST in allowed:
         system_prompt += _tool_vocabulary_line()
     system_prompt += _read_vocabulary_line(read_specs)
+    # Phase 18 D6: the standing-intent vocabulary, only where a draft may be
+    # made (the owner's web session or the node voice channel) and the
+    # channel's allowlist (the facade's) admits it.
+    if channel in intent_draft.DRAFT_CHANNELS and (
+        allowed is None or Message.Intent.STANDING_INTENT in allowed
+    ):
+        system_prompt += intent_draft.vocabulary_line()
     if allowed is not None:
         system_prompt += _allowed_intents_line(allowed)
     messages = [
@@ -430,6 +438,28 @@ def classify_intent(
         return {
             "intent": parsed["intent"],
             "intent_payload": {"tool_name": parsed["tool_name"], "payload": payload},
+        }
+
+    if parsed["intent"] == Message.Intent.STANDING_INTENT:
+        # Phase 18 D6: one `intents.draft` call (none for a channel or a
+        # non-owner); no draft -> plain chat with Friday's own reply.
+        drafted = intent_draft.draft_standing_intent(
+            conversation,
+            actor=actor,
+            content=content,
+            channel=channel,
+            context_report=context_report,
+            personal_data=personal_data,
+        )
+        if "intent_payload" not in drafted:
+            return {
+                "intent": Message.Intent.CHAT,
+                "intent_payload": {},
+                "reply_text": drafted["reply_text"],
+            }
+        return {
+            "intent": Message.Intent.STANDING_INTENT,
+            "intent_payload": drafted["intent_payload"],
         }
 
     if parsed["intent"] == Message.Intent.TASK_DRAFT:
@@ -982,6 +1012,9 @@ INTENT_EFFECTS = {
     # turns into an approval request by click, decided on /approvals.
     Message.Intent.TASK_DRAFT: EFFECT_PROPOSAL,
     Message.Intent.TOOL_REQUEST: EFFECT_PROPOSAL,
+    # Phase 18 D6: a standing-intent draft card the owner confirms on the
+    # web; confirming creates a notice-only intent, never an effect.
+    Message.Intent.STANDING_INTENT: EFFECT_PROPOSAL,
     # Phase 13b D10 (ADR-018): one card-less Home Assistant media call on an
     # owner-flagged entity -- the single, closed exception to "a voice turn
     # reads and proposes only". Code-only (D10a): never a router result.

@@ -301,6 +301,51 @@ which makes a content check before any insert a precondition.
    reaches the owner only as a notice through a probe and the
    owner-enabled heartbeat. Confirm-class under ADR-008/009 (in-app,
    reversible, no effect); an intent with an effect would need its own ADR.
+   **As landed** (`feat/p18-standing-intents`): a new kernel app `intents`
+   (imports core, workspaces, accounts, audit only; only `assistant`, `ops`
+   and `tools.purge` may import it -- two new import contracts, and
+   `intents` joined every kernel-wide list). `StandingIntent` (workspace,
+   `created_by`, `label` <= 120 through `core.probes.validate_label`,
+   `event_kind` from the five v1 kinds, `subject` or "" = any,
+   `subject_label` for display only, `condition` from the kind's closed set,
+   `origin` form/chat, `draft_ref` unique, `status`
+   active/fired/expired/cancelled, `expires_at`, `fired_at`, `deleted_at`);
+   `save()`/`delete()` raise inside an unattended context.
+   `intents.services.create_intent` is the one door (owner, web, personal
+   workspace; `INTENTS_MAX_ACTIVE` 20 under a workspace row lock; every
+   subject through `core.events.validate_subject` -> `intent.subject_invalid`);
+   `update_intent` (label, TTL from now), `cancel_intent` (= trash; an active
+   intent becomes `cancelled`), `restore_intent` (a cancelled one is active
+   again while its TTL lasts). The `core.events` subscriber is one indexed
+   `update()` that marks matching active, unexpired, untrashed intents
+   `fired`; the per-workspace flood guard (`INTENTS_MAX_FIRED_PER_DAY` 20 in a
+   rolling 24 h) is a correlated count inside the same statement, so a
+   reconnect storm of `nodes.came_online` fires each intent once and never
+   more than the cap. The `intents.fired` probe (section `intents`, links
+   `/journey` and `/journey/<id>` added to the closed set) labels "Haber:
+   <label>"; the heartbeat makes one notice per new key. Hourly beat
+   `intents.tasks.expire` (expiry, no notice; trash purge after
+   `TRASH_RETENTION_DAYS`); `purge_trash` gained `intent_ids`. Chat: router
+   intent `standing_intent` (offered only on the web and node voice
+   channels) -> one `intents.draft` call (tier cheap, `intents` budget 1
+   USD/month, ai_core 0019 prompt, compression bypass): the model sees the
+   kinds and their subjects as a fenced JSON block with short refs (`s1`...)
+   and answers refs only; the turn's reply is a Friday template (no chat
+   completion, no memory extraction); the card is confirmed on the web
+   (`POST /api/v1/ai/intent-drafts/<message_id>/confirm`, label and TTL
+   editable, kind/subject/condition from the stored draft, re-validated).
+   **Visibility of delivery:** `proactive` registers
+   `core.probes.register_notice_delivery` (heartbeat enabled and not paused);
+   the draft reply, the draft card, the confirm answer and `GET
+   /api/v1/intents` carry `notices_enabled`, and the preflight row `intents`
+   WARNs (owner step) for active intents whose heartbeat is off. Deviations:
+   the default label is a Friday template of the kind and condition, never
+   the subject label (a subject label can be client-supplied -- a node names
+   itself at pairing -- and the label reaches a notice and the digest); the
+   subject label is kept on the row for display as data only. The intent
+   API (`/api/v1/intents`, kinds/subjects, edit, cancel, restore) lands here;
+   the `/journey` page, its form and the trash view rows for intents land
+   with branch 6.
 
 ## Consequences
 - A skill text that tries to exfiltrate, read credentials, destroy data,

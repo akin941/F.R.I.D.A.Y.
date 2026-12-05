@@ -198,7 +198,9 @@ export function VoiceView({
             ...prev.filter((d) => d.sourceMessageId !== event.source_message_id),
             { sourceMessageId: event.source_message_id, title: event.title, dueDate: event.due_date },
           ]);
-        } else {
+        } else if (event.kind === "tool") {
+          // Phase 18 D6: a standing-intent draft is confirmed on the chat
+          // page's card (rebuilt from the persisted message), not here.
           setToolDrafts((prev) => ({
             ...prev,
             [event.source_message_id]: {

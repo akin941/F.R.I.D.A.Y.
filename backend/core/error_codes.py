@@ -122,6 +122,13 @@ DOMAIN_ERROR_CODES = frozenset(
         "skill.knowledge_reference_changed",
         "skill.learn_limit",
         "skill.learn_unsupported_file",
+        # Standing intents (Phase 18 D6, ADR-022 decision 5).
+        "intent.invalid",
+        "intent.permission_denied",
+        "intent.subject_invalid",
+        "intent.limit",
+        "intent.invalid_transition",
+        "intent.draft_already_confirmed",
         # Wake-route aliases (Phase 12 branch 3, D8).
         "wake_alias.unknown_route",
         "wake_alias.invalid_length",

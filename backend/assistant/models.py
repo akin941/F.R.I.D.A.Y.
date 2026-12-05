@@ -128,6 +128,10 @@ class Message(WorkspaceScopedModel, TimestampedModel):
         # route and the typed home step build it, with an in-process
         # provenance marker the chat view checks.
         HOME_DIRECT = "home_direct"
+        # Phase 18 D6 (ADR-022 decision 5): "tell me when X happens" -- one
+        # `intents.draft` call and a draft card the owner confirms on the
+        # web (confirm-class, no effect until confirmed, notice only after).
+        STANDING_INTENT = "standing_intent"
 
     Channel = MessageChannel
 

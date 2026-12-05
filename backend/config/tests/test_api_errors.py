@@ -41,6 +41,7 @@ from core.error_codes import DOMAIN_ERROR_CODES, ERROR_CODES, GENERIC_ERROR_CODE
 from core.throttling import ThrottleBackendUnavailable
 from deploys.services import DeployServiceError
 from harness.services import HarnessServiceError
+from intents.services import IntentServiceError
 from knowledge.services import KnowledgeServiceError
 from memory.services import MemoryServiceError
 from skills.services import SkillServiceError
@@ -60,6 +61,7 @@ _DOMAIN_BASES = [
     ConnectorServiceError,
     DeployServiceError,
     HarnessServiceError,
+    IntentServiceError,
     KnowledgeServiceError,
     MemoryServiceError,
     SkillServiceError,
