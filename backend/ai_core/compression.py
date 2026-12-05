@@ -78,6 +78,9 @@ COMPRESSION_BYPASS = frozenset(
         # Phase 14 branch 5: the drafter's tool list and the owner's request
         # must reach the model exactly
         "flows.draft",
+        # Phase 18 D6: the standing-intent drafter's candidate list and the
+        # owner's request must reach the model exactly (strict JSON out)
+        "intents.draft",
         # Phase 12 D15/D18: the skill matcher needs the exact approved names
         "skills.match",
         # Phase 12 D17/D18: the playbook distiller's quotes are checked

@@ -14,6 +14,7 @@ from accounts.authentication import (
     NodeVoiceTokenAuthentication,
     PersonalAccessTokenAuthentication,
 )
+from assistant import intent_draft
 from assistant.followups import create_followup
 from assistant.learn import LEARN_ROUTE, run_learn_turn, split_learn_prefix
 from assistant.models import Conversation, Message
@@ -43,6 +44,7 @@ from assistant.services import (
     strip_provenance,
 )
 from assistant.wake_routes import HOME_ROUTE_NAME, route_voice_turn, static_reply_stream
+from core import probes
 from core.channels import (
     CHANNEL_NODE_VOICE,
     CHANNEL_WEB,
@@ -52,6 +54,7 @@ from core.channels import (
 )
 from core.throttling import ScopedRateThrottle
 from core.tracing import request_trace_id, trace_report
+from intents.models import StandingIntent
 from knowledge.models import KnowledgeChunk
 from tools.registry import ToolCallContext
 from workspaces.models import Workspace
@@ -253,6 +256,13 @@ class ConversationMessageListView(APIView):
             scoped_for_actor(request, Message.objects, workspace=conversation.workspace)
             .filter(conversation=conversation)
             .annotate(confirmed_task_ref=F("confirmed_task__id"))
+            # Phase 18 D6: the intent confirmed from a standing-intent draft
+            # (`StandingIntent.draft_ref`, trashed ones included).
+            .annotate(
+                confirmed_intent_ref=Subquery(
+                    StandingIntent.all_objects.filter(draft_ref=OuterRef("pk")).values("pk")[:1]
+                )
+            )
             .order_by("created_at", "id")
         )
         data = MessageSerializer(messages, many=True).data
@@ -466,6 +476,18 @@ class ConversationMessageListView(APIView):
         async_started = connector_turn is not None and connector_turn.async_handle is not None
         if target_reply is None and connector_turn is not None and not async_started:
             target_reply = connector_turn.reply_text or None
+        # Phase 18 D6: a standing-intent draft is answered by Friday's
+        # template (no chat completion); the reply says when the heartbeat
+        # would not deliver its notice.
+        standing_draft = classification["intent"] == Message.Intent.STANDING_INTENT
+        notices_enabled = None
+        if standing_draft and target_reply is None:
+            notices_enabled = probes.notice_delivery_enabled(conversation.workspace)
+            target_reply = (
+                intent_draft.REPLY_DRAFTED
+                if notices_enabled
+                else intent_draft.REPLY_DRAFTED_NO_DELIVERY
+            )
         if home_direct:
             # Phase 13b D10: the direct call runs below, once the user
             # message is saved (the executor re-resolves its text); the
@@ -521,6 +543,9 @@ class ConversationMessageListView(APIView):
                     )
                 )
         route_name = routed.route if routed is not None else None
+        if standing_draft:
+            # Friday's own reply, no model call: no memory extraction job.
+            route_name = intent_draft.ROUTE
         if typed_direct is not None and home_direct:
             # The typed home step answered: recorded as the home route (a
             # reply with no model call, so no memory extraction job).
@@ -597,6 +622,22 @@ class ConversationMessageListView(APIView):
                 "source_message_id": str(user_message.id),
                 "title": classification["intent_payload"]["title"],
                 "due_date": classification["intent_payload"]["due_date"],
+            }
+        elif classification["intent"] == Message.Intent.STANDING_INTENT:
+            # Phase 18 D6: the draft card; confirmed on the web through
+            # `POST /api/v1/ai/intent-drafts/<source_message_id>/confirm`.
+            # `subject_label` is data (it may be a client-set device name).
+            payload = classification["intent_payload"]
+            draft_event = {
+                "type": "draft",
+                "kind": "intent",
+                "source_message_id": str(user_message.id),
+                "event_kind": payload["event_kind"],
+                "subject_label": payload["subject_label"],
+                "condition": payload["condition"],
+                "label": payload["label"],
+                "ttl_hours": payload["ttl_hours"],
+                "notices_enabled": notices_enabled,
             }
         elif classification["intent"] == Message.Intent.TOOL_REQUEST:
             draft_event = {

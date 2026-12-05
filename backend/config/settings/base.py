@@ -124,6 +124,10 @@ INSTALLED_APPS = [
     # Phase 17 D9 (ADR-021 decision 10): Friday as an MCP server for a local
     # coding agent. Nothing imports it; config routes it (import-linter).
     "mcp_server",
+    # Phase 18 D6 (ADR-022 decision 5): standing intents -- one-shot,
+    # event-scoped, notice only. Only assistant, tools.purge and ops may
+    # import it (import-linter).
+    "intents",
 ]
 
 AUTH_USER_MODEL = "accounts.User"
@@ -599,6 +603,10 @@ AI_PURPOSE_TIERS = {
     # `skills` budget plus `skills_learn_daily`; the model writes only the
     # index SKILL.md, the page text stays verbatim references).
     "skills.learn": "mid",
+    # Phase 18 D6: the chat drafter of a standing intent (owner present; the
+    # model only picks a kind, a listed subject and a closed condition; the
+    # `intents` budget; the owner confirms the card on the web).
+    "intents.draft": "cheap",
     "agent.skill_match": "cheap",
     "harness.briefing": "cheap",
     "harness.diff_summary": "cheap",
@@ -753,6 +761,10 @@ AI_BUDGET_SKILLS_PROPOSE_DAILY_USD = env("AI_BUDGET_SKILLS_PROPOSE_DAILY_USD", d
 # (the `skills_learn_daily` row, ai_core migration 0018). A refused call ends
 # that job `skipped_budget` (nothing proposed; the text is deleted).
 AI_BUDGET_SKILLS_LEARN_DAILY_USD = env("AI_BUDGET_SKILLS_LEARN_DAILY_USD", default="0.3")
+# Phase 18 D6: the `intents` cap over the standing-intent drafter (1 USD a
+# month; the `intents` row, ai_core migration 0019). A refused draft call
+# answers with Friday's template; nothing is drafted.
+AI_BUDGET_INTENTS_MONTHLY_USD = env("AI_BUDGET_INTENTS_MONTHLY_USD", default="1")
 
 # --- Pre-send compression stage (Phase 8B branch 6, brief D11) ---
 # `ai_core/compression.py`: shortens long prior assistant replies through
@@ -1549,6 +1561,23 @@ SKILLS_LEARN_TEXT_RETENTION_HOURS = env.int("SKILLS_LEARN_TEXT_RETENTION_HOURS",
 EVENTS_HANDLER_TIMEOUT_MS = env.int("EVENTS_HANDLER_TIMEOUT_MS", default=2000)
 if not 50 <= EVENTS_HANDLER_TIMEOUT_MS <= 30000:
     raise ImproperlyConfigured("EVENTS_HANDLER_TIMEOUT_MS must be between 50 and 30000.")
+# Phase 18 D6 (ADR-022 decision 5): standing intents ("tell me when X
+# happens"). One-shot, event-scoped, notice only. An intent lives
+# INTENTS_DEFAULT_TTL_HOURS unless the owner picks another TTL (at most
+# INTENTS_MAX_TTL_HOURS); at most INTENTS_MAX_ACTIVE active intents per
+# workspace, and at most INTENTS_MAX_FIRED_PER_DAY intents fire per
+# workspace in a rolling 24 h (a flood guard on top of one-shot: a storm of
+# `nodes.came_online` reconnects can never fire more than that).
+INTENTS_DEFAULT_TTL_HOURS = env.int("INTENTS_DEFAULT_TTL_HOURS", default=168)
+INTENTS_MAX_TTL_HOURS = env.int("INTENTS_MAX_TTL_HOURS", default=720)
+if not 1 <= INTENTS_MAX_TTL_HOURS <= 720:
+    raise ImproperlyConfigured("INTENTS_MAX_TTL_HOURS must be between 1 and 720.")
+if not 1 <= INTENTS_DEFAULT_TTL_HOURS <= INTENTS_MAX_TTL_HOURS:
+    raise ImproperlyConfigured(
+        "INTENTS_DEFAULT_TTL_HOURS must be between 1 and INTENTS_MAX_TTL_HOURS."
+    )
+INTENTS_MAX_ACTIVE = env.int("INTENTS_MAX_ACTIVE", default=20)
+INTENTS_MAX_FIRED_PER_DAY = env.int("INTENTS_MAX_FIRED_PER_DAY", default=20)
 
 # A value WE choose and register with Telegram via `setWebhook`
 # (`manage.py register_telegram_webhook`) -- Telegram echoes it back on

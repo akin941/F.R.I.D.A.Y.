@@ -410,7 +410,9 @@ export type MessageIntent =
   | "task_draft"
   | "tool_request"
   // Phase 5 branch 4: one connector read this turn.
-  | "connector_read";
+  | "connector_read"
+  // Phase 18 D6: a standing-intent draft ("tell me when X happens").
+  | "standing_intent";
 
 // Bookkeeping of one connector read supplied as context for a reply
 // (Phase 5 branch 4) -- never the content itself.
@@ -515,6 +517,9 @@ export interface ApiMessage {
   // The task confirmed from this task-draft message (Task.source_message),
   // or null -- how a reloaded chat knows a draft was already confirmed.
   confirmed_task: string | null;
+  // Phase 18 D6: the standing intent confirmed from this draft message, or
+  // null. Optional for older payloads.
+  confirmed_intent?: string | null;
   // {chunk_id: document_id} for this reply's chunks_used, resolved in the
   // conversation's scope; a chunk whose document is gone is absent.
   chunk_documents: Record<string, string>;
@@ -554,7 +559,30 @@ export type ChatStreamEvent =
       payload: Record<string, unknown>;
       /** Phase 13b D7: why a `home.control` card is not direct (a closed code). */
       direct_reason?: string;
+    }
+  // Phase 18 D6: a standing-intent draft card, confirmed on the web through
+  // `POST /api/assistant/intent-drafts/<source_message_id>/confirm`.
+  // `subject_label` is data (it may be a device's self-chosen name).
+  | {
+      type: "draft";
+      kind: "intent";
+      source_message_id: string;
+      event_kind: string;
+      subject_label: string;
+      condition: string;
+      label: string;
+      ttl_hours: number;
+      notices_enabled: boolean | null;
     };
+
+// The confirm answer of a standing-intent draft (Phase 18 D6).
+export interface ApiIntentDraftConfirmed {
+  id: string;
+  label: string;
+  status: string;
+  expires_at: string;
+  notices_enabled: boolean | null;
+}
 
 // --- Memory (MVP 2) ---
 

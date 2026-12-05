@@ -610,6 +610,8 @@ def test_seed_local_speech_rows_with_voice_key_and_idempotent(monkeypatch):
         "skills_propose_daily",
         # Phase 18 D4 (ai_core 0018): the learn jobs' daily cap.
         "skills_learn_daily",
+        # Phase 18 D6 (ai_core 0019): the standing-intent drafter's cap.
+        "intents",
         # Phase 6 branch 3a: the evaluation set's own audio cap.
         "voice_eval",
     }

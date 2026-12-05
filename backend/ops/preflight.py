@@ -104,6 +104,14 @@ collector, review and prune beats to `skills_beat`; Phase 18 D4 adds
 enqueued per `/öğren`, not a beat; its text retention rides the existing
 `skills.tasks.prune` beat).
 
+Phase 18 D6 adds `check_intents` (read-only, no model call, nothing
+stored): `intents_beat` (the hourly `intents.tasks.expire` on the worker
+beat), `intents_ai` (the `intents.draft` tier, budget and prompt) and
+`intents` (a workspace with active standing intents whose heartbeat is off
+or paused gets a WARN "owner step": the intents still fire and show on
+`/journey`, but no notice is delivered). Details carry counts and workspace
+types -- never a label.
+
 Phase 13 branch 7 adds the home-server checks (`check_home`, read-only, no
 model call, nothing sent to a node, no backup started or read): `home_lan_only`
 (every `DJANGO_ALLOWED_HOSTS` entry and the `PREFLIGHT_NODE_TLS_URL` host
@@ -3281,6 +3289,72 @@ def _check_skills_scan():
     )
 
 
+# Phase 18 D6: standing intents.
+INTENTS_BEAT_TASKS = (("intents.tasks.expire", 60 * 60),)
+INTENTS_PURPOSE_PROMPTS = (("intents.draft", "friday_intents_draft"),)
+INTENTS_OWNER_STEP = "owner step: enable the heartbeat on /today"
+
+
+def _check_intents_beat():
+    problems = _worker_beat_problems(INTENTS_BEAT_TASKS)
+    if problems:
+        return CheckResult("intents_beat", FAIL, "; ".join(problems))
+    return CheckResult(
+        "intents_beat", PASS, "the hourly standing-intent expiry and trash purge are scheduled"
+    )
+
+
+def _check_intents_ai():
+    return _seeded_row("intents_ai", INTENTS_PURPOSE_PROMPTS)
+
+
+def _check_intents_delivery():
+    """Active intents only reach the owner as notices through the
+    owner-enabled heartbeat: with it off (or the workspace paused) they
+    still fire and show on `/journey`, but nothing is delivered."""
+    from django.db.models import Count
+    from django.utils import timezone
+
+    from intents.models import StandingIntent
+    from proactive.api import notices_delivered
+    from workspaces.models import Workspace
+
+    rows = (
+        StandingIntent.objects.filter(
+            status=StandingIntent.Status.ACTIVE, expires_at__gt=timezone.now()
+        )
+        .values("workspace_id")
+        .annotate(n=Count("id"))
+    )
+    counts = {row["workspace_id"]: row["n"] for row in rows}
+    if not counts:
+        return CheckResult("intents", PASS, "no active standing intent")
+    workspaces = Workspace.objects.filter(pk__in=list(counts)).order_by("created_at")
+    silent = [w for w in workspaces if not notices_delivered(w)]
+    total = sum(counts.values())
+    if silent:
+        detail = ", ".join(f"{w.type}: {counts[w.pk]} active" for w in silent)
+        return CheckResult(
+            "intents",
+            WARN,
+            f"{INTENTS_OWNER_STEP} -- the heartbeat is off or paused, so these standing "
+            f"intents fire without a notice ({detail})",
+        )
+    return CheckResult(
+        "intents", PASS, f"{total} active standing intent(s); the heartbeat delivers their notices"
+    )
+
+
+def check_intents():
+    """Phase 18 D6, read-only (no model call): `intents_beat`, `intents_ai`
+    and `intents` (heartbeat delivery for active intents)."""
+    return [
+        _guarded("intents_beat", _check_intents_beat),
+        _guarded("intents_ai", _check_intents_ai),
+        _guarded("intents", _check_intents_delivery),
+    ]
+
+
 def check_skills():
     """Phase 12 D13-D18, read-only (no model call): `skills_ai` (the three
     purposes' tiers, budgets and prompts), `skills_beat` (curator,
@@ -5055,6 +5129,7 @@ CHECKS = (
     ("proactive", check_proactive),
     ("n8n", check_n8n),
     ("skills", check_skills),
+    ("intents", check_intents),
     ("flows", check_flows),
     ("connectors", check_connectors),
     ("channels", check_channels),

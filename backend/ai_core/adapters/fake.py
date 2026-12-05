@@ -184,6 +184,8 @@ FAKE_ROUTER_TASK_DRAFT_INTENT_RESPONSE = '{"intent": "task_draft", "tool_name": 
 FAKE_ROUTER_TOOL_REQUEST_INTENT_RESPONSE = '{"intent": "tool_request", "tool_name": "vault_export"}'
 FAKE_ROUTER_MEMORY_QUERY_INTENT_RESPONSE = '{"intent": "memory_query", "tool_name": null}'
 FAKE_ROUTER_KNOWLEDGE_QUERY_INTENT_RESPONSE = '{"intent": "knowledge_query", "tool_name": null}'
+# Phase 18 D6: "tell me when" -> a standing intent draft.
+FAKE_ROUTER_STANDING_INTENT_RESPONSE = '{"intent": "standing_intent", "tool_name": null}'
 
 # Substring triggers checked against the latest user message, lowercased.
 # Deliberately specific (not "remind"/"export" alone) so no unrelated message
@@ -192,6 +194,12 @@ _TASK_DRAFT_TRIGGER = "remind me"
 _TOOL_REQUEST_TRIGGER = "export my vault"
 _MEMORY_QUERY_TRIGGER = "what do i like"
 _KNOWLEDGE_QUERY_TRIGGER = "summarize my knowledge base"
+_STANDING_INTENT_TRIGGER = "tell me when"
+# Phase 18 D6: the standing-intent drafter's default answer (any completed
+# task); tests that need another pick patch this text.
+FAKE_INTENTS_DRAFT_RESPONSE = (
+    '{"event_kind": "tasks.completed", "subject": null, "condition": "", "ttl_hours": null}'
+)
 
 # Purpose-aware fixture for `router.task_draft` (MVP 6 §3) — mirrors
 # assistant.task_draft's schema for the same ai_core-must-not-import-business-
@@ -336,6 +344,8 @@ class FakeAdapter(BaseAdapter):
                 return FAKE_ROUTER_MEMORY_QUERY_INTENT_RESPONSE
             if _KNOWLEDGE_QUERY_TRIGGER in latest:
                 return FAKE_ROUTER_KNOWLEDGE_QUERY_INTENT_RESPONSE
+            if _STANDING_INTENT_TRIGGER in latest:
+                return FAKE_ROUTER_STANDING_INTENT_RESPONSE
             return FAKE_ROUTER_INTENT_RESPONSE
         if purpose == "router.task_draft":
             return FAKE_TASK_DRAFT_RESPONSE
@@ -355,6 +365,8 @@ class FakeAdapter(BaseAdapter):
             return FAKE_SKILLS_PROPOSE_RESPONSE
         if purpose == "skills.learn":
             return FAKE_SKILLS_LEARN_RESPONSE
+        if purpose == "intents.draft":
+            return FAKE_INTENTS_DRAFT_RESPONSE
         if purpose == "agent.plan":
             latest = _latest_user_content(messages)
             if _AGENT_MULTI_STEP_PLAN_TRIGGER in latest:

@@ -245,6 +245,31 @@ export const ERROR_MESSAGES = {
     message: "Bu taslaktan zaten bir görev oluşturuldu.",
     specific: true,
   },
+  // Standing intents (Phase 18 D6).
+  "intent.invalid": {
+    message: "Haber isteği geçersiz: etiket kısa düz metin, süre 1-720 saat olmalı.",
+    specific: true,
+  },
+  "intent.permission_denied": {
+    message: "Haber isteklerini yalnızca sahibi, kendi kişisel alanında web'den kurabilir.",
+    specific: true,
+  },
+  "intent.subject_invalid": {
+    message: "İzlenecek öğe artık yok ya da bu alanda değil. Taslağı yeniden iste.",
+    specific: true,
+  },
+  "intent.limit": {
+    message: "Etkin haber isteği sınırına ulaşıldı. Önce birini iptal et.",
+    specific: true,
+  },
+  "intent.invalid_transition": {
+    message: "Bu haber isteği bu durumda değiştirilemez.",
+    specific: true,
+  },
+  "intent.draft_already_confirmed": {
+    message: "Bu taslaktan zaten bir haber isteği oluşturuldu.",
+    specific: true,
+  },
   // Voice (Phase 6 branch 2)
   "voice.unsupported_audio": {
     message: "Ses kaydı okunamadı: 16 kHz mono 16-bit PCM WAV bekleniyordu.",
@@ -904,6 +929,24 @@ export const tr = {
       failed: "Görev oluşturulamadı.",
       created: "Görev oluşturuldu",
       openTask: "Görevi aç",
+    },
+    // Phase 18 D6: a standing-intent draft ("X olunca haber ver").
+    intentDraft: {
+      title: "Haber isteği taslağı",
+      hint: "Onaylarsan olay gerçekleştiğinde yalnızca bir bildirim alırsın; başka hiçbir şey yapılmaz.",
+      watching: "İzlenen",
+      anySubject: "Herhangi biri",
+      condition: "Koşul",
+      labelField: "Bildirim adı",
+      ttlField: "Süre (saat)",
+      noDelivery:
+        "Bildirimler şu an kapalı: Bugün sayfasında düzenli kontrolü aç. Kapalıyken istek yine gerçekleşir ama bildirim gelmez.",
+      confirm: "Haber isteğini onayla",
+      confirming: "Kaydediliyor…",
+      discard: "Vazgeç",
+      failed: "Haber isteği kaydedilemedi.",
+      created: "Haber isteği kaydedildi",
+      openJourney: "Yolculukta gör",
     },
     toolDraft: {
       title: "Bu bir araç isteği gibi görünüyor",

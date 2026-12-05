@@ -15,6 +15,19 @@ export interface ToolRequestDraft {
   directReason?: string;
 }
 
+/** Phase 18 D6: a standing-intent draft ("X olunca haber ver"). */
+export interface IntentDraft {
+  sourceMessageId: string;
+  eventKind: string;
+  /** Data only: may be a device's self-chosen name. Rendered as plain text. */
+  subjectLabel: string;
+  condition: string;
+  label: string;
+  ttlHours: number;
+  /** Whether the heartbeat delivers the notice now (live drafts only). */
+  noticesEnabled: boolean | null;
+}
+
 /**
  * Persisted draft reconstruction (Phase 4 branch 4, carried forward from
  * MVP 9): a reloaded chat re-renders a task/tool draft from the persisted
@@ -57,6 +70,25 @@ export function toolDraftFromMessage(message: ChatMessageView): ToolRequestDraft
       payload && typeof payload === "object" && !Array.isArray(payload)
         ? (payload as Record<string, unknown>)
         : {},
+  };
+}
+
+export function intentDraftFromMessage(message: ChatMessageView): IntentDraft | null {
+  if (!draftable(message)) return null;
+  if (message.intent !== "standing_intent") return null;
+  const payload = message.intentPayload ?? {};
+  const eventKind = payload.event_kind;
+  const label = payload.label;
+  const ttl = payload.ttl_hours;
+  if (typeof eventKind !== "string" || typeof label !== "string") return null;
+  return {
+    sourceMessageId: message.id,
+    eventKind,
+    subjectLabel: typeof payload.subject_label === "string" ? payload.subject_label : "",
+    condition: typeof payload.condition === "string" ? payload.condition : "",
+    label,
+    ttlHours: typeof ttl === "number" ? ttl : 168,
+    noticesEnabled: null,
   };
 }
 

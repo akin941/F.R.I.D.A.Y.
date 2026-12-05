@@ -15,10 +15,24 @@ from django.db.models import Q
 from django.utils import timezone
 
 from core.unattended import deny_if_unattended
-from proactive.models import DigestRun, ProactiveNotice, ProactiveSchedule
+from proactive.models import DigestRun, ProactiveNotice, ProactivePause, ProactiveSchedule
 
 NOTICE_SECTION_LIMIT = 5
 SPOKEN_CHANNELS = frozenset(DigestRun.SpokenChannel.values) - {""}
+
+
+def notices_delivered(workspace) -> bool:
+    """Phase 18 D6: whether a notice probe's new keys reach this workspace's
+    owner right now -- the heartbeat schedule is enabled and the workspace
+    is not paused. Registered into `core.probes` (`register_notice_delivery`)
+    so apps that may not import `proactive` (standing intents) can show the
+    owner when their notices would not arrive. Read-only."""
+    if workspace is None:
+        return False
+    enabled = ProactiveSchedule.objects.filter(
+        workspace=workspace, kind=ProactiveSchedule.Kind.HEARTBEAT, enabled=True
+    ).exists()
+    return enabled and not ProactivePause.objects.filter(workspace=workspace).exists()
 
 
 def _unread(actor, workspace):

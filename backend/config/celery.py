@@ -270,6 +270,13 @@ _BEAT_SCHEDULE = {
         "task": "skills.tasks.prune",
         "schedule": crontab(minute=20, hour=5),
     },
+    # Phase 18 D6: standing intents past their TTL become `expired` (no
+    # notice) and trashed intents past TRASH_RETENTION_DAYS are purged. No
+    # model call; never creates an intent.
+    "intents-expire-hourly": {
+        "task": "intents.tasks.expire",
+        "schedule": 60 * 60.0,
+    },
     # Phase 14 branch 3 (ADR-019 decision 5): the one runner of approved
     # flow schedules, outside any proactive context; and the run prune.
     "flows-tick": {
