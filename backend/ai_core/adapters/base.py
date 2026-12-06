@@ -18,6 +18,12 @@ class AdapterResult:
     finish_reason: str = ""
     raw_usage: dict = field(default_factory=dict)
     usage_estimated: bool = False
+    # Phase 19 D3: a provider-reported cost (OpenRouter `usage.cost`) and the
+    # generation id its lookup takes, the audio results' pattern; None / ""
+    # when the response carried none (the gateway then prices the row from
+    # configuration, `cost_source="configured_price"`).
+    reported_cost: Decimal | None = None
+    generation_id: str = ""
 
 
 @dataclass
@@ -30,6 +36,8 @@ class EmbedAdapterResult:
     output_tokens: int = 0
     raw_usage: dict = field(default_factory=dict)
     usage_estimated: bool = False
+    reported_cost: Decimal | None = None
+    generation_id: str = ""
 
 
 @dataclass
@@ -109,6 +117,13 @@ class BaseAdapter:
                 safe_message=f"env var {self.provider.api_key_env_var!r} is not set",
             )
         return key
+
+    def effective_max_output_tokens(self, params):
+        """Phase 19 D4: the output-token cap THIS adapter's request will carry
+        for `params` -- the worst case a budget reservation prices -- or None
+        when the request carries no cap (the worst case is unknown). Reads
+        only; never changes `params` or the request."""
+        return None
 
     def complete(self, messages, params, *, purpose=""):
         """Return an AdapterResult.

@@ -217,6 +217,12 @@ ignore_imports = [
     # audit rows back.
     "ai_core.management.commands.set_provider_locality -> audit.services",
     "ai_core.tests.test_locality -> audit.models",
+    # Phase 19 D3 (ADR-023): `seed_ai_defaults --fill-ceilings` writes
+    # placeholder ceilings onto existing rows and is audited
+    # (`ai_core.provider_ceilings_filled`) -- the same narrow operator-command
+    # exception; its tests read the audit row back.
+    "ai_core.management.commands.seed_ai_defaults -> audit.services",
+    "ai_core.tests.test_budget_ceilings -> audit.models",
 ]
 
 [[tool.importlinter.contracts]]

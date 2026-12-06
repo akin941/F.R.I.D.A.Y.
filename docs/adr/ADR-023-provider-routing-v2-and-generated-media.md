@@ -13,6 +13,8 @@ states them so the later branches have one place to amend: branch 1b
 (`feat/p19-image-generate`) decision 7 and branch 5 (`feat/p19-tts-voices`)
 the voice half of decision 7. Each records "as landed" notes and deviations
 here. Becomes Accepted on the owner's review after the Phase 19 closeout.
+Amended 2026-12-06 by branch 1b: decisions 3 and 4 landed (see "As landed
+— branch 1b").
 
 **Implements the ADR-003 amendment of 2026-11-20** ("each attempt is its
 own `ModelUsage` row") and corrects the gateway's former "exactly one row
@@ -185,3 +187,96 @@ from reaching a real provider with the owner's key.
 - A total failure writes each attempt row as it happens and then promotes
   the last attempt row to final (one update: attempts summary, compression
   block, `is_final=True`) before `on_usage`.
+
+## As landed — branch 1b (`feat/p19-budget-reservations`)
+Decisions 3 and 4 as the brief's D3/D4/D10 state them, with these notes:
+
+- **Fields** (migration `ai_core/0021_budget_ceilings_and_output_caps`):
+  `ModelProvider.ceiling_input_price_per_mtok`,
+  `ceiling_output_price_per_mtok` (nullable) and `max_output_tokens`
+  (nullable); every price/ceiling field carries "verify against the
+  provider's current price list" help text. `ceiling_price_per_image`
+  waits for the image capability (branch 4).
+- **Metered / ceilings** (`ai_core.metering`): metered = effectively cloud
+  or priced; estimate price = max(configured, ceiling). A metered
+  chat/embedding row with neither a non-zero price nor a ceiling, or a chat
+  row whose effective output cap is unknown, is removed from the candidates
+  of a purpose any active `AIBudget` covers (`{"provider", "skipped":
+  "no_ceiling"}` in the attempts summary; `has_eligible_provider` applies
+  the same rule). **Audio rows keep their configured prices** and are never
+  `no_ceiling`-skipped (D4: audio unchanged); they are still reserved when
+  metered.
+- **Effective caps** (`adapter.effective_max_output_tokens(params)`, read
+  through `ai_core.adapters.effective_max_output_tokens` from the REAL
+  adapter class so mocked adapters cannot change the rule): Anthropic →
+  caller's `max_tokens` or 1024 (request unchanged); OpenAI-compatible →
+  caller's, else the row's `max_output_tokens` (now sent as `max_tokens`
+  only when the caller sent none; null = byte-identical request), else
+  unknown; the fake adapter → caller's, row's, or 1024 (so priced fake rows
+  in tests have a known worst case). Input tokens = ⌈characters / 4⌉ of
+  the messages after compression. `params` is never mutated.
+- **Reservations** (`ai_core.reservations`): every METERED attempt — each
+  retry and each fallback — is reserved before its adapter request on
+  `settings.AI_RESERVATION_DB_ALIAS` (default `ai_reservations`, an
+  autocommit copy of `default` built by `with_reservation_alias`, MIRROR
+  under test, never migrated: `ai_core.db_router`), whether or not a
+  budget covers the purpose (so a metered attempt row always commits
+  independently of the caller); the advisory locks are taken per covering
+  budget only. The reserve insert, the final update and the `finally`
+  close all run there; unmetered attempts write on `default` after the
+  call as before. A refused candidate → `skipped:budget:<name>`; a lock
+  timeout → `skipped:budget_unavailable`; any other database error →
+  `skipped:reservation` — none of them sends the request. If no attempt
+  was made at all, the one final row (on `default`) is `budget_exceeded`
+  (`BudgetExceeded`, `routing_reason="budget:<name>:<window>"`) when a cap
+  refused, else `reservation_unavailable` (`GatewayError`, retryable); if
+  an earlier attempt failed, its row is promoted to final as in 1a.
+  A failed attempt is closed at cost 0 (its reservation released); an
+  attempt interrupted by a `BaseException` is closed `unknown`; if the
+  closing write itself fails the row stays `in_flight` (the call still
+  returns) and the beat closes it.
+- **Row contents**: a reserved row keeps `reserved_estimate_usd`; a metered
+  chat/embedding row that returned a result carries `cost_source`
+  (`provider` from OpenRouter's `usage.cost`, else `configured_price`);
+  a cost above the reservation keeps `estimated_cost_before_correction` (the
+  reservation), and `correct_usage_cost` (now for chat/embedding rows too,
+  writing on the alias) keeps the pre-correction figure as before. Unmetered
+  rows' context reports are unchanged. The chat adapter records a response
+  `id` as `generation_id` only when it has OpenRouter's `gen-` prefix
+  (fixture `ai_core/tests/fixtures/openrouter_chat_completion.json`, read
+  from the usage-accounting doc on 2026-12-06; the owner confirms the live
+  shape with `manage.py preflight --cost-probe`).
+- **Entry check** unchanged ("a spent window refuses before any selection,
+  as today", `priced` = any candidate with a configured price); the
+  per-attempt reservation is the new, binding check. `budgets.spent` sums
+  every row, `in_flight` estimates included.
+- **Stale reservations**: beat `ai-close-stale-attempts`
+  (`ai_core.tasks.close_stale_attempts`, every 5 min) closes `in_flight`
+  rows older than `AI_STALE_ATTEMPT_MINUTES` (20) as `lost` on the alias,
+  estimate kept; a lost row becomes its call's final row when the call has
+  none. Preflight `ai_in_flight` FAILs past `AI_IN_FLIGHT_ALERT_MINUTES` (60).
+- **Upgrade path**: `seed_ai_defaults --fill-ceilings [--dry-run]` (seeds
+  nothing else; audited `ai_core.provider_ceilings_filled` with row names,
+  values and the budgeted purposes served) uses the one placeholder table
+  `ai_core.metering.PLACEHOLDER_PRICES` (a generic conservative ceiling
+  for rows the table does not name); the seed applies the same table to
+  NEW cloud rows only. The before-deploy owner step and the
+  `max_connections` note are in `docs/runbooks/mac-session-handoff.md`
+  § A3b. `seed_ai_defaults` joins the narrow `→ audit.services`
+  operator-command exception.
+- **Preflight** (`check_ai_spend`): `provider_pricing`, `ai_budgets`,
+  `ai_in_flight`, `ai_budget_overrun`; `--cost-probe` adds the owner-gated
+  `cost_probe` row (same `FRIDAY_OWNER_PROBE` + TTY + `yes` gate as cloud
+  rows). **Grading clarification:** the "reservation-time" sum counts each
+  metered row at `min(written cost, reserved_estimate_usd)` (else the
+  pre-correction figure, else the written cost; `lost` rows at their
+  written estimate). A plain sum of reservation estimates would exceed a
+  limit legitimately whenever earlier rows closed below their estimates and
+  freed room; the capped sum is what the reservation guarantees stays
+  within each limit. The grading uses the budgets' current limits.
+- **Test wiring and spike**: `docs/prompts/phase-19-providers-media/
+  1b-db-spike.md` (MIRROR on Django 5.2.17, `transaction=True` cleanup,
+  the teardown `DROP DATABASE` fix — the session finalizer terminates the
+  run's other backends before `close_all()`, since a worker thread's
+  connection is out of `close_all()`'s reach — `--reuse-db`, two parallel
+  runs). Dedicated isolation tests: `ai_core/tests/test_reservations_db.py`.

@@ -39,6 +39,11 @@ class AnthropicAdapter(BaseAdapter):
         rest = [m for m in messages if m.get("role") != "system"]
         return "\n\n".join(system_parts), rest
 
+    def effective_max_output_tokens(self, params):
+        """Phase 19 D4: the request always carries `max_tokens` -- the
+        caller's, else DEFAULT_MAX_TOKENS (unchanged behaviour)."""
+        return int(params.get("max_tokens", DEFAULT_MAX_TOKENS))
+
     def _request_kwargs(self, messages, params):
         system, rest = self._split_messages(messages)
         kwargs = {

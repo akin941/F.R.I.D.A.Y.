@@ -322,7 +322,19 @@ def _latest_user_content(messages):
     return ""
 
 
+FAKE_DEFAULT_MAX_TOKENS = 1024
+
+
 class FakeAdapter(BaseAdapter):
+    def effective_max_output_tokens(self, params):
+        """Phase 19 D4: the fake answers a fixed, short text; its cap is the
+        caller's `max_tokens`, else the row's `max_output_tokens`, else a
+        default like Anthropic's, so a PRICED fake row (budget tests) has a
+        known worst case."""
+        if params.get("max_tokens") is not None:
+            return int(params["max_tokens"])
+        return int(getattr(self.provider, "max_output_tokens", None) or FAKE_DEFAULT_MAX_TOKENS)
+
     def _text_for(self, purpose, messages=None):
         if purpose == "memory.extraction":
             return fake_memory_extraction_response(messages)

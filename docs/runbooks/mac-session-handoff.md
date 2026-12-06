@@ -513,6 +513,52 @@ The key never leaves this Mac and CI never holds it, on either path.
   `proactive_last_run` and the three n8n rows. Record the summary line in
   the Phase 5 brief §10. Revoke the reference node on `/devices` after.
 
+### A3b. Before deploying Phase 19 branch 1b (budget reservations) — owner step
+
+Branch 1b (`feat/p19-budget-reservations`, ADR-023 decisions 3–4) makes a
+**metered** provider row (cloud, or priced) without a price or ceiling —
+or, for an OpenAI-compatible chat row, without `max_output_tokens` —
+**ineligible for every purpose an active `AIBudget` covers**. The rows
+already on this Mac (`openai-primary`, `nvidia-nim`, `deepseek`,
+`openrouter`, any row you added) were seeded unpriced, so on the day 1b
+is deployed they would silently stop serving budgeted purposes (those
+calls reroute to local rows, or fail closed). Do this **before** pulling
+1b onto the running install:
+
+- [ ] List what would change (writes nothing):
+
+  ```bash
+  docker compose -f deploy/docker/compose.yml exec web \
+    uv run python manage.py seed_ai_defaults --fill-ceilings --dry-run
+  ```
+
+  Each line is `<row> (<capability>): budgeted purposes served: … ;
+  placeholder: …`.
+- [ ] Then **either** run it without `--dry-run` (writes the documented
+      placeholder ceilings/prices and `max_output_tokens` 4096 onto rows
+      that have neither a price nor a ceiling, audited as
+      `ai_core.provider_ceilings_filled`; a priced row is never touched)
+      **and verify every value in the admin against the provider's
+      current price list**, **or** record here that the listed budgeted
+      purposes may reroute. Record the date and the choice: ______
+- [ ] After deploying: `make preflight` — `provider_pricing` lists any row
+      still unpriced with the purposes it is skipped for (FAIL) and every
+      row still at a seeded placeholder (WARN "verify"); `ai_in_flight`
+      must PASS; `ai_budget_overrun` WARNs until `AI_BUDGET_OVERRUN_SINCE`
+      is set at the Phase 19 closeout. To confirm OpenRouter reports its
+      chat cost: `make preflight-owner PREFLIGHT_ARGS=--cost-probe` (one
+      tiny billed call, prints only whether a cost field came back) and
+      record the `cost_probe` line here: ______
+- [ ] **Postgres connections.** Every web/worker thread that makes a
+      metered call holds up to **two** connections (`default` plus the
+      reservation alias `ai_reservations`, a copy of `default`'s
+      settings). Keep Postgres `max_connections` (100 by default) at or
+      above `(web workers × threads + worker concurrency) × 2` plus
+      headroom for migrations, `manage.py` shells and the backup job.
+      `close_old_connections` recycles the alias like `default` (request
+      end, Celery task hooks). A metered attempt is never sent while the
+      alias cannot connect (`reservation_unavailable`, fail closed).
+
 ### A4. Host-side backend for the conformance servers
 
 The conformance servers run from the repo checkout on the Mac, against the

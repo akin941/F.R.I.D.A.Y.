@@ -236,6 +236,35 @@ def _no_live_network(request, monkeypatch):
         )
 
 
+@pytest.fixture(scope="session")
+def django_db_setup(django_db_setup, django_db_blocker):
+    """Phase 19 D4 (ADR-023): wraps pytest-django's own `django_db_setup` so
+    that, BEFORE its teardown runs `DROP DATABASE`, no session is left on
+    the test database. The reservation alias (`ai_reservations`) mirrors
+    `default`, i.e. it is a second connection to the same test database;
+    Django closes the main thread's connections after every
+    `transaction=True` test, but a connection opened in a worker thread
+    (the reservation concurrency tests) belongs to that thread and
+    `connections.close_all()` here cannot reach it -- a leaked one makes the
+    DROP fail ("database is being accessed by other users"; measured in the
+    1b spike, docs/prompts/phase-19-providers-media/1b-db-spike.md). So the
+    finalizer terminates every OTHER backend on the test database, then
+    closes every alias's connection in this thread."""
+    yield
+    from django.db import connections
+
+    with django_db_blocker.unblock():
+        try:
+            with connections["default"].cursor() as cursor:
+                cursor.execute(
+                    "SELECT pg_terminate_backend(pid) FROM pg_stat_activity "
+                    "WHERE datname = current_database() AND pid <> pg_backend_pid()"
+                )
+        except Exception:  # noqa: BLE001 -- best effort; the DROP reports the rest
+            pass
+        connections.close_all()
+
+
 @pytest.fixture(autouse=True)
 def _no_telegram_network():
     """Phase 16 D3: the real Telegram adapter is registered at startup. A

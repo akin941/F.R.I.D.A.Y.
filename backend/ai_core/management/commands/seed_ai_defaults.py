@@ -17,9 +17,18 @@ from decimal import Decimal, InvalidOperation
 
 from django.conf import settings
 from django.core.management.base import BaseCommand, CommandError
+from django.db import transaction
 
+from ai_core import metering, pricing_report
 from ai_core.models import AIBudget, ModelProvider, ModelTier, PromptTemplate, PromptVersion
-from ai_core.routing import LOCAL, effective_locality
+from ai_core.routing import CLOUD, LOCAL, effective_locality
+
+# ADR-003 keeps ai_core free of business-app imports; `--fill-ceilings`
+# (Phase 19 D3) changes provider prices on an existing install, so it is
+# audited -- the same narrow operator-command exception as
+# `set_provider_personal_data` / `set_provider_locality` (pyproject.toml
+# `ignore_imports`). No gateway/runtime code path imports this module.
+from audit.services import record_audit
 
 
 def _usd_or_none(value):
@@ -744,7 +753,29 @@ DEFAULT_PROVIDER_TIERS = {
 class Command(BaseCommand):
     help = "Seed the friday_system prompt and LLM providers (idempotent)."
 
+    def add_arguments(self, parser):
+        parser.add_argument(
+            "--fill-ceilings",
+            action="store_true",
+            help=(
+                "Phase 19 D3 upgrade step (opt-in): for each active metered chat/embedding "
+                "row with no price and no ceiling, list the budgeted purposes it serves and "
+                "write the documented placeholder ceiling (and max_output_tokens for "
+                "OpenAI-compatible chat rows). Audited. Seeds nothing else."
+            ),
+        )
+        parser.add_argument(
+            "--dry-run",
+            action="store_true",
+            help="With --fill-ceilings: list the rows and values, write nothing.",
+        )
+
     def handle(self, *args, **options):
+        if options.get("dry_run") and not options.get("fill_ceilings"):
+            raise CommandError("--dry-run applies only to --fill-ceilings.")
+        if options.get("fill_ceilings"):
+            self._fill_ceilings(dry_run=bool(options.get("dry_run")))
+            return
         existing_provider_ids = set(ModelProvider.objects.values_list("pk", flat=True))
         template, created = PromptTemplate.objects.get_or_create(
             name="friday_system", defaults={"purpose": "chat"}
@@ -1309,6 +1340,7 @@ class Command(BaseCommand):
 
         self._seed_default_tiers()
         self._set_new_provider_locality(existing_provider_ids)
+        self._set_new_provider_placeholders(existing_provider_ids)
 
         self.stdout.write(self.style.SUCCESS("seed_ai_defaults completed."))
 
@@ -1324,6 +1356,77 @@ class Command(BaseCommand):
             if provider.locality != locality:
                 provider.locality = locality
                 provider.save(update_fields=["locality", "updated_at"])
+
+    @staticmethod
+    def _set_new_provider_placeholders(existing_provider_ids):
+        """Phase 19 D3: a seeded cloud chat/embedding row created by THIS run
+        gets the documented placeholder price / ceiling / output cap
+        (`ai_core.metering.PLACEHOLDER_PRICES`). New rows only -- the
+        `get_or_create` rule: rows that already existed keep their values
+        (the owner's `--fill-ceilings` step is their upgrade path), and a row
+        whose base_url makes it local stays unpriced."""
+        for provider in ModelProvider.objects.exclude(pk__in=existing_provider_ids).filter(
+            name__in=list(metering.PLACEHOLDER_PRICES)
+        ):
+            if effective_locality(provider) != CLOUD:
+                continue
+            values = metering.placeholder_for(provider)
+            for field, value in values.items():
+                setattr(provider, field, value)
+            if values:
+                provider.save(update_fields=[*values, "updated_at"])
+
+    def _fill_ceilings(self, *, dry_run):
+        """`--fill-ceilings [--dry-run]` (Phase 19 D3 upgrade path). Lists
+        every active metered chat/embedding row with no price and no
+        ceiling, the budgeted purposes it serves right now, and the
+        placeholder values; without `--dry-run` writes them -- never touching
+        a row that already has a price or ceiling -- and records one
+        `ai_core.provider_ceilings_filled` audit row (names and values)."""
+        purposes = pricing_report.budgeted_purposes()
+        rows = pricing_report.unpriced_metered_rows()
+        if not rows:
+            self.stdout.write("fill-ceilings: no metered row lacks a price or ceiling.")
+            return
+        filled = []
+        for provider in rows:
+            served = pricing_report.purposes_served(provider, purposes)
+            values = metering.placeholder_for(provider)
+            shown = ", ".join(f"{k}={v}" for k, v in values.items()) or "(no placeholder)"
+            self.stdout.write(
+                f"  {provider.name} ({provider.capability}): budgeted purposes served: "
+                f"{', '.join(served) or 'none'}; placeholder: {shown}"
+            )
+            if dry_run or not values:
+                continue
+            with transaction.atomic():
+                locked = ModelProvider.objects.select_for_update().get(pk=provider.pk)
+                if metering.has_price_or_ceiling(locked):
+                    continue  # priced meanwhile: never touched
+                for field, value in values.items():
+                    setattr(locked, field, value)
+                locked.save(update_fields=[*values, "updated_at"])
+            filled.append(
+                {
+                    "provider": provider.name,
+                    "values": {k: str(v) for k, v in values.items()},
+                    "budgeted_purposes": served,
+                }
+            )
+        if dry_run:
+            self.stdout.write("fill-ceilings: dry run -- nothing written.")
+            return
+        record_audit(
+            action="ai_core.provider_ceilings_filled",
+            resource=None,
+            metadata={"via": "management_command", "rows": filled},
+        )
+        self.stdout.write(
+            self.style.SUCCESS(
+                f"fill-ceilings: {len(filled)} row(s) filled -- verify each value against "
+                "the provider's current price list."
+            )
+        )
 
     def _seed_speech_providers(self):
         """Phase 6 branch 1 (D4, D5, A1, A3). Audio calls are always

@@ -64,6 +64,32 @@ def _decimal_or_none(value):
     return cost if cost.is_finite() and cost >= 0 else None
 
 
+# Phase 19 D3: OpenRouter's generation ids (the `/generation?id=` lookup key)
+# carry this prefix; any other vendor's response id (`chatcmpl-...`) is not a
+# lookup key, so it is never recorded as one (no futile correction task).
+_GENERATION_ID_PREFIX = "gen-"
+
+
+def _reported_chat_cost(response, usage):
+    """`(reported_cost, generation_id)` of a chat response, parsed tolerantly
+    from the documented OpenRouter shape (`usage.cost`, a number in USD
+    credits; response `id`) -- see the fixture
+    `ai_core/tests/fixtures/openrouter_chat_completion.json` (doc URL and
+    date in its header). Absent, malformed, negative or non-numeric -> None
+    (the gateway falls back to the configured price); unknown fields are
+    ignored. Never reads or returns content."""
+    cost = getattr(usage, "cost", None) if usage is not None else None
+    if cost is None and usage is not None:
+        extra = getattr(usage, "model_extra", None)
+        if isinstance(extra, dict):
+            cost = extra.get("cost")
+    response_id = getattr(response, "id", None)
+    generation_id = ""
+    if isinstance(response_id, str) and response_id.startswith(_GENERATION_ID_PREFIX):
+        generation_id = response_id[:100]
+    return _decimal_or_none(cost), generation_id
+
+
 def _int_or_none(value):
     return value if isinstance(value, int) and not isinstance(value, bool) else None
 
@@ -92,11 +118,26 @@ class OpenAICompatibleAdapter(BaseAdapter):
             **kwargs,
         )
 
+    def effective_max_output_tokens(self, params):
+        """Phase 19 D4: the caller's `max_tokens`, else the row's
+        `max_output_tokens` (sent in its place, `_request_kwargs`), else None
+        -- the request carries no cap and the worst case is unknown."""
+        if params.get("max_tokens") is not None:
+            return int(params["max_tokens"])
+        cap = getattr(self.provider, "max_output_tokens", None)
+        return int(cap) if cap else None
+
     def _request_kwargs(self, messages, params):
         kwargs = {"model": self.provider.model_id, "messages": messages}
         for key in ("max_tokens", "temperature"):
             if key in params:
                 kwargs[key] = params[key]
+        # Phase 19 D4 (deliberate, tested): a row's `max_output_tokens` is
+        # sent only when the caller sent no `max_tokens`; with the field null
+        # the request is exactly as before. `params` is never mutated.
+        row_cap = getattr(self.provider, "max_output_tokens", None)
+        if "max_tokens" not in kwargs and row_cap:
+            kwargs["max_tokens"] = int(row_cap)
         return kwargs
 
     def complete(self, messages, params, *, purpose=""):
@@ -108,6 +149,7 @@ class OpenAICompatibleAdapter(BaseAdapter):
             raise _wrap_error(exc) from exc
         choice = response.choices[0]
         usage = response.usage
+        reported_cost, generation_id = _reported_chat_cost(response, usage)
         return AdapterResult(
             text=choice.message.content or "",
             input_tokens=getattr(usage, "prompt_tokens", 0) or 0,
@@ -117,11 +159,14 @@ class OpenAICompatibleAdapter(BaseAdapter):
                 "prompt_tokens": getattr(usage, "prompt_tokens", 0),
                 "completion_tokens": getattr(usage, "completion_tokens", 0),
             },
+            reported_cost=reported_cost,
+            generation_id=generation_id,
         )
 
     def stream(self, messages, params, *, purpose=""):
         text_parts = []
         usage = None
+        usage_chunk = None
         finish_reason = ""
         try:
             response = self._client().chat.completions.create(
@@ -132,6 +177,7 @@ class OpenAICompatibleAdapter(BaseAdapter):
             for chunk in response:
                 if chunk.usage is not None:
                     usage = chunk.usage
+                    usage_chunk = chunk
                 if chunk.choices:
                     if chunk.choices[0].finish_reason:
                         finish_reason = chunk.choices[0].finish_reason
@@ -145,12 +191,15 @@ class OpenAICompatibleAdapter(BaseAdapter):
             raise _wrap_error(exc) from exc
         text = "".join(text_parts)
         if usage is not None:
+            reported_cost, generation_id = _reported_chat_cost(usage_chunk, usage)
             return AdapterResult(
                 text=text,
                 input_tokens=getattr(usage, "prompt_tokens", 0) or 0,
                 output_tokens=getattr(usage, "completion_tokens", 0) or 0,
                 finish_reason=finish_reason,
                 raw_usage={"prompt_tokens": usage.prompt_tokens},
+                reported_cost=reported_cost,
+                generation_id=generation_id,
             )
         # Endpoint did not report usage — estimate, but never skip accounting.
         return AdapterResult(

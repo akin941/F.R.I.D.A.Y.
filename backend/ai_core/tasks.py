@@ -5,7 +5,10 @@ audio call whose response carried no cost (OpenRouter `/audio/speech`
 returns raw bytes) was recorded with the provider row's configured-price
 estimate and its `generation_id`. This task asks the provider's generation
 lookup for the real figure and rewrites that same row's `estimated_cost`
--- it never creates a second `ModelUsage` row.
+-- it never creates a second `ModelUsage` row. Since Phase 19 (D3) chat and
+embedding rows are corrected the same way.
+
+`close_stale_attempts` (Phase 19 D4): the stale-reservation beat.
 """
 
 import logging
@@ -14,6 +17,7 @@ from decimal import Decimal
 from celery import shared_task
 from django.db import transaction
 
+from ai_core import reservations
 from ai_core.adapters import AdapterError, get_adapter
 from ai_core.models import ModelUsage
 
@@ -43,17 +47,32 @@ def apply_cost_correction(usage_id):
     cost = get_adapter(usage.provider).generation_cost(generation_id)
     if cost is None:
         raise CostNotYetAvailable
-    with transaction.atomic():
-        locked = ModelUsage.objects.select_for_update().get(pk=usage_id)
+    # Phase 19 D4: the row of a metered attempt is written only through the
+    # reservation alias (in its own short transaction), like every other
+    # write to it.
+    db = reservations.alias()
+    with transaction.atomic(using=db):
+        locked = ModelUsage.objects.using(db).select_for_update().get(pk=usage_id)
         report = dict(locked.context_report or {})
         if report.get("cost_source") != "configured_price":
             return "skipped"
+        # Phase 19 D3: every corrected row type (chat, embedding, audio)
+        # keeps the figure it held before, next to `reserved_estimate_usd`.
         report["estimated_cost_before_correction"] = str(locked.estimated_cost)
         report["cost_source"] = "provider_lookup"
         locked.context_report = report
         locked.estimated_cost = Decimal(cost).quantize(Decimal("0.000001"))
-        locked.save(update_fields=["context_report", "estimated_cost", "updated_at"])
+        locked.save(using=db, update_fields=["context_report", "estimated_cost", "updated_at"])
     return "corrected"
+
+
+@shared_task
+def close_stale_attempts():
+    """Phase 19 D4 (beat, every 5 min): a metered attempt row still
+    `in_flight` after `AI_STALE_ATTEMPT_MINUTES` (20) belongs to a lost
+    worker -- close it `lost`, keeping its reserved estimate (conservative),
+    on the reservation alias. No model call."""
+    return reservations.close_stale()
 
 
 @shared_task(bind=True, max_retries=COST_LOOKUP_MAX_RETRIES)

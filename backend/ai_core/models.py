@@ -3,6 +3,18 @@ from django.db import models
 
 from core.models import TimestampedModel
 
+# Phase 19 D3: admin help text on every price/ceiling field -- seeded prices
+# are placeholders, never a vendor quote.
+PRICE_HELP = "USD; verify against the provider's current price list."
+CEILING_HELP = (
+    "Worst-case USD per million tokens used for budget reservations "
+    "(estimate = max(price, ceiling)); verify against the provider's current price list."
+)
+MAX_OUTPUT_HELP = (
+    "OpenAI-compatible rows: sent as max_tokens when the caller sends none; "
+    "empty = no cap (a metered row then cannot serve budgeted purposes)."
+)
+
 
 class ModelProvider(TimestampedModel):
     """An LLM provider/model configuration.
@@ -36,8 +48,12 @@ class ModelProvider(TimestampedModel):
     model_id = models.CharField(max_length=100)
     base_url = models.URLField(blank=True, default="")
     api_key_env_var = models.CharField(max_length=100, blank=True, default="")
-    input_price_per_mtok = models.DecimalField(max_digits=10, decimal_places=4, default=0)
-    output_price_per_mtok = models.DecimalField(max_digits=10, decimal_places=4, default=0)
+    input_price_per_mtok = models.DecimalField(
+        max_digits=10, decimal_places=4, default=0, help_text=PRICE_HELP
+    )
+    output_price_per_mtok = models.DecimalField(
+        max_digits=10, decimal_places=4, default=0, help_text=PRICE_HELP
+    )
     is_active = models.BooleanField(default=True)
     # Lower priority = tried first. The fake provider is seeded with priority 0
     # but is only selectable when settings.AI_FAKE_PROVIDER is on.
@@ -56,8 +72,12 @@ class ModelProvider(TimestampedModel):
     # characters; both 0 for local providers (which therefore never trip a
     # budget). A provider-reported cost (OpenRouter `usage.cost`) wins over
     # these configured prices when the response carries one.
-    price_per_audio_second = models.DecimalField(max_digits=12, decimal_places=8, default=0)
-    price_per_mchar = models.DecimalField(max_digits=10, decimal_places=4, default=0)
+    price_per_audio_second = models.DecimalField(
+        max_digits=12, decimal_places=8, default=0, help_text=PRICE_HELP
+    )
+    price_per_mchar = models.DecimalField(
+        max_digits=10, decimal_places=4, default=0, help_text=PRICE_HELP
+    )
     # Phase 19 D3 (ADR-023): does a call to this row leave the Mac? Backfilled
     # from data (fake rows and loopback `base_url` hosts are local, everything
     # else -- an empty `base_url` included -- is cloud), read-only in the
@@ -66,6 +86,25 @@ class ModelProvider(TimestampedModel):
     # `ai_core.routing.effective_locality()`, which re-checks the host: a row
     # declared local whose host fails the loopback rule counts as cloud.
     locality = models.CharField(max_length=10, choices=Locality.choices, default=Locality.CLOUD)
+    # Phase 19 D3/D4 (ADR-023): worst-case prices for budget reservations.
+    # A row is METERED when it is (effectively) cloud or priced; a metered
+    # chat/embedding row needs a non-zero price or a ceiling, or it is
+    # skipped for every purpose an active AIBudget covers. The estimate
+    # price is max(configured price, ceiling) -- a ceiling matters for rows
+    # configured at 0 that report their own cost (`openrouter/auto`).
+    ceiling_input_price_per_mtok = models.DecimalField(
+        max_digits=10, decimal_places=4, null=True, blank=True, help_text=CEILING_HELP
+    )
+    ceiling_output_price_per_mtok = models.DecimalField(
+        max_digits=10, decimal_places=4, null=True, blank=True, help_text=CEILING_HELP
+    )
+    # The output cap an OpenAI-compatible row sends as `max_tokens` when the
+    # caller sent none (null = the request is exactly as before: no cap, so
+    # a metered row's worst case is unknown). Anthropic rows always send
+    # their own default (1024) and ignore it.
+    max_output_tokens = models.PositiveIntegerField(
+        null=True, blank=True, help_text=MAX_OUTPUT_HELP
+    )
 
     class Meta:
         ordering = ["priority", "name"]
@@ -199,6 +238,12 @@ class ModelUsage(TimestampedModel):
 
     `provider` is nullable so the guarantee also holds when no provider is
     available at all (error_type="no_provider").
+
+    Phase 19 D4: a metered attempt's row is first written `in_flight` at its
+    reserved worst-case estimate (`context_report["reserved_estimate_usd"]`)
+    and then closed with the real outcome; one abandoned by a lost worker
+    becomes `lost` (estimate kept). `reservation_unavailable` is a final
+    row for a call whose metered candidates could not be reserved.
     """
 
     workspace = models.ForeignKey(
