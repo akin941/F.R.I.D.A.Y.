@@ -26,30 +26,79 @@ manual `curl`) whose result is recorded in the runbook; fixtures are
 updated from it in a later, separately reviewed commit.
 
 This is made airtight in branch 1a, not left to discipline:
-- **Preflight model calls become owner opt-in.** Today `manage.py
+- **Preflight: cloud model calls become owner opt-in.** Today `manage.py
   preflight` makes one real pinned gateway call per configured provider
   unless `--no-model-calls` is passed (`ops/management/commands/
-  preflight.py:34`, `:40`; `check_providers` `ops/preflight.py:493`).
-  After 1a, model calls (and every new probe flag: `--cost-probe`,
-  `--image-calls`, `--pool-calls`) run only when `FRIDAY_OWNER_PROBE=1` is
-  set **and** the command runs on an interactive TTY and the owner types
-  `yes` to a prompt naming the rows and the possible cost; otherwise each
-  such row prints `WARN owner step: model calls skipped` and nothing is
-  called. `--no-model-calls` stays accepted (now the default). Agents and
-  CI always run preflight with model calls off; the runbook says so.
+  preflight.py:34`, `:40`; `check_providers` `ops/preflight.py:493`;
+  `make preflight`, `Makefile:249`, passes `$(PREFLIGHT_ARGS)`). After 1a:
+  - Pinned calls to rows whose `effective_locality` (D3) is **local** —
+    the fake rows, Ollama, the speech server, `image-local` — stay **on by
+    default**, exactly as today (they cost nothing and leave the Mac).
+    `ops/tests/test_preflight.py` (`:801`, `:818`, `:849` expect PASS rows
+    from the fake providers) keeps passing unchanged.
+  - Pinned calls to **cloud** rows, and every new probe flag
+    (`--cost-probe`, `--image-calls`, `--pool-calls`), run only when
+    `FRIDAY_OWNER_PROBE=1` is set **and** the command runs on an
+    interactive TTY **and** the owner types `yes` to a prompt naming the
+    rows and the possible cost. Otherwise each such row prints
+    `WARN  provider:<name>  owner step: cloud call skipped` and nothing is
+    called.
+  - `--no-model-calls` keeps its meaning (no model call at all, local
+    included) and its exact text `skipped (--no-model-calls)`
+    (asserted at `test_preflight.py:832`).
+  - The gate lives **only in `Command.handle`** (it computes the allowed
+    set and passes it in); `run_preflight()` / `check_providers()` keep
+    their signatures and defaults for their other callers and tests (a new
+    optional `allow_cloud_calls` argument defaults to today's behaviour
+    when they are called directly, and only `handle` narrows it).
+  - `Makefile`: `make preflight` unchanged (cloud rows skipped as owner
+    steps); new `make preflight-owner` runs `$(COMPOSE) exec -it -e
+    FRIDAY_OWNER_PROBE=1 web uv run python manage.py preflight
+    $(PREFLIGHT_ARGS)` (interactive, so the `yes` prompt works).
+  - **`WARN … owner step` rows are not failures** for any go/no-go: a
+    phase's go/no-go that needs a cloud row's PASS names `make
+    preflight-owner` explicitly. The HUD health summary (`hud/services.py
+    :243` `_preflight`, the last run's pass/fail/warn counts) will show
+    more WARNs after 1a on an install with cloud rows — expected; the
+    closeout runbook says so.
+  - Runbooks updated by branch 1a: `docs/runbooks/voice-setup.md` and
+    `docs/runbooks/mac-session-handoff.md` (they cite provider rows,
+    including OpenRouter, as preflight evidence → `make preflight-owner`
+    for cloud rows), and a one-line note in every runbook whose owner
+    steps run `manage.py preflight` (flows, learning-memory, n8n-connector,
+    channels, claude-code-hooks, friday-node, skills, home-server-setup,
+    live-voice, proactive, memory-eval, agent-tools, learning-v2,
+    connectors-catalogue, harness-drivers) that cloud rows now need
+    `make preflight-owner`. Agents and CI run `make preflight` /
+    `--no-model-calls` only.
 - **A test-suite network guard.** An autouse fixture in
-  `backend/conftest.py` (a `socket.socket.connect`/`getaddrinfo` patch;
-  `pytest-socket` only if its licence and pin pass review) refuses every
-  non-loopback connection, so a missing mock fails the test instead of
+  `backend/conftest.py` patches `socket.socket.connect` and
+  `socket.socket.connect_ex` only (not `getaddrinfo`: tests inject their
+  own resolvers, e.g. the SSRF guards' fake DNS) and refuses every
+  non-loopback destination, so a missing mock fails the test instead of
   reaching a provider. Today there are only per-service guards (e.g.
-  `_no_telegram_network`, `backend/conftest.py:21`). Postgres and Redis on
-  loopback/compose service names stay allowed by an explicit allowlist of
-  the configured hosts.
+  `_no_telegram_network`, `backend/conftest.py:21`). No Postgres entry is
+  needed: psycopg talks through libpq's C sockets, not Python's. Redis in
+  tests is LocMem; a configured compose Redis host is allowlisted by name
+  if a test settings change ever needs it. **Exemptions by marker only,
+  never in default CI:** tests marked `browser_live` (only when
+  `BROWSER_LIVE_URL`/`_TOKEN` and `EGRESS_PROXY_LIVE_URL`/`_TOKEN` are
+  set), `sandbox_live` (only when `CODE_RUNNER_LIVE_URL`/`_TOKEN` are
+  set) and `srt` (only when selected with `-m srt` and the `srt` binary
+  is present) (markers declared in `backend/pyproject.toml:73`–`:81`) may
+  connect to their configured hosts; without those env values the guard
+  applies as usual (and the suites skip as today). A test proves the guard
+  fires and that an unmarked test cannot use an exemption.
 - **Tests run without provider keys.** The same autouse fixture unsets
-  every provider key env var named by a `ModelProvider` row or matching
-  the D6 key-name rule (`monkeypatch.delenv`), so a real key on a
-  developer machine can never be read by a test; tests that need a key set
-  a fake value explicitly.
+  (`monkeypatch.delenv`) a fixed, reviewed tuple
+  `ai_core.PROVIDER_KEY_ENV_VARS`: every env var name `seed_ai_defaults`
+  reads for a provider key (`ANTHROPIC_API_KEY`, `OPENAI_API_KEY`,
+  `NVIDIA_API_KEY`, `DEEPSEEK_API_KEY`, `OLLAMA_API_KEY`, `VOICE_API_KEY`,
+  `OPENROUTER_API_KEY`, and from Phase 19 `IMAGE_LOCAL_API_KEY`) — no
+  regex. A static test checks that every `api_key_env_var` the seed writes
+  is in the tuple, and a DB test checks every seeded `ModelProvider`
+  row's names (slot 0 and pool slots) are covered. Tests that need a key
+  set a fake value with `monkeypatch.setenv`.
 
 ## Goal
 Make the single gateway door sturdier and more honest without widening it:
@@ -430,10 +479,25 @@ existing one. Each branch adds its contracts; the reviewer runs
   inside the test transaction stay visible, no Django `databases`
   restriction trips); only the dedicated tests below switch it back to the
   real alias with `pytest.mark.django_db(transaction=True,
-  databases=["default", "ai_reservations"])`. **Before 1b merges** the
-  branch records a spike result in its PR: the MIRROR alias against the
-  test database under `DJANGO_TEST_DATABASE_NAME`, one dedicated test
-  green, no extra test database created.
+  databases=["default", "ai_reservations"])`. With the override, the
+  reservation steps run on the test's own connection inside its
+  transaction: ordinary tests exercise the accounting, **not** the
+  production isolation (independent commit, lock release before the
+  call, rollback survival). That is stated in `test.py` next to the
+  override, asserted by one test (the override is active in ordinary
+  tests and inactive in the dedicated ones), and covered only by the
+  dedicated `transaction=True` tests.
+- **Before 1b merges** the branch records a spike result in its PR, on
+  the installed Django (5.2.x, `backend/uv.lock`): MIRROR behaviour
+  verified (the alias resolves to the same test database under
+  `DJANGO_TEST_DATABASE_NAME`; no second test database created; the
+  dedicated tests see each other's committed rows across the two
+  connections); `transaction=True` flush/cleanup leaves no rows behind
+  for the next test; teardown's `DROP DATABASE` succeeds while the alias
+  had been opened — a session-scoped finalizer closes every alias's
+  connections (`connections.close_all()`) before teardown; and the same
+  with `--reuse-db` (if pytest-django's reuse is used) and with two
+  parallel worktree runs under different `DJANGO_TEST_DATABASE_NAME`s.
 - **Every write to an attempt row of a metered attempt goes through the
   reservation connection, in autocommit** — the reserve insert, the
   final update after the call, and the `finally` close — never through
@@ -748,9 +812,11 @@ existing one. Each branch adds its contracts; the reviewer runs
 - `voice_catalogue` (D8): every catalogue row and preference names an
   eligible row; extends `voice_routes`.
 - `check_providers` covers the `image` capability and pool slot 0;
-  `--cost-probe` (D3) is a separate, owner-run flag. Every row that would
-  call a model obeys the owner-opt-in rule of the implementation policy
-  (`FRIDAY_OWNER_PROBE=1` + interactive `yes`), else `WARN owner step`.
+  `--cost-probe` (D3) is a separate, owner-run flag. Local/fake pinned
+  calls run by default as today; every cloud call and probe obeys the
+  owner-opt-in rule of the implementation policy (`make preflight-owner`:
+  `FRIDAY_OWNER_PROBE=1` + interactive `yes`), else `WARN … owner step`,
+  which is never a go/no-go failure.
 
 ## Branches (in order; each reviewed by an independent Sonnet reviewer,
 APPROVE before merge into `integ/phase-13`)
@@ -761,8 +827,10 @@ APPROVE before merge into `integ/phase-13`)
    test, `ModelProvider.locality` + data backfill + `set_provider_locality`
    + selection-time host re-check (`effective_locality`), HUD
    `local_only` from locality; the no-live-calls enforcement (preflight
-   model calls owner-opt-in, the autouse network guard, provider key env
-   vars unset in tests). No budget or routing behaviour changes. Lands
+   cloud calls owner-opt-in in `Command.handle` only, `make
+   preflight-owner`, the runbook notes listed in the policy, the autouse
+   `connect` guard with its marker exemptions, `PROVIDER_KEY_ENV_VARS`
+   unset in tests). No budget or routing behaviour changes. Lands
    first.
 1b. `feat/p19-budget-reservations` — D3 (metered, ceilings, reported chat
    cost from documented-shape fixtures, chat cost correction, seeded
@@ -770,7 +838,8 @@ APPROVE before merge into `integ/phase-13`)
    --fill-ceilings`, `--cost-probe` owner flag) + D4 (effective output
    caps, `max_output_tokens`, per-attempt checks, `AI_RESERVATION_DB_ALIAS`
    with the MIRROR test wiring and the test-settings override, every
-   attempt-row write on the alias in autocommit, `lock_timeout`, fail
+   attempt-row write on the alias in autocommit, the close-all session
+   finalizer, `lock_timeout`, fail
    closed when the alias is down, streaming `finally`,
    `close_stale_attempts` beat, refusal-then-fallback within
    `eligible[:2]`) + preflight `provider_pricing`, `ai_budgets`,
@@ -870,16 +939,24 @@ APPROVE before merge into `integ/phase-13`)
   corrected row type keeps `estimated_cost_before_correction` and
   `reserved_estimate_usd`; the `image` budget refuses and nothing is
   stored.
+- **Test wiring:** the `AI_RESERVATION_DB_ALIAS="default"` override is
+  active in ordinary tests and switched off in the dedicated ones.
 - **Upgrade path:** `--fill-ceilings --dry-run` lists each unpriced cloud
   row with the budgeted purposes it serves and writes nothing; without
   `--dry-run` it fills only rows lacking price and ceiling, audited; a
   priced row is never touched; `provider_pricing` shows the table until
   then.
-- **No live calls:** the autouse guard refuses a non-loopback connect (a
-  test proves it fires); provider key env vars are unset inside tests;
-  preflight without `FRIDAY_OWNER_PROBE=1` + `yes` makes no gateway call
-  and prints `WARN owner step`; with the variable but no TTY it still
-  skips.
+- **No live calls:** the autouse guard refuses a non-loopback
+  `connect`/`connect_ex` (a test proves it fires) and leaves injected
+  resolvers alone; a `browser_live`/`sandbox_live`/`srt` exemption applies
+  only to its marker with its env values set (an unmarked test cannot use
+  it); every `PROVIDER_KEY_ENV_VARS` name is unset inside tests and the
+  tuple covers every seeded name; preflight: local/fake pinned rows PASS by
+  default (`test_preflight.py` unchanged), a cloud row without
+  `FRIDAY_OWNER_PROBE=1` + `yes` makes no gateway call and prints `WARN …
+  owner step`, with the variable but no TTY it still skips,
+  `--no-model-calls` keeps its text; `run_preflight()` called directly
+  keeps its defaults.
 - **Locality function:** `only_provider` pins and normal selection give
   the same `effective_locality` for an edited `base_url`.
 - **Image output:** oversized, wrong type (SVG/HTML/GIF), out-of-range
@@ -931,7 +1008,9 @@ reach new rows only), and
 `in_flight` row (a WARN "correction" is recorded with its amount and
 reviewed, not a failure by itself); `provider_pricing` PASS (no invisible
 metered spend). The owner records the month's result in the runbook's
-go/no-go table. Fallback exercised in tests: the chain, pool-rotation,
+go/no-go table (`WARN … owner step` rows from `make preflight` are not
+failures; cloud evidence comes from `make preflight-owner`). Fallback
+exercised in tests: the chain, pool-rotation,
 never-to-cloud and budget-mid-chain suites green in CI, plus one owner
 drill recorded in the runbook (stop Ollama: a personal chat fails closed, a
 non-personal chat falls back along its chain, every attempt visible as its
