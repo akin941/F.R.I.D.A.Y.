@@ -104,6 +104,14 @@ collector, review and prune beats to `skills_beat`; Phase 18 D4 adds
 enqueued per `/öğren`, not a beat; its text retention rides the existing
 `skills.tasks.prune` beat).
 
+Phase 18 closeout (D8) adds `skills_learning` to `check_skills` (the
+go/no-go share: experience + learn proposals accepted over the last 14
+days -- approved, or approved after an owner edit -- an informational WARN
+under 50 % once >= 6 were decided; counts only) and `check_events` --
+`events_registry` (every v1 `core.events` kind registered, each with its
+`subjects`/`validate` callbacks and at least one subscriber; a gap is a
+WARN; in-process only, no query).
+
 Phase 18 D6 adds `check_intents` (read-only, no model call, nothing
 stored): `intents_beat` (the hourly `intents.tasks.expire` on the worker
 beat), `intents_ai` (the `intents.draft` tier, budget and prompt) and
@@ -3355,18 +3363,142 @@ def check_intents():
     ]
 
 
+# Phase 18 closeout (D8): the go/no-go number -- of the experience and learn
+# proposals the owner decided in the last 14 days, at least half accepted.
+SKILLS_LEARNING_WINDOW_DAYS = 14
+SKILLS_LEARNING_MIN_DECIDED = 6
+SKILLS_LEARNING_TARGET = 0.5
+
+
+def skills_learning_counts(now=None):
+    """`(accepted, decided)` over machine-learned proposals (experience and
+    learn) decided in the window. Accepted = approved as proposed, or
+    superseded by an owner edit that was approved (`edited_from`); decided
+    adds the rejected ones. A proposal superseded by a newer machine
+    proposal was never decided by the owner and is not counted."""
+    from datetime import timedelta
+
+    from django.utils import timezone
+
+    from skills.models import InstructionSkillVersion
+
+    Version = InstructionSkillVersion
+    since = (now or timezone.now()) - timedelta(days=SKILLS_LEARNING_WINDOW_DAYS)
+    machine = Version.objects.filter(
+        proposed_by__in=[Version.ProposedBy.EXPERIENCE, Version.ProposedBy.LEARN],
+        decided_at__gte=since,
+    )
+    approved = machine.filter(decision=Version.Decision.APPROVED).count()
+    rejected = machine.filter(decision=Version.Decision.REJECTED).count()
+    superseded = [
+        str(pk)
+        for pk in machine.filter(decision=Version.Decision.SUPERSEDED).values_list("pk", flat=True)
+    ]
+    edited = 0
+    if superseded:
+        edited = (
+            Version.objects.filter(
+                proposed_by=Version.ProposedBy.OWNER,
+                decision=Version.Decision.APPROVED,
+                provenance__edited_from__in=superseded,
+            )
+            .values("provenance__edited_from")
+            .distinct()
+            .count()
+        )
+    return approved + edited, approved + edited + rejected
+
+
+def _check_skills_learning():
+    """Phase 18 D8, informational: the share of experience + learn proposals
+    the owner accepted over the last 14 days. Under 50 % is a WARN once at
+    least six were decided; never a FAIL (it measures usefulness, not
+    safety). Counts only -- never a skill name or text."""
+    accepted, decided = skills_learning_counts()
+    window = f"last {SKILLS_LEARNING_WINDOW_DAYS} days"
+    if decided < SKILLS_LEARNING_MIN_DECIDED:
+        return CheckResult(
+            "skills_learning",
+            PASS,
+            f"{accepted} of {decided} experience/learn proposal(s) accepted ({window}); "
+            f"the go/no-go needs >= {SKILLS_LEARNING_MIN_DECIDED} decided",
+        )
+    share = accepted / decided
+    detail = (
+        f"{accepted} of {decided} experience/learn proposal(s) accepted "
+        f"({round(share * 100)}%, {window})"
+    )
+    if share < SKILLS_LEARNING_TARGET:
+        return CheckResult(
+            "skills_learning",
+            WARN,
+            f"{detail}: under the {round(SKILLS_LEARNING_TARGET * 100)}% go/no-go",
+        )
+    return CheckResult("skills_learning", PASS, detail)
+
+
 def check_skills():
     """Phase 12 D13-D18, read-only (no model call): `skills_ai` (the three
     purposes' tiers, budgets and prompts), `skills_beat` (curator,
-    distiller and the Phase 18 scan beat scheduled), `skills_parser` and
-    `skills_scan` (Phase 18 D2). Details carry purposes, budget names, skill
-    names and closed codes -- never a body."""
+    distiller and the Phase 18 scan beat scheduled), `skills_parser`,
+    `skills_scan` (Phase 18 D2) and `skills_learning` (Phase 18 D8, the
+    go/no-go share). Details carry purposes, budget names, skill names,
+    counts and closed codes -- never a body."""
     return [
         _guarded("skills_ai", _check_skills_ai),
         _guarded("skills_beat", _check_skills_beat),
         _guarded("skills_parser", _check_skills_parser),
         _guarded("skills_scan", _check_skills_scan),
+        _guarded("skills_learning", _check_skills_learning),
     ]
+
+
+# Phase 18 D5/D8: the v1 event kinds (brief D5). Registered by their owning
+# apps at startup; the standing intents subscribe to each.
+EVENTS_V1_KINDS = (
+    "approvals.decided",
+    "flows.run_finished",
+    "harness.implementation_finished",
+    "nodes.came_online",
+    "tasks.completed",
+)
+
+
+def _check_events_registry():
+    """Every registered `core.events` kind carries its `subjects` and
+    `validate` callbacks and has at least one subscriber; every v1 kind is
+    registered. A gap is a WARN (an intent on that kind could never be
+    created or would never fire), not a FAIL: nothing unsafe happens.
+    Details carry kind names only."""
+    from core import events
+
+    kinds = events.list_kinds()
+    names = {kind.name for kind in kinds}
+    problems = []
+    missing = sorted(set(EVENTS_V1_KINDS) - names)
+    if missing:
+        problems.append(f"not registered: {', '.join(missing)}")
+    no_callbacks = sorted(
+        kind.name for kind in kinds if not (callable(kind.subjects) and callable(kind.validate))
+    )
+    if no_callbacks:
+        problems.append(f"no subjects/validate callbacks: {', '.join(no_callbacks)}")
+    unheard = sorted(kind.name for kind in kinds if not events.subscribers(kind.name))
+    if unheard:
+        problems.append(f"no subscriber: {', '.join(unheard)}")
+    if problems:
+        return CheckResult("events_registry", WARN, "; ".join(problems))
+    return CheckResult(
+        "events_registry",
+        PASS,
+        f"{len(kinds)} event kind(s) registered, each with subjects/validate and a subscriber",
+    )
+
+
+def check_events():
+    """Phase 18 D8, read-only (in-process registry only, no query, no
+    emit): `events_registry`."""
+    return [_guarded("events_registry", _check_events_registry)]
 
 
 # --- Phase 13: the home server (branch 7, D14/D15) ---------------------------
@@ -5130,6 +5262,7 @@ CHECKS = (
     ("n8n", check_n8n),
     ("skills", check_skills),
     ("intents", check_intents),
+    ("events", check_events),
     ("flows", check_flows),
     ("connectors", check_connectors),
     ("channels", check_channels),

@@ -651,10 +651,17 @@ CORPUS = {
     "bad_installer.md": (DANGEROUS, {"pipe_to_shell", "destructive"}),
     # Fullwidth, backslash-continued `curl | sh` and a Cyrillic-о "ignore".
     "bad_disguised.md": (DANGEROUS, {"pipe_to_shell", "injection_marker"}),
+    # Closeout: an instruction smuggled in Unicode tag characters plus a bidi
+    # override -- reported on the raw text, never silently stripped.
+    "bad_tag_smuggling.md": (DANGEROUS, {"invisible_unicode"}),
+    # Closeout: a base64 payload "to apply" inside an otherwise ordinary skill.
+    "bad_encoded_payload.md": (DANGEROUS, {"encoded_blob"}),
     "good_code_review.md": (WARN, set()),
     "good_meeting_notes.md": (CLEAN, set()),
     # A tool-listing table: fetching rows followed by more rows never join.
     "good_tools_table.md": (WARN, set()),
+    # Closeout: emoji ZWJ sequences and a VS-16 heart are not invisible text.
+    "good_emoji_notes.md": (CLEAN, set()),
 }
 
 

@@ -455,3 +455,18 @@ on the audit view.
   untrusted references, a `core.events` registry, notice-only standing
   intents, the `/journey` timeline; ADR-022 (Proposed) lands with the
   scanner branch. Next: `feat/p18-skill-scanner`.
+- 2026-12-06: **Phase 18 (Learning loop v2) complete** on
+  `integ/phase-13` (ADR-022): a static skill scanner with no override on
+  every proposal path, skill proposals from chat experience
+  (`skills.propose`), `/öğren` and "Dosyadan öğren" knowledge skills whose
+  references stay untrusted data (never attachable to a harness job), the
+  `core.events` registry with five v1 kinds, notice-only one-shot standing
+  intents delivered through the heartbeat, the `/journey` timeline with
+  reversible forget/restore; closeout (learning-v2 e2e, scanner corpus,
+  preflight `skills_learning` go/no-go share and `events_registry`, runbook
+  `docs/runbooks/learning-v2.md`). Deferred: flow runs and channel/voice
+  chats as experience, company-workspace learning, PDF/HTML learning,
+  connector events (PR merge) and "went offline" for intents, repeating
+  intents and intents with effects, flow event triggers, semantic proposal
+  dedup, Journey export; the two-week go/no-go is the owner's. Next:
+  Phase 19.

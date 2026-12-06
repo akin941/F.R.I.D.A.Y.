@@ -9,6 +9,40 @@ independent review (REVISE: 4 major, 10 minor). Integration branch:
 published port, no new listener; the only network reach is the existing
 Phase 17 `web_fetch` (ADR-021), from an owner-typed URL.
 
+Status (2026-12-06): **Complete.** All seven branches are merged (or, for
+the closeout, proposed for merge) on `integ/phase-13` after independent
+review: 1 `feat/p18-skill-scanner` (`skills.scanner`, scan at the parse
+layer before any insert, `SkillVersionScan`, acknowledgement on approve and
+edit-and-approve, matcher/forced-selection skip, the daily `scan_usable`
+beat, import normalisation, `/skills` findings UI, preflight
+`skills_scan`, ADR-022 Proposed), 2 `feat/p18-experience-proposals`
+(`ExperienceSource`/`ExperienceReviewRun`, the `assistant.experience`
+collector, `skills.propose`, the daily review and prune beats,
+`forget_experience` on private-mark), 3 `feat/p18-learn` (`/öğren` and
+"Dosyadan öğren", `result_max_chars`, `SkillLearnJob`, `skills.learn`,
+origin-derived untrusted references, third-party scanner rules, learned
+skills never attachable to a harness job), 4 `feat/p18-events`
+(`core.events` and the five v1 kinds), 5 `feat/p18-standing-intents`
+(`intents` app, `intents.draft`, draft card, handlers, `intents.fired`
+probe, expiry beat, trash and `purge_trash` `intent_ids`, preflight
+`intents_beat`/`intents_ai`/`intents`), 6 `feat/p18-journey` (`journey`
+app, `/journey` timeline with delegating forget/restore/edit and the intent
+form) and 7 `chore/p18-closeout` (the cross-app e2e in
+`ops/tests/test_learning_v2_e2e.py`; the scanner corpus completed with
+tag-character smuggling, an encoded payload and an emoji-ZWJ known-good
+fixture; preflight `skills_learning` (the go/no-go share) and
+`events_registry` (`check_events`); runbook `docs/runbooks/learning-v2.md`
+with owner steps, budgets, scanner findings, journey use, retention,
+preflight rows and residual risks). Deferred (unchanged, see Deferred
+below): flow runs and channel/voice conversations as experience,
+company-workspace learning, PDF/HTML/directory learning, connector events
+(GitHub PR merge) and "went offline" for intents, repeating intents and
+intents with effects, flow event triggers on `core.events`, semantic
+dedup of proposals, Journey export; the two-week go/no-go (≥ 50 %
+accepted, zero dangerous inserted, three intents fired with one notice
+each, one forget and one restore from `/journey`) is the owner's, with the
+heartbeat and the `web` binding enabled.
+
 ## Goal
 Let Friday learn the way Hermes does — notice a repeated way of working and
 propose a skill for it, propose a correction to a skill it used, build a

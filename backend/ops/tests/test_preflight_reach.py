@@ -155,6 +155,7 @@ def test_a_fresh_stack_passes_with_only_the_documented_warnings(owner):
         "skills_beat": PASS,
         "skills_parser": PASS,
         "skills_scan": PASS,
+        "skills_learning": PASS,
     }
     assert not ModelUsage.objects.exists()
     text = " ".join(r.detail for r in results)
