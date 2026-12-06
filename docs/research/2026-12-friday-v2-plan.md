@@ -481,4 +481,5 @@ on the audit view.
   cooldowns, env-only key pools rotating on 429, `image.generate` as the
   gated `media.image_generate` tool (local first, monthly `image` budget,
   Postgres storage, ADR-009 trash/retention), owner-chosen TTS voices;
-  ADR-023 (Proposed) lands with branch 1. Next: `feat/p19-attempt-accounting`.
+  ADR-023 (Proposed) lands with branch 1a; revised after an independent
+  review (REVISE: 7 major, 9 minor). Next: `feat/p19-attempt-rows`.

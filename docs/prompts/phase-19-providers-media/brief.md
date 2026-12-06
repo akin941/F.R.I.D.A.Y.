@@ -1,14 +1,27 @@
 # Phase 19 — Providers and media (brief)
 
 Status: written 2026-12-06 after Phase 18 closed on `integ/phase-13`
-(`docs/research/2026-12-friday-v2-plan.md` §D Phase 19). Integration branch:
-`integ/phase-13`. Not started; every branch below is reviewed by an
-independent Sonnet reviewer (APPROVE) before it merges. Everything stays on
-this Mac: no new sidecar is required, no new published port, no new
-listener. A local image server, if the owner runs one, is a host process on
-loopback like the speech server (`docs/runbooks/voice-setup.md`); cloud
-providers stay opt-in by an env key **and** an owner step, exactly as today.
-ADR-023 (Proposed) lands with branch 1.
+(`docs/research/2026-12-friday-v2-plan.md` §D Phase 19); revised the same
+day after an independent review (REVISE: 7 major, 9 minor; baseline
+confirmed). Integration branch: `integ/phase-13`. Not started; every branch
+below is reviewed by an independent Sonnet reviewer (APPROVE) before it
+merges. Everything stays on this Mac: no new sidecar is required, no new
+published port, no new listener. A local image server, if the owner runs
+one, is a host process on loopback like the speech server
+(`docs/runbooks/voice-setup.md`), chosen and installed by the owner; cloud
+providers stay opt-in by an env key **and** an owner step, exactly as
+today. ADR-023 (Proposed) lands with branch 1a.
+
+**Implementation policy (this phase).** Implementing agents make **no real
+network call with the owner's keys** and **download or run no server
+binary or model**. Provider request/response shapes come from the
+providers' published documentation, written down as hand-made fixtures
+(each fixture's header cites the doc URL and the date it was read) and
+parsed tolerantly (unknown fields ignored, a missing cost field falls back
+to the configured/ceiling price). Live confirmation is an **owner step**
+(`manage.py preflight --cost-probe`, `--image-calls`, or a documented
+manual `curl`) whose result is recorded in the runbook; fixtures are
+updated from it in a later, separately reviewed commit.
 
 ## Goal
 Make the single gateway door sturdier and more honest without widening it:
@@ -17,11 +30,11 @@ provider can carry a small pool of the owner's own keys that rotates on a
 429, and routing can prefer cost, latency or quality — while **every
 provider attempt is its own `ModelUsage` row**, budgets hold **across** the
 attempts of one call (no window ends a month over its limit), and a
-personal-data or local-only call **never** falls back to a cloud provider.
-On top of that door: `image.generate` (a local model first, OpenRouter only
-when the owner enables it) as a gated tool with its own monthly budget and
-ADR-009 storage semantics, and more TTS voices the owner can pick and
-preview.
+personal-data or local-only call **never** falls back from a local provider
+to a cloud one. On top of that door: `image.generate` (a local model first,
+OpenRouter only when the owner enables it) as a gated tool with its own
+monthly budget and ADR-009 storage semantics, and more TTS voices the owner
+can pick and preview.
 
 ## Baseline (verified against the code)
 - **The gateway already has a fallback — of two, decided by priority.**
@@ -55,10 +68,23 @@ preview.
   no row of its own. 130 test sites assert `ModelUsage.objects.get()` /
   `.count()`; most are single-success calls and stay valid, but every
   fallback/retry test (e.g. `ai_core/tests/test_gateway.py:178`) changes.
-  Readers that count rows as calls: `hud/services.py:166` `cost_section`
-  (calls, failed calls), `voice/services.py:269` `usage_receipt`,
-  `memory/evals/runner.py:109`/`:178`; `assistant.Message.model_usage` is a
-  `OneToOneField` (`assistant/models.py:150`) — it must stay the final row.
+  `assistant.Message.model_usage` is a `OneToOneField`
+  (`assistant/models.py:150`) — it must stay the final row. The audio path
+  stores `generation_id` on the row it writes for the served attempt and
+  schedules `correct_usage_cost` for that row id (`gateway.py:587`–`:606`).
+- **Every `ModelUsage` reader outside `ai_core`** (the D2 audit list):
+  `hud/services.py:166` `cost_section` (calls, failed calls, tokens, cost,
+  `local_only` `:184`); `hud/services.py:188` `_provider_status` (last row
+  per provider, excluding `_NOT_PROVIDER_FAILURES` `:85` =
+  `client_disconnect`, `budget_exceeded`, `no_provider`); `hud` usage rows
+  `:340`; `voice/services.py:269` `usage_receipt` (calls, failed calls,
+  per-purpose call counts, `audio_seconds` summed from `context_report`,
+  tokens, cost); `memory/evals/runner.py:104` `db_month_spend`, `:108`
+  `run_spend` (cost), `:175` `compression_totals` (sums each row's
+  `context_report["compression"]` pre/post tokens and applied calls);
+  `ai_core/budgets.py:77` `spent`; `ai_core/tasks.py:31`
+  `apply_cost_correction`; plus `ops/preflight.py` rows that read usage
+  through the ORM.
 - **Retries and 429.** `AI_MAX_RETRIES` 2 and `AI_RETRY_BACKOFF_SECONDS`
   0.5 (`base.py:562`); each provider is tried `max_retries + 1` times with
   a sleep (`gateway.py:869`–`:877`; same loop in `embed` `:317`, audio
@@ -68,6 +94,12 @@ preview.
   429 sleeps and retries **the same key** three times before falling back.
   `Retry-After` is not read. Once a stream has yielded, errors are terminal
   (`:1025`–`:1032`).
+- **Output caps differ per adapter.** The Anthropic adapter always sends
+  `max_tokens`, defaulting to `DEFAULT_MAX_TOKENS = 1024`
+  (`adapters/anthropic.py:7`, `:47`); the OpenAI-compatible adapter sends
+  `max_tokens` only when the caller passed it (`openai_compat.py:95`–`:100`)
+  — so most OpenAI-compatible calls have no output cap at all, and a
+  worst-case cost is unknowable for them today.
 - **Keys are one env var per row; there are no pools.**
   `ModelProvider.api_key_env_var` (`ai_core/models.py:34`, the env var's
   *name*); `BaseAdapter._api_key` (`adapters/base.py:103`) reads it; a row
@@ -82,12 +114,16 @@ preview.
   contract "ai_core must not import business apps"
   (`backend/pyproject.toml:200`) forbids `ai_core → connectors`. Provider
   keys are install-wide and stay in env (v2-d7's key is env too).
+- **The cache is per process without Redis.** `CACHES` is `RedisCache`
+  only when `REDIS_CACHE_URL`/`REDIS_URL` is set, else `LocMemCache`
+  (`base.py:250`–`:266`; tests always LocMem) — a cooldown kept in the
+  cache is shared across web and worker only with Redis.
 - **There is no `ProviderConfig`.** The provider table is
   `ai_core.ModelProvider` (`models.py:7`): `provider_type`
   anthropic/openai_compatible/fake, `capability` chat/embedding/stt/tts
-  (no image), `model_id`, `base_url`, `priority`, `is_active`, token prices,
-  `price_per_audio_second`, `price_per_mchar`, `personal_data_allowed`
-  (`:49`, changed only by the audited `manage.py
+  (no image), `model_id`, `base_url` (admin-editable), `priority`,
+  `is_active`, token prices, `price_per_audio_second`, `price_per_mchar`,
+  `personal_data_allowed` (`:49`, changed only by the audited `manage.py
   set_provider_personal_data`, read-only in the admin). Tiers are
   `ModelTier` rows (`:78`); `DEFAULT_PROVIDER_TIERS`
   (`seed_ai_defaults.py:734`): ollama-local/nvidia-nim/deepseek cheap,
@@ -100,12 +136,14 @@ preview.
   and `openrouter` (`openrouter/auto`, priority 40, `:1648`) have no
   prices, so `ModelProvider.is_priced` (`models.py:62`) is False, their
   calls record `estimated_cost` 0 (`_estimate_cost` `:1181`) and
-  `budgets.find_refusal` never refuses them (`budgets.py:108`, `:110`). The chat
-  adapter ignores OpenRouter's reported `usage.cost`
+  `budgets.find_refusal` never refuses them (`budgets.py:108`, `:110`). The
+  chat adapter ignores OpenRouter's reported `usage.cost`
   (`openai_compat.py:102`–`:120`; only STT/TTS read it, `:235`, and
   `ai_core/tasks.py:31` corrects audio rows only). The HUD's `local_only`
   badge is "no row with cost > 0" (`hud/services.py:184`), so OpenRouter
-  traffic shows as local.
+  traffic shows as local. `seed_ai_defaults` uses `get_or_create`, so a
+  price added to the seed reaches **new rows only**; the rows already on
+  the owner's Mac keep 0.
 - **Budgets.** `AIBudget` rows (`models.py:107`: purposes list,
   daily/monthly/session limits) seeded by `ai_core` migrations (latest
   `0019_intents_draft_prompt_and_budget`) and `seed_ai_defaults`. Checked
@@ -117,9 +155,12 @@ preview.
   (docstring `:175`–`:178`), so each window can end over its limit by up
   to one call (and, with fallbacks, by every attempt of that call). The
   concurrency residual is documented (`budgets.py:16`–`:19`, "two
-  concurrent calls can both pass"). A refusal is one row
-  `error_type="budget_exceeded"`, `routing_reason="budget:<name>:<window>"`.
-  There is no weekly window (weekly caps are daily windows on one day).
+  concurrent calls can both pass"). Plain `chat` is covered by no budget
+  today; only named purposes (audio, learning, skills, flows, …) are. A
+  refusal is one row `error_type="budget_exceeded"`,
+  `routing_reason="budget:<name>:<window>"`. There is no weekly window.
+  `DATABASES` has one alias, `default` (`base.py:181`); no
+  `ATOMIC_REQUESTS`.
 - **Personal data and fail-closed routing.** `complete(...,
   personal_data=True)` keeps only `personal_data_allowed` rows, primary
   **and** fallback, and fails closed with `NoProviderAvailable` +
@@ -134,8 +175,9 @@ preview.
   "local-only" class at all.
 - **Compression** (`ai_core/compression.py`) runs after budget and
   selection, before any adapter call, sized for `providers[0].model_id`
-  (`gateway.py:224`); every tiered or untiered purpose must be classified
-  `COMPRESSION_BYPASS` (`:48`) / `ELIGIBLE` / `NOT_APPLICABLE`
+  (`gateway.py:224`); its report is copied into the call's
+  `context_report["compression"]`; every tiered or untiered purpose must be
+  classified `COMPRESSION_BYPASS` (`:48`) / `ELIGIBLE` / `NOT_APPLICABLE`
   (`ai_core/tests/test_compression.py:261`). Off by default.
 - **Voice / TTS.** `synthesize` (`gateway.py:422`) picks the provider by
   `settings.VOICE_TTS_ROUTES[language]` (`base.py:805`: `tr` →
@@ -153,7 +195,10 @@ preview.
   One caller per path: `voice/services.py:169` `synthesize_sentence` (web
   and live voice), `voice/eval/replay.py:150`, `ops/preflight.py:726`.
   `voice` may import only core, workspaces, ai_core, assistant
-  (`pyproject.toml:707`) and nothing imports `voice` (`:727`).
+  (`pyproject.toml:707`); `audit` is absent from that contract's forbidden
+  list, but its comment (`:702`–`:704`) records that voice writes no audit
+  row today and that adding one "needs a named event". Nothing imports
+  `voice` (`:727`).
 - **Approval gate for tools.** Gated tools are `tools.registry.ToolSpec`
   (`tools/registry.py:57`) registered by the owning app at `ready()`;
   the closest pattern is `sandbox/code_run.py` (`code_run`, Phase 17 D8):
@@ -201,15 +246,16 @@ except `tools.purge` (the `image_ids` key, like `intents`), `ops` and the
 URL root. `media` joins every kernel-wide contract (core, config, ai_core,
 audit, "no app may import ops", the "only X may import proactive/flows"
 lists). `ai_core` stays free of business imports: routing state lives in
-the Django cache (Redis) and `ModelUsage`, never in another app; the two
-new audited commands get the same narrow `→ audit.services` exemption as
-the existing one. Each branch adds its contracts; the reviewer runs
+the Django cache and `ModelUsage`, never in another app; the two new
+audited commands get the same narrow `→ audit.services` exemption as the
+existing one. Each branch adds its contracts; the reviewer runs
 `uv run ruff check . && uv run lint-imports`.
 
 ### D2 — Every attempt is its own `ModelUsage` row
 - New fields on `ModelUsage` (migration, no data rewrite): `call_id`
   (UUID, null for old rows, indexed), `attempt` (small int, default 1),
-  `is_final` (bool, default True — every existing row is a final row).
+  `is_final` (bool, default True — every existing row is a final row; a
+  migration test asserts the defaults on a pre-existing row).
 - One row per **adapter request**: each retry, each pool key, each chain
   entry. Failed attempts carry their `error_type`, the provider, the
   routing reason, `context_report["key_slot"]` (slot index, never the env
@@ -220,186 +266,263 @@ the existing one. Each branch adds its contracts; the reviewer runs
   (`GatewayResult.usage`), passed to `on_usage` (still exactly once) and
   linked from `Message.model_usage`. It keeps `context_report["attempts"]`
   as a summary list for existing readers. A budget refusal and a
-  no-provider failure stay one final row each.
-- `record_external_usage` is unchanged (one final row; no attempts).
-- **Readers.** `budgets.spent` sums **all** rows (attempt cost is real
-  spend); `hud.cost_section` counts calls and failed calls over final rows
-  and cost over all rows; `hud._provider_status` reads attempt rows (a
-  failing primary becomes visible even when the fallback served);
-  `voice.usage_receipt` and `memory.evals.runner` sum cost over all rows
-  of the call. The branch greps every `ModelUsage` reader (production and
-  `ops`) and states the choice per reader in the PR.
+  no-provider failure stay one final row each. `record_external_usage` is
+  unchanged (one final row).
+- **`generation_id` and cost correction.** Each attempt row stores the
+  `generation_id` its own response carried; `correct_usage_cost` is
+  scheduled per row id for every row with `cost_source="configured_price"`
+  and a `generation_id` (normally only the served, final row).
+- **Compression** is computed once per call; its block is written on the
+  **final row only**, so per-attempt rows never multiply it.
+- **Readers (each with its own test):**
+  | Reader | Rows | Notes |
+  |---|---|---|
+  | `ai_core.budgets.spent` | all | attempt cost is real spend; `in_flight` estimates count (D4) |
+  | `hud.cost_section` | calls / failed: `is_final`; tokens, cost: all | `local_only` from locality (below) |
+  | `hud._provider_status` | all attempt rows | `_NOT_PROVIDER_FAILURES` gains `in_flight`, `lost`, `invalid_output`, `budget_exceeded` stays; a failing primary is visible even when the fallback served |
+  | `hud` usage rows (`:340`) | per the same split | |
+  | `voice.usage_receipt` | calls, failed calls, per-purpose counts: `is_final`; tokens, cost: all; `audio_seconds`: `is_final` only | an audio fallback must not double the seconds |
+  | `memory.evals.runner.db_month_spend`, `run_spend` | all | cost |
+  | `memory.evals.runner.compression_totals` | `is_final` | applied calls counted once |
+  | `ai_core.tasks.apply_cost_correction` | the row id it was given | unchanged per-row contract |
+  | `ops/preflight.py` usage readers | stated per row in the PR | |
+  The branch greps every `ModelUsage` reader again and lists any it adds.
 - The gateway docstring (`gateway.py:3`) and ADR-003's wording are brought
   in line: ADR-023 records that the 2026-11-20 amendment is now
   implemented, and that "one gateway call" is `call_id`.
 
-### D3 — Pricing honesty (budgets can only cap what they can see)
-- The chat adapter reads OpenRouter's reported cost: the request asks for
-  usage accounting and `AdapterResult` gains `reported_cost` /
-  `generation_id` (the audio fields' pattern), so an `openrouter` chat row
-  records the provider's own figure; when absent, the configured price
-  applies and `correct_usage_cost` (`ai_core/tasks.py`) also corrects chat
-  rows marked `cost_source="configured_price"`. The exact request field and
-  response shape are confirmed by a recorded spike against OpenRouter's
-  current API in branch 1 (fixture in `ai_core/tests/fixtures/`); the
-  adapter follows the spike, not this brief.
-- Every **cloud** row (D5 locality) that is active must be priced or
-  report its cost: preflight `provider_pricing` FAILs on an active,
-  keyed, unpriced cloud row whose adapter has no reported-cost support,
-  and `seed_ai_defaults` gains placeholder list prices for the seeded
-  cloud chat rows (created rows only; owner edits win, as always). Prices
-  are owner-editable in the admin.
+### D3 — Locality, metered rows and pricing honesty
+- **Locality (lands in branch 1a with the attempt rows).**
+  `ModelProvider.locality` ∈ `local | cloud`. Backfill (migration, from
+  data, not names): `fake` rows → `local`; a row whose `base_url` host is
+  loopback (`127.0.0.0/8`, `::1`, `localhost`) or `host.docker.internal`
+  → `local`; everything else, including an empty `base_url` on an
+  OpenAI-compatible row (it means the vendor's cloud endpoint) → `cloud`.
+  `.local` (mDNS) names are **not** local: any LAN host can answer them.
+  A backfill test covers each seeded row. Read-only in the admin; changed
+  only by `manage.py set_provider_locality <name> --local|--cloud`
+  (audited `ai_core.provider_locality_changed`; `--local` refused unless
+  the host passes the loopback rule). Because `base_url` stays
+  admin-editable, the rule is **re-checked at selection time**: a row
+  marked `local` whose current host fails it is treated as `cloud` for
+  that call, and preflight `routing_chains` FAILs on it.
 - `hud.cost_section.local_only` becomes "no final row today served by a
-  cloud row" (locality, not cost).
+  row that is (effectively) cloud" — locality, not cost.
+- **Metered.** A row is *metered* when `locality == cloud` **or**
+  `is_priced`. Every metered row needs a **ceiling** for worst-case
+  estimates: new nullable fields `ceiling_input_price_per_mtok`,
+  `ceiling_output_price_per_mtok` (chat/embedding) and
+  `ceiling_price_per_image` (D7); audio uses its configured prices as
+  today. The estimate price is `max(configured price, ceiling)`. This
+  matters for rows that report their cost but are configured at 0
+  (`openrouter/auto` routes to arbitrary models): without a ceiling their
+  worst case is unknown.
+- **No ceiling, no budgeted call.** A metered row with neither a non-zero
+  price nor a ceiling is **ineligible for every purpose covered by an
+  active `AIBudget`** (skipped, `skipped:no_ceiling` in the attempts
+  summary) and preflight `provider_pricing` FAILs naming the row and the
+  budgeted purposes it would serve. Unbudgeted purposes (plain `chat`
+  today) are unaffected, so nothing breaks silently; the owner either adds
+  a ceiling or a budget.
+- **Reported cost.** The chat adapter parses OpenRouter's reported cost
+  and generation id when present (`AdapterResult.reported_cost` /
+  `generation_id`, the audio fields' pattern) from a hand-written fixture
+  of the documented response shape (fixture header: doc URL + date read);
+  absent or malformed → configured price, row marked
+  `cost_source="configured_price"`; `correct_usage_cost` also corrects
+  chat rows. The owner confirms the live shape with `manage.py preflight
+  --cost-probe` (one tiny pinned call to the `openrouter` row, prints only
+  whether a cost field came back) and records it in the runbook.
+- **Seeded placeholder prices** are added for the seeded cloud chat rows
+  (`get_or_create` defaults: **new rows only**). The rows already on the
+  Mac keep 0 until the owner sets a price or ceiling — the runbook lists
+  this as an owner step before the go/no-go month starts. Admin help text
+  on every price/ceiling field: "verify against the provider's current
+  price list".
 
 ### D4 — Budgets hold across fallbacks (no window over its limit)
 - **Per-attempt check.** The entry check stays (a spent window refuses
-  before any selection, as today), and every **priced** attempt is checked
-  again against that attempt's own candidate, its own estimate and the
-  spend of the attempts before it.
-- **Worst-case estimate for chat and embeddings.** Input tokens ≈
-  characters / 4 over the messages; output tokens = the call's
-  `max_tokens`, and a priced call without one gets
-  `AI_DEFAULT_MAX_OUTPUT_TOKENS` (4096) set by the gateway so the worst
-  case is bounded; cost = the candidate's prices. Images: `price_per_image
-  × n` (D7). Audio: unchanged (`_audio_unit_cost`).
-- **Reservation.** For a priced attempt only, the gateway takes a
-  transaction-scoped Postgres advisory lock per covering budget (sorted by
-  name, no deadlock), re-reads spend, and inserts the attempt row
-  **before** the adapter call with `estimated_cost = estimate`,
-  `success=False`, `error_type="in_flight"`; after the call it updates
-  that same row with the real tokens/cost/outcome. Concurrent priced calls
-  therefore see each other's reservations and cannot jointly overshoot.
-  Unpriced (local, fake) attempts take no lock and are written after the
-  call, as today — the local hot path does not change. A row left
-  `in_flight` by a lost worker keeps its estimate (conservative) and is
-  closed to `error_type="lost"` by a beat (`ai_core.tasks.close_stale_
-  attempts`, every 15 min, rows older than 30 min).
-- **Refusal inside a chain.** A priced candidate that would break a cap is
-  skipped (`context_report["attempts"]` entry `skipped:budget:<name>`; no
-  row — nothing was attempted) and the chain continues with the next
-  candidate, so an exhausted cloud budget falls through to an unpriced
-  local entry when one is in the chain. Only when no candidate remains is
-  the final row `budget_exceeded`.
-- Residual stated in ADR-023: a provider-reported cost above the worst-case
-  estimate (provider-side surcharge) can still exceed a window; the
-  overrun preflight row (D10) makes it visible, and the reservation keeps
-  it to that one call.
+  before any selection, as today), and every **metered** attempt is
+  checked again against that attempt's own candidate, its own estimate and
+  the spend (including reservations) of the attempts before it.
+- **Worst-case estimate without changing requests.** Input tokens ≈
+  characters / 4 over the messages; output tokens = the adapter's
+  **effective** cap, exposed as `adapter.effective_max_output_tokens(params)`:
+  Anthropic → `params["max_tokens"]` or its own default 1024 (unchanged
+  behaviour); OpenAI-compatible → `params["max_tokens"]`, else the row's
+  new nullable `ModelProvider.max_output_tokens`, else **unknown**. The
+  gateway never mutates `params`. Deliberate, tested change: when
+  `max_output_tokens` is set on a row, the OpenAI-compatible adapter sends
+  it as `max_tokens` if the caller sent none (null = today's request
+  exactly, pinned by a test). A metered row whose effective cap is unknown
+  is treated like a row with no ceiling (ineligible for budgeted purposes,
+  `provider_pricing` FAIL). Images: ceiling per image × n (D7). Audio:
+  unchanged (`_audio_unit_cost`).
+- **Reservation, committed before the network.** For a metered attempt
+  only, the gateway runs a short `transaction.atomic()` on a **dedicated
+  database alias** `ai_reservations` (same database, its own connection,
+  added to `DATABASES` by branch 1b; tests configure it too) so the
+  reservation commits even when the caller is itself inside an atomic
+  block on `default`. Inside it: a transaction-scoped Postgres advisory
+  lock per covering budget (sorted by name, no deadlock), re-read spend,
+  insert the attempt row with `estimated_cost = estimate`,
+  `success=False`, `error_type="in_flight"`, commit — the lock is released
+  at that commit, **never held across the provider call**. After the call
+  the same row is updated (real tokens/cost/outcome, `is_final` as
+  appropriate) on `default`. Streaming: the reserved row is closed in a
+  `finally` — success, error, and `GeneratorExit` (client disconnect,
+  `error_type="client_disconnect"` as today) alike. Unmetered (local,
+  fake) attempts take no lock and are written after the call, as today —
+  the local hot path does not change.
+- **Stale reservations.** A row left `in_flight` by a lost worker keeps
+  its estimate (conservative) and is closed to `error_type="lost"` by a
+  beat (`ai_core.tasks.close_stale_attempts`, every 5 min, rows older
+  than **20 min**); preflight flags any `in_flight` row older than
+  **60 min** (the beat is behind).
+- **Refusal inside a chain.** A metered candidate that would break a cap
+  is skipped (`skipped:budget:<name>` in the attempts summary; no row —
+  nothing was attempted) and selection continues. In branch 1b, with no
+  chains yet, the candidate list is still today's `eligible[:2]`: a
+  refused primary falls to the fallback when that fallback is unmetered
+  or fits; otherwise the final row is `budget_exceeded`. From branch 2 on,
+  the same rule walks the whole chain, so an exhausted cloud budget can
+  fall through to an unmetered local entry.
+- Residual stated in ADR-023: a provider-reported or lookup-corrected cost
+  above the ceiling-based estimate can still exceed a window; D10 grades
+  that case separately, and the reservation keeps it to that one call.
 
-### D5 — Locality and the never-to-cloud rule
-- `ModelProvider.locality` ∈ `local | cloud` (migration backfill: `fake`
-  rows and the seeded local rows `ollama-local`, `ollama-embedding`,
-  `voice-*-local*` → `local`; every other row → `cloud`). Read-only in the
-  admin; changed only by `manage.py set_provider_locality <name>
-  --local|--cloud` (audited `ai_core.provider_locality_changed`, refuses
-  `--local` for a row whose `base_url` host is not loopback,
-  `host.docker.internal` or a `.localhost`/`.local` name).
+### D5 — The never-to-cloud rule
 - **L1 (unchanged):** `personal_data=True` → only `personal_data_allowed`
   rows, fail closed.
-- **L2 (new): a personal-data call never falls back to a cloud row.** A
-  cloud row the owner allowed for personal data may serve a personal call
-  only as the **first** entry of that purpose's explicit chain or language
-  route (the owner's deliberate choice, e.g. `tr` → `openrouter-tts`); it is
-  never reached by fallback, priority, tier or hint. If the primary of a
-  personal call is local, every later candidate must be local. This
-  changes today's TTS fallback (local route → enabled `openrouter-tts`)
-  and is stated in ADR-023.
-- **L3 (new): local-only calls.** `complete/embed/generate_image(...,
+- **L2 (new) — a local primary never falls back to cloud.** For a
+  personal-data call, once the selected primary is an (effectively)
+  `local` row, every later candidate — fallback, chain entry, tier,
+  priority, hint, route, pool — must be `local` too; cloud candidates
+  after a local primary are dropped. A personal-allowed cloud row that is
+  itself the primary (lower priority number, the first chain entry, or a
+  language route) serves exactly as today; L2 says nothing about what
+  follows a cloud primary beyond L1.
+- **Declared behaviour change.** L2 changes today's selection in one case
+  only: a personal call whose priority/route order is local → cloud (e.g.
+  the `tr` route `voice-tts-local` with an enabled, personal-allowed
+  `openrouter-tts` behind it) loses that cloud fallback. ADR-023 and the
+  runbook state it. Every other call — non-personal, or personal with a
+  cloud primary — selects **byte for byte** as before when no chain or
+  hint is configured; pinned regression tests cover (a) a non-personal
+  call, (b) a personal call with a personal-allowed cloud primary and no
+  chain (unchanged), (c) the local → cloud case (cloud dropped).
+- **L3 (new) — local-only calls.** `complete/embed/generate_image(...,
   local_only=True)` and `settings.AI_LOCAL_ONLY_PURPOSES` (default empty;
   the owner may list purposes) admit `local` rows only, primary included,
   fail closed (`routing_reason="local_only_required"`). A card marked
   "yalnızca yerel" (D7) executes with `local_only=True`.
-- Locality is evaluated on the rows fetched for **this** call (no cache),
-  like the personal-data flag today. `only_provider` pins still obey
-  L1/L3.
+- Locality and flags are evaluated on the rows fetched for **this** call
+  (no cache). `only_provider` pins still obey L1/L3.
 
 ### D6 — Chains, hints, cooldowns and key pools
 - **Chains.** `settings.AI_ROUTING_CHAINS` (`purpose → [provider name,
   …]`, at most `AI_ROUTING_MAX_CHAIN` = 4 entries; parsed from
   `AI_ROUTING_CHAINS_JSON`, default `{}`), validated at startup and by
   preflight (every name an existing row of the purpose's capability, no
-  duplicates, L2/L3 not violated by construction). With a chain the order
-  is the chain's, filtered by eligibility (L1/L3, active, keyed, not
+  duplicates). With a chain the order is the chain's, filtered by
+  eligibility (L1–L3, active, keyed, ceiling for budgeted purposes, not
   cooling down); `routing_reason="chain:<i>"`. A purpose without a chain
-  keeps today's behaviour **byte for byte**: tier/priority order, primary +
-  one fallback (a regression test pins this).
+  or hint keeps today's selection (D5's declared L2 case aside).
 - **Hints.** `settings.AI_ROUTING_HINTS` (`purpose → cost | latency |
   quality`, default `{}`) orders candidates of a purpose **without** a
   chain, inside today's tier-first ordering: `cost` = cheapest worst-case
-  estimate first (local/unpriced first); `latency` = lowest p50
-  `latency_ms` of successful attempt rows of that provider over 24 h (≥ 5
-  samples, else priority); `quality` = strong > mid > cheap tier
-  membership, then priority. `routing_reason="hint:<kind>"` /
-  `fallback:<n>`. A hint never adds a provider that eligibility removed.
+  estimate first (unmetered first); `latency` = lowest p50 `latency_ms` of
+  successful attempt rows of that provider over 24 h (≥ 5 samples, else
+  priority); `quality` = strong > mid > cheap tier membership, then
+  priority. `routing_reason="hint:<kind>"` / `fallback:<n>`. A hint never
+  adds a provider that eligibility removed.
 - **Cooldown (circuit breaker).** After `AI_PROVIDER_FAILURE_THRESHOLD`
   (3) consecutive retryable failures a provider is skipped for
   `AI_PROVIDER_COOLDOWN_SECONDS` (60) — a cache key per provider id, no
   DB writes; skipped entries appear in the final row's attempts summary
-  (`skipped:cooldown`). Pinned preflight calls ignore cooldowns.
+  (`skipped:cooldown`). Pinned preflight calls ignore cooldowns. With
+  `LocMemCache` (no Redis) cooldowns are per process — documented, and
+  preflight `routing_chains` / `provider_pools` WARN when the cache
+  backend is LocMem.
 - **Key pools.** `ModelProvider.api_key_env_vars` (JSON list of env var
-  **names**, ≤ 8, each `^[A-Z][A-Z0-9_]{0,99}$`; slot 0 is the existing
-  `api_key_env_var`). Values only in env — never the database, the vault,
-  a log, an audit row or a `ModelUsage` row (only the slot index). A row
-  is eligible when any slot's env var is set. Changed only by the audited
-  `manage.py set_provider_key_pool <name> VAR …` (admin read-only).
-  Sticky selection: the first slot not cooling down. On `rate_limit` the
-  attempt row is written, that slot cools down for the provider's
-  `Retry-After` (parsed by the adapter, capped at 300 s; default 60 s) and
-  the **next slot is tried at once, without the backoff sleep**; when
-  every slot is cooling, the chain moves to the next provider. An
-  `auth_error` on a slot cools that slot for 1 h and continues (one
-  revoked key does not kill the pool) and is surfaced by preflight.
-  Other retryable errors keep today's retry/backoff on the same slot.
-  Pools are for the owner's **own** keys within each provider's terms;
-  the runbook says so, and the default pool size is 1.
+  **names**, ≤ 8; slot 0 is the existing `api_key_env_var`). Names must
+  match `^[A-Z][A-Z0-9_]{0,90}_(API_KEY|KEY)(_[0-9]{1,2})?$` and must not
+  start with a denied prefix (`DJANGO_`, `DATABASE_`, `POSTGRES_`,
+  `REDIS_`, `CELERY_`, `SECRET_`, `FRIDAY_CREDENTIAL_KEY`, `AWS_`,
+  `GITHUB_`, `SSH_`, `AGE_`) — so the gateway can never be pointed at an
+  unrelated secret and send it to a provider. Values only in env — never
+  the database, the vault, a log, an audit row or a `ModelUsage` row
+  (only the slot index). A row is eligible when any slot's env var is set.
+  Changed only by the audited `manage.py set_provider_key_pool <name> VAR …`
+  (admin read-only). Sticky selection: the first slot not cooling down.
+  On `rate_limit` the attempt row is written, that slot cools down for the
+  provider's `Retry-After` (parsed by the adapter, capped at 300 s;
+  default 60 s) and the **next slot is tried at once, without the backoff
+  sleep**; when every slot is cooling, selection moves to the next
+  provider. An `auth_error` on a slot cools that slot for 1 h and
+  continues (one revoked key does not kill the pool) and is surfaced by
+  preflight. Other retryable errors keep today's retry/backoff on the same
+  slot. Pools are for the owner's **own** keys within each provider's
+  terms; the runbook says so, and the default pool size is 1.
 - `get_adapter(provider, key_slot=…)` passes the slot; `BaseAdapter.
   _api_key` reads that slot's env var. Streaming: chain/pool/fallback apply
   only until the first chunk (unchanged rule).
 - Compression stays sized for the first candidate; a chain whose later
-  entries have smaller context windows is a preflight WARN (`routing_
-  chains`), not a runtime check.
+  entries have smaller context windows is a preflight WARN, not a runtime
+  check.
 
 ### D7 — `image.generate` (gated, budgeted, stored under ADR-009)
-- **Gateway.** `ModelProvider.Capability.IMAGE`, `price_per_image`
-  (Decimal, part of `is_priced`); `BaseAdapter.generate_image(prompt, *,
-  params, purpose) → ImageAdapterResult(images: list[bytes], content_type,
-  reported_cost, generation_id)`; `InferenceGateway.generate_image(purpose,
-  prompt, *, params, actor, workspace, personal_data, local_only,
-  budget_session, only_provider, on_usage)` with D2–D6 semantics (attempt
-  rows, reservation, chains, L1–L3). The fake adapter returns a tiny
-  deterministic PNG. `image.generate` joins `AI_UNTIERED_PURPOSES`
+- **Gateway.** `ModelProvider.Capability.IMAGE`, `price_per_image` and
+  `ceiling_price_per_image` (Decimal; part of `is_priced`/metered);
+  `BaseAdapter.generate_image(prompt, *, params, purpose) →
+  ImageAdapterResult(images: list[bytes], content_type, reported_cost,
+  generation_id)`; `InferenceGateway.generate_image(purpose, prompt, *,
+  params, actor, workspace, personal_data, local_only, budget_session,
+  only_provider, on_usage)` with D2–D6 semantics. The fake adapter returns
+  a tiny deterministic PNG. `image.generate` joins `AI_UNTIERED_PURPOSES`
   (capability selects), `COMPRESSION_NOT_APPLICABLE`, and
   `test_purpose_coverage.GATEWAY_CALLS` gains `generate_image`.
 - **Providers.** `image-local`: an OpenAI-compatible
-  `/v1/images/generations` server the owner runs on loopback (a host
-  process, chosen and licence-recorded in the runbook; the branch's spike
-  picks one that runs on Apple silicon), seeded only when
+  `/v1/images/generations` endpoint on loopback, seeded only when
   `IMAGE_LOCAL_API_KEY` (non-secret placeholder, the `VOICE_API_KEY`
   pattern) is set, `locality=local`, `personal_data_allowed=True`, cost 0.
-  `openrouter-image`: seeded **disabled**, `cloud`, not personal-allowed,
-  with a placeholder `price_per_image`; the owner enables it in the admin.
-  OpenRouter's image-output request/response shape is taken from a
-  recorded spike (fixture), not from this brief.
-- **Output checks.** Each image ≤ `IMAGE_MAX_BYTES` (8 MB); type decided
-  by signature (PNG/JPEG/WebP only — never SVG or anything with script),
-  dimensions read from the header with the standard library (no new image
-  dependency), must match the requested size within the closed set
-  `IMAGE_SIZES` (`512x512`, `1024x1024`, `1024x1536`, `1536x1024`);
-  anything else is `invalid_output` and the bytes are dropped. `n = 1` in v1.
+  **Choosing and installing the server is an owner step**: the branch
+  lists candidate servers that expose that endpoint on Apple silicon with
+  their licences and model licences in the runbook, and installs, downloads
+  and runs nothing itself; the adapter is tested against `httpx.MockTransport`
+  with a fixture of the documented OpenAI images response shape (doc URL +
+  date in the fixture). `openrouter-image`: seeded **disabled**, `cloud`,
+  not personal-allowed, with a placeholder `ceiling_price_per_image`; the
+  owner enables it in the admin. Its request/response shape is a
+  hand-written fixture from OpenRouter's documentation (URL + date), parsed
+  tolerantly; the owner confirms it live with `preflight --image-calls`
+  and the runbook records the result.
+- **Output checks (stdlib only, no new dependency).** Each image ≤
+  `IMAGE_MAX_BYTES` (8 MB); type by signature, PNG/JPEG/WebP only (never
+  SVG, GIF or anything with script). Truncation rules: PNG = signature,
+  `IHDR` as first chunk, chunk lengths walk to an `IEND` chunk that ends
+  exactly at the last byte; JPEG = `FFD8` start, a `SOFn` segment before
+  the scan, `FFD9` as the last two bytes; WebP = `RIFF` size field equal to
+  `len − 8`, `WEBP` form type, a `VP8 `/`VP8L`/`VP8X` chunk with readable
+  dimensions. Dimensions: accepted when each side is within 256–2048
+  (providers round sizes); the **actual** width/height are recorded, the
+  requested size is the closed set `IMAGE_SIZES` (`512x512`, `1024x1024`,
+  `1024x1536`, `1536x1024`). Anything else is `invalid_output` and the
+  bytes are dropped. `n = 1` in v1.
 - **The tool.** `media.image_generate`, a `ToolSpec` registered by
   `MediaConfig.ready()` (the `code_run` pattern): card arguments `prompt`
   (≤ 1000 chars; control and invisible format characters refused, the
   `code_run` rule), `size` (closed set), `provider_class` ∈ `local` (default)
   | `any` (offered only when an active cloud image row exists and the
   source conversation is not `personal_data`/private). The card shows the
-  exact prompt, size, provider class, the estimated cost of the dearest
-  eligible candidate and the month's `image` budget left. Proposed by a
-  web chat turn or a person on the web (`origin=human`) or an approved
-  flow's `approval` step (`origin=flow`, literals only); channels, voice,
-  agents, delegates, the harness and MCP are refused (`request_origins`,
-  `request_channels`). Decided on `/approvals` over the web by the personal
-  workspace's owner only (`authorize_decision`). Personal workspace only in
-  v1. Never runs inside an unattended run (`deny_if_unattended`).
+  exact prompt, size, provider class, the ceiling-based estimated cost of
+  the dearest eligible candidate and the month's `image` budget left.
+  Proposed by a web chat turn or a person on the web (`origin=human`) or an
+  approved flow's `approval` step (`origin=flow`, literals only); channels,
+  voice, agents, delegates, the harness and MCP are refused
+  (`request_origins`, `request_channels`). Decided on `/approvals` over the
+  web by the personal workspace's owner only (`authorize_decision`).
+  Personal workspace only in v1. Never runs inside an unattended run.
 - **Execution.** `media.tasks.run_image_job` claims the `pending`
   `ImageJob` once (no replay: a lost worker → `unknown_outcome`), calls
   `generate_image` with `personal_data` = the source conversation's flag
@@ -410,15 +533,19 @@ the existing one. Each branch adds its contracts; the reviewer runs
   `image` `BinaryField`, `content_type`, `width`, `height`, `size`,
   `sha256`, `provider` name, `cost`, `kept`, `deleted_at`; live/all
   managers). Postgres is the source of truth (ADR-005); no files on disk.
-  Served by `GET /api/v1/media/images/<id>` (owner, web, own workspace;
-  `Content-Type` from the signature, `X-Content-Type-Options: nosniff`,
-  `Content-Disposition: inline`, `Cache-Control: private`), through the BFF.
+  Every list/queryset that does not serve the bytes uses `.defer("image")`
+  (tested with a query-capture assertion). Served by `GET
+  /api/v1/media/images/<id>` (owner, web, own workspace) with `Content-Type`
+  from the signature, `X-Content-Type-Options: nosniff`,
+  `Content-Security-Policy: default-src 'none'; sandbox`,
+  `Content-Disposition: inline`, `Cache-Control: private, no-store`,
+  through the BFF.
 - **ADR-009 semantics.** Owner trash/restore over the web (reversible,
   `deleted_at`); permanent early purge only through `purge_trash` with a
   new `image_ids` key (gate-class); trashed images are purged by the
   retention beat after `TRASH_RETENTION_DAYS`. **Retention:** an image not
-  marked `kept` moves to trash after `IMAGE_RETENTION_DAYS` (90) —
-  a trash move, not a delete — so it stays restorable for another 30 days.
+  marked `kept` moves to trash after `IMAGE_RETENTION_DAYS` (90) — a trash
+  move, not a delete — so it stays restorable for another 30 days.
   **Storage cap:** `IMAGE_STORAGE_MAX_MB` (512, per workspace, trashed
   included until purged); a new card is refused `media.storage_full`;
   Friday never deletes to make room. Count cap `IMAGE_MAX_PER_DAY` (20,
@@ -440,11 +567,12 @@ the existing one. Each branch adds its contracts; the reviewer runs
   `<lang>:<model id>`, default empty) makes `seed_ai_defaults` create one
   row per voice (`voice-tts-<slug>`, TTS, `local`, personal-allowed, cost
   0, priority ≥ 7, on the `VOICE_BASE_URL` server) — because speaches
-  selects the voice by model id, a voice is a row. The runbook lists how
-  to pull a voice into speaches and records each voice's model-card
-  licence. Cloud voices: `OPENROUTER_TTS_VOICES` (closed list of voice ids
-  for `openrouter-tts`, default the current `alloy` only), usable only
-  while that row is active and personal-allowed (the existing d2 step).
+  selects the voice by model id, a voice is a row. Pulling a voice into
+  speaches is an owner step; the runbook shows how and records each
+  voice's model-card licence (the agent downloads nothing). Cloud voices:
+  `OPENROUTER_TTS_VOICES` (closed list of voice ids for `openrouter-tts`,
+  default the current `alloy` only), usable only while that row is active
+  and personal-allowed (the existing d2 step).
 - **Owner choice.** `voice.VoicePreference` (personal workspace; language →
   provider row name + optional voice id). `GET /api/v1/voice/voices`
   (owner, web: eligible TTS rows per language with label, locality, price),
@@ -455,80 +583,114 @@ the existing one. Each branch adds its contracts; the reviewer runs
   `preferred` row; the gateway still admits it only if eligible (a
   preference can never widen the set) and L2 applies: a local preferred
   voice never falls back to cloud. Unset preference = today's routes.
+- **Audit.** A preference change writes one named audit event,
+  `voice.preference_changed` (language, row name; no audio, no text) —
+  the "named event" the voice contract's comment asks for
+  (`pyproject.toml:700`–`:705`); the branch updates that comment and adds
+  no other audit write to `voice` (utterances stay unaudited). `audit` is
+  not on the contract's forbidden list, so no `ignore_imports` exemption
+  is needed; the reviewer confirms with `lint-imports`.
 - UI: the voice section of the settings page (language → voice select,
   preview button). Live voice (nodes) uses the same preference.
 
 ### D9 — ADR-023 (Proposed), settings, prompts
 - **ADR-023 "Provider routing v2 and generated media"** (Proposed, branch
-  1; branches 2–5 amend it as they land): per-attempt accounting with
+  1a; later branches amend it as they land): per-attempt accounting with
   `call_id`/`is_final` (implements the ADR-003 2026-11-20 amendment and
-  corrects the gateway's one-row wording); worst-case estimates and
-  priced-attempt reservations; locality and L1–L3; chains/hints/cooldowns;
-  env-only key pools (why not the vault); `image.generate` as a gated tool
-  with ADR-009 storage and retention; voice preferences as web-only owner
-  settings. Builds on ADR-003, ADR-004, ADR-005, ADR-009, ADR-010
-  decision 5, ADR-015.
+  corrects the gateway's one-row wording); locality with the loopback rule
+  and selection-time re-check; metered rows, ceilings and effective output
+  caps; reservations committed before the network on their own alias;
+  L1–L3 with the declared L2 behaviour change; chains/hints/cooldowns;
+  env-only key pools with the name rule (why not the vault); `image.generate`
+  as a gated tool with ADR-009 storage and retention; voice preferences as
+  web-only, audited owner settings; the implementation policy (fixtures
+  from documentation, live probes are owner steps). Builds on ADR-003,
+  ADR-004, ADR-005, ADR-009, ADR-010 decision 5, ADR-015.
 - New settings in `.env.example` with safe defaults (all named above; no
   values for keys). No new prompt templates (image prompts are owner text,
   sent as is). Every new purpose classified for compression and the
   purpose-coverage test.
 
 ### D10 — Preflight
-- `provider_pricing` (D3): every active, keyed cloud row is priced or
-  reports cost, else FAIL.
-- `routing_chains` (D6): chains and hints valid; L2/L3 hold by
-  construction; context-window mismatch WARN; cooling providers listed.
-- `provider_pools` (D6): per pool slot, env var set or WARN; one pinned
-  call per slot only with `--pool-calls` (it costs money).
-- `ai_budgets`: every purpose a priced eligible row could serve is covered
-  by an active `AIBudget`, else WARN with the list.
-- `ai_budget_overrun` (the go/no-go): for the current and the previous
-  calendar month, no daily/monthly window of any budget has `spent >
-  limit`; no `in_flight` row older than 30 min. FAIL otherwise, naming the
-  budget and window.
+- `provider_pricing` (D3/D4): FAIL on an active, keyed, metered row with
+  no non-zero price and no ceiling, or with an unknown effective output
+  cap, when an active budget covers a purpose it can serve; WARN for the
+  same row when only unbudgeted purposes reach it. Lists rows still at
+  seeded-placeholder prices as WARN "verify".
+- `routing_chains` (D5/D6): chains and hints valid; a `local` row whose
+  host fails the loopback rule FAILs; context-window mismatch WARN; cache
+  backend LocMem WARN; cooling providers listed.
+- `provider_pools` (D6): per pool slot, env var set (name rule re-checked)
+  or WARN; one pinned call per slot only with `--pool-calls` (an owner
+  step: it spends money).
+- `ai_budgets`: every purpose a metered eligible row could serve is
+  covered by an active `AIBudget`, else WARN with the list.
+- `ai_budget_overrun` (the go/no-go), counted from
+  `AI_BUDGET_OVERRUN_SINCE` (the branch-1b merge date, set in the
+  closeout): for the current and the previous calendar month, every
+  daily/monthly window of every budget is graded —
+  **FAIL "reservation"** when spend counted from reservation-time
+  estimates (rows as written at reservation, `estimated_cost_before_
+  correction` where present) already exceeds the limit (the reservation
+  logic failed); **WARN "correction"** when the window exceeds its limit
+  only because reported or lookup-corrected costs exceeded their
+  estimates (amount shown); PASS otherwise. Also FAIL on any `in_flight`
+  row older than 60 min. The owner records each month's result (date,
+  the row's output line) in the go/no-go table of
+  `docs/runbooks/providers-media.md`.
 - `image` (D7): rows, `image` budget, the retention/purge beats scheduled,
   storage used vs cap; `provider:image-local` pinned round trip (local
-  only; a cloud image row is checked only with `--image-calls`).
+  only); a cloud image row is called only with `--image-calls` (owner).
 - `voice_catalogue` (D8): every catalogue row and preference names an
   eligible row; extends `voice_routes`.
-- `check_providers` covers the `image` capability and pool slot 0.
+- `check_providers` covers the `image` capability and pool slot 0;
+  `--cost-probe` (D3) is a separate, owner-run flag.
 
 ## Branches (in order; each reviewed by an independent Sonnet reviewer,
 APPROVE before merge into `integ/phase-13`)
-1. `feat/p19-attempt-accounting` — D2, D3, D4 + ADR-023 (Proposed):
-   `call_id`/`attempt`/`is_final`, one row per adapter request, reader
-   audit (budgets, HUD, voice receipt, evals), OpenRouter chat reported
-   cost (spike fixture) and cost correction for chat, seeded placeholder
-   prices, worst-case estimates, priced-attempt reservations with
-   advisory locks, the `close_stale_attempts` beat, preflight
-   `provider_pricing`, `ai_budgets`, `ai_budget_overrun`. Lands first:
-   every later branch depends on per-attempt rows and cross-attempt
-   budgets.
-2. `feat/p19-routing-chains` — D5, D6 (chains, hints, cooldowns):
-   `locality` + `set_provider_locality`, L2/L3 (`local_only`,
-   `AI_LOCAL_ONLY_PURPOSES`), `AI_ROUTING_CHAINS`/`AI_ROUTING_HINTS`,
-   cooldown breaker, preflight `routing_chains`; the TTS fallback change
-   (L2) with its test.
-3. `feat/p19-key-pools` — D6 (pools): `api_key_env_vars`,
-   `set_provider_key_pool`, `key_slot` in adapters, `Retry-After`, 429
-   rotation without sleep, auth-error slot cooldown, preflight
+1a. `feat/p19-attempt-rows` — D2 + D3 (locality part) + ADR-023
+   (Proposed): `call_id`/`attempt`/`is_final` with the migration-default
+   test, one row per adapter request, `generation_id` per attempt row,
+   compression on the final row, every reader in the D2 table with its own
+   test, `ModelProvider.locality` + data backfill + `set_provider_locality`
+   + selection-time host re-check, HUD `local_only` from locality. No
+   budget or routing behaviour changes. Lands first.
+1b. `feat/p19-budget-reservations` — D3 (metered, ceilings, reported chat
+   cost from documented-shape fixtures, chat cost correction, seeded
+   placeholder prices + admin help text, `--cost-probe` owner flag) + D4
+   (effective output caps, `max_output_tokens`, per-attempt checks,
+   `ai_reservations` alias, reservations committed before the call,
+   streaming `finally`, `close_stale_attempts` beat, refusal-then-fallback
+   within `eligible[:2]`) + preflight `provider_pricing`, `ai_budgets`,
+   `ai_budget_overrun`.
+2. `feat/p19-routing-chains` — D5 (L2 with the declared change and its
+   three pinned tests, L3, `local_only`, `AI_LOCAL_ONLY_PURPOSES`) + D6
+   (chains, hints, cooldowns) + preflight `routing_chains`.
+3. `feat/p19-key-pools` — D6 (pools): `api_key_env_vars` with the name
+   rule, `set_provider_key_pool`, `key_slot` in adapters, `Retry-After`,
+   429 rotation without sleep, auth-error slot cooldown, preflight
    `provider_pools`.
 4. `feat/p19-image-generate` — D7: `IMAGE` capability, adapters (fake,
-   OpenAI-compatible images endpoint, OpenRouter per spike), gateway
-   `generate_image`, ai_core `0020` (`image` budget), new `media` app
-   (`ImageJob`, `GeneratedImage`, tool, worker, views, trash/restore,
-   retention and purge beats, storage/count caps), `purge_trash`
-   `image_ids`, import contracts, `/media` page, preflight `image`.
-5. `feat/p19-tts-voices` — D8: catalogue rows, `VoicePreference`, voices/
-   preferences/preview API, settings UI, preflight `voice_catalogue`.
+   OpenAI-compatible images endpoint, OpenRouter from documented-shape
+   fixtures), gateway `generate_image`, ai_core `0020` (`image` budget),
+   new `media` app (`ImageJob`, `GeneratedImage`, tool, worker, views,
+   trash/restore, retention and purge beats, storage/count caps),
+   `purge_trash` `image_ids`, import contracts, `/media` page, preflight
+   `image`, runbook list of candidate local servers with licences (owner
+   installs).
+5. `feat/p19-tts-voices` — D8: catalogue rows, `VoicePreference`,
+   `voice.preference_changed`, voices/preferences/preview API, settings UI,
+   preflight `voice_catalogue`.
 6. `chore/p19-closeout` — e2e `ops/tests/test_providers_media_e2e.py`
-   (chain fallback, 429 rotation, personal call never on cloud, budget
-   exhausted mid-chain falling to local, image card → approve → stored →
-   trash → restore → purge card, voice preference used by a voice turn);
-   runbook `docs/runbooks/providers-media.md` (owner steps: prices,
-   chains, pools, enabling `openrouter-image`, running a local image
-   server, adding voices; budgets; retention; preflight rows; residual
-   risks); v2 plan §G.
+   (chain fallback, 429 rotation, personal call never local → cloud,
+   budget exhausted mid-chain falling to local, image card → approve →
+   stored → trash → restore → purge card, voice preference used by a voice
+   turn); `AI_BUDGET_OVERRUN_SINCE`; runbook
+   `docs/runbooks/providers-media.md` (owner steps: prices and ceilings for
+   existing rows, `max_output_tokens`, chains, pools, `--cost-probe`,
+   enabling `openrouter-image` and `--image-calls`, installing a local
+   image server, adding voices; the L2 change; budgets; retention;
+   preflight rows; the monthly go/no-go table; residual risks); v2 plan §G.
 
 ## Tests (every branch)
 - **Permission matrix (role × endpoint)** for every new API: media image
@@ -542,42 +704,71 @@ APPROVE before merge into `integ/phase-13`)
   call, returned and passed to `on_usage` once; `Message.model_usage` is
   the final row; a retry-then-success writes failed attempt rows plus the
   final row; streaming fallback before the first chunk writes one row per
-  attempt; budget refusal and no-provider stay one final row; no key value
-  in any row, log or exception (slot index only).
+  attempt; budget refusal and no-provider stay one final row; the
+  migration leaves old rows `is_final=True`, `attempt=1`, `call_id` null;
+  no key value in any row, log or exception (slot index only).
+- **Readers:** one test per D2 table row (HUD calls vs cost split,
+  `_provider_status` with `in_flight`/`lost`/`invalid_output`, voice
+  receipt seconds not doubled on an audio fallback, eval spend and
+  `compression_totals` counted once, cost correction on the right row).
+- **Locality:** backfill per seeded row; `.local` and empty `base_url` are
+  cloud; a `local` row edited to a cloud host is treated as cloud at the
+  next call; `set_provider_locality` audited and refuses a non-loopback
+  `--local`.
 - **Fallback exercised (go/no-go):** chain order honoured; primary fails →
   secondary serves (`chain:1`); every chain entry fails → final failure
   row; cooldown skips a failing provider and recovers after the window;
-  a purpose with no chain/hint selects exactly as before (pinned
-  regression); hints order by cost/latency/quality as specified.
-- **Never to cloud:** a personal call with a local primary never reaches a
-  cloud row through chain, tier, priority, hint, route or pool, even when
-  that cloud row is personal-allowed; L3 refuses a cloud primary;
-  `only_provider` cannot bypass L1/L3; the TTS local route no longer falls
-  back to `openrouter-tts`; an image card marked `local` never uses a
-  cloud row.
+  hints order by cost/latency/quality as specified; no chain/hint →
+  selection unchanged (pinned).
+- **Never to cloud (L2/L3):** the three pinned cases of D5 (non-personal
+  unchanged; personal with a personal-allowed cloud primary and no chain
+  unchanged; local → cloud fallback dropped); a local primary is never
+  followed by a cloud row through chain, tier, priority, hint, route or
+  pool; L3 refuses a cloud primary; `only_provider` cannot bypass L1/L3;
+  an image card marked `local` never uses a cloud row.
+- **Max tokens:** the Anthropic request is unchanged (1024 default); an
+  OpenAI-compatible request without `max_output_tokens` is byte-identical
+  to today; with it, `max_tokens` is sent only when the caller sent none;
+  `params` is never mutated.
 - **Pools:** a 429 on slot 0 moves to slot 1 with no sleep; `Retry-After`
   honoured and capped; all slots cooling → next provider; `auth_error`
-  cools one slot only; eligibility with only slot 2 set.
-- **Budgets:** a chat call whose worst case would break a cap is refused
-  before the call; a priced fallback is checked again with the primary's
-  attempt cost included; an exhausted cloud budget falls through to a
-  local entry; concurrent priced calls (two threads, real Postgres) never
-  end a window over its limit; `in_flight` rows are closed by the beat;
-  `ai_budget_overrun` FAILs on a seeded overrun and PASSes otherwise; the
-  `image` budget refuses and nothing is stored.
-- **Image output:** oversized, wrong type (SVG/HTML/GIF), wrong size and
-  truncated bytes are dropped `invalid_output`; the served response
-  carries `nosniff` and the signature's type; the image never reaches a
-  gateway `complete` call.
+  cools one slot only; eligibility with only slot 2 set; denied and
+  malformed env var names refused by the command and by preflight.
+- **Budgets:** a metered row without a ceiling is skipped for a budgeted
+  purpose and served for an unbudgeted one; a call whose worst case would
+  break a cap is refused before the call; a metered fallback is checked
+  again with the primary's attempt included; an exhausted cloud budget
+  falls through to an unmetered entry; the reservation commits while the
+  caller holds an open atomic block on `default`; concurrent metered
+  calls (two threads, `pytest.mark.django_db(transaction=True)`, real
+  Postgres) never end a window over its limit; no advisory lock is held
+  during the (mocked, delayed) provider call; a disconnected stream closes
+  its reserved row; `in_flight` rows are closed by the beat; the overrun
+  row grades a seeded reservation overrun FAIL and a seeded correction
+  overrun WARN; the `image` budget refuses and nothing is stored.
+- **Image output:** oversized, wrong type (SVG/HTML/GIF), out-of-range
+  dimensions and each truncation case (no `IEND`, no `FFD9`, bad RIFF
+  size) are dropped `invalid_output`; actual dimensions recorded; the
+  served response carries `nosniff`, the CSP and the signature's type;
+  list views never load the bytes; the image never reaches a gateway
+  `complete` call.
 - **Trash / retention:** trash and restore are reversible; only
   `purge_trash` `image_ids` and the retention beat hard-delete; expiry
   moves to trash, never deletes; storage cap refuses new cards and deletes
   nothing.
+- **Voice:** preference used by `synthesize_sentence`; an ineligible
+  preference falls back to the route; a preference change writes exactly
+  one `voice.preference_changed` row; no utterance writes an audit row.
+- **Frontend (vitest):** `/media` grid states (empty, image, trashed,
+  restore, keep) and the voice select + preview control.
 - **Unattended:** `generate_image` and the image job are denied inside an
   unattended run; a flow can only propose a card.
-- **Mockable:** every test uses fake adapters or `httpx.MockTransport`
-  (no real LLM or image call in CI, rule 5); the OpenRouter spike fixtures
-  are recorded responses with no key in them.
+- **Mockable, no live calls:** every test uses fake adapters or
+  `httpx.MockTransport` with hand-written fixtures of documented shapes
+  (doc URL + date in each fixture); no test, script or agent step calls a
+  real provider with the owner's keys or downloads/runs a model or server
+  (rule 5 and this phase's policy). Live probes are owner-only preflight
+  flags.
 - `uv run ruff check . && uv run ruff format --check . && uv run
   lint-imports && uv run pytest` and `vitest` green before each merge
   (each parallel run with its own `DJANGO_TEST_DATABASE_NAME`).
@@ -594,14 +785,19 @@ later); streaming TTS and cloud realtime (the ADR-003 "second amendment");
 OpenRouter's `openrouter/auto` quality routing as a Friday hint.
 
 ## Go / no-go (owner)
-Over one calendar month: `ai_budget_overrun` PASS — no daily or monthly
-window of any budget ended over its limit and no stale `in_flight` row;
-`provider_pricing` PASS (no invisible cloud spend). Fallback exercised in
-tests: the chain, pool-rotation, never-to-cloud and budget-mid-chain suites
-green in CI, plus one owner drill recorded in the runbook (stop Ollama: a
-personal chat fails closed, a non-personal chat falls back along its
-chain, every attempt visible as its own row on the HUD). At least one
-local image generated through a card, trashed and restored from `/media`;
-the owner has picked and previewed a second voice. Enabling any cloud
-image or voice row, adding pool keys and setting prices remain the owner's
-steps.
+Before the month starts: every existing cloud row has a verified price or
+ceiling (seeded placeholders reach new rows only), and
+`AI_BUDGET_OVERRUN_SINCE` is set. Over one calendar month:
+`ai_budget_overrun` PASS — no window graded FAIL "reservation", no stale
+`in_flight` row (a WARN "correction" is recorded with its amount and
+reviewed, not a failure by itself); `provider_pricing` PASS (no invisible
+metered spend). The owner records the month's result in the runbook's
+go/no-go table. Fallback exercised in tests: the chain, pool-rotation,
+never-to-cloud and budget-mid-chain suites green in CI, plus one owner
+drill recorded in the runbook (stop Ollama: a personal chat fails closed, a
+non-personal chat falls back along its chain, every attempt visible as its
+own row on the HUD). At least one local image generated through a card,
+trashed and restored from `/media`; the owner has picked and previewed a
+second voice. Enabling any cloud image or voice row, adding pool keys,
+setting prices/ceilings, running live probes and installing local servers
+or models remain the owner's steps.
