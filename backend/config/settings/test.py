@@ -15,3 +15,19 @@ CACHES = {"default": {"BACKEND": "django.core.cache.backends.locmem.LocMemCache"
 # the missing/invalid-key paths override NODE_SIGNING_KEY themselves.
 NODE_SIGNING_KEY = base64.b64encode(secrets.token_bytes(32)).decode("ascii")
 NODE_SIGNING_KEYS_RETIRED = []
+
+# Phase 16 D3: a channel adapter built without its own transport refuses
+# every call under test (channels.adapters.telegram.default_transport).
+CHANNELS_BLOCK_NETWORK = True
+
+# Phase 19 D4 (ADR-023): ordinary tests run the gateway's reservation steps
+# on `default` -- the test's own connection, inside its transaction -- so
+# fixture rows stay visible and no pytest-django `databases` restriction
+# trips. They exercise the ACCOUNTING only, not the production isolation
+# (an independent commit on a second connection, the lock released before
+# the provider call, survival of a caller's rollback): that is covered only
+# by the dedicated `transaction=True, databases=["default",
+# "ai_reservations"]` tests (ai_core/tests/test_reservations_db.py), which
+# switch this back to the real alias. `DATABASES["ai_reservations"]` still
+# exists (it mirrors `default`: no second test database), so they can.
+AI_RESERVATION_DB_ALIAS = "default"

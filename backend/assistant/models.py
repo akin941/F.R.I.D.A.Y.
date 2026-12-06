@@ -17,6 +17,11 @@ class MessageChannel(models.TextChoices):
     OPENAI = "openai"
     # The node's voice child (Phase 11 D4): a live voice turn.
     NODE_VOICE = "node_voice"
+    # The `channels` app's low-trust chat kinds (Phase 16 D1, ADR-020).
+    DISCORD = "discord"
+    SLACK = "slack"
+    SIGNAL = "signal"
+    EMAIL = "email"
 
 
 class Conversation(WorkspaceScopedModel, TimestampedModel):
@@ -82,6 +87,11 @@ class Conversation(WorkspaceScopedModel, TimestampedModel):
     opened_via = models.CharField(
         max_length=20, blank=True, default="", choices=MessageChannel.choices
     )
+    # Phase 18 D3: when the experience collector (`assistant.experience`)
+    # last looked at this conversation, idle. Written only by the collector;
+    # a conversation with a newer message is looked at again (and recorded
+    # at most once, `skills.ports.record_experience` is idempotent).
+    experience_recorded_at = models.DateTimeField(null=True, blank=True)
 
     class Meta:
         ordering = ["-created_at"]
@@ -112,6 +122,16 @@ class Message(WorkspaceScopedModel, TimestampedModel):
         TOOL_REQUEST = "tool_request"
         # Phase 5 branch 4 (brief D4): one connector read this turn.
         CONNECTOR_READ = "connector_read"
+        # Phase 13b D10/D10a (ADR-018): one direct Home Assistant media call
+        # this turn. Code-only: the model router can never return it
+        # (`assistant.intent.CODE_ONLY_INTENTS`); only the `home.control`
+        # route and the typed home step build it, with an in-process
+        # provenance marker the chat view checks.
+        HOME_DIRECT = "home_direct"
+        # Phase 18 D6 (ADR-022 decision 5): "tell me when X happens" -- one
+        # `intents.draft` call and a draft card the owner confirms on the
+        # web (confirm-class, no effect until confirmed, notice only after).
+        STANDING_INTENT = "standing_intent"
 
     Channel = MessageChannel
 

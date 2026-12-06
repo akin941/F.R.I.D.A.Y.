@@ -10,6 +10,7 @@ import { ackDigest, safeLink, type DigestSection } from "@/lib/api/proactive";
 import { formatDateTime } from "@/lib/format/relative-time";
 import { markSpokenOnOpen, shouldSpeakOnOpen } from "@/lib/proactive/digest-speech";
 import { cn } from "@/lib/utils";
+import { HUD_HEADING, HUD_PANEL } from "@/lib/hud/panel";
 
 /**
  * The morning digest card (Phase 12 D6/D7/D20) on `/today` and the HUD:
@@ -69,10 +70,10 @@ export function DigestCard({
   if (!digest) {
     return (
       <section
-        className={cn(hud ? "rounded-xl border border-border/60 p-3 text-sm" : "text-sm text-muted-foreground")}
+        className={hud ? cn(HUD_PANEL, "text-sm") : "text-sm text-muted-foreground"}
         data-testid="digest-card-empty"
       >
-        {hud ? <h2 className="text-xs font-semibold tracking-wide text-hud-caption-muted uppercase">Brifing</h2> : null}
+        {hud ? <h2 className={HUD_HEADING}>Brifing</h2> : null}
         <p className={hud ? "text-hud-caption-muted" : undefined}>Bugün için brifing yok.</p>
       </section>
     );
@@ -93,11 +94,11 @@ export function DigestCard({
   if (hud) {
     return (
       <section
-        className="flex min-w-0 flex-col gap-2 rounded-xl border border-border/60 p-3 sm:p-4"
+        className={HUD_PANEL}
         aria-labelledby="hud-digest"
         data-testid="hud-digest"
       >
-        <h2 id="hud-digest" className="text-xs font-semibold tracking-wide text-hud-caption-muted uppercase">
+        <h2 id="hud-digest" className={HUD_HEADING}>
           Brifing
         </h2>
         <p className="text-sm text-hud-caption" data-testid="digest-text">

@@ -9,6 +9,7 @@ import environ
 from django.core.exceptions import ImproperlyConfigured
 
 from core import legacy_env
+from core.sidecar_url import SidecarUrlRefused, sidecar_base_url
 
 BASE_DIR = Path(__file__).resolve().parent.parent.parent
 
@@ -112,6 +113,27 @@ INSTALLED_APPS = [
     # Phase 12 (ADR-016, brief D1-D5): owner schedules, proactive runs and
     # notices. Only assistant, hud and ops may import it (import-linter).
     "proactive",
+    # Phase 14 (ADR-019 Proposed): owner-authored automation flows.
+    "flows",
+    # Phase 16 (ADR-020 Proposed): outbound-only chat channels and sender
+    # pairing. Only ops and hud may import it (import-linter).
+    "channels",
+    # Phase 17 D8 (ADR-021 decision 9): the gated `code_run` and its
+    # network-less runner sidecar. Nothing but ops imports it (import-linter).
+    "sandbox",
+    # Phase 17 D9 (ADR-021 decision 10): Friday as an MCP server for a local
+    # coding agent. Nothing imports it; config routes it (import-linter).
+    "mcp_server",
+    # Phase 18 D6 (ADR-022 decision 5): standing intents -- one-shot,
+    # event-scoped, notice only. Only assistant, tools.purge and ops may
+    # import it (import-linter).
+    "intents",
+    # Phase 18 D7 (ADR-022): the learning timeline (`/journey`) -- reads and
+    # delegating actions only, no model. Only ops may import it.
+    "journey",
+    # Phase 19 D7 (ADR-023): generated images and the gated image_generate
+    # tool. Only tools.purge and ops import it; config routes it.
+    "media",
 ]
 
 AUTH_USER_MODEL = "accounts.User"
@@ -165,6 +187,38 @@ DATABASES = {"default": env.db_url_config(env("DATABASE_URL", default="") or _DE
 _TEST_DATABASE_NAME = env("DJANGO_TEST_DATABASE_NAME", default="")
 if _TEST_DATABASE_NAME:
     DATABASES["default"]["TEST"] = {"NAME": _TEST_DATABASE_NAME}
+
+# Phase 19 D4 (ADR-023): the gateway's budget reservations run on their own
+# connection -- a second alias that is a COPY of `default`'s settings (same
+# database, user and host), so every write to a metered attempt row commits
+# independently of a caller's open transaction on `default`, and the
+# reserve step's advisory lock is released before the provider call. Under
+# test the alias MIRRORS `default` (no second test database: the
+# DJANGO_TEST_DATABASE_NAME name stays the only one), and
+# config/settings/test.py points AI_RESERVATION_DB_ALIAS back at `default`
+# for ordinary tests. Migrations never run on it (ai_core.db_router).
+# Settings modules that rebuild DATABASES (prod.py, eval.py) call
+# `with_reservation_alias()` again so the copy follows `default`.
+# Each web/worker thread making a metered call holds up to TWO Postgres
+# connections: size max_connections as workers x threads x 2 + headroom.
+AI_RESERVATION_DB_ALIAS = env("AI_RESERVATION_DB_ALIAS", default="ai_reservations")
+
+
+def with_reservation_alias(databases, alias="ai_reservations"):
+    """`databases` plus `alias` as an autocommit copy of `default` that
+    mirrors it under test. Returns the same dict (mutated)."""
+    if alias and alias != "default":
+        copy = {key: value for key, value in databases["default"].items() if key != "TEST"}
+        copy["OPTIONS"] = dict(databases["default"].get("OPTIONS") or {})
+        copy["AUTOCOMMIT"] = True
+        copy["ATOMIC_REQUESTS"] = False
+        copy["TEST"] = {"MIRROR": "default"}
+        databases[alias] = copy
+    return databases
+
+
+DATABASES = with_reservation_alias(DATABASES, AI_RESERVATION_DB_ALIAS)
+DATABASE_ROUTERS = ["ai_core.db_router.ReservationRouter"]
 
 DEFAULT_AUTO_FIELD = "django.db.models.BigAutoField"
 
@@ -363,6 +417,10 @@ NODE_IDLE_EXPIRY_DAYS = env.int("NODE_IDLE_EXPIRY_DAYS", default=30)
 # - after a rotation the previous secret stays valid this long, or until the
 #   new secret is first used, whichever comes first.
 NODE_ROTATION_GRACE_SECONDS = env.int("NODE_ROTATION_GRACE_SECONDS", default=600)
+# Phase 13 D6 ("which PC"): among several online nodes that can serve a
+# request nobody named, the one the owner used last wins only if that use
+# is this recent (seconds); otherwise Friday asks which PC.
+NODE_LAST_ACTIVE_WINDOW_SECONDS = env.int("NODE_LAST_ACTIVE_WINDOW_SECONDS", default=900)
 
 # Friday Node protocol signing (Phase 9 brief D4). NODE_SIGNING_KEY is an
 # Ed25519 private key, base64 of its raw 32 bytes, from the environment only
@@ -524,6 +582,10 @@ MEMORY_EVAL_RESULTS_DIR = env("MEMORY_EVAL_RESULTS_DIR", default="~/friday-evals
 CORS_ALLOWED_ORIGINS = [o for o in env.list("CORS_ALLOWED_ORIGINS", default=[]) if o] or [
     "http://localhost:3001"
 ]
+# Phase 17 D9: the MCP endpoint sends no CORS headers, whatever the Origin
+# (it also refuses any request carrying an Origin header): CORS applies to
+# every path except `/api/v1/mcp`.
+CORS_URLS_REGEX = r"^(?!/api/v1/mcp(?:/|$)).*$"
 
 # --- AI gateway (ADR-003) ---
 
@@ -534,6 +596,45 @@ AI_TIMEOUT_CONNECT = env.int("AI_TIMEOUT_CONNECT", default=10)
 AI_TIMEOUT_READ = env.int("AI_TIMEOUT_READ", default=60)
 AI_MAX_RETRIES = env.int("AI_MAX_RETRIES", default=2)
 AI_RETRY_BACKOFF_SECONDS = env.float("AI_RETRY_BACKOFF_SECONDS", default=0.5)
+# Phase 19 D4 (ADR-023): a metered attempt row left `in_flight` this long
+# (a lost worker) is closed `lost` by the `ai-close-stale-attempts` beat
+# (every 5 min); preflight `ai_in_flight` FAILs on one older than
+# AI_IN_FLIGHT_ALERT_MINUTES (the beat is behind).
+AI_STALE_ATTEMPT_MINUTES = env.int("AI_STALE_ATTEMPT_MINUTES", default=20)
+AI_IN_FLIGHT_ALERT_MINUTES = env.int("AI_IN_FLIGHT_ALERT_MINUTES", default=60)
+# Phase 19 D10: the date (YYYY-MM-DD) preflight `ai_budget_overrun` counts
+# from -- the branch-1b merge date, set at the Phase 19 closeout. Empty =
+# not counting yet (the row WARNs).
+AI_BUDGET_OVERRUN_SINCE = env("AI_BUDGET_OVERRUN_SINCE", default="")
+# Phase 19 branch 2 (ADR-023 D5/D6): per-purpose routing. Owner-edited env
+# only (a UI/DB editor is deferred); validated at startup by
+# `AiCoreConfig.ready()` (structure) and by preflight `routing_chains`
+# (every name an existing row of the purpose's capability).
+# - AI_ROUTING_CHAINS_JSON: {"purpose": ["provider-name", ...]} -- an ordered
+#   fallback chain of at most AI_ROUTING_MAX_CHAIN rows, walked in order and
+#   filtered by eligibility (active, keyed, personal-data / local-only rules,
+#   ceiling for budgeted purposes, not cooling down). A purpose with no
+#   chain keeps today's selection (primary + one fallback).
+# - AI_ROUTING_HINTS_JSON: {"purpose": "cost" | "latency" | "quality"} --
+#   orders the candidates of a purpose WITHOUT a chain, inside the tier-first
+#   ordering; never adds a provider eligibility removed.
+# - AI_PROVIDER_FAILURE_THRESHOLD consecutive retryable failures cool a
+#   provider down for AI_PROVIDER_COOLDOWN_SECONDS (a cache key, no DB
+#   write) -- applied to purposes with a chain or hint. Without Redis the
+#   cache is LocMem and cooldowns are per process (preflight WARNs).
+# - AI_LOCAL_ONLY_PURPOSES: comma list of purposes that may reach only
+#   (effectively) local rows, primary included, failing closed (L3).
+# - AI_MODEL_CONTEXT_WINDOWS_JSON: {"model_id": tokens}, optional; preflight
+#   WARNs when a later chain entry's known window is smaller than the first's.
+AI_ROUTING_MAX_CHAIN = 4
+AI_ROUTING_CHAINS = env.json("AI_ROUTING_CHAINS_JSON", default={})
+AI_ROUTING_HINTS = env.json("AI_ROUTING_HINTS_JSON", default={})
+AI_PROVIDER_FAILURE_THRESHOLD = env.int("AI_PROVIDER_FAILURE_THRESHOLD", default=3)
+AI_PROVIDER_COOLDOWN_SECONDS = env.int("AI_PROVIDER_COOLDOWN_SECONDS", default=60)
+AI_LOCAL_ONLY_PURPOSES = frozenset(
+    purpose.strip() for purpose in env.list("AI_LOCAL_ONLY_PURPOSES", default=[]) if purpose.strip()
+)
+AI_MODEL_CONTEXT_WINDOWS = env.json("AI_MODEL_CONTEXT_WINDOWS_JSON", default={})
 # Tier routing map (phase 0 skeleton, MASTER_PLAN §J; full map Phase 5 D11,
 # docs/cost/token-optimization.md layer 4): purpose -> tier name
 # ("cheap"/"mid"/"strong", ai_core.ModelTier). A purpose's tier only
@@ -556,6 +657,12 @@ AI_PURPOSE_TIERS = {
     # Phase 12 D6/D18: the morning digest's one spoken summary per run
     # (personal data, local provider, the `proactive` budget).
     "proactive.digest": "cheap",
+    # Phase 14 branch 2b (ADR-019): a flow's `llm` step (fenced data,
+    # personal-data providers only, the `flows` budget).
+    "flows.llm": "cheap",
+    # Phase 14 branch 5: the flow drafter (owner present, structured JSON
+    # out, re-validated; personal-data providers only, the `flows` budget).
+    "flows.draft": "mid",
     # Phase 12 D15/D18: the per-turn instruction-skill matcher (the `skills`
     # budget; a timeout or refusal means "no skill").
     "skills.match": "cheap",
@@ -565,6 +672,18 @@ AI_PURPOSE_TIERS = {
     # Phase 12 D17/D18: the nightly playbook distillation (one call per repo
     # with enough unused sources; provenance is checked in code).
     "skills.playbook_distill": "mid",
+    # Phase 18 D3: the daily experience review's one proposal call per
+    # workspace (the `skills` budget plus `skills_propose_daily`; a refusal
+    # skips the day and leaves the sources unused).
+    "skills.propose": "mid",
+    # Phase 18 D4: one `/öğren` knowledge-skill build per learn job (the
+    # `skills` budget plus `skills_learn_daily`; the model writes only the
+    # index SKILL.md, the page text stays verbatim references).
+    "skills.learn": "mid",
+    # Phase 18 D6: the chat drafter of a standing intent (owner present; the
+    # model only picks a kind, a listed subject and a closed condition; the
+    # `intents` budget; the owner confirms the card on the web).
+    "intents.draft": "cheap",
     "agent.skill_match": "cheap",
     "harness.briefing": "cheap",
     "harness.diff_summary": "cheap",
@@ -577,6 +696,10 @@ AI_PURPOSE_TIERS = {
     "chat.followup": "mid",
     "memory.extraction": "mid",
     "agent.read_step": "mid",
+    # Phase 17 D7: the delegate child's next-read planner and its one
+    # summary (fenced untrusted pages in, no tools out).
+    "agent.delegate": "mid",
+    "agent.delegate_summary": "mid",
     # Phase 8A learning loop (brief D9/D10): owner-text episode extraction is
     # a short structured pass; consolidation dedupes, merges and ranks.
     "memory.episode_extraction": "cheap",
@@ -607,9 +730,15 @@ AI_UNTIERED_PURPOSES = frozenset(
         # speech (Phase 6 D5): capability, not tier, selects audio providers
         "voice.stt",
         "voice.tts",
+        # Phase 6 branch 3a (brief "3a"): the Turkish evaluation set's own
+        # STT/TTS calls (`manage.py voice_eval`), untiered like the above.
+        "voice.eval_stt",
+        "voice.eval_tts",
         # `manage.py preflight` (Phase 5 closeout): pinned to one provider at
         # a time (`only_provider`), so a tier would never apply.
         "ops.preflight",
+        # Phase 19 D7: image generation -- the capability selects the row.
+        "image.generate",
     }
 )
 
@@ -622,6 +751,13 @@ AI_AUDIO_PURPOSES = ("voice.stt", "voice.tts")
 AI_BUDGET_AUDIO_MONTHLY_USD = env("AI_BUDGET_AUDIO_MONTHLY_USD", default="20")
 AI_BUDGET_AUDIO_SESSION_USD = env("AI_BUDGET_AUDIO_SESSION_USD", default="1")
 AI_BUDGET_AUDIO_DAILY_USD = env("AI_BUDGET_AUDIO_DAILY_USD", default="")
+# Phase 6 branch 3a: the evaluation set's audio calls have their OWN A3 row
+# (`voice_eval`, seeded once, owner-editable), so an eval run can never
+# exhaust live voice's `audio` cap. The session window is one
+# `voice_eval` run (`voice_eval:<run id>`).
+AI_VOICE_EVAL_PURPOSES = ("voice.eval_stt", "voice.eval_tts")
+AI_BUDGET_VOICE_EVAL_MONTHLY_USD = env("AI_BUDGET_VOICE_EVAL_MONTHLY_USD", default="5")
+AI_BUDGET_VOICE_EVAL_RUN_USD = env("AI_BUDGET_VOICE_EVAL_RUN_USD", default="2")
 # Phase 8A D13: the learning loop's gateway caps. `learning` is the shared
 # monthly cap over both learning purposes (20 USD, ADR-012); each purpose
 # also gets its own daily cap. Seeded once by `seed_ai_defaults`
@@ -662,12 +798,28 @@ AI_BUDGET_CONTROL_MONTHLY_USD = env("AI_BUDGET_CONTROL_MONTHLY_USD", default="5"
 AI_PROACTIVE_PURPOSES = ("proactive.digest",)
 AI_BUDGET_PROACTIVE_MONTHLY_USD = env("AI_BUDGET_PROACTIVE_MONTHLY_USD", default="3")
 AI_BUDGET_PROACTIVE_DAILY_USD = env("AI_BUDGET_PROACTIVE_DAILY_USD", default="0.25")
+# Phase 14 branch 2b (ADR-019 decision 7): the `flows` cap over flow `llm`
+# steps, created once by the ai_core data migration 0014 (and
+# `seed_ai_defaults`), owner-editable afterwards. A refused call fails the
+# step (`budget_exceeded`).
+# Branch 5 adds the attended drafter (`flows.draft`) to the same row.
+AI_FLOWS_PURPOSES = ("flows.llm", "flows.draft")
+AI_BUDGET_FLOWS_MONTHLY_USD = env("AI_BUDGET_FLOWS_MONTHLY_USD", default="3")
+AI_BUDGET_FLOWS_DAILY_USD = env("AI_BUDGET_FLOWS_DAILY_USD", default="0.25")
 # Phase 12 D18: the `skills` cap over the instruction-skill purposes (5 USD
 # a month), created once by the ai_core data migration 0010 (and
 # `seed_ai_defaults`), owner-editable afterwards. Branches 6/7 add the
 # curator and distiller purposes to the row. A refused match means "no
 # skill"; the turn is answered without one.
-AI_SKILLS_PURPOSES = ("skills.match", "skills.curate", "skills.playbook_distill")
+AI_SKILLS_PURPOSES = (
+    "skills.match",
+    "skills.curate",
+    "skills.playbook_distill",
+    # Phase 18 D3 (ai_core 0017).
+    "skills.propose",
+    # Phase 18 D4 (ai_core 0018).
+    "skills.learn",
+)
 AI_BUDGET_SKILLS_MONTHLY_USD = env("AI_BUDGET_SKILLS_MONTHLY_USD", default="5")
 # Phase 12 D16/D18: the curator's own cap, 0.5 USD a week. The curator runs
 # once per workspace per ISO week, on Sunday, so the weekly cap is a daily
@@ -680,6 +832,54 @@ AI_BUDGET_SKILLS_CURATE_WEEKLY_USD = env("AI_BUDGET_SKILLS_CURATE_WEEKLY_USD", d
 # `skills` cap (the `skills_playbook_daily` row, ai_core migration 0013).
 # A refused call skips that repo for the night (counted on the run row).
 AI_BUDGET_SKILLS_PLAYBOOK_DAILY_USD = env("AI_BUDGET_SKILLS_PLAYBOOK_DAILY_USD", default="0.5")
+# Phase 18 D3: the experience review's own daily cap inside the `skills` cap
+# (the `skills_propose_daily` row, ai_core migration 0017). A refused call
+# skips that workspace's review for the day (counted on the run row).
+AI_BUDGET_SKILLS_PROPOSE_DAILY_USD = env("AI_BUDGET_SKILLS_PROPOSE_DAILY_USD", default="0.3")
+# Phase 18 D4: the `/öğren` learn jobs' own daily cap inside the `skills` cap
+# (the `skills_learn_daily` row, ai_core migration 0018). A refused call ends
+# that job `skipped_budget` (nothing proposed; the text is deleted).
+AI_BUDGET_SKILLS_LEARN_DAILY_USD = env("AI_BUDGET_SKILLS_LEARN_DAILY_USD", default="0.3")
+# Phase 18 D6: the `intents` cap over the standing-intent drafter (1 USD a
+# month; the `intents` row, ai_core migration 0019). A refused draft call
+# answers with Friday's template; nothing is drafted.
+AI_BUDGET_INTENTS_MONTHLY_USD = env("AI_BUDGET_INTENTS_MONTHLY_USD", default="1")
+# Phase 19 D7 (ADR-023): the `image` cap over `image.generate` (the `image`
+# row, ai_core migration 0023; seed_ai_defaults creates it too). A refused
+# image job ends `budget_exceeded` with nothing stored. Local images cost 0,
+# so IMAGE_MAX_PER_DAY caps their count instead.
+AI_BUDGET_IMAGE_MONTHLY_USD = env("AI_BUDGET_IMAGE_MONTHLY_USD", default="3")
+AI_BUDGET_IMAGE_DAILY_USD = env("AI_BUDGET_IMAGE_DAILY_USD", default="0.5")
+
+# --- Generated images (Phase 19 D7, ADR-023; `media` app) ---
+# Output checks are stdlib only (`ai_core.images`): PNG/JPEG/WebP by
+# signature, at most IMAGE_MAX_BYTES, each side within IMAGE_MIN_SIDE..
+# IMAGE_MAX_SIDE (providers round sizes; the actual size is recorded). The
+# requested size is one of IMAGE_SIZES (a closed set). Images live in Postgres
+# (no files on disk); one not marked `kept` moves to the trash after
+# IMAGE_RETENTION_DAYS (restorable for TRASH_RETENTION_DAYS more). A
+# workspace's images (trashed included, until purged) may use at most
+# IMAGE_STORAGE_MAX_MB: a new card is refused `storage_full` and Friday never
+# deletes to make room.
+IMAGE_MAX_BYTES = env.int("IMAGE_MAX_BYTES", default=8 * 1024 * 1024)
+IMAGE_MIN_SIDE = 256
+IMAGE_MAX_SIDE = 2048
+IMAGE_SIZES = ("512x512", "1024x1024", "1024x1536", "1536x1024")
+IMAGE_DEFAULT_SIZE = "1024x1024"
+IMAGE_RETENTION_DAYS = env.int("IMAGE_RETENTION_DAYS", default=90)
+IMAGE_STORAGE_MAX_MB = env.int("IMAGE_STORAGE_MAX_MB", default=512)
+IMAGE_MAX_PER_DAY = env.int("IMAGE_MAX_PER_DAY", default=20)
+# Image servers are slow: the read timeout of one image request (seconds).
+IMAGE_TIMEOUT_READ = env.int("IMAGE_TIMEOUT_READ", default=180)
+# The path under a row's base_url the OpenAI-compatible adapter posts to:
+# the OpenAI shape `images/generations` (a local image server), except rows
+# named here. OpenRouter documents `POST /api/v1/images` (same request and
+# response shape; fixture ai_core/tests/fixtures/openrouter_images.json).
+IMAGE_ENDPOINT_PATHS = {"openrouter-image": "images"}
+if not 1 <= IMAGE_MAX_PER_DAY <= 1000:
+    raise ImproperlyConfigured("IMAGE_MAX_PER_DAY must be between 1 and 1000.")
+if not 1 <= IMAGE_MAX_BYTES <= 32 * 1024 * 1024:
+    raise ImproperlyConfigured("IMAGE_MAX_BYTES must be between 1 byte and 32 MB.")
 
 # --- Pre-send compression stage (Phase 8B branch 6, brief D11) ---
 # `ai_core/compression.py`: shortens long prior assistant replies through
@@ -720,7 +920,7 @@ VOICE_TTS_ROUTES = {
         "voice": env("VOICE_TTS_ROUTE_TR_VOICE", default="tr_TR-dfki-medium"),
     },
     "en": {
-        "provider": env("VOICE_TTS_ROUTE_EN_PROVIDER", default="voice-tts-local"),
+        "provider": env("VOICE_TTS_ROUTE_EN_PROVIDER", default="voice-tts-local-en"),
         "voice": env("VOICE_TTS_ROUTE_EN_VOICE", default="en_US-lessac-medium"),
     },
 }
@@ -736,6 +936,17 @@ VOICE_TTS_PROVIDER_PARAMS = {
 # A5: `voice.VoiceTurnTrace` rows (stage timings only) are pruned daily
 # after this many days (config/celery.py).
 VOICE_TRACE_RETENTION_DAYS = env.int("VOICE_TRACE_RETENTION_DAYS", default=30)
+# --- Turkish evaluation set (Phase 6 branch 3a, brief A4/A5) ---
+# `manage.py voice_eval`. The owner's recordings live OUTSIDE the repo
+# (biometric data) in a mode-0700 directory; only the manifest
+# (`docs/voice/eval-manifest.md`: file names, sha256, reference text,
+# condition) is committed. Result files (0600) and the latency baseline are
+# written outside the repo too.
+VOICE_EVAL_SET_DIR = env("VOICE_EVAL_SET_DIR", default="~/FridayEval/asr")
+VOICE_EVAL_RESULTS_DIR = env("VOICE_EVAL_RESULTS_DIR", default="~/FridayEval/results")
+VOICE_EVAL_BASELINE = env("VOICE_EVAL_BASELINE", default="~/FridayEval/latency-baseline.json")
+# Empty = `<repo>/docs/voice/eval-manifest.md` (BASE_DIR's parent).
+VOICE_EVAL_MANIFEST = env("VOICE_EVAL_MANIFEST", default="")
 # --- Live voice on the node (Phase 11 D3/D5) ---
 # Hard lifetime of a `node_voice` token (minted by the node secret, handed
 # to the voice child). Refused at boot above one hour: a leaked child
@@ -827,6 +1038,43 @@ VOICE_LIVE_SELFTEST_RESULT_PATH = env("VOICE_LIVE_SELFTEST_RESULT_PATH", default
 # its `conformance.lock`. Empty = `<repo>/node/friday-voice` next to the
 # backend; absent (the backend image ships no `node/`) = a warning.
 PREFLIGHT_FRIDAY_VOICE_DIR = env("PREFLIGHT_FRIDAY_VOICE_DIR", default="")
+# Phase 13 branch 7 (ADR-017, brief D14/D15): the home-server rows
+# (`check_home`). The two status files the host's backup and drill scripts
+# write (deploy/home/; deploy/docker/compose.home.yml binds them read-only
+# into web). Empty = the row warns (not configured); a configured path with
+# no readable file fails. Preflight reads only these files, never a dump.
+HOME_BACKUP_STATUS_PATH = env("HOME_BACKUP_STATUS_PATH", default="")
+HOME_RESTORE_DRILL_STATUS_PATH = env("HOME_RESTORE_DRILL_STATUS_PATH", default="")
+# `home_backup_fresh`: pass <= warn hours, warn up to fail hours, then fail.
+HOME_BACKUP_WARN_HOURS = env.int("HOME_BACKUP_WARN_HOURS", default=26)
+HOME_BACKUP_FAIL_HOURS = env.int("HOME_BACKUP_FAIL_HOURS", default=72)
+# `home_restore_drill_age`: pass <= warn days with `result: pass`, warn up to
+# fail days, then fail (or at once when the last drill failed).
+HOME_DRILL_WARN_DAYS = env.int("HOME_DRILL_WARN_DAYS", default=35)
+HOME_DRILL_FAIL_DAYS = env.int("HOME_DRILL_FAIL_DAYS", default=90)
+# The owner's attestation (ISO date) that the server's disk is LUKS
+# encrypted (runbook step 1); a container cannot see the host's disks.
+# Empty = `home_disk_encryption` warns.
+HOME_FDE_CONFIRMED_ON = env("HOME_FDE_CONFIRMED_ON", default="")
+# Phase 13b D1 (ADR-017 amendment 1): the host platform the owner DECLARES
+# (`linux` | `macos`; a container cannot tell Docker Desktop's or OrbStack's
+# Linux VM from a Linux host). `macos` = the interim server on the MacBook:
+# `home_server_platform` warns (Friday is down while the Mac sleeps) and
+# `home_disk_encryption` reads HOME_FDE_CONFIRMED_ON as the FileVault
+# attestation (always a warning there). Any other value fails the row.
+HOME_SERVER_PLATFORM = env("HOME_SERVER_PLATFORM", default="linux")
+# Phase 13b D2 (ADR-017 amendment 2): the NON-SECRET identifier of the
+# off-site restic repository (e.g. `s3:https://<account-id>.r2.
+# cloudflarestorage.com/<bucket>`, the host's RESTIC_REPOSITORY value, never
+# a key). Set = `home_backup_fresh` also requires the last backup's
+# recorded `repository` to equal it. Empty = the age rules only ("off-site
+# pending"). A value with userinfo (`@`) or a query (`?`) fails the row.
+HOME_BACKUP_OFFSITE_REPOSITORY = env("HOME_BACKUP_OFFSITE_REPOSITORY", default="")
+# Phase 13 closeout (brief D15): the `node/friday-node-linux` checkout
+# `linux_node_vendor` hashes against its `vendor.lock`. Empty =
+# `<repo>/node/friday-node-linux` next to the backend; absent (the backend
+# image ships no `node/`) = a warning.
+PREFLIGHT_LINUX_NODE_DIR = env("PREFLIGHT_LINUX_NODE_DIR", default="")
 
 # --- Knowledge/RAG (MVP 3) ---
 
@@ -946,6 +1194,22 @@ GOOGLE_MAIL_BODY_MAX_CHARS = env.int("GOOGLE_MAIL_BODY_MAX_CHARS", default=6000)
 HA_ALLOWED_DOMAINS = env.list("HA_ALLOWED_DOMAINS", default=[])
 # Wake-on-LAN targets; empty = `wake_on_lan.send_magic_packet` is refused.
 HA_WOL_ALLOWED_MACS = env.list("HA_WOL_ALLOWED_MACS", default=[])
+# Phase 13b (ADR-018, brief D6/D8): the direct-execute home media class.
+# Nothing is direct until the owner flags an entity on /connectors (and
+# branch 1c's executor is merged). The env kill switch turns every
+# would-be direct call back into an approval card, whatever the owner's
+# /connectors toggle says. Rate limits are direct calls per sliding minute
+# for the owner (global) and per entity; over a limit -> the card. 0
+# disables the class. `HA_DIRECT_VOLUME_MAX` is the initial owner maximum
+# for a direct `volume_set` (0..1; the owner changes it on /connectors).
+HA_DIRECT_MEDIA_KILL_SWITCH = env.bool("HA_DIRECT_MEDIA_KILL_SWITCH", default=False)
+HA_DIRECT_RATE_GLOBAL_PER_MINUTE = env.int("HA_DIRECT_RATE_GLOBAL_PER_MINUTE", default=30)
+HA_DIRECT_RATE_ENTITY_PER_MINUTE = env.int("HA_DIRECT_RATE_ENTITY_PER_MINUTE", default=10)
+HA_DIRECT_VOLUME_MAX = env.float("HA_DIRECT_VOLUME_MAX", default=0.6)
+if not 0.0 <= HA_DIRECT_VOLUME_MAX <= 1.0:
+    raise ImproperlyConfigured("HA_DIRECT_VOLUME_MAX must be between 0 and 1.")
+if HA_DIRECT_RATE_GLOBAL_PER_MINUTE < 0 or HA_DIRECT_RATE_ENTITY_PER_MINUTE < 0:
+    raise ImproperlyConfigured("HA_DIRECT_RATE_*_PER_MINUTE must be 0 or more (0 disables).")
 
 # --- Agent runtime (MVP 7) ---
 
@@ -1000,6 +1264,22 @@ AGENT_DISPATCH_RECOVERY_GRACE_SECONDS = env.int("AGENT_DISPATCH_RECOVERY_GRACE_S
 AGENT_APPROVAL_RESUME_RECOVERY_GRACE_SECONDS = env.int(
     "AGENT_APPROVAL_RESUME_RECOVERY_GRACE_SECONDS", default=60
 )
+
+# --- Delegate sub-agent (Phase 17 D7, ADR-021 decision 8) ---
+# `agent_delegate(task)`: a bounded child run (depth 1) that may call only
+# web_search / web_fetch / browser_read. At most this many reads, this many
+# gateway calls in total (planner calls + the one summary), this wall clock
+# in seconds before the summary, and this many prompt+completion tokens in
+# total (the cost budget: reads stop once it is spent). At most this many
+# delegates per workspace per day (one running per conversation, always).
+AGENT_DELEGATE_MAX_STEPS = env.int("AGENT_DELEGATE_MAX_STEPS", default=6)
+AGENT_DELEGATE_MAX_GATEWAY_CALLS = env.int("AGENT_DELEGATE_MAX_GATEWAY_CALLS", default=8)
+AGENT_DELEGATE_WALL_SECONDS = env.int("AGENT_DELEGATE_WALL_SECONDS", default=120)
+AGENT_DELEGATE_MAX_TOKENS = env.int("AGENT_DELEGATE_MAX_TOKENS", default=60000)
+AGENT_DELEGATE_PER_DAY = env.int("AGENT_DELEGATE_PER_DAY", default=20)
+# Each read result is cut to this many characters before it enters the
+# child's prompt (fenced), so six reads cannot blow the context window.
+AGENT_DELEGATE_READ_MAX_CHARS = env.int("AGENT_DELEGATE_READ_MAX_CHARS", default=4000)
 
 # --- Harness runner (Phase 2 branch 2, brief §2) ---
 
@@ -1253,10 +1533,28 @@ DEPLOY_PENDING_RECOVERY_GRACE_SECONDS = env.int("DEPLOY_PENDING_RECOVERY_GRACE_S
 
 # --- Telegram bot (MVP 9 §4) ---
 
-# Bot API token from @BotFather -- used only server-side by
-# integrations/telegram_client.py to call the Bot API. Never the same
-# value as TELEGRAM_WEBHOOK_SECRET below.
+# Bot API token from @BotFather -- the fallback when the credential vault
+# holds no `channel_telegram/bot_token` (Phase 16 D1); used only server-side
+# to call the Bot API. Never the same value as TELEGRAM_WEBHOOK_SECRET below.
 TELEGRAM_BOT_TOKEN = env("TELEGRAM_BOT_TOKEN", default="")
+# Phase 16 D3 (ADR-020 decision 6): `poll` (default) -- `manage.py
+# run_channels` long-polls getUpdates, nothing listens, and the webhook view
+# answers 404; `webhook` -- only for a future VPS: the webhook view accepts
+# Telegram's calls (secret header) and nothing polls.
+TELEGRAM_MODE = env("TELEGRAM_MODE", default="poll")
+if TELEGRAM_MODE not in ("poll", "webhook"):
+    raise ImproperlyConfigured("TELEGRAM_MODE must be 'poll' or 'webhook'.")
+
+# --- Signal channel (Phase 16 D5, ADR-020) ---
+# The local `signal-cli` daemon's base URL (`daemon --http`, JSON-RPC at
+# /api/v1/rpc): http:// on 127.0.0.1 / ::1 / localhost or the compose
+# service `signal-cli` only (the adapter refuses any other host). Empty =
+# the Signal adapter is not configured. Friday stores no Signal key: the
+# daemon holds the linked device (docs/runbooks/channels.md).
+SIGNAL_CLI_URL = env("SIGNAL_CLI_URL", default="")
+# Friday's own Signal number the daemon is linked as (E.164, e.g. +4915...;
+# a second account, not the owner's); sent to the daemon only, never logged.
+SIGNAL_ACCOUNT = env("SIGNAL_ACCOUNT", default="")
 
 # --- Proactive runs (Phase 12 D2-D5, ADR-016) ---
 # A probe slower than this is flagged in its run row and in preflight
@@ -1335,6 +1633,66 @@ SKILLS_PLAYBOOK_MAX_STEPS = env.int("SKILLS_PLAYBOOK_MAX_STEPS", default=12)
 SKILLS_PLAYBOOK_MIN_QUOTE_CHARS = env.int("SKILLS_PLAYBOOK_MIN_QUOTE_CHARS", default=8)
 # At most this many skill versions attached to one implementation job.
 SKILLS_ATTACH_MAX = env.int("SKILLS_ATTACH_MAX", default=5)
+# Phase 18 D2 (ADR-022): the static skill scanner refuses (`oversized`,
+# dangerous) any SKILL.md or reference with more than this many lines; the
+# byte caps stay the bundle reader's.
+SKILLS_SCAN_MAX_LINES = env.int("SKILLS_SCAN_MAX_LINES", default=2000)
+# Phase 18 D3: skill proposals from experience. The collector
+# (`assistant.tasks.collect_experience`, every 15 min) records a personal
+# web conversation of the owner's once it is idle this many minutes, not
+# private, with at least SKILLS_EXPERIENCE_MIN_TOOL_TURNS tool/read/delegate
+# turns: a bounded summary (the owner's own words, scrubbed, at most
+# SKILLS_EXPERIENCE_OWNER_TEXT_MAX_CHARS; Friday-made step names) -- never a
+# reply or tool output.
+SKILLS_EXPERIENCE_IDLE_MINUTES = env.int("SKILLS_EXPERIENCE_IDLE_MINUTES", default=30)
+SKILLS_EXPERIENCE_MIN_TOOL_TURNS = env.int("SKILLS_EXPERIENCE_MIN_TOOL_TURNS", default=2)
+SKILLS_EXPERIENCE_OWNER_TEXT_MAX_CHARS = env.int(
+    "SKILLS_EXPERIENCE_OWNER_TEXT_MAX_CHARS", default=4000
+)
+# The daily review (04:55) runs for a workspace with at least
+# SKILLS_EXPERIENCE_MIN_SOURCES unused sources and sends at most
+# SKILLS_EXPERIENCE_MAX_SOURCES (the most recent) to its one call.
+SKILLS_EXPERIENCE_MIN_SOURCES = env.int("SKILLS_EXPERIENCE_MIN_SOURCES", default=2)
+SKILLS_EXPERIENCE_MAX_SOURCES = env.int("SKILLS_EXPERIENCE_MAX_SOURCES", default=8)
+SKILLS_MAX_PENDING_EXPERIENCE = env.int("SKILLS_MAX_PENDING_EXPERIENCE", default=3)
+# Sources are deleted after this many days (`skills.tasks.prune`).
+SKILLS_EXPERIENCE_RETENTION_DAYS = env.int("SKILLS_EXPERIENCE_RETENTION_DAYS", default=30)
+# Phase 18 D4: `/öğren <url>` and "Dosyadan öğren" (knowledge skills). One
+# page's extracted text is read up to SKILLS_LEARN_SOURCE_MAX_CHARS (the
+# web_fetch opt-in cap, never a chat prompt); at most SKILLS_LEARN_PER_DAY
+# learn jobs per workspace in 24 h and SKILLS_MAX_PENDING_LEARN pending
+# learned versions. The job's source text is deleted when the job ends, or
+# after SKILLS_LEARN_TEXT_RETENTION_HOURS (`skills.tasks.prune`).
+SKILLS_LEARN_SOURCE_MAX_CHARS = env.int("SKILLS_LEARN_SOURCE_MAX_CHARS", default=40000)
+if not 1000 <= SKILLS_LEARN_SOURCE_MAX_CHARS <= 40000:
+    raise ImproperlyConfigured("SKILLS_LEARN_SOURCE_MAX_CHARS must be between 1000 and 40000.")
+SKILLS_LEARN_PER_DAY = env.int("SKILLS_LEARN_PER_DAY", default=5)
+SKILLS_MAX_PENDING_LEARN = env.int("SKILLS_MAX_PENDING_LEARN", default=3)
+SKILLS_LEARN_TEXT_RETENTION_HOURS = env.int("SKILLS_LEARN_TEXT_RETENTION_HOURS", default=24)
+# Phase 18 D5 (ADR-022 decision 4): `core.events` runs each subscriber after
+# commit in its own atomic block, under a PostgreSQL `statement_timeout` of
+# this many milliseconds; a handler that overruns it in wall-clock time is
+# logged `events.handler_slow`. Handlers do one indexed bookkeeping update.
+EVENTS_HANDLER_TIMEOUT_MS = env.int("EVENTS_HANDLER_TIMEOUT_MS", default=2000)
+if not 50 <= EVENTS_HANDLER_TIMEOUT_MS <= 30000:
+    raise ImproperlyConfigured("EVENTS_HANDLER_TIMEOUT_MS must be between 50 and 30000.")
+# Phase 18 D6 (ADR-022 decision 5): standing intents ("tell me when X
+# happens"). One-shot, event-scoped, notice only. An intent lives
+# INTENTS_DEFAULT_TTL_HOURS unless the owner picks another TTL (at most
+# INTENTS_MAX_TTL_HOURS); at most INTENTS_MAX_ACTIVE active intents per
+# workspace, and at most INTENTS_MAX_FIRED_PER_DAY intents fire per
+# workspace in a rolling 24 h (a flood guard on top of one-shot: a storm of
+# `nodes.came_online` reconnects can never fire more than that).
+INTENTS_DEFAULT_TTL_HOURS = env.int("INTENTS_DEFAULT_TTL_HOURS", default=168)
+INTENTS_MAX_TTL_HOURS = env.int("INTENTS_MAX_TTL_HOURS", default=720)
+if not 1 <= INTENTS_MAX_TTL_HOURS <= 720:
+    raise ImproperlyConfigured("INTENTS_MAX_TTL_HOURS must be between 1 and 720.")
+if not 1 <= INTENTS_DEFAULT_TTL_HOURS <= INTENTS_MAX_TTL_HOURS:
+    raise ImproperlyConfigured(
+        "INTENTS_DEFAULT_TTL_HOURS must be between 1 and INTENTS_MAX_TTL_HOURS."
+    )
+INTENTS_MAX_ACTIVE = env.int("INTENTS_MAX_ACTIVE", default=20)
+INTENTS_MAX_FIRED_PER_DAY = env.int("INTENTS_MAX_FIRED_PER_DAY", default=20)
 
 # A value WE choose and register with Telegram via `setWebhook`
 # (`manage.py register_telegram_webhook`) -- Telegram echoes it back on
@@ -1343,6 +1701,20 @@ SKILLS_ATTACH_MAX = env.int("SKILLS_ATTACH_MAX", default=5)
 # anything. Empty by default: an unconfigured secret must never match an
 # empty/missing header (fail closed, not fail open).
 TELEGRAM_WEBHOOK_SECRET = env("TELEGRAM_WEBHOOK_SECRET", default="")
+
+# Phase 16 D1: inbound turns per channel account per hour (on top of the
+# per-peer `chat` throttle); beyond it a message is dropped silently.
+CHANNEL_INBOUND_PER_HOUR = env.int("CHANNEL_INBOUND_PER_HOUR", default=60)
+# Messages from unknown senders per channel account per hour -- a budget of
+# their own, so a stranger flood never spends the paired peers' one.
+CHANNEL_STRANGER_PER_HOUR = env.int("CHANNEL_STRANGER_PER_HOUR", default=30)
+# Pairing-code notices sent per channel account per hour; beyond it an
+# unknown sender's request is still recorded but nothing is sent.
+CHANNEL_PAIRING_NOTICES_PER_HOUR = env.int("CHANNEL_PAIRING_NOTICES_PER_HOUR", default=10)
+# Phase 16 D7: approved `channel_send` messages per paired peer per 24 hours
+# (counted at request and again at send time; beyond it the card is refused
+# or its execution ends `rate_limited`).
+CHANNEL_SEND_PER_PEER_PER_DAY = env.int("CHANNEL_SEND_PER_PEER_PER_DAY", default=20)
 
 # Error tracking — active only when a DSN is configured.
 SENTRY_DSN = env("SENTRY_DSN", default="")
@@ -1365,3 +1737,144 @@ LOGGING = {
         "httpcore": {"level": "WARNING"},
     },
 }
+
+# --- Flows (Phase 14 D8, ADR-019 Proposed) ---
+# Static and runtime bounds of one flow definition / run.
+FLOWS_MAX_STEPS = env.int("FLOWS_MAX_STEPS", default=50)
+FLOWS_FOREACH_MAX_ITEMS = env.int("FLOWS_FOREACH_MAX_ITEMS", default=100)
+FLOWS_MAX_EXECUTED_STEPS = env.int("FLOWS_MAX_EXECUTED_STEPS", default=500)
+FLOWS_STEP_OUTPUT_MAX_BYTES = env.int("FLOWS_STEP_OUTPUT_MAX_BYTES", default=16384)
+FLOWS_RUN_OUTPUT_MAX_BYTES = env.int("FLOWS_RUN_OUTPUT_MAX_BYTES", default=262144)
+FLOWS_RUN_TIMEOUT_S = env.int("FLOWS_RUN_TIMEOUT_S", default=300)
+# Runs per workspace per rolling day; more is refused with 429.
+FLOWS_RUNS_PER_DAY = env.int("FLOWS_RUNS_PER_DAY", default=200)
+# ADR-019 decision 4: pending approval cards proposed by flows, per
+# workspace; a run that would exceed it fails (`card_limit`).
+FLOWS_MAX_PENDING_CARDS = env.int("FLOWS_MAX_PENDING_CARDS", default=5)
+# Branch 3: finished runs are deleted after this many days.
+FLOWS_RUN_RETENTION_DAYS = env.int("FLOWS_RUN_RETENTION_DAYS", default=30)
+# Branch 3 (ADR-019 decision 10): webhook triggers -- body cap, the replay
+# window of the signed timestamp, and accepted calls per flow per minute.
+FLOWS_WEBHOOK_MAX_BYTES = env.int("FLOWS_WEBHOOK_MAX_BYTES", default=65536)
+FLOWS_WEBHOOK_REPLAY_SECONDS = env.int("FLOWS_WEBHOOK_REPLAY_SECONDS", default=300)
+FLOWS_WEBHOOK_PER_MINUTE = env.int("FLOWS_WEBHOOK_PER_MINUTE", default=30)
+# The Fernet key (urlsafe base64, 32 bytes) that encrypts stored credentials
+# such as flow webhook secrets. Never in the database; back it up with the
+# age key. Empty = webhook secrets cannot be created.
+FRIDAY_CREDENTIAL_KEY = env("FRIDAY_CREDENTIAL_KEY", default="")
+# Phase 15 D2: the previous key during a rotation (values made with it still
+# decrypt until `manage.py rotate_credential_key` re-encrypts them).
+FRIDAY_CREDENTIAL_KEY_PREVIOUS = env("FRIDAY_CREDENTIAL_KEY_PREVIOUS", default="")
+# Phase 15 D3: declarative HTTP connectors. The User-Agent every request
+# sends (public APIs such as Wikimedia ask for a descriptive one; add a
+# contact if you like -- never set by Friday to the owner's name or email)
+# and calls per connector per minute (shared across workspaces).
+FRIDAY_HTTP_USER_AGENT = env(
+    "FRIDAY_HTTP_USER_AGENT", default="FridayOS/1.0 (self-hosted personal assistant)"
+)
+CONNECTOR_HTTP_PER_MINUTE = env.int("CONNECTOR_HTTP_PER_MINUTE", default=30)
+# Branch 5: drafts the assistant may write per workspace per day (each is
+# one `flows.draft` gateway call); more is refused with 429.
+FLOWS_DRAFTS_PER_DAY = env.int("FLOWS_DRAFTS_PER_DAY", default=20)
+
+# --- Web search (Phase 17 D2, ADR-021) ---
+# The `web` connector's `web_search` read asks a local SearXNG sidecar
+# (compose profile `search`, off by default). Only http:// on loopback or
+# the compose service `searxng` is accepted (the Signal D5 rule): any other
+# host would carry every search query somewhere the owner did not choose.
+WEB_SEARCH_URL = env("WEB_SEARCH_URL", default="http://searxng:8080")
+try:
+    sidecar_base_url(WEB_SEARCH_URL, service="searxng", default_port=8080)
+except SidecarUrlRefused as exc:
+    raise ImproperlyConfigured(
+        f"WEB_SEARCH_URL must be http:// on loopback or the `searxng` service ({exc})."
+    ) from None
+# The search backend: only `searxng` in v1. A keyed provider (Brave, Tavily
+# through the credential vault) is deferred; adding one is a reviewed change.
+WEB_SEARCH_PROVIDER = env("WEB_SEARCH_PROVIDER", default="searxng")
+if WEB_SEARCH_PROVIDER not in ("searxng",):
+    raise ImproperlyConfigured("WEB_SEARCH_PROVIDER must be 'searxng'.")
+# Searches per workspace per hour (fixed window; more fail `rate_limited`).
+WEB_SEARCH_PER_HOUR = env.int("WEB_SEARCH_PER_HOUR", default=60)
+if WEB_SEARCH_PER_HOUR < 1:
+    raise ImproperlyConfigured("WEB_SEARCH_PER_HOUR must be at least 1.")
+# One search's deadline in seconds (SearXNG's own engine timeouts are
+# shorter; deploy/searxng/settings.yml).
+WEB_SEARCH_TIMEOUT_SECONDS = env.int("WEB_SEARCH_TIMEOUT_SECONDS", default=10)
+
+# --- Web fetch (Phase 17 D3, ADR-021) ---
+# The `web` connector's `web_fetch` read: one guarded GET of a public page
+# (caps and URL rules are code, pinned in `connectors/bridges/web_fetch.py`).
+# Fetches per workspace per hour (fixed window; more fail `rate_limited`,
+# and a cache outage refuses).
+WEB_FETCH_PER_HOUR = env.int("WEB_FETCH_PER_HOUR", default=60)
+if WEB_FETCH_PER_HOUR < 1:
+    raise ImproperlyConfigured("WEB_FETCH_PER_HOUR must be at least 1.")
+
+# --- Browser (Phase 17 D4, ADR-021 decision 6) ---
+# The `browser` connector's async reads ask the `browser` sidecar (compose
+# profile `browser`, off by default) over the internal `browser` network;
+# the browser's only way out is the `egress-proxy` sidecar, which enforces
+# the owner allowlist per call. Both URLs: http:// on loopback or their own
+# compose service only (the Signal D5 rule).
+BROWSER_URL = env("BROWSER_URL", default="http://browser:8080")
+try:
+    sidecar_base_url(BROWSER_URL, service="browser", default_port=8080)
+except SidecarUrlRefused as exc:
+    raise ImproperlyConfigured(
+        f"BROWSER_URL must be http:// on loopback or the `browser` service ({exc})."
+    ) from None
+BROWSER_PROXY_URL = env("BROWSER_PROXY_URL", default="http://egress-proxy:3128")
+try:
+    sidecar_base_url(BROWSER_PROXY_URL, service="egress-proxy", default_port=3128)
+except SidecarUrlRefused as exc:
+    raise ImproperlyConfigured(
+        f"BROWSER_PROXY_URL must be http:// on loopback or the `egress-proxy` service ({exc})."
+    ) from None
+# Shared secrets, env only (`make secrets`), set for the worker and their
+# own sidecar only (compose): the browser service's bearer and the proxy's
+# call-registration bearer. Empty -> the browser reads fail `not_configured`.
+BROWSER_SERVICE_TOKEN = env("BROWSER_SERVICE_TOKEN", default="")
+BROWSER_PROXY_TOKEN = env("BROWSER_PROXY_TOKEN", default="")
+# One browser call's deadline in seconds (the shape caps it at 30).
+BROWSER_TIMEOUT_SECONDS = env.int("BROWSER_TIMEOUT_SECONDS", default=30)
+if not 1 <= BROWSER_TIMEOUT_SECONDS <= 30:
+    raise ImproperlyConfigured("BROWSER_TIMEOUT_SECONDS must be between 1 and 30.")
+# Browser calls per workspace per hour (fixed window; more fail
+# `rate_limited`, and a cache outage refuses).
+BROWSER_PER_HOUR = env.int("BROWSER_PER_HOUR", default=30)
+if BROWSER_PER_HOUR < 1:
+    raise ImproperlyConfigured("BROWSER_PER_HOUR must be at least 1.")
+
+# --- Code sandbox (Phase 17 D8, ADR-021 decision 9) ---
+# An approved `code_run` card runs once in the `code-runner` sidecar
+# (compose profile `sandbox`, off by default) over the internal `sandbox`
+# network -- no route out. Only the worker calls it. URL: http:// on
+# loopback or the `code-runner` service only. Caps (code size, input size,
+# output, CPU, memory, wall clock) are code (`sandbox.code_run`,
+# `sandbox/docker/code_runner.py`), not settings.
+CODE_RUNNER_URL = env("CODE_RUNNER_URL", default="http://code-runner:8080")
+try:
+    sidecar_base_url(CODE_RUNNER_URL, service="code-runner", default_port=8080)
+except SidecarUrlRefused as exc:
+    raise ImproperlyConfigured(
+        f"CODE_RUNNER_URL must be http:// on loopback or the `code-runner` service ({exc})."
+    ) from None
+# The runner's bearer, env only (`make secrets`), set for the worker and the
+# sidecar only (compose). Empty -> `code_run` cards are refused
+# `not_configured` and the preflight row reports the sandbox off.
+CODE_RUNNER_TOKEN = env("CODE_RUNNER_TOKEN", default="")
+
+# --- Friday as an MCP server (Phase 17 D9, ADR-021 decision 10) ---
+# One Streamable HTTP endpoint, `POST /api/v1/mcp`, on the existing web port
+# (127.0.0.1:8001 only), for a local coding agent (Claude Code, Codex).
+# Off by default: the route answers 404 until the owner turns it on.
+MCP_SERVER_ENABLED = env.bool("MCP_SERVER_ENABLED", default=False)
+# Per `mcp` token, fail-closed (`parse_rate` format).
+MCP_RATE = env("MCP_RATE", default="60/min")
+# Hard lifetime cap of an `mcp` token (also its default lifetime).
+MCP_TOKEN_MAX_TTL_DAYS = env.int("MCP_TOKEN_MAX_TTL_DAYS", default=90)
+# Size cap of one tool result's text handed back to the MCP client.
+MCP_RESULT_MAX_CHARS = env.int("MCP_RESULT_MAX_CHARS", default=16000)
+# At most this many pending `mcp`-origin cards per workspace.
+MCP_MAX_PENDING_CARDS = env.int("MCP_MAX_PENDING_CARDS", default=10)

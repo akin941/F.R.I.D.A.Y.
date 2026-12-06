@@ -3,7 +3,7 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { apiGetJson, apiPatchJson } from "@/lib/api-client";
 import { queryKeys } from "@/lib/query/keys";
-import type { ApiConversation, ApiMessage } from "@/types/api";
+import type { ApiConversation, ApiMessage, ApiSessionSearchResponse } from "@/types/api";
 
 /**
  * Chat data on the query layer (Phase 4 branch 4). No polling: the list
@@ -52,5 +52,35 @@ export function useUpdateConversation(workspaceId: string) {
         (prev) => prev?.map((c) => (c.id === updated.id ? updated : c)),
       );
     },
+  });
+}
+
+/** Phase 17 D6: the shortest query the search box sends, after trimming. */
+export const SESSION_SEARCH_MIN_CHARS = 2;
+/** The backend's own cap (`assistant.search.QUERY_MAX_CHARS`). */
+export const SESSION_SEARCH_MAX_CHARS = 200;
+
+export function fetchSessionSearch(
+  workspaceId: string,
+  q: string,
+): Promise<ApiSessionSearchResponse> {
+  const params = new URLSearchParams({ q, workspace: workspaceId });
+  return apiGetJson<ApiSessionSearchResponse>(`/api/assistant/search?${params.toString()}`);
+}
+
+/**
+ * Search the caller's own conversations in `workspaceId` (Phase 17 D6).
+ * Disabled until the trimmed query has `SESSION_SEARCH_MIN_CHARS`; the
+ * caller debounces `q`. No retry: a 429 (the `chat` throttle) should
+ * surface, not be hammered.
+ */
+export function useSessionSearch(workspaceId: string, q: string) {
+  const query = q.trim();
+  return useQuery({
+    queryKey: queryKeys.conversationSearch(workspaceId, query),
+    queryFn: () => fetchSessionSearch(workspaceId, query),
+    enabled: query.length >= SESSION_SEARCH_MIN_CHARS,
+    retry: false,
+    staleTime: 30_000,
   });
 }

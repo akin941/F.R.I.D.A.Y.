@@ -1,0 +1,124 @@
+# Runbook — flows (Phase 14)
+
+A flow is an owner-authored automation: a JSON definition of steps (read,
+transform, foreach, notify, llm, approval) and one trigger (manual,
+schedule, webhook). A version is immutable. It runs **unattended** (on its
+schedule or webhook) only after the owner approved that exact version by
+the sha256 and the allowlist hash shown on its review, and only inside that
+allowlist (ADR-019). Every write goes through an approval card the owner
+decides; a flow never sends, deletes or deploys on its own.
+
+> **Phase 19 (ADR-023):** `make preflight` / `manage.py preflight` now
+> calls only local and fake provider rows; every cloud provider row prints
+> `WARN  provider:<name>  owner step: cloud call skipped` (never a go/no-go
+> failure). A step below that needs a cloud row's PASS runs
+> `make preflight-owner` (owner only, on a terminal: `FRIDAY_OWNER_PROBE=1`
+> plus a typed `yes`).
+
+Sources: `docs/adr/ADR-019-owner-approved-flows.md` (decisions 1–10),
+`docs/prompts/phase-14-flows/brief.md` (D1–D10),
+`docs/prompts/phase-14-flows/flows-draft.md` (the drafter's prompt).
+
+## What runs where
+
+| Piece | Where | What it may do |
+|---|---|---|
+| `/flows`, `/flows/<id>`, `/flows/runs/<id>` | the owner's browser (web channel, owner only) | write a definition or ask Friday for a draft, save drafts, review and approve a version, retire it, run by hand, turn a flow on/off, issue a webhook secret, cancel a run |
+| `flows.draft` (purpose, tier `mid`) | one call per "Taslak yaz" | turns the owner's words into a draft shown in the editor; never saves; `FLOWS_DRAFTS_PER_DAY` (20) |
+| `flows.tasks.execute_run` | worker | a manual run (attended, web channel) or an unattended run (flow channel, the approved allowlist only) |
+| `flows.tasks.tick` | worker beat, every 60 s | fails runs stuck `running` or `queued` past twice `FLOWS_RUN_TIMEOUT_S` (`timeout`), resumes runs whose card was decided but whose resume was lost, then starts due schedules (a start more than 2 min late is skipped, never caught up) |
+| `flows.tasks.prune` | worker beat, daily | deletes finished runs older than `FLOWS_RUN_RETENTION_DAYS` (30) and flows trashed more than `TRASH_RETENTION_DAYS` (30) ago |
+| HUD `flows` line | `/hud` | counts of enabled flows, live, waiting and recently failed runs, the next start, the latest run's status and code; read-only |
+| `POST /api/v1/flows/hooks/<id>` | the backend on this Mac only (Caddy exposes no hooks path) | starts the approved version of a webhook flow when the HMAC signature checks out |
+| `flows.llm` (purpose, tier `cheap`) | inside a run | one call per `llm` step; personal-data (local) providers only; the `flows` budget |
+
+## 1. First flow (owner step)
+
+1. `/flows` → **Friday'e tarif et**: describe it in a sentence and press
+   **Taslak yaz**, or write the JSON yourself under **Yeni akış**.
+2. Fix any problem listed (path + reason), give it a name, **Taslak olarak
+   kaydet**. The flow opens on its page as v1, a draft.
+3. **Çalıştır** runs the latest draft by hand while you are there (web
+   channel, like a chat turn). Check the run page: notifications, each
+   step's output (scrubbed and size-capped), the error code if any.
+4. **İncele ve onayla** on the draft: the list shows everything the flow
+   may do unattended (read tools, approval cards it may open, the model
+   call, notifications). A problem (`unpinned_scope`,
+   `unpinned_destination`, `unknown_tool`, `not_unattended`) blocks
+   approval: a scope or destination argument must be a literal, and a read
+   tool must be opted into the `flow` channel. **Onayla** approves exactly
+   what you saw; if anything changed meanwhile, the server answers with a
+   conflict and you review again.
+
+Editing creates a new draft; the approved version keeps running until you
+approve the new one. **Emekliye ayır** stops an approved version for good.
+**Kapat** stops every trigger without retiring anything; **Aç** resumes from
+the next future occurrence (no catch-up).
+
+## 2. Webhook trigger (owner step)
+
+1. Set `FRIDAY_CREDENTIAL_KEY` in `.env` once (a Fernet key; back it up
+   with the age key — losing it makes every stored secret unreadable):
+
+   ```bash
+   python -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())"
+   ```
+
+   Then `make up-local-tls` (or restart `web` and `worker`).
+2. Approve a version whose trigger is `{"kind": "webhook"}`.
+3. Flow page → **Webhook** → **Sır oluştur**. The secret is shown once;
+   store it in the caller (for example a local n8n credential). A new
+   secret invalidates the old one; **Sırrı kaldır** refuses every call.
+4. The caller sends `POST http://127.0.0.1:8001/api/v1/flows/hooks/<flow id>`
+   with a JSON object body (≤ 64 KB), `X-Friday-Timestamp: <unix seconds>`
+   and `X-Friday-Signature: <hex HMAC-SHA256 of "<timestamp>.<raw body>">`.
+   A timestamp older than 5 min, a replayed signature, an unknown flow or
+   no secret all get the same `401`; more than 30 calls a minute get `429`.
+   The body reaches the run only as untrusted `input`.
+
+## 3. Limits and settings
+
+`FLOWS_MAX_STEPS` 50, `FLOWS_FOREACH_MAX_ITEMS` 100,
+`FLOWS_MAX_EXECUTED_STEPS` 500, `FLOWS_STEP_OUTPUT_MAX_BYTES` 16384,
+`FLOWS_RUN_OUTPUT_MAX_BYTES` 262144, `FLOWS_RUN_TIMEOUT_S` 300,
+`FLOWS_RUNS_PER_DAY` 200 (per workspace), `FLOWS_MAX_PENDING_CARDS` 5,
+`FLOWS_DRAFTS_PER_DAY` 20, `AI_BUDGET_FLOWS_MONTHLY_USD` 3 /
+`AI_BUDGET_FLOWS_DAILY_USD` 0.25 (the `flows` budget row is owner-editable
+in the admin after the first migration). All in `.env.example`.
+
+## 4. Health — `manage.py preflight`
+
+| Row | Fail / warn means | Fix |
+|---|---|---|
+| `flows_ai` | a purpose has no tier, budget or prompt | `uv run python manage.py seed_ai_defaults` |
+| `flows_beat` | the tick or prune is not on the worker beat | check `config/celery.py`, restart `beat` |
+| `flows_credential_key` | warn: no key and no stored secret (webhooks unavailable); fail: secrets stored but no key, a malformed key, or a stored secret the key cannot read (one log warning per unreadable secret) | set the key (the one that made the secrets, if you still have it); otherwise re-issue the listed flows' secrets |
+| `flows_schedules` | a scheduled flow has no next run, or it is > 10 min overdue | is `beat` running? turning the flow off and on recomputes it |
+| `flows_allowlists` | warn: the definition no longer matches its hash, or a tool changed since approval, so unattended runs refuse (`allowlist_drift`) | review and approve a new version |
+| `flows_recent_runs` | warn: failures in the last 24 h by code, or runs queued/running past the timeout | open the run page; the tick fails stuck runs as `timeout` past twice the timeout |
+
+Details carry purposes, closed codes, counts and flow id prefixes — never a
+flow name, definition, input or output.
+
+## 5. Error codes on a run
+
+`read_refused`, `read_failed`, `template_error`, `limit_exceeded`,
+`timeout`, `unattended_denied` (something outside the allowlist was tried
+and refused — it is in the audit log), `llm_unavailable`,
+`budget_exceeded`, `card_limit`, `card_refused`, `card_rejected`,
+`card_expired`, `allowlist_drift`, `not_approved`, `flow_disabled`,
+`internal`.
+
+## 6. Known limits (v1)
+
+- No connector is opted into the `flow` channel yet, so unattended runs
+  cannot read real connectors; manual runs can (Phase 15 opts them in one
+  by one).
+- Internal-event triggers, step retries, the error flow, subflows and the
+  notices bridge are not built (ADR-019 decisions 5–6 deferrals).
+- Deleting a flow (**Sil** on its page) moves it to the trash (ADR-009): it
+  stops at once (off, no next run, live runs cancelled, a waiting card
+  withdrawn) and disappears from every list, trigger and webhook. **Geri
+  yükle** on `/trash` brings it back turned off. A trashed flow is not
+  part of a `purge_trash` request; the daily prune deletes it with its
+  versions and runs `TRASH_RETENTION_DAYS` (30) after it was trashed.

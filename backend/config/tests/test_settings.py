@@ -88,6 +88,27 @@ def test_prod_settings_fail_hard_without_each_required_variable(missing):
     assert missing in result.stderr
 
 
+@pytest.mark.parametrize("value", ["", "default", " default "])
+def test_prod_settings_refuse_reservations_on_the_default_alias(value):
+    env = {**PROD_ENV, "AI_RESERVATION_DB_ALIAS": value}
+    result = _run("import django; django.setup()", **env)
+    assert result.returncode != 0
+    assert "ImproperlyConfigured" in result.stderr
+    assert "AI_RESERVATION_DB_ALIAS" in result.stderr
+
+
+def test_prod_settings_keep_the_reservation_alias():
+    result = _run(
+        "import json, django; django.setup(); from django.conf import settings as s; "
+        "print(json.dumps([s.AI_RESERVATION_DB_ALIAS, sorted(s.DATABASES)]))",
+        **{**PROD_ENV, "AI_RESERVATION_DB_ALIAS": "ai_reservations"},
+    )
+    assert result.returncode == 0, result.stderr
+    alias, databases = json.loads(result.stdout.strip().splitlines()[-1])
+    assert alias == "ai_reservations"
+    assert databases == ["ai_reservations", "default"]
+
+
 def test_prod_settings_refuse_the_dev_fallback_secret_even_with_debug_env():
     from config.settings.base import DEV_FALLBACK_SECRET_KEY
 

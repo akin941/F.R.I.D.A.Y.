@@ -14,12 +14,21 @@ through `for_actor()`; another workspace's row is a 404.
 - `GET  /api/v1/skills/<id>` -- the skill and every version (full text)
 - `POST /api/v1/skills/<id>/versions` `{"text"}` -- an edit = a new version
 - `POST /api/v1/skills/<id>/archive`, `/restore`
-- `POST /api/v1/skills/versions/<id>/approve` `{"sha256"}`
+- `POST /api/v1/skills/versions/<id>/approve` `{"sha256", "acknowledged_scan"?}`
 - `POST /api/v1/skills/versions/<id>/edit-approve` `{"sha256", "text"}`
+
+Phase 18 D2: every version payload carries its latest `scan`. A text the
+scanner finds dangerous is 422 `skill.scan_dangerous` (with the findings;
+nothing inserted). Approving a `warn` version without its scan id is 409
+`skill.scan_unacknowledged` (`version_id`, `sha256`, `scan_id`, `scan`); a
+`warn` edit-approve answers the same 409 for the new pending version.
 - `POST /api/v1/skills/versions/<id>/reject` `{"sha256"?}`
 - `GET  /api/v1/skills/curator[?workspace=]` -- the latest curator run and
   its open archive suggestions (D16)
 - `POST /api/v1/skills/curator/dismiss` `{"run_id", "skill_id"}`
+- `GET  /api/v1/skills/learn[?workspace=]` -- the latest `/öğren` jobs
+- `POST /api/v1/skills/learn[?workspace=]` multipart `file` -- "Dosyadan
+  öğren": one UTF-8 `.md`/`.txt` becomes a learn job (Phase 18 D4)
 
 There is no delete (a 405) and no bulk endpoint: one item at a time.
 """
@@ -37,8 +46,13 @@ from rest_framework.views import APIView
 from core.api_errors import service_error_response
 from core.channels import request_channel
 from core.permissions import IsOwner, IsWebChannel
-from skills import selectors, services
-from skills.models import InstructionSkill, InstructionSkillVersion, SkillCuratorRun
+from skills import ports, selectors, services
+from skills.models import (
+    InstructionSkill,
+    InstructionSkillVersion,
+    SkillCuratorRun,
+    SkillLearnJob,
+)
 from skills.probes import open_archive_suggestions
 from skills.serializers import (
     STATUSES,
@@ -48,6 +62,9 @@ from skills.serializers import (
     RejectSerializer,
     SkillTextSerializer,
     curator_run_payload,
+    learn_job_payload,
+    report_payload,
+    scan_payload,
     skill_detail,
     skill_summary,
     suggestion_payload,
@@ -80,9 +97,33 @@ def _not_found():
     return Response(status=status.HTTP_404_NOT_FOUND)
 
 
+def _unacknowledged(version, scan):
+    """409 `skill.scan_unacknowledged`: the version (pending, kept) and the
+    scan id the owner must acknowledge on approve."""
+    exc = services.SkillScanUnacknowledged(version=version, scan=scan)
+    response = service_error_response(exc, status.HTTP_409_CONFLICT)
+    response.data.update(
+        {
+            "version_id": str(version.pk),
+            "sha256": version.content_sha256,
+            "scan_id": str(scan.pk),
+            "scan": scan_payload(scan),
+        }
+    )
+    return response
+
+
 def _error(exc):
     if isinstance(exc, services.SkillPermissionDenied):
         return service_error_response(exc, status.HTTP_403_FORBIDDEN)
+    if isinstance(exc, services.SkillScanDangerous):
+        # Phase 18 D2: nothing was inserted; the owner sees why.
+        response = service_error_response(exc, status.HTTP_422_UNPROCESSABLE_ENTITY)
+        response.data["reason"] = exc.reason
+        response.data["scan"] = report_payload(exc.report)
+        return response
+    if isinstance(exc, services.SkillScanUnacknowledged):
+        return _unacknowledged(exc.version, exc.scan)
     response = service_error_response(exc, status.HTTP_400_BAD_REQUEST)
     reason = getattr(exc, "reason", "")
     if reason:
@@ -188,6 +229,119 @@ class SkillUploadView(APIView):
         return Response(version_payload(version), status=status.HTTP_201_CREATED)
 
 
+_LEARN_FILE_SUFFIXES = (".md", ".txt")
+
+
+def _learn_refusal(code):
+    """A refused learn upload as a closed error (Phase 18 D4)."""
+    if code in ("owner_required", "channel_forbidden"):
+        return _error(services.SkillPermissionDenied("Only the owner's web session.", code=code))
+    if code == "daily_cap":
+        return service_error_response(
+            services.SkillLearnLimit("The daily learn limit is reached."),
+            status.HTTP_429_TOO_MANY_REQUESTS,
+        )
+    return _error(
+        services.SkillLearnUnsupportedFile("Only a UTF-8 .md or .txt file of at most 1 MB.")
+    )
+
+
+def _learn_file_text(upload, max_bytes):
+    """The uploaded file's text (UTF-8, `.md`/`.txt`, no NUL), cut to
+    `SKILLS_LEARN_SOURCE_MAX_CHARS`: `(text, truncated)`, or None."""
+    name = (upload.name or "").strip()
+    if not name.lower().endswith(_LEARN_FILE_SUFFIXES) or upload.size > max_bytes:
+        return None
+    data = upload.read(max_bytes + 1)
+    if len(data) > max_bytes or b"\x00" in data:
+        return None
+    try:
+        text = data.decode("utf-8-sig")
+    except UnicodeDecodeError:
+        return None
+    limit = int(settings.SKILLS_LEARN_SOURCE_MAX_CHARS)
+    if not text.strip():
+        return None
+    return text[:limit], len(text) > limit
+
+
+class SkillLearnView(APIView):
+    """Phase 18 D4 -- "Dosyadan öğren" and the learn jobs' status.
+
+    - `GET  /api/v1/skills/learn[?workspace=]`: the workspace's latest learn
+      jobs (state, closed outcome, source labels/URLs and hashes; never the
+      text).
+    - `POST /api/v1/skills/learn[?workspace=]` multipart `file`: one UTF-8
+      `.md`/`.txt` (<= `SKILLS_BUNDLE_MAX_BYTES`, also on the body) becomes
+      a learn job (`skills.ports.start_learn`, `kind=file`); the result is a
+      pending knowledge skill the owner approves here like any other."""
+
+    permission_classes = _PERMISSIONS
+    parser_classes = [MultiPartParser, FormParser]
+    JOBS_SHOWN = 20
+
+    def get(self, request):
+        workspace = _workspace(request)
+        if not _owns(request, workspace):
+            return _not_found()
+        jobs = (
+            SkillLearnJob.objects.for_actor(request.user, workspace=workspace)
+            .select_related("version")
+            .order_by("-created_at")[: self.JOBS_SHOWN]
+        )
+        return Response(
+            {
+                "workspace": str(workspace.pk),
+                "limits": {
+                    "per_day": int(settings.SKILLS_LEARN_PER_DAY),
+                    "file_max_bytes": int(settings.SKILLS_BUNDLE_MAX_BYTES),
+                },
+                "jobs": [learn_job_payload(job) for job in jobs],
+            }
+        )
+
+    def post(self, request):
+        max_bytes = int(settings.SKILLS_BUNDLE_MAX_BYTES)
+        try:
+            declared = int(request.META.get("CONTENT_LENGTH") or 0)
+        except ValueError:
+            declared = 0
+        if declared > max_bytes + _BODY_OVERHEAD_BYTES:
+            # Refused before the body is parsed.
+            return _learn_refusal("too_large")
+        workspace = _workspace(request)
+        if workspace is None:
+            return _not_found()
+        upload = request.FILES.get("file")
+        if upload is None:
+            return Response(
+                {"detail": "A 'file' is required.", "code": "invalid"},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        read = _learn_file_text(upload, max_bytes)
+        if read is None:
+            return _learn_refusal("invalid")
+        text, truncated = read
+        try:
+            job = ports.start_learn(
+                workspace=workspace,
+                actor=request.user,
+                channel=request_channel(request),
+                kind=SkillLearnJob.Kind.FILE,
+                sources=[
+                    {
+                        "label": (upload.name or "").strip()[:200],
+                        "text": text,
+                        "sha256": ports.text_sha256(text),
+                        "truncated": truncated,
+                    }
+                ],
+            )
+        except ports.LearnRefused as exc:
+            return _learn_refusal(exc.code)
+        return Response(learn_job_payload(job), status=status.HTTP_202_ACCEPTED)
+
+
 class SkillDetailView(APIView):
     permission_classes = _PERMISSIONS
 
@@ -209,7 +363,9 @@ class SkillVersionCreateView(APIView):
         serializer = SkillTextSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
         try:
-            parsed = services.parse_text(serializer.validated_data["text"])
+            # Phase 18 D4: a learned skill's edit inherits its reference
+            # files verbatim (the editor shows the index only).
+            parsed = services.parse_owner_edit(serializer.validated_data["text"], skill=skill)
             version = services.propose_from_owner(
                 actor=request.user,
                 channel=request_channel(request),
@@ -267,6 +423,7 @@ class VersionApproveView(APIView):
                 channel=request_channel(request),
                 version=version,
                 expected_sha256=serializer.validated_data["sha256"],
+                acknowledged_scan=serializer.validated_data.get("acknowledged_scan"),
             )
         except (services.SkillServiceError, services.SkillPermissionDenied) as exc:
             return _error(exc)
@@ -292,6 +449,10 @@ class VersionEditApproveView(APIView):
             )
         except (services.SkillServiceError, services.SkillPermissionDenied) as exc:
             return _error(exc)
+        if isinstance(version, services.ScanAcknowledgementRequired):
+            # Phase 18 D2: a `warn` edit was stored `pending` (committed);
+            # the owner approves it with `acknowledged_scan`.
+            return _unacknowledged(version.version, version.scan)
         return Response(version_payload(version))
 
 

@@ -448,6 +448,14 @@ def cancel_agent(*, agent, actor):
         return locked  # idempotent no-op, already terminal
     locked.status = Agent.Status.CANCELLED
     locked.save(update_fields=["status", "updated_at"])
+    if locked.kind == Agent.Kind.DELEGATE:
+        # Phase 17 D7: a cancelled delegate child's follow-up wakes now
+        # (`cancelled`, a Friday template); the child's loop sees the
+        # status before its next call and stops.
+        from tools.registry import AsyncReadHandle, notify_async_read
+
+        handle = AsyncReadHandle(id=str(locked.pk), tool="agent_delegate")
+        transaction.on_commit(lambda: notify_async_read(handle))
     return locked
 
 
@@ -618,7 +626,9 @@ def recover_stale_agent_execution():
     step_cutoff = now - timedelta(seconds=settings.AGENT_STEP_RECOVERY_GRACE_SECONDS)
     stale_steps = list(
         AgentStep.objects.filter(
-            status=AgentStep.Status.RUNNING, updated_at__lt=step_cutoff
+            status=AgentStep.Status.RUNNING,
+            updated_at__lt=step_cutoff,
+            agent__kind=Agent.Kind.STANDARD,
         ).values_list("id", "agent_id")
     )
     reclaimed_steps = 0
@@ -633,7 +643,9 @@ def recover_stale_agent_execution():
         "agent_id", flat=True
     )
     stale_agent_ids = list(
-        Agent.objects.filter(status=Agent.Status.RUNNING, updated_at__lt=dispatch_cutoff)
+        Agent.objects.filter(
+            kind=Agent.Kind.STANDARD, status=Agent.Status.RUNNING, updated_at__lt=dispatch_cutoff
+        )
         .exclude(id__in=running_step_agent_ids)
         .values_list("id", flat=True)
     )

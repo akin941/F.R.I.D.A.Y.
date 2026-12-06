@@ -56,9 +56,9 @@ def _task(workspace, owner, title, *, due=None, status=Task.Status.OPEN):
 
 
 def _provider(name, capability=ModelProvider.Capability.CHAT, **kw):
+    kw.setdefault("provider_type", ModelProvider.ProviderType.FAKE)
     return ModelProvider.objects.create(
         name=name,
-        provider_type=ModelProvider.ProviderType.FAKE,
         capability=capability,
         model_id=f"{name}-model",
         **kw,
@@ -241,7 +241,12 @@ def test_tasks_section_honours_the_client_date(stream, owner, workspace):
 
 
 def test_cost_section_is_todays_workspace_usage(stream, workspace):
-    _usage(workspace, cost="0.020000")
+    cloud = _provider(
+        "cloud-chat",
+        provider_type=ModelProvider.ProviderType.OPENAI_COMPATIBLE,
+        base_url="https://api.example.test/v1",
+    )
+    _usage(workspace, cloud, cost="0.020000")
     _usage(workspace, success=False, cost="0.000000")
     old = _usage(workspace, cost="9.000000")
     ModelUsage.objects.filter(id=old.id).update(created_at=timezone.now() - timedelta(days=2))
@@ -251,6 +256,90 @@ def test_cost_section_is_todays_workspace_usage(stream, workspace):
     assert cost["input_tokens"] == 20
     assert cost["estimated_cost"] == "0.020000"
     assert cost["local_only"] is False
+
+
+def test_cost_section_counts_final_rows_as_calls_and_every_row_as_cost(stream, workspace):
+    """Phase 19 D2: a failed attempt is its own row -- its tokens and cost
+    are real spend, but it is not a call of its own."""
+    call_id = uuid.uuid4()
+    _usage(
+        workspace,
+        success=False,
+        cost="0.010000",
+        error_type="timeout",
+        call_id=call_id,
+        attempt=1,
+        is_final=False,
+    )
+    _usage(workspace, cost="0.020000", call_id=call_id, attempt=2, is_final=True)
+    _usage(workspace, success=False, error_type="no_provider")
+    cost = stream(workspace.id)[1]["cost"]
+    assert cost["calls"] == 2
+    assert cost["failed_calls"] == 1
+    assert cost["input_tokens"] == 30
+    assert cost["estimated_cost"] == "0.030000"
+
+
+def test_cost_local_only_is_locality_not_cost(stream, workspace):
+    """Phase 19 D3: a priced local row keeps the badge; an unpriced cloud
+    row (OpenRouter's `openrouter/auto` records cost 0) loses it."""
+    local = _provider(
+        "ollama-x",
+        provider_type=ModelProvider.ProviderType.OPENAI_COMPATIBLE,
+        base_url="http://host.docker.internal:11434/v1",
+        locality="local",
+    )
+    _usage(workspace, local, cost="0.500000")
+    assert stream(workspace.id)[1]["cost"]["local_only"] is True
+
+    cloud = _provider(
+        "openrouter-x",
+        provider_type=ModelProvider.ProviderType.OPENAI_COMPATIBLE,
+        base_url="https://openrouter.ai/api/v1",
+    )
+    _usage(workspace, cloud, cost="0")
+    assert stream(workspace.id)[1]["cost"]["local_only"] is False
+
+
+def test_cost_local_only_counts_a_failed_cloud_attempt(stream, workspace):
+    """A cloud primary that failed before a local fallback served still
+    sent the request off the Mac: the badge goes."""
+    local = _provider(
+        "ollama-y",
+        provider_type=ModelProvider.ProviderType.OPENAI_COMPATIBLE,
+        base_url="http://127.0.0.1:11434/v1",
+        locality="local",
+    )
+    cloud = _provider(
+        "cloud-y",
+        provider_type=ModelProvider.ProviderType.OPENAI_COMPATIBLE,
+        base_url="https://api.example.test/v1",
+    )
+    call_id = uuid.uuid4()
+    _usage(
+        workspace,
+        cloud,
+        success=False,
+        error_type="timeout",
+        call_id=call_id,
+        attempt=1,
+        is_final=False,
+    )
+    _usage(workspace, local, call_id=call_id, attempt=2, is_final=True)
+    assert stream(workspace.id)[1]["cost"]["local_only"] is False
+
+
+def test_cost_local_only_uses_the_locality_recorded_on_the_row(stream, workspace):
+    """The row records its provider's effective locality AT THE CALL; a
+    later edit of the row does not rewrite today's history."""
+    row = _provider(
+        "edited",
+        provider_type=ModelProvider.ProviderType.OPENAI_COMPATIBLE,
+        base_url="http://127.0.0.1:11434/v1",
+        locality="local",
+    )
+    _usage(workspace, row, context_report={"locality": "cloud"})
+    assert stream(workspace.id)[1]["cost"]["local_only"] is False
 
 
 # --- health panel ---
@@ -281,6 +370,52 @@ def test_health_provider_states(stream, workspace, owner):
     down_row = next(p for p in health["providers"] if p["name"] == "chat-down")
     assert down_row["last_call"]["error_type"] == "timeout"
     assert down_row["local"] is True
+
+
+def test_health_ignores_attempt_outcomes_that_are_not_the_providers_answer(stream, workspace):
+    """Phase 19 D2: `in_flight`, `lost`, `reservation_unavailable` and
+    `invalid_output` say nothing about whether the provider is up."""
+    provider = _provider("chat-a")
+    _usage(workspace, provider, success=True)
+    for error_type in ("in_flight", "lost", "reservation_unavailable", "invalid_output"):
+        _usage(workspace, provider, success=False, error_type=error_type, is_final=False)
+    row = stream(workspace.id)[1]["health"]["providers"][0]
+    assert row["status"] == "ok"
+
+
+def test_health_shows_a_failing_primary_even_when_the_fallback_served(stream, workspace):
+    primary = _provider("chat-primary", priority=1)
+    fallback = _provider("chat-fallback", priority=2)
+    call_id = uuid.uuid4()
+    _usage(
+        workspace,
+        primary,
+        success=False,
+        error_type="timeout",
+        call_id=call_id,
+        attempt=1,
+        is_final=False,
+    )
+    _usage(workspace, fallback, call_id=call_id, attempt=2, is_final=True)
+    states = {p["name"]: p["status"] for p in stream(workspace.id)[1]["health"]["providers"]}
+    assert states == {"chat-primary": "down", "chat-fallback": "ok"}
+
+
+def test_health_local_flag_is_locality(stream, workspace):
+    _provider(
+        "unpriced-cloud",
+        provider_type=ModelProvider.ProviderType.OPENAI_COMPATIBLE,
+        base_url="https://openrouter.ai/api/v1",
+    )
+    _provider(
+        "priced-local",
+        provider_type=ModelProvider.ProviderType.OPENAI_COMPATIBLE,
+        base_url="http://localhost:11434/v1",
+        locality="local",
+        input_price_per_mtok=Decimal("1"),
+    )
+    rows = {p["name"]: p["local"] for p in stream(workspace.id)[1]["health"]["providers"]}
+    assert rows == {"unpriced-cloud": False, "priced-local": True}
 
 
 def test_health_counts_system_rows_but_ignores_stale_ones(stream, workspace, settings):

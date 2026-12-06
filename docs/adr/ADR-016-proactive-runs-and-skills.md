@@ -9,6 +9,13 @@ Builds on ADR-001 (workspace axis), ADR-003 and its 2026-11-20 amendment
 decision 3 (gated actions are decided by the owner over the web),
 ADR-005/ADR-012 (learned content is proposed, never auto-promoted) and
 ADR-013 decision 6 (owner away = deny, for the node). Amends nothing.
+**Amended by ADR-019 (Proposed 2026-12-04):** decision 1's "no allow list"
+gains one narrow, computed exception — the effect allowlist of an
+owner-approved flow version.
+**Amended by ADR-022 (Proposed 2026-12-05):** decision 4 gains a static
+scanner run before any insert, with no override (a dangerous skill text is
+never stored), and learned (`/öğren`) references stay untrusted data after
+approval.
 
 ## Context
 Until Phase 12 every action Friday took started from something the owner

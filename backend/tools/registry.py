@@ -20,7 +20,18 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any
 
-from core.channels import CHANNEL_CLI, CHANNEL_NODE_VOICE, CHANNEL_WEB
+from core.channels import (
+    CHANNEL_CLI,
+    CHANNEL_FLOW,
+    CHANNEL_HOOK,
+    CHANNEL_KINDS,
+    CHANNEL_MCP,
+    CHANNEL_NODE,
+    CHANNEL_NODE_VOICE,
+    CHANNEL_OPENAI,
+    CHANNEL_WEB,
+)
+from core.unattended import current as unattended_current
 from core.unattended import deny_if_unattended
 
 
@@ -174,6 +185,19 @@ class ToolSpec:
     # A short Friday-authored label ("Ev yedeği") for the wake-route list;
     # empty = the tool name.
     label: str = ""
+    # ADR-019 decision 3 (Phase 14 branch 2c): the argument names that
+    # choose *where* a write goes (a recipient, a URL, a channel, a repo).
+    # A flow's approval step may fill them only with literals. `None`
+    # (default) fails closed: every argument is a destination field.
+    destination_fields: frozenset | None = None
+    # Phase 17 D5 (`browser_act`): the request origins (`ApprovalRequest.
+    # Origin` values) and request channels a card of this tool may be
+    # created with; `approvals.services.create_request` refuses any other
+    # before validation. `None` (default): no extra restriction. Narrowing
+    # only -- the generic rules (`user_invocable`, `proposable`, roles)
+    # still apply.
+    request_origins: frozenset | None = None
+    request_channels: frozenset | None = None
 
 
 @dataclass(frozen=True)
@@ -246,10 +270,26 @@ DATA_CLASSES = frozenset({DATA_CLASS_FIRM, DATA_CLASS_PERSONAL})
 # voice channel ("Hey Friday, bugün ne var?"); a manifest or `ReadToolSpec`
 # that omits `node_voice` still refuses it. `cli` (personal), `hook`,
 # `openai`, `telegram` and `node` stay refused.
+# ADR-019 (Phase 14 branch 2b): `flow` may be listed by a read tool that
+# opts into unattended flow runs; `run_read_tool` admits it only inside the
+# run's unattended context for a tool its approved allowlist names.
 READ_CHANNELS = {
-    DATA_CLASS_FIRM: frozenset({CHANNEL_WEB, CHANNEL_CLI, CHANNEL_NODE_VOICE}),
-    DATA_CLASS_PERSONAL: frozenset({CHANNEL_WEB, CHANNEL_NODE_VOICE}),
+    DATA_CLASS_FIRM: frozenset({CHANNEL_WEB, CHANNEL_CLI, CHANNEL_NODE_VOICE, CHANNEL_FLOW}),
+    DATA_CLASS_PERSONAL: frozenset({CHANNEL_WEB, CHANNEL_NODE_VOICE, CHANNEL_FLOW}),
 }
+
+# Channels no read may ever run over, whatever the data class (ADR-010
+# decision 4; Phase 16 D1 / ADR-020 extend it to every `channels` kind:
+# Telegram, Discord, Slack, Signal, email "may chat", never read). Checked at
+# registration on top of `READ_CHANNELS`, so widening `READ_CHANNELS` by
+# mistake still cannot open a read to them.
+# Phase 17 D9 (ADR-021 decision 10, amending ADR-010): the MCP channel too --
+# an external coding agent reads only the MCP server's own closed tools,
+# never a connector or any registered read tool.
+NO_READ_CHANNELS = frozenset(
+    {CHANNEL_OPENAI, CHANNEL_HOOK, CHANNEL_NODE, CHANNEL_MCP, *CHANNEL_KINDS}
+)
+assert not any(NO_READ_CHANNELS & allowed for allowed in READ_CHANNELS.values())
 
 
 class ReadToolError(Exception):
@@ -257,11 +297,55 @@ class ReadToolError(Exception):
     `code` is a closed-vocabulary token (e.g. `invalid_arguments`,
     `out_of_scope`, `not_available`, `timeout`, `tool_error`) -- never
     server or exception text. A tools-local type, like `ToolValidationError`,
-    so `assistant` can handle it without importing `connectors`."""
+    so `assistant` can handle it without importing `connectors`.
 
-    def __init__(self, code):
+    `reply` (Phase 13 D6): an optional Friday-authored text the turn answers
+    with instead of an error -- the "which PC" ask template ("Hangi
+    bilgisayar: MacBook mu, Masaüstü mü?") or a refusal naming the PC. Never
+    server, node or model text."""
+
+    def __init__(self, code, *, reply=""):
         self.code = code
+        self.reply = reply
         super().__init__(code)
+
+
+@dataclass(frozen=True)
+class ToolCallContext:
+    """What one chat turn knows about a tool call beyond its arguments
+    (Phase 13 D6), handed only to a `ReadToolSpec` with `accepts_context`:
+
+    - `source_text`: the owner's own message of the turn -- never connector,
+      transcript or node text (those are fenced data);
+    - `origin_node_id`: the node a `node_voice` turn was spoken to (the
+      token's `node_device_id`), else None;
+    - `input_mode`: `text` / `voice` / "" (unknown);
+    - `conversation_id` (Phase 17 D3): the chat turn's conversation, an
+      opaque string; "" outside a chat turn (a flow run, a CLI read). Web
+      reads scope their URL provenance by it (`connectors.web_provenance`).
+    - `message_id` (Phase 17 D7): the id the turn's own user message will
+      be saved under (fixed before the read starts, an opaque string); ""
+      outside a chat turn. A delegate child records it as its
+      `parent_message`.
+
+    In a flow run (Phase 17 D3) a spec with `flow_context` gets a context
+    whose `source_text` is the step's **literal** argument text -- what the
+    owner saved (and, unattended, approved), never a value a template
+    rendered from an earlier step's output -- and nothing else.
+
+    `result_max_chars` (Phase 18 D4): 0 (the default) is the normal read.
+    Only the `/öğren` learn path sets it (<= `SKILLS_LEARN_SOURCE_MAX_CHARS`,
+    40 000): `web_fetch` then fits its result to that size instead of
+    `CONNECTOR_RESULT_MAX_CHARS`, and `connectors.reads.perform_read`
+    returns the structured result uncut (`ReadResult.structured`, never a
+    text for a chat prompt)."""
+
+    source_text: str = ""
+    origin_node_id: str | None = None
+    input_mode: str = ""
+    conversation_id: str = ""
+    message_id: str = ""
+    result_max_chars: int = 0
 
 
 @dataclass(frozen=True)
@@ -288,6 +372,11 @@ class ReadResult:
     size: int = 0
     truncated: bool = False
     data_class: str = ""
+    # Phase 17 D4: Friday-authored references to something the read stored
+    # for the owner to see (`{"kind": "browser_capture", "id": "<uuid>"}`),
+    # never content and never part of a prompt: the follow-up copies them
+    # into the message's `connector_reads` bookkeeping for the chat to show.
+    attachments: tuple = ()
 
 
 @dataclass(frozen=True)
@@ -336,6 +425,20 @@ class ReadToolSpec:
     # A short Friday-authored label ("Sunucu durumu") for templates and
     # notices; empty = the tool name.
     label: str = ""
+    # Phase 13 D6: `execute` and `is_available` also take the optional
+    # keyword `context=` (a `ToolCallContext` or None). Off by default, so
+    # every other read tool's callables are called exactly as before.
+    accepts_context: bool = False
+    # Phase 17 D3: with `accepts_context`, the read may also run as a flow
+    # step; the flow engine then hands it the step's literal argument text
+    # as `ToolCallContext.source_text` (see `ToolCallContext`). Off: a
+    # context read is never offered to a flow (it needs a chat turn).
+    flow_context: bool = False
+    # ADR-019 decision 3: the argument names that choose *what* is read (a
+    # repository, a mailbox, a path). A flow may fill them only with
+    # literals. `None` (default) fails closed: every argument is a scope
+    # field.
+    scope_fields: frozenset | None = None
 
     @property
     def display_label(self) -> str:
@@ -396,6 +499,9 @@ def register_read_tool(spec: ReadToolSpec) -> None:
     channels = frozenset(spec.channels)
     if not channels:
         raise ValueError(f"{spec.name!r}: a read tool needs at least one channel.")
+    refused = channels & NO_READ_CHANNELS
+    if refused:
+        raise ValueError(f"{spec.name!r}: channels {sorted(refused)} are not allowed for any read.")
     widened = channels - READ_CHANNELS[spec.data_class]
     if widened:
         raise ValueError(
@@ -410,6 +516,8 @@ def register_read_tool(spec: ReadToolSpec) -> None:
         callable(spec.start_async) and callable(spec.fetch_async)
     ):
         raise ValueError(f"{spec.name!r}: an async read needs start_async and fetch_async.")
+    if spec.flow_context and not spec.accepts_context:
+        raise ValueError(f"{spec.name!r}: flow_context needs accepts_context.")
     _READ_REGISTRY[spec.name] = spec
 
 
@@ -429,24 +537,54 @@ def list_read_tool_names() -> list[str]:
     return sorted(_READ_REGISTRY)
 
 
-def list_read_tools(*, workspace, channel) -> list[ReadToolSpec]:
+def _is_available(spec: ReadToolSpec, workspace, context) -> bool:
+    if spec.accepts_context:
+        return spec.is_available(workspace, context=context)
+    return spec.is_available(workspace)
+
+
+def list_read_tools(*, workspace, channel, context=None) -> list[ReadToolSpec]:
     """The read tools the router may offer for one turn: those allowed over
     `channel` whose connector has an enabled binding in `workspace`. Both
     arguments are required -- there is no "any channel" or "any workspace"
-    listing. Sorted by name for a deterministic prompt/test ordering."""
+    listing. Sorted by name for a deterministic prompt/test ordering.
+    `context` (Phase 13 D6) reaches only the specs that accept it."""
+    if channel in NO_READ_CHANNELS:
+        return []
     return [
         spec
         for name, spec in sorted(_READ_REGISTRY.items())
-        if channel in spec.channels and spec.is_available(workspace)
+        if channel in spec.channels and _is_available(spec, workspace, context)
     ]
 
 
-def run_read_tool(spec: ReadToolSpec, *, workspace, actor, args, channel) -> ReadResult:
+def run_read_tool(
+    spec: ReadToolSpec, *, workspace, actor, args, channel, context=None
+) -> ReadResult:
     """Execute one read tool (Phase 12 D2). The only sanctioned call site of
     `ReadToolSpec.execute`: inside an unattended run the read is denied
     before the spec is touched (no network call, no audit row of its
-    own); outside one, the call is exactly `spec.execute(...)`."""
-    deny_if_unattended("read_tool")
+    own); outside one, the call is exactly `spec.execute(...)` -- plus
+    `context=` for a spec with `accepts_context` (Phase 13 D6)."""
+    deny_if_unattended("read_tool", subject=spec.name)
+    if channel in NO_READ_CHANNELS:
+        raise ReadToolError("channel_forbidden")
+    run_context = unattended_current()
+    if run_context is not None and run_context.allowed_effects and channel != CHANNEL_FLOW:
+        # Inside an allowlisted flow run every read goes over `flow`.
+        raise ReadToolError("channel_forbidden")
+    if channel == CHANNEL_FLOW:
+        # The flow channel exists only inside an unattended flow run whose
+        # allowlist names this tool -- the guard above has just let it
+        # through; outside any run it is refused here.
+        if run_context is None or ("read_tool", spec.name) not in run_context.allowed_effects:
+            raise ReadToolError("channel_forbidden")
+        if channel not in spec.channels:
+            raise ReadToolError("channel_forbidden")
+    if spec.accepts_context:
+        return spec.execute(
+            workspace=workspace, actor=actor, args=args, channel=channel, context=context
+        )
     return spec.execute(workspace=workspace, actor=actor, args=args, channel=channel)
 
 
@@ -460,13 +598,20 @@ def run_read_tool(spec: ReadToolSpec, *, workspace, actor, args, channel) -> Rea
 _ASYNC_LISTENERS: list[Callable[[AsyncReadHandle], None]] = []
 
 
-def start_async_read(spec: ReadToolSpec, *, workspace, actor, args, channel) -> AsyncReadHandle:
+def start_async_read(
+    spec: ReadToolSpec, *, workspace, actor, args, channel, context=None
+) -> AsyncReadHandle:
     """Start one async read (Phase 12 D11). Like `run_read_tool`, the only
     sanctioned call site of `ReadToolSpec.start_async`: inside an unattended
-    run it is denied before the spec is touched (no row, no dispatch)."""
+    run it is denied before the spec is touched (no row, no dispatch).
+    `context=` reaches only a spec with `accepts_context` (Phase 17 D3)."""
     deny_if_unattended("read_tool")
     if spec.mode != READ_MODE_ASYNC or spec.start_async is None:
         raise ReadToolError("not_available")
+    if spec.accepts_context:
+        return spec.start_async(
+            workspace=workspace, actor=actor, args=args, channel=channel, context=context
+        )
     return spec.start_async(workspace=workspace, actor=actor, args=args, channel=channel)
 
 

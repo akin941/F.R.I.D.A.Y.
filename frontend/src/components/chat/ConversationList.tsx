@@ -1,5 +1,6 @@
 "use client";
 
+import type { ReactNode } from "react";
 import { Lock, Plus } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { ErrorState } from "@/components/ui/error-state";
@@ -19,6 +20,8 @@ interface ConversationListProps {
   error?: unknown;
   onRetry?: () => void;
   disabled: boolean;
+  /** Phase 17 D6: the search box, shown under "Yeni sohbet". */
+  search?: ReactNode;
 }
 
 /**
@@ -44,14 +47,16 @@ export function ConversationList({
   error,
   onRetry,
   disabled,
+  search,
 }: ConversationListProps) {
   return (
     <div className="flex h-full min-h-0 flex-col">
-      <div className="p-2">
+      <div className="flex flex-col gap-2 p-2">
         <Button className="w-full" onClick={onNewChat} disabled={disabled}>
           <Plus aria-hidden />
           {tr.chat.newChat}
         </Button>
+        {search}
       </div>
       <nav aria-label={tr.chat.conversations} className={VIEW_SCROLL_ROOT}>
         <div className="flex flex-col gap-0.5 p-2">

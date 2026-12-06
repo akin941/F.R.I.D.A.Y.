@@ -62,6 +62,9 @@ DOMAIN_ERROR_CODES = frozenset(
         "approval.expired",
         "connector.permission_denied",
         "connector.invalid_transition",
+        # Phase 17 D4: the owner's browser allowlist.
+        "browser_host.invalid",
+        "browser_host.conflict",
         "agent.permission_denied",
         "agent.invalid_transition",
         "deploy.permission_denied",
@@ -70,6 +73,8 @@ DOMAIN_ERROR_CODES = frozenset(
         "harness.permission_denied",
         "harness.invalid_transition",
         "harness.skill_not_attachable",
+        # Phase 18 D4: a learned (knowledge) skill is never mounted.
+        "harness.knowledge_skill_not_attachable",
         # `github_open_pr` from a pushed job (Phase 5 branch 5).
         "harness.pull_request_not_ready",
         "harness.pull_request_exists",
@@ -110,12 +115,56 @@ DOMAIN_ERROR_CODES = frozenset(
         "skill.invalid_state",
         "skill.limit",
         "skill.name_mismatch",
+        # The static skill scanner (Phase 18 D2, ADR-022).
+        "skill.scan_dangerous",
+        "skill.scan_unacknowledged",
+        # Knowledge skills from `/öğren` (Phase 18 D4, ADR-022 decision 3).
+        "skill.knowledge_reference_changed",
+        "skill.learn_limit",
+        "skill.learn_unsupported_file",
+        # Standing intents (Phase 18 D6, ADR-022 decision 5).
+        "intent.invalid",
+        "intent.permission_denied",
+        "intent.subject_invalid",
+        "intent.limit",
+        "intent.invalid_transition",
+        "intent.draft_already_confirmed",
+        # The learning timeline (Phase 18 D7).
+        "journey.invalid",
+        "journey.permission_denied",
         # Wake-route aliases (Phase 12 branch 3, D8).
         "wake_alias.unknown_route",
         "wake_alias.invalid_length",
         "wake_alias.conflict",
         "wake_alias.limit",
+        # Rooms and node labels (Phase 13 branch 1, D2/D3).
+        "label.invalid",
+        "label.limit",
+        "label.conflict",
+        "label.unknown_room",
+        "room.in_use",
+        # The Home Assistant entity allowlist (Phase 13 branch 5, D11).
+        "ha_entity.invalid",
+        "ha_entity.not_allowed",
+        "ha_entity.conflict",
+        "ha_entity.read_failed",
+        # The credential vault and the owner's feeds (Phase 15 D2/D4).
+        "credential.invalid",
+        "credential.conflict",
+        "credential_key_missing",
+        "feed.invalid",
+        "feed.conflict",
+        # The direct media class (Phase 13b branch 1b, ADR-018 D5/D6).
+        "ha_entity.direct_not_allowed",
+        "ha_direct.invalid",
         "workspace.permission_denied",
+        # Channels (Phase 16 D1/D2/D8).
+        "channel.invalid",
+        "channel.permission_denied",
+        "channel.conflict",
+        "channel.pairing_not_pending",
+        "channel.pairing_code_mismatch",
+        "channel.pairing_locked",
     }
 )
 

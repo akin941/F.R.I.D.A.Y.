@@ -33,6 +33,24 @@ GitHub powers; treat every installation as a security decision.
 
 ## Runtime connectors: code manifests (Phase 5, ADR-010)
 
+Phase 15 D3: a public REST API may be a connector through a declarative
+HTTP bridge (ADR-010 amendment 2026-12-04): a `native` manifest whose
+module exports `HttpBridge(OPERATIONS)`; the twin fills the template's
+"Declarative HTTP bridge" section (hosts, projected fields, User-Agent,
+terms, rate limit, credentials).
+
+Phase 15 D2: secrets a connector needs beyond its sidecar env live in the
+credential vault (`connectors.Credential`): owner-web only, personal
+workspace, encrypted with `FRIDAY_CREDENTIAL_KEY` (rotation:
+`FRIDAY_CREDENTIAL_KEY_PREVIOUS` + `manage.py rotate_credential_key`),
+bound to one manifest name, never returned, logged or prompted; delete is
+the ADR-009 trash move. Preflight `connectors_credentials` checks every
+live value decrypts.
+
+Phase 15 D1: a sync read may be opted into unattended flow runs with
+`ToolPolicy.flow_read` (never manifest-wide, never a write or an async
+read). The opt-in is a widening: one reviewed commit with its twin.
+
 A connector Friday *calls at runtime* (an MCP server or a native bridge) is
 governed by code, not by configuration:
 

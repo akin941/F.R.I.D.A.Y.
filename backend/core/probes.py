@@ -49,6 +49,8 @@ DIGEST_SECTIONS = (
     "n8n",
     "followups",
     "skills",
+    # Phase 18 D6: standing intents that fired ("tell me when X happens").
+    "intents",
 )
 
 # D5: the closed set of notice/item links. `<id>` is an opaque id.
@@ -68,6 +70,9 @@ LINK_PATTERNS = (
     re.compile(rf"^/chat/{_ID}$"),
     re.compile(r"^/skills$"),
     re.compile(rf"^/skills/{_ID}$"),
+    # Phase 18 D6/D7: the learning timeline and one standing intent on it.
+    re.compile(r"^/journey$"),
+    re.compile(rf"^/journey/{_ID}$"),
 )
 
 MAX_ITEMS = 5
@@ -249,3 +254,41 @@ def data_class_of(workspace: Any) -> str:
     """The D1 data class of a workspace: `personal` for the personal
     workspace, `firm` for every other kind."""
     return DATA_CLASS_PERSONAL if getattr(workspace, "type", "") == "personal" else DATA_CLASS_FIRM
+
+
+# --- notice delivery (Phase 18 D6) ----------------------------------------
+
+# A notice probe reaches the owner only through the owner-enabled heartbeat
+# schedule (`proactive`). Apps that may not import `proactive` (the standing
+# intents) still need to *show* the owner whether their notices will be
+# delivered, so `proactive` registers this one read at startup:
+# `(workspace) -> bool` -- the heartbeat schedule is enabled and the
+# workspace is not paused. Typed `Any` so core imports no model.
+_NOTICE_DELIVERY: dict[str, Callable[[Any], bool]] = {}
+
+
+def register_notice_delivery(check: Callable[[Any], bool]) -> None:
+    """`proactive` only (its `ready()`): how to tell whether a workspace's
+    notice probes are delivered right now."""
+    if not callable(check):
+        raise ValueError("The notice delivery check must be callable.")
+    _NOTICE_DELIVERY["check"] = check
+
+
+def unregister_notice_delivery() -> None:
+    """Test-only."""
+    _NOTICE_DELIVERY.pop("check", None)
+
+
+def notice_delivery_enabled(workspace: Any) -> bool | None:
+    """True when the workspace's notices are delivered (the heartbeat is on
+    and not paused), False when they are not, None when no check is
+    registered or it failed (unknown -- callers show "unknown", never
+    "on")."""
+    check = _NOTICE_DELIVERY.get("check")
+    if check is None:
+        return None
+    try:
+        return bool(check(workspace))
+    except Exception:  # noqa: BLE001 -- a broken read is "unknown"
+        return None

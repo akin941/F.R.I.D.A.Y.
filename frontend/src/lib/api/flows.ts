@@ -1,0 +1,357 @@
+"use client";
+
+import type { ApiErrorBody } from "@/types/api";
+import {
+  ApiError,
+  apiDelete,
+  apiFetch,
+  apiGetJson,
+  apiPatchJson,
+  apiPostJson,
+  errorMessage,
+} from "@/lib/api-client";
+
+/**
+ * Owner-approved flows (Phase 14, ADR-019) over the same-origin BFF routes
+ * (`/api/flows*` -> backend `/api/v1/flows*`). Owner, web session only on
+ * the backend. A flow version is immutable; it runs unattended only after
+ * the owner approved it by the sha256 and allowlist hash they were shown.
+ */
+
+export type VersionStatus = "draft" | "approved" | "retired";
+export type RunStatus = "queued" | "running" | "waiting" | "succeeded" | "failed" | "cancelled";
+export type TriggerKind = "manual" | "schedule" | "webhook" | "event";
+export type StepStatus = "succeeded" | "failed" | "skipped";
+
+/** A version's trigger. Runs also carry `event` (a later trigger kind), so
+ * `TriggerKind` is wider than `FlowTrigger["kind"]` on purpose. */
+export interface FlowTrigger {
+  kind: "manual" | "schedule" | "webhook";
+  every_minutes?: number;
+  at?: string;
+  weekdays?: number[];
+}
+
+export interface FlowSummary {
+  id: string;
+  workspace: string;
+  name: string;
+  description: string;
+  enabled: boolean;
+  created_at: string;
+  updated_at: string;
+  next_run_at: string | null;
+  webhook_configured: boolean;
+  webhook_secret_set_at: string | null;
+  latest_version: { id: string; number: number; status: VersionStatus } | null;
+  approved_version: { id: string; number: number; trigger: FlowTrigger } | null;
+  deleted_at?: string | null;
+}
+
+export interface AllowlistEntry {
+  effect: string;
+  subject: string;
+  fingerprint?: string;
+}
+
+export interface FlowVersion {
+  id: string;
+  number: number;
+  status: VersionStatus;
+  sha256: string;
+  definition: Record<string, unknown>;
+  effect_allowlist: AllowlistEntry[] | null;
+  created_at: string;
+  approved_at: string | null;
+}
+
+export interface Problem {
+  path: string;
+  code: string;
+}
+
+export interface VersionReview extends FlowVersion {
+  review: {
+    sha256: string;
+    allowlist: AllowlistEntry[];
+    allowlist_hash: string;
+    problems: Problem[];
+    approvable: boolean;
+  };
+}
+
+export interface FlowRun {
+  id: string;
+  flow: string;
+  version: number;
+  trigger_kind: TriggerKind;
+  status: RunStatus;
+  error_code: string;
+  created_at: string;
+  started_at: string | null;
+  finished_at: string | null;
+  messages: string[];
+  step_count: number;
+}
+
+export interface FlowStepRun {
+  step_id: string;
+  path: string;
+  kind: string;
+  position: number;
+  status: StepStatus;
+  output: unknown;
+  output_truncated: boolean;
+  error_code: string;
+  duration_ms: number | null;
+}
+
+export interface FlowRunDetail extends FlowRun {
+  input: Record<string, unknown>;
+  steps: FlowStepRun[];
+}
+
+export interface WebhookSecret {
+  secret: string;
+  url: string;
+}
+
+export const VERSION_STATUS_LABELS: Record<VersionStatus, string> = {
+  draft: "Taslak",
+  approved: "Onaylı",
+  retired: "Emekli",
+};
+
+export const RUN_STATUS_LABELS: Record<RunStatus, string> = {
+  queued: "Sırada",
+  running: "Çalışıyor",
+  waiting: "Onay bekliyor",
+  succeeded: "Tamamlandı",
+  failed: "Başarısız",
+  cancelled: "İptal edildi",
+};
+
+export const STEP_STATUS_LABELS: Record<StepStatus, string> = {
+  succeeded: "Tamam",
+  failed: "Hata",
+  skipped: "Atlandı",
+};
+
+export const TRIGGER_LABELS: Record<TriggerKind, string> = {
+  manual: "Elle",
+  schedule: "Zamanlama",
+  webhook: "Webhook",
+  event: "Olay",
+};
+
+export const EFFECT_LABELS: Record<string, string> = {
+  read_tool: "Okuma aracı",
+  approval_request: "Onay kartı açar",
+  gateway: "Yapay zekâ çağrısı",
+  flow_notify: "Bildirim",
+};
+
+/** Turkish text for the backend's stable flow error and problem codes. */
+export const CODE_LABELS: Record<string, string> = {
+  read_refused: "Okuma aracı reddedildi",
+  read_failed: "Okuma başarısız oldu",
+  template_error: "Şablon hatası",
+  limit_exceeded: "Sınır aşıldı",
+  timeout: "Süre doldu",
+  unattended_denied: "Gözetimsiz çalışmada izin verilmeyen bir işlem engellendi",
+  internal: "İç hata",
+  llm_unavailable: "Yapay zekâ modeline ulaşılamadı",
+  budget_exceeded: "Bütçe aşıldı",
+  card_limit: "Bekleyen onay kartı sınırı doldu",
+  card_refused: "Onay kartı açılamadı",
+  allowlist_drift: "Kullandığı bir araç onaydan sonra değişti",
+  not_approved: "Onaylı sürüm yok",
+  flow_disabled: "Akış kapalı",
+  card_rejected: "Onay kartı reddedildi",
+  card_expired: "Onay kartının süresi doldu",
+  unpinned_scope: "Kapsam alanı sabit değil: bir girdi okunacak yeri değiştirebilir",
+  unpinned_destination: "Hedef alanı sabit değil: bir girdi işlemin hedefini değiştirebilir",
+  unknown_tool: "Bilinmeyen araç",
+  not_unattended: "Bu araç gözetimsiz akışlara açık değil",
+  unknown_trigger: "Bilinmeyen tetikleyici",
+  unknown_keys: "Bilinmeyen alan",
+  out_of_range: "İzin verilen aralığın dışında",
+  bad_time: "Saat SS:DD biçiminde olmalı",
+  bad_weekdays: "Günler 0 (Pazartesi) ile 6 arasında olmalı",
+  conflict: "Sürüm sen incelediğinden beri değişti; yeniden incele",
+  credential_key_missing: "Sunucuda FRIDAY_CREDENTIAL_KEY tanımlı değil",
+  throttled: "Günlük sınıra ulaşıldı; yarın yeniden dene",
+  draft_unusable: "Friday kullanılabilir bir taslak üretemedi; tarifi biraz daha açık yazmayı dene",
+  draft_unavailable: "Taslak için uygun bir yerel model ya da bütçe yok",
+  not_an_object: "Bir nesne olmalı",
+  required: "Zorunlu",
+  bad_id: "Geçersiz kimlik",
+  duplicate_id: "Bu kimlik zaten kullanılıyor",
+  unknown_kind: "Bilinmeyen adım türü",
+  unknown_operator: "Bilinmeyen karşılaştırma",
+  too_long: "Çok uzun",
+  too_deep: "Çok fazla iç içe döngü",
+  templates_not_allowed: "Burada şablon kullanılamaz",
+  approval_in_loop: "Onay adımı döngü içinde olamaz",
+  bad_field_name: "Geçersiz alan adı",
+};
+
+export function codeLabel(code: string): string {
+  return CODE_LABELS[code] ?? code;
+}
+
+/** A flow-specific code in Turkish when the server sent one, otherwise the
+ * shared catalog message (or `fallback`). */
+export function flowErrorMessage(err: unknown, fallback: string): string {
+  if (err instanceof ApiError) {
+    const code = (err.body as { code?: unknown }).code;
+    if (typeof code === "string" && code in CODE_LABELS) return `${CODE_LABELS[code]}.`;
+  }
+  return errorMessage(err, fallback);
+}
+
+const WEEKDAYS = ["Pzt", "Sal", "Çar", "Per", "Cum", "Cmt", "Paz"];
+
+/** A trigger in Turkish ("Her 15 dakikada", "Pzt, Çar 09:00", "Webhook"). */
+export function describeTrigger(trigger: FlowTrigger | null | undefined): string {
+  if (!trigger || trigger.kind === "manual") return "Elle";
+  if (trigger.kind === "webhook") return "Webhook";
+  if (typeof trigger.every_minutes === "number") return `Her ${trigger.every_minutes} dakikada`;
+  const days = trigger.weekdays ?? [0, 1, 2, 3, 4, 5, 6];
+  const dayText = days.length === 7 ? "Her gün" : days.map((d) => WEEKDAYS[d] ?? String(d)).join(", ");
+  return `${dayText} ${trigger.at ?? ""}`.trim();
+}
+
+/** The problems a 400 carried (`{"problems": [{path, code}]}`), if any. */
+export function problemsOf(err: unknown): Problem[] {
+  if (!(err instanceof ApiError)) return [];
+  const raw = (err.body as { problems?: unknown }).problems;
+  if (!Array.isArray(raw)) return [];
+  return raw.filter(
+    (p): p is Problem =>
+      typeof p === "object" && p !== null && typeof (p as Problem).path === "string" &&
+      typeof (p as Problem).code === "string",
+  );
+}
+
+export const NEW_FLOW_TEMPLATE = `{
+  "schema": 1,
+  "trigger": { "kind": "manual" },
+  "steps": [
+    { "id": "hello", "kind": "notify", "text": "Merhaba {{ input.name | default:\\"dünya\\" }}" }
+  ]
+}
+`;
+
+const ws = (workspaceId: string) => `workspace=${encodeURIComponent(workspaceId)}`;
+const id = (value: string) => encodeURIComponent(value);
+
+export function fetchFlows(workspaceId: string): Promise<{ flows: FlowSummary[] }> {
+  return apiGetJson(`/api/flows?${ws(workspaceId)}`);
+}
+
+export function createFlow(
+  workspaceId: string,
+  body: { name: string; description?: string; definition: unknown },
+): Promise<FlowSummary> {
+  return apiPostJson(`/api/flows?${ws(workspaceId)}`, body);
+}
+
+export interface FlowDraft {
+  name: string;
+  definition: Record<string, unknown>;
+  problems: Problem[];
+}
+
+/** One assistant draft from the owner's words (branch 5). Never saved. */
+export function draftFlow(workspaceId: string, request: string): Promise<FlowDraft> {
+  return apiPostJson(`/api/flows/draft?${ws(workspaceId)}`, { request });
+}
+
+export const DRAFT_REQUEST_MAX_CHARS = 2000;
+
+export function fetchFlow(flowId: string): Promise<FlowSummary> {
+  return apiGetJson(`/api/flows/${id(flowId)}`);
+}
+
+/** ADR-009: to the trash (reversible); purged after the retention window. */
+export function trashFlow(flowId: string): Promise<void> {
+  return apiDelete(`/api/flows/${id(flowId)}`);
+}
+
+export function fetchTrashedFlows(workspaceId: string): Promise<{ flows: FlowSummary[] }> {
+  return apiGetJson(`/api/flows/trash?${ws(workspaceId)}`);
+}
+
+export function restoreFlow(flowId: string): Promise<FlowSummary> {
+  return apiPostJson(`/api/flows/${id(flowId)}/restore`);
+}
+
+export function updateFlow(
+  flowId: string,
+  fields: Partial<Pick<FlowSummary, "name" | "description" | "enabled">>,
+): Promise<FlowSummary> {
+  return apiPatchJson(`/api/flows/${id(flowId)}`, fields);
+}
+
+export function fetchVersions(flowId: string): Promise<{ versions: FlowVersion[] }> {
+  return apiGetJson(`/api/flows/${id(flowId)}/versions`);
+}
+
+export function createVersion(flowId: string, definition: unknown): Promise<FlowVersion> {
+  return apiPostJson(`/api/flows/${id(flowId)}/versions`, { definition });
+}
+
+export function reviewVersion(flowId: string, versionId: string): Promise<VersionReview> {
+  return apiGetJson(`/api/flows/${id(flowId)}/versions/${id(versionId)}/review`);
+}
+
+export function approveVersion(
+  flowId: string,
+  versionId: string,
+  sha256: string,
+  allowlistHash: string,
+): Promise<FlowVersion> {
+  return apiPostJson(`/api/flows/${id(flowId)}/versions/${id(versionId)}/approve`, {
+    sha256,
+    allowlist_hash: allowlistHash,
+  });
+}
+
+export function retireVersion(flowId: string, versionId: string): Promise<FlowVersion> {
+  return apiPostJson(`/api/flows/${id(flowId)}/versions/${id(versionId)}/retire`);
+}
+
+export function fetchRuns(flowId: string): Promise<{ runs: FlowRun[] }> {
+  return apiGetJson(`/api/flows/${id(flowId)}/runs`);
+}
+
+/** Starts a manual run. The BFF forwards the backend's 202 without a body,
+ * so the caller reloads the run list. */
+export async function requestRun(flowId: string, input?: Record<string, unknown>): Promise<void> {
+  const response = await apiFetch(`/api/flows/${id(flowId)}/runs`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(input === undefined ? {} : { input }),
+  });
+  if (!response.ok) {
+    const body = (await response.json().catch(() => ({}))) as ApiErrorBody;
+    throw new ApiError(response.status, body);
+  }
+}
+
+export function fetchRun(runId: string): Promise<FlowRunDetail> {
+  return apiGetJson(`/api/flows/runs/${id(runId)}`);
+}
+
+export function cancelRun(runId: string): Promise<FlowRun> {
+  return apiPostJson(`/api/flows/runs/${id(runId)}/cancel`);
+}
+
+export function rotateWebhookSecret(flowId: string): Promise<WebhookSecret> {
+  return apiPostJson(`/api/flows/${id(flowId)}/webhook-secret`);
+}
+
+export function clearWebhookSecret(flowId: string): Promise<void> {
+  return apiDelete(`/api/flows/${id(flowId)}/webhook-secret`);
+}

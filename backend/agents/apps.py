@@ -7,3 +7,9 @@ class AgentsConfig(AppConfig):
 
     def ready(self):
         import agents.signals  # noqa: F401 -- connects the approval-resume receiver
+        from agents.delegate import DELEGATE_TOOL, build_spec
+        from tools.registry import get_read_tool, register_read_tool
+
+        # Phase 17 D7: the `agent_delegate` async read (web channel only).
+        if get_read_tool(DELEGATE_TOOL) is None:
+            register_read_tool(build_spec())

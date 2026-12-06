@@ -14,7 +14,9 @@ from accounts.authentication import (
     NodeVoiceTokenAuthentication,
     PersonalAccessTokenAuthentication,
 )
+from assistant import intent_draft
 from assistant.followups import create_followup
+from assistant.learn import LEARN_ROUTE, run_learn_turn, split_learn_prefix
 from assistant.models import Conversation, Message
 from assistant.serializers import (
     ConversationCreateSerializer,
@@ -30,14 +32,19 @@ from assistant.services import (
     build_gateway_stream,
     classify_intent,
     create_conversation,
+    is_code_home_direct,
     mark_conversation_private,
     prepare_connector_read,
     rename_conversation,
+    route_typed_home_direct,
+    run_direct_turn,
     select_turn_skill,
     split_skill_prefix,
     stream_assistant_reply,
+    strip_provenance,
 )
-from assistant.wake_routes import route_voice_turn, static_reply_stream
+from assistant.wake_routes import HOME_ROUTE_NAME, route_voice_turn, static_reply_stream
+from core import probes
 from core.channels import (
     CHANNEL_NODE_VOICE,
     CHANNEL_WEB,
@@ -47,7 +54,10 @@ from core.channels import (
 )
 from core.throttling import ScopedRateThrottle
 from core.tracing import request_trace_id, trace_report
+from intents import services as intent_services
+from intents.models import StandingIntent
 from knowledge.models import KnowledgeChunk
+from tools.registry import ToolCallContext
 from workspaces.models import Workspace
 
 # Allowlisted for PAT auth (MVP 9 §1/§2). PersonalAccessTokenAuthentication
@@ -206,6 +216,16 @@ def _get_chat_conversation(request, conversation_id):
     return conversation
 
 
+def _origin_node_id(request, channel):
+    """The node a `node_voice` turn was spoken to: the voice token's
+    `node_device_id` (a node's id is its device id). None for every other
+    channel -- a web turn says nothing about which PC the browser runs on."""
+    if channel != CHANNEL_NODE_VOICE:
+        return None
+    device_id = getattr(request.auth, "node_device_id", None)
+    return str(device_id) if device_id is not None else None
+
+
 class ConversationMessageListView(APIView):
     permission_classes = [IsAuthenticated]
     authentication_classes = _CHAT_TURN_AUTHENTICATION_CLASSES
@@ -237,6 +257,13 @@ class ConversationMessageListView(APIView):
             scoped_for_actor(request, Message.objects, workspace=conversation.workspace)
             .filter(conversation=conversation)
             .annotate(confirmed_task_ref=F("confirmed_task__id"))
+            # Phase 18 D6: the intent confirmed from a standing-intent draft
+            # (`StandingIntent.draft_ref`, trashed ones included).
+            .annotate(
+                confirmed_intent_ref=Subquery(
+                    StandingIntent.all_objects.filter(draft_ref=OuterRef("pk")).values("pk")[:1]
+                )
+            )
             .order_by("created_at", "id")
         )
         data = MessageSerializer(messages, many=True).data
@@ -320,6 +347,20 @@ class ConversationMessageListView(APIView):
         if input_mode == Message.InputMode.VOICE:
             turn_report["input_mode"] = input_mode
 
+        # Phase 18 D4: `/öğren <url>` -- read the owner-typed pages and start
+        # a learn job. No router call and no chat completion: the reply is a
+        # Friday template, and the page text never enters a chat prompt.
+        is_learn, learn_rest = split_learn_prefix(content)
+        if is_learn:
+            return self._learn_turn(
+                request,
+                conversation,
+                content=content,
+                rest=learn_rest,
+                channel=channel,
+                input_mode=input_mode,
+            )
+
         # Classify before building the reply context (MVP 6 §1) — a wholly
         # new step inserted ahead of the existing build_gateway_stream/persist
         # pair below, whose relative order is unchanged: build_gateway_stream
@@ -330,13 +371,28 @@ class ConversationMessageListView(APIView):
         # phrase (or an owner alias) is answered by the route -- no
         # `router.intent` call; a miss (and every typed turn) falls through
         # to the normal router.
+        origin_node_id = _origin_node_id(request, channel)
         routed = route_voice_turn(
             conversation,
             actor=request.user,
             content=content,
             channel=channel,
             input_mode=input_mode,
+            origin_node_id=origin_node_id,
         )
+        # Phase 13b D10 (ADR-018): a typed web turn the home matcher resolves
+        # to one draft that ADR-018 admits as direct is `home_direct` -- no
+        # `router.intent` call. Anything else (None) goes to the router.
+        typed_direct = None
+        if routed is None:
+            typed_direct = route_typed_home_direct(
+                conversation,
+                actor=request.user,
+                content=content,
+                channel=channel,
+                input_mode=input_mode,
+                node_id=origin_node_id,
+            )
         # Phase 12 D15: a `skill.<name>` route or an explicit `/skill <name>`
         # prefix names the turn's skill (no `skills.match` call). The prefix
         # is stripped from what the router and the completion see; the
@@ -349,8 +405,27 @@ class ConversationMessageListView(APIView):
             turn_content = content
         if not turn_content.strip():
             turn_content = content
+        # Phase 13 D6: what the "which PC" resolver decides by -- the
+        # owner's own words of this turn and, for a `node_voice` turn, the
+        # node the owner spoke to (the token's device). Never connector,
+        # transcript or node text.
+        # Phase 17 D3: the conversation scopes the web tools' URL provenance
+        # (a URL a `web_search`/`web_fetch` returned in THIS conversation).
+        # Phase 10 D13 / Phase 17 D7: the turn's user message id is fixed
+        # up front -- a node action draft and a delegate child both record
+        # it before the row is saved below.
+        user_message_id = uuid.uuid4()
+        call_context = ToolCallContext(
+            source_text=turn_content,
+            origin_node_id=origin_node_id,
+            input_mode=input_mode,
+            conversation_id=str(conversation.id),
+            message_id=str(user_message_id),
+        )
         if routed is not None and routed.classification is not None:
             classification = dict(routed.classification)
+        elif typed_direct is not None:
+            classification = typed_direct
         else:
             classification = classify_intent(
                 conversation,
@@ -359,10 +434,21 @@ class ConversationMessageListView(APIView):
                 client_local_date=serializer.validated_data["client_local_date"],
                 channel=channel,
                 context_report=turn_report or None,
+                call_context=call_context,
             )
+        target_reply = classification.pop("reply_text", None)
         # ADR-015 decision 1 (Phase 6 A6): a voice turn reads and proposes
         # only -- capped here, before any of the turn's paths run.
         classification = apply_voice_capability_cap(classification, input_mode=input_mode)
+        # Phase 13b D10a lock 2: a `home_direct` classification runs only
+        # with the code-only provenance marker (by identity); a router
+        # result, a JSON round trip or any hand-built dict without it is
+        # plain chat. The marker is never persisted.
+        home_direct = classification.get("intent") == Message.Intent.HOME_DIRECT
+        if home_direct and not is_code_home_direct(classification):
+            classification = {"intent": Message.Intent.CHAT, "intent_payload": {}}
+            home_direct = False
+        classification = strip_provenance(classification)
 
         # Phase 5 branch 4 (brief D4/D5): at most one connector read per
         # turn, run and fenced here -- and, for a personal read, the
@@ -381,6 +467,7 @@ class ConversationMessageListView(APIView):
                 channel=channel,
                 tool_name=classification["intent_payload"]["tool_name"],
                 context_report=turn_report or None,
+                call_context=call_context,
             )
             classification["intent_payload"] = {
                 "tool_name": connector_turn.tool_name,
@@ -388,10 +475,35 @@ class ConversationMessageListView(APIView):
             }
 
         async_started = connector_turn is not None and connector_turn.async_handle is not None
-        if routed is not None and routed.reply_text is not None:
+        if target_reply is None and connector_turn is not None and not async_started:
+            target_reply = connector_turn.reply_text or None
+        # Phase 18 D6: a standing-intent draft is answered by Friday's
+        # template (no chat completion); the reply says when the heartbeat
+        # would not deliver its notice.
+        standing_draft = classification["intent"] == Message.Intent.STANDING_INTENT
+        notices_enabled = None
+        if standing_draft and target_reply is None:
+            notices_enabled = probes.notice_delivery_enabled(conversation.workspace)
+            target_reply = (
+                intent_draft.REPLY_DRAFTED
+                if notices_enabled
+                else intent_draft.REPLY_DRAFTED_NO_DELIVERY
+            )
+        if home_direct:
+            # Phase 13b D10: the direct call runs below, once the user
+            # message is saved (the executor re-resolves its text); the
+            # reply is Friday's fixed template -- no gateway call.
+            gateway_stream, usage_holder = None, {}
+            memory_ids, chunk_ids, overlay_source_workspaces = [], [], {}
+        elif routed is not None and routed.reply_text is not None:
             # The route's stored text is the reply: no gateway call, no
             # ModelUsage (there is no call), no context assembly.
             gateway_stream, usage_holder = static_reply_stream(routed.reply_text), {}
+            memory_ids, chunk_ids, overlay_source_workspaces = [], [], {}
+        elif target_reply is not None:
+            # Phase 13 D6: "which PC?" (or a refusal naming the PC) -- the
+            # reply is Friday's fixed text: no chat completion, no node call.
+            gateway_stream, usage_holder = static_reply_stream(target_reply), {}
             memory_ids, chunk_ids, overlay_source_workspaces = [], [], {}
         elif async_started:
             # Phase 12 D11: an async read was started -- the reply is
@@ -413,23 +525,35 @@ class ConversationMessageListView(APIView):
                 connector_turn=connector_turn,
                 context_report=turn_report or None,
             )
-            gateway_stream, usage_holder, memory_ids, chunk_ids, overlay_source_workspaces = (
-                build_gateway_stream(
-                    conversation,
-                    actor=request.user,
-                    content=turn_content,
-                    channel=channel,
-                    intent=classification["intent"],
-                    connector_turn=connector_turn,
-                    report_extra=turn_report or None,
-                    skill_turn=skill_turn,
+            if skill_turn.blocked_reply:
+                # Phase 18 D2: the forced skill's latest scan is dangerous --
+                # Friday's template, no chat completion, no skill text.
+                gateway_stream, usage_holder = static_reply_stream(skill_turn.blocked_reply), {}
+                memory_ids, chunk_ids, overlay_source_workspaces = [], [], {}
+            else:
+                gateway_stream, usage_holder, memory_ids, chunk_ids, overlay_source_workspaces = (
+                    build_gateway_stream(
+                        conversation,
+                        actor=request.user,
+                        content=turn_content,
+                        channel=channel,
+                        intent=classification["intent"],
+                        connector_turn=connector_turn,
+                        report_extra=turn_report or None,
+                        skill_turn=skill_turn,
+                    )
                 )
-            )
         route_name = routed.route if routed is not None else None
+        if standing_draft:
+            # Friday's own reply, no model call: no memory extraction job.
+            route_name = intent_draft.ROUTE
+        if typed_direct is not None and home_direct:
+            # The typed home step answered: recorded as the home route (a
+            # reply with no model call, so no memory extraction job).
+            route_name = HOME_ROUTE_NAME
         # Phase 10 D13: a node action draft carries its source message's id
         # (the trust check's evidence anchor), so the row's id is fixed
-        # first and written into the frozen intent payload.
-        user_message_id = uuid.uuid4()
+        # first (above) and written into the frozen intent payload.
         if (
             classification["intent"] == Message.Intent.TOOL_REQUEST
             and classification["intent_payload"].get("tool_name") == NODE_ACTION_TOOL
@@ -449,6 +573,28 @@ class ConversationMessageListView(APIView):
             input_mode=input_mode,
             route=route_name,
         )
+        if home_direct:
+            # ADR-018: the one direct call (D10 steps 1-6 in the executor,
+            # which re-resolves this saved message's text and re-runs the
+            # classifier first). Its outcome finalises this message's intent:
+            # `home_direct` (attempted), or the gate-class card (nothing sent).
+            direct_turn = run_direct_turn(
+                classification,
+                workspace=conversation.workspace,
+                actor=request.user,
+                message=user_message,
+                channel=channel,
+                input_mode=input_mode,
+                node_id=origin_node_id,
+            )
+            classification = {
+                "intent": direct_turn.intent,
+                "intent_payload": direct_turn.intent_payload,
+            }
+            user_message.intent = direct_turn.intent
+            user_message.intent_payload = direct_turn.intent_payload
+            user_message.save(update_fields=["intent", "intent_payload", "updated_at"])
+            gateway_stream = static_reply_stream(direct_turn.reply)
         if async_started:
             create_followup(
                 conversation=conversation,
@@ -478,6 +624,24 @@ class ConversationMessageListView(APIView):
                 "title": classification["intent_payload"]["title"],
                 "due_date": classification["intent_payload"]["due_date"],
             }
+        elif classification["intent"] == Message.Intent.STANDING_INTENT:
+            # Phase 18 D6: the draft card; confirmed on the web through
+            # `POST /api/v1/ai/intent-drafts/<source_message_id>/confirm`.
+            # `subject_label` is data (it may be a client-set device name).
+            payload = classification["intent_payload"]
+            draft_event = {
+                "type": "draft",
+                "kind": "intent",
+                "source_message_id": str(user_message.id),
+                "event_kind": payload["event_kind"],
+                "subject_label": payload["subject_label"],
+                "condition": payload["condition"],
+                "condition_label": payload.get("condition_label")
+                or intent_services.condition_phrase(payload["condition"]),
+                "label": payload["label"],
+                "ttl_hours": payload["ttl_hours"],
+                "notices_enabled": notices_enabled,
+            }
         elif classification["intent"] == Message.Intent.TOOL_REQUEST:
             draft_event = {
                 "type": "draft",
@@ -486,6 +650,11 @@ class ConversationMessageListView(APIView):
                 "tool_name": classification["intent_payload"]["tool_name"],
                 "payload": classification["intent_payload"]["payload"],
             }
+            direct_reason = classification["intent_payload"].get("direct_reason")
+            if direct_reason:
+                # Phase 13b D7: why this home card is not direct (a closed
+                # code; the card shows its text).
+                draft_event["direct_reason"] = direct_reason
             if classification["intent_payload"]["tool_name"] == NODE_ACTION_TOOL:
                 # D8/D13: a confirm-class card calls the node actions
                 # endpoint, a gate-class card `POST /approvals`; either way
@@ -506,6 +675,55 @@ class ConversationMessageListView(APIView):
                 channel=channel,
                 connector_reads=connector_turn.reads if connector_turn else None,
                 route=route_name,
+            ),
+            content_type="text/event-stream",
+        )
+        response["Cache-Control"] = "no-cache"
+        response["X-Accel-Buffering"] = "no"
+        return response
+
+    @staticmethod
+    def _learn_turn(request, conversation, *, content, rest, channel, input_mode):
+        """One `/öğren` turn (Phase 18 D4): the reads and the learn job run
+        here; the user message and Friday's fixed reply are stored like a
+        routed turn (`route="skills.learn"`: no model call, no memory
+        extraction)."""
+        user_message_id = uuid.uuid4()
+        learn_turn = run_learn_turn(
+            conversation,
+            actor=request.user,
+            content=content,
+            rest=rest,
+            channel=channel,
+            input_mode=input_mode,
+            message_id=user_message_id,
+        )
+        Message.objects.create(
+            id=user_message_id,
+            workspace=conversation.workspace,
+            conversation=conversation,
+            role=Message.Role.USER,
+            content=content,
+            status=Message.Status.COMPLETE,
+            created_by=request.user,
+            intent=Message.Intent.CONNECTOR_READ,
+            intent_payload=learn_turn.intent_payload,
+            channel=channel,
+            input_mode=input_mode,
+            route=LEARN_ROUTE,
+        )
+        response = StreamingHttpResponse(
+            stream_assistant_reply(
+                conversation,
+                static_reply_stream(learn_turn.reply),
+                {},
+                request_id=request.request_id,
+                memory_ids=[],
+                chunk_ids=[],
+                overlay_source_workspaces={},
+                channel=channel,
+                connector_reads=learn_turn.reads,
+                route=LEARN_ROUTE,
             ),
             content_type="text/event-stream",
         )

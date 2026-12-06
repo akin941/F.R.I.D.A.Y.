@@ -1,0 +1,29 @@
+# Friday's code runner (Phase 17 D8, ADR-021 decision 9,
+# docs/mcp/code-sandbox.md): the Friday-written stdlib service
+# (backend/sandbox/docker/code_runner.py) that runs one approved `code_run`
+# job at a time as an unprivileged uid with no route out. No package is
+# installed: the image's own Python and this one file.
+#
+# The base is a Python image pinned BY DIGEST by the owner:
+# CODE_RUNNER_PYTHON_IMAGE=python:3.12-slim@sha256:<64 hex> in
+# deploy/docker/.env (compose passes it as the PYTHON_IMAGE build arg).
+# Unset, `FROM` is empty and the build fails; a value without a digest
+# fails the check below -- the `sandbox` profile cannot start on an
+# unpinned image. Get the digest with
+# `docker buildx imagetools inspect python:3.12-slim`.
+ARG PYTHON_IMAGE
+FROM ${PYTHON_IMAGE}
+ARG PYTHON_IMAGE
+RUN echo "${PYTHON_IMAGE}" | grep -Eq '@sha256:[0-9a-f]{64}$' \
+    || (echo "PYTHON_IMAGE must be pinned by digest (repo@sha256:...)" >&2 && exit 1)
+
+COPY backend/sandbox/docker/code_runner.py /app/code_runner.py
+
+WORKDIR /app
+# Root on purpose: the runner keeps only CAP_SETUID/CAP_SETGID (compose
+# `cap_drop: ALL` + `cap_add`) to drop every job to its fixed unprivileged
+# uid (10101); it refuses to start as anyone else. Read-only root, tmpfs
+# /tmp (0700, the runner's) and /jobs (the job uid's, 0700), no route out.
+USER root
+EXPOSE 8080
+ENTRYPOINT ["python3", "-I", "/app/code_runner.py"]

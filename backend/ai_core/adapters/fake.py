@@ -10,10 +10,12 @@ from ai_core.adapters.base import (
     AdapterResult,
     BaseAdapter,
     EmbedAdapterResult,
+    ImageAdapterResult,
     SynthesizeAdapterResult,
     TranscribeAdapterResult,
 )
 from ai_core.audio import silent_wav, wav_seconds_or_zero
+from ai_core.images import make_png
 
 FAKE_RESPONSE = "Merhaba, ben Friday. MVP 1 gateway üzerinden çalışıyorum."
 
@@ -184,6 +186,8 @@ FAKE_ROUTER_TASK_DRAFT_INTENT_RESPONSE = '{"intent": "task_draft", "tool_name": 
 FAKE_ROUTER_TOOL_REQUEST_INTENT_RESPONSE = '{"intent": "tool_request", "tool_name": "vault_export"}'
 FAKE_ROUTER_MEMORY_QUERY_INTENT_RESPONSE = '{"intent": "memory_query", "tool_name": null}'
 FAKE_ROUTER_KNOWLEDGE_QUERY_INTENT_RESPONSE = '{"intent": "knowledge_query", "tool_name": null}'
+# Phase 18 D6: "tell me when" -> a standing intent draft.
+FAKE_ROUTER_STANDING_INTENT_RESPONSE = '{"intent": "standing_intent", "tool_name": null}'
 
 # Substring triggers checked against the latest user message, lowercased.
 # Deliberately specific (not "remind"/"export" alone) so no unrelated message
@@ -192,6 +196,12 @@ _TASK_DRAFT_TRIGGER = "remind me"
 _TOOL_REQUEST_TRIGGER = "export my vault"
 _MEMORY_QUERY_TRIGGER = "what do i like"
 _KNOWLEDGE_QUERY_TRIGGER = "summarize my knowledge base"
+_STANDING_INTENT_TRIGGER = "tell me when"
+# Phase 18 D6: the standing-intent drafter's default answer (any completed
+# task); tests that need another pick patch this text.
+FAKE_INTENTS_DRAFT_RESPONSE = (
+    '{"event_kind": "tasks.completed", "subject": null, "condition": "", "ttl_hours": null}'
+)
 
 # Purpose-aware fixture for `router.task_draft` (MVP 6 §3) — mirrors
 # assistant.task_draft's schema for the same ai_core-must-not-import-business-
@@ -215,6 +225,16 @@ FAKE_SKILLS_CURATE_RESPONSE = '{"proposals": []}'
 # Phase 12 D17: the playbook distiller -- "no playbook" unless a test sets a
 # draft (`skills.playbooks.parse_draft` / `verify_steps` check it in code).
 FAKE_SKILLS_PLAYBOOK_DISTILL_RESPONSE = '{"playbook": null}'
+# Phase 18 D3: the experience review proposes nothing by default; tests
+# that need a proposal patch this text.
+FAKE_SKILLS_PROPOSE_RESPONSE = '{"proposals": []}'
+# Phase 18 D4: a learn job's index answer (strict JSON checked in code);
+# tests that need another answer patch this text.
+FAKE_SKILLS_LEARN_RESPONSE = (
+    '{"name": "ogrenilen-bilgi", "description": "Öğrenilen sayfa hakkındaki sorularda kullan.", '
+    '"index": "Bu beceri öğrenilen kaynağın özetidir. Ayrıntı için references/part-01.md '
+    'dosyasına bak."}'
+)
 FAKE_PROACTIVE_DIGEST_RESPONSE = (
     "Günaydın! Bugün seni bekleyen birkaç şey var; ayrıntılar Bugün sayfasında."
 )
@@ -246,6 +266,13 @@ FAKE_AGENT_MULTI_STEP_PLAN_RESPONSE = (
 # Purpose-aware fixture for `agent.read_step` (MVP 7 §3) -- free text, not
 # JSON (this purpose has no schema/parser, unlike the others above).
 FAKE_AGENT_READ_STEP_RESPONSE = "Fake read-step summary: nothing notable was retrieved."
+
+# Purpose-aware fixtures for the Phase 17 D7 delegate child: the planner
+# says "done" at once (no read -- the fake never reaches a web tool), and
+# the summary is fixed text. Tests that need reads patch the text per
+# purpose, like `skills.match`.
+FAKE_AGENT_DELEGATE_RESPONSE = '{"action": "done"}'
+FAKE_AGENT_DELEGATE_SUMMARY_RESPONSE = "Fake delegate summary: nothing was read."
 
 # Purpose-aware fixture for `agent.skill_match` (MVP 8 §3) -- mirrors
 # agents.skill_match's schema for the same ai_core-must-not-import-business-
@@ -297,7 +324,19 @@ def _latest_user_content(messages):
     return ""
 
 
+FAKE_DEFAULT_MAX_TOKENS = 1024
+
+
 class FakeAdapter(BaseAdapter):
+    def effective_max_output_tokens(self, params):
+        """Phase 19 D4: the fake answers a fixed, short text; its cap is the
+        caller's `max_tokens`, else the row's `max_output_tokens`, else a
+        default like Anthropic's, so a PRICED fake row (budget tests) has a
+        known worst case."""
+        if params.get("max_tokens") is not None:
+            return int(params["max_tokens"])
+        return int(getattr(self.provider, "max_output_tokens", None) or FAKE_DEFAULT_MAX_TOKENS)
+
     def _text_for(self, purpose, messages=None):
         if purpose == "memory.extraction":
             return fake_memory_extraction_response(messages)
@@ -319,6 +358,8 @@ class FakeAdapter(BaseAdapter):
                 return FAKE_ROUTER_MEMORY_QUERY_INTENT_RESPONSE
             if _KNOWLEDGE_QUERY_TRIGGER in latest:
                 return FAKE_ROUTER_KNOWLEDGE_QUERY_INTENT_RESPONSE
+            if _STANDING_INTENT_TRIGGER in latest:
+                return FAKE_ROUTER_STANDING_INTENT_RESPONSE
             return FAKE_ROUTER_INTENT_RESPONSE
         if purpose == "router.task_draft":
             return FAKE_TASK_DRAFT_RESPONSE
@@ -334,6 +375,12 @@ class FakeAdapter(BaseAdapter):
             return FAKE_SKILLS_CURATE_RESPONSE
         if purpose == "skills.playbook_distill":
             return FAKE_SKILLS_PLAYBOOK_DISTILL_RESPONSE
+        if purpose == "skills.propose":
+            return FAKE_SKILLS_PROPOSE_RESPONSE
+        if purpose == "skills.learn":
+            return FAKE_SKILLS_LEARN_RESPONSE
+        if purpose == "intents.draft":
+            return FAKE_INTENTS_DRAFT_RESPONSE
         if purpose == "agent.plan":
             latest = _latest_user_content(messages)
             if _AGENT_MULTI_STEP_PLAN_TRIGGER in latest:
@@ -341,6 +388,10 @@ class FakeAdapter(BaseAdapter):
             return FAKE_AGENT_PLAN_RESPONSE
         if purpose == "agent.read_step":
             return FAKE_AGENT_READ_STEP_RESPONSE
+        if purpose == "agent.delegate":
+            return FAKE_AGENT_DELEGATE_RESPONSE
+        if purpose == "agent.delegate_summary":
+            return FAKE_AGENT_DELEGATE_SUMMARY_RESPONSE
         if purpose == "agent.skill_match":
             latest = _latest_user_content(messages)
             if _AGENT_SKILL_MATCH_TRIGGER in latest:
@@ -401,5 +452,21 @@ class FakeAdapter(BaseAdapter):
             content_type=FAKE_AUDIO_CONTENT_TYPE,
             audio_seconds=FAKE_AUDIO_SECONDS,
             input_tokens=self.estimate_tokens(text),
+            raw_usage={"fake": True},
+        )
+
+    def generate_image(self, prompt, *, params=None, purpose=""):
+        """Phase 19 D7: a tiny deterministic PNG -- one solid colour derived
+        from the prompt's sha256, at the requested size (`params["size"]`,
+        `WxH`; 512x512 when absent or unreadable). No network, no model."""
+        width, height = 512, 512
+        size = str((params or {}).get("size") or "")
+        left, _, right = size.partition("x")
+        if left.isdigit() and right.isdigit():
+            width, height = int(left), int(right)
+        colour = hashlib.sha256((prompt or "").encode("utf-8")).digest()[:3]
+        return ImageAdapterResult(
+            images=[make_png(width, height, tuple(colour))],
+            content_type="image/png",
             raw_usage={"fake": True},
         )

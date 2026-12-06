@@ -26,13 +26,14 @@ from decimal import Decimal
 
 from django.conf import settings
 from django.db import IntegrityError, transaction
-from django.db.models import Count, Sum
+from django.db.models import Count, Q, Sum
 from django.utils import timezone
 
 from ai_core.audio import InvalidAudio, normalize_tts_wav, parse_stt_input
 from ai_core.exceptions import BudgetExceeded, GatewayError, NoProviderAvailable
 from ai_core.gateway import InferenceGateway
 from ai_core.models import ModelUsage
+from ai_core.routing import CLOUD, LOCAL, effective_locality
 from assistant.models import Message
 from core.tracing import TRACE_REPORT_KEY, trace_report
 from voice.models import CLIENT_STAGES, MAX_STAGE_MS, SOURCE_WEB, SOURCES, VoiceTurnTrace
@@ -266,6 +267,19 @@ def _money(value):
     return str((value or Decimal("0")).quantize(Decimal("0.000001")))
 
 
+def _reached_cloud(row):
+    """Phase 19 D3: did this attempt row (final or not) reach a cloud
+    provider? Locality, not cost: the locality recorded on the row at the
+    call, else (rows before Phase 19) the provider's locality now. A row
+    with no provider reached nothing."""
+    if row.provider is None:
+        return False
+    recorded = (row.context_report or {}).get("locality")
+    if recorded in (LOCAL, CLOUD):
+        return recorded == CLOUD
+    return effective_locality(row.provider) == CLOUD
+
+
 def usage_receipt(*, conversation, trace_id=""):
     """The "bu ne kadar tuttu?" voice route (Phase 6 A7): a READ of the
     `ModelUsage` rows already written -- the cost of the turn that carried
@@ -273,7 +287,14 @@ def usage_receipt(*, conversation, trace_id=""):
     today's total in the conversation's workspace. Numbers only: purposes,
     counts, tokens, audio seconds and the estimated cost; never a prompt,
     transcript or reply. The conversation was resolved through
-    `for_actor()`, so the workspace is one the actor can reach."""
+    `for_actor()`, so the workspace is one the actor can reach.
+
+    Phase 19 D2 (one `ModelUsage` row per provider attempt): calls, failed
+    calls and the per-purpose counts count FINAL rows (one per gateway
+    call); tokens and cost sum every row (a failed attempt's cost is real
+    spend); `audio_seconds` is read from final rows only, so an audio
+    fallback never doubles the seconds. `local_only` is locality: no
+    attempt row of the turn reached a cloud provider."""
     workspace_rows = ModelUsage.objects.filter(workspace=conversation.workspace)
     turn = None
     if trace_id:
@@ -283,28 +304,29 @@ def usage_receipt(*, conversation, trace_id=""):
             .order_by("created_at")[:_RECEIPT_MAX_ROWS]
         )
         if rows:
+            final_rows = [row for row in rows if row.is_final]
             purposes = {}
-            for row in rows:
+            for row in final_rows:
                 purposes[row.purpose] = purposes.get(row.purpose, 0) + 1
             audio_seconds = 0.0
-            for row in rows:
+            for row in final_rows:
                 value = (row.context_report or {}).get("audio_seconds", 0)
                 if isinstance(value, int | float) and not isinstance(value, bool):
                     audio_seconds += float(value)
             turn = {
                 "trace_id": trace_id,
-                "calls": len(rows),
-                "failed_calls": sum(1 for row in rows if not row.success),
+                "calls": len(final_rows),
+                "failed_calls": sum(1 for row in final_rows if not row.success),
                 "input_tokens": sum(row.input_tokens for row in rows),
                 "output_tokens": sum(row.output_tokens for row in rows),
                 "audio_seconds": round(audio_seconds, 3),
                 "estimated_cost": _money(sum((row.estimated_cost for row in rows), Decimal("0"))),
-                "local_only": all(row.provider is None or row.estimated_cost == 0 for row in rows),
+                "local_only": not any(_reached_cloud(row) for row in rows),
                 "purposes": purposes,
             }
     start = timezone.localtime().replace(hour=0, minute=0, second=0, microsecond=0)
     today = workspace_rows.filter(created_at__gte=start).aggregate(
-        calls=Count("id"),
+        calls=Count("id", filter=Q(is_final=True)),
         input_tokens=Sum("input_tokens"),
         output_tokens=Sum("output_tokens"),
         cost=Sum("estimated_cost"),

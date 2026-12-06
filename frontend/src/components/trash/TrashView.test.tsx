@@ -68,6 +68,14 @@ function stub(
     if (handled) return handled;
     if (url === "/api/tasks/trash?workspace=w1") return jsonResponse(tasks);
     if (url === "/api/knowledge/documents/trash?workspace=w1") return jsonResponse(documents);
+    if (url === "/api/flows/trash?workspace=w1") return jsonResponse({ flows: [] });
+    if (url === "/api/connectors/credentials?workspace=w1&trashed=1") {
+      return jsonResponse({ connectors: [], kinds: [], key_configured: true, results: [] });
+    }
+    if (url === "/api/connectors/feeds?workspace=w1&trashed=1") return jsonResponse({ results: [] });
+    if (url === "/api/intents?trashed=1") {
+      return jsonResponse({ intents: [], notices_enabled: true, active: 0, max_active: 20 });
+    }
     throw new Error(`Unexpected fetch ${init?.method ?? "GET"} ${url}`);
   });
   vi.stubGlobal("fetch", fetchMock);
@@ -193,5 +201,108 @@ describe("TrashView", () => {
     renderWithClient(<TrashView />);
     expect(await screen.findByText("Çöp kutusu yüklenemedi.")).toBeInTheDocument();
     expect(screen.queryByText("Çöp kutusu boş.")).not.toBeInTheDocument();
+  });
+
+  it("lists trashed flows for restore only, never for a purge", async () => {
+    const FLOW_ID = "33333333-3333-3333-3333-333333333333";
+    const fetchMock = stub([], [], (url, init) => {
+      if (url === "/api/flows/trash?workspace=w1") {
+        return jsonResponse({
+          flows: [{ id: FLOW_ID, name: "Sabah akışı", deleted_at: "2026-09-21T00:00:00Z", updated_at: "2026-09-21T00:00:00Z" }],
+        });
+      }
+      if (url === `/api/flows/${FLOW_ID}/restore` && init?.method === "POST") {
+        return jsonResponse({ id: FLOW_ID, enabled: false });
+      }
+      return undefined;
+    });
+    renderWithClient(<TrashView />);
+    const row = await screen.findByTestId(`trash-flow-${FLOW_ID}`);
+    expect(within(row).getByText("Sabah akışı")).toBeInTheDocument();
+    expect(within(row).queryByRole("checkbox")).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Seçilenleri kalıcı olarak sil" })).not.toBeInTheDocument();
+    await userEvent.click(within(row).getByRole("button", { name: "Geri yükle" }));
+    await waitFor(() => expect(screen.queryByTestId(`trash-flow-${FLOW_ID}`)).not.toBeInTheDocument());
+    expect(fetchMock).toHaveBeenCalledWith(`/api/flows/${FLOW_ID}/restore`, expect.objectContaining({ method: "POST" }));
+  });
+
+  it("lists trashed credentials for restore only", async () => {
+    const CRED_ID = "44444444-4444-4444-4444-444444444444";
+    const fetchMock = stub([], [], (url, init) => {
+      if (url === "/api/connectors/credentials?workspace=w1&trashed=1") {
+        return jsonResponse({
+          connectors: ["github"],
+          kinds: ["bearer"],
+          key_configured: true,
+          results: [{ id: CRED_ID, connector: "github", name: "token", kind: "bearer", hint: "", created_at: "2026-09-21T00:00:00Z", deleted_at: "2026-09-21T00:00:00Z" }],
+        });
+      }
+      if (url === `/api/connectors/credentials/${CRED_ID}/restore` && init?.method === "POST") {
+        return jsonResponse({ id: CRED_ID });
+      }
+      return undefined;
+    });
+    renderWithClient(<TrashView />);
+    const row = await screen.findByTestId(`trash-credential-${CRED_ID}`);
+    expect(within(row).getByText("github.token")).toBeInTheDocument();
+    expect(within(row).queryByRole("checkbox")).not.toBeInTheDocument();
+    await userEvent.click(within(row).getByRole("button", { name: "Geri yükle" }));
+    await waitFor(() => expect(screen.queryByTestId(`trash-credential-${CRED_ID}`)).not.toBeInTheDocument());
+    expect(fetchMock).toHaveBeenCalledWith(`/api/connectors/credentials/${CRED_ID}/restore`, expect.objectContaining({ method: "POST" }));
+  });
+
+  it("lists trashed standing intents for restore and for the gated purge (Phase 18 D7)", async () => {
+    const INTENT_ID = "55555555-5555-4555-8555-555555555555";
+    const row = {
+      id: INTENT_ID,
+      label: "Rapor bitince",
+      status: "cancelled",
+      created_at: "2026-09-20T00:00:00Z",
+      deleted_at: "2026-09-21T00:00:00Z",
+    };
+    const fetchMock = stub([], [], (url, init) => {
+      if (url === "/api/intents?trashed=1") {
+        return jsonResponse({ intents: [row], notices_enabled: true, active: 0, max_active: 20 });
+      }
+      if (url === "/api/approvals/requests" && init?.method === "POST") {
+        return jsonResponse({ id: "pr2", workspace: "w1", tool_name: "purge_trash", status: "pending" }, 201);
+      }
+      if (url === `/api/intents/${INTENT_ID}/restore` && init?.method === "POST") {
+        return jsonResponse({ ...row, status: "active", deleted_at: null });
+      }
+      return undefined;
+    });
+    renderWithClient(<TrashView />);
+    const item = await screen.findByTestId(`trash-intent-${INTENT_ID}`);
+    expect(screen.getByText("Haber istekleri (1)")).toBeInTheDocument();
+    await userEvent.click(within(item).getByRole("checkbox", { name: "Seç: Rapor bitince" }));
+    await userEvent.click(screen.getByRole("button", { name: "Seçilenleri kalıcı olarak sil" }));
+    await confirmInDialog("Onay isteği oluştur");
+    await screen.findByRole("link", { name: "Onay isteğini aç" });
+    const post = fetchMock.mock.calls.find(
+      ([url, init]) => url === "/api/approvals/requests" && init?.method === "POST",
+    );
+    expect(JSON.parse(post?.[1]?.body as string).payload).toEqual({
+      task_ids: [],
+      document_ids: [],
+      intent_ids: [INTENT_ID],
+    });
+    await userEvent.click(within(item).getByRole("button", { name: "Geri yükle" }));
+    await waitFor(() =>
+      expect(screen.queryByTestId(`trash-intent-${INTENT_ID}`)).not.toBeInTheDocument(),
+    );
+    expect(calledWith(fetchMock, "POST", `/api/intents/${INTENT_ID}/restore`)).toBe(true);
+    expect(fetchMock.mock.calls.some(([, init]) => init?.method === "DELETE")).toBe(false);
+  });
+
+  it("a refused credentials list never hides the other rows", async () => {
+    stub([task()], [], (url) =>
+      url === "/api/connectors/credentials?workspace=w1&trashed=1"
+        ? jsonResponse({ detail: "no", code: "connector.permission_denied" }, 403)
+        : undefined,
+    );
+    renderWithClient(<TrashView />);
+    expect(await screen.findByText("Süt al")).toBeInTheDocument();
+    expect(screen.queryByText("Kimlik bilgileri")).not.toBeInTheDocument();
   });
 });

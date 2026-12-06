@@ -305,3 +305,103 @@ a voice write from a draft card through web approval to exactly one send
 and one status-word notice, through the in-process relay and the fake n8n
 trigger. No decision changes; nothing moves between gate-class and
 confirm-class.
+
+## Amendment — Phase 15 D3 declarative HTTP bridges (2026-12-04)
+
+A public REST API may become a connector through a **declarative HTTP
+bridge** (`backend/connectors/bridges/http.py`): the manifest module is an
+ordinary `native` manifest whose `BRIDGE = HttpBridge(OPERATIONS)` lists
+`HttpOperation`s instead of hand-written Python. Everything else in this
+ADR holds unchanged — manifest as tool ceiling, Friday-authored names and
+descriptions, strict serializers, scope checks, the read pipeline and
+audit, the governance twin and allowlist row.
+
+- **Pins** are the sha256 of each operation's declared shape (host,
+  host-parameter enums, path template, query mapping, projection, caps,
+  credential binding); `check_health` compares them without any network
+  call. Widening an operation is a reviewed manifest change. The cache
+  TTL is deliberately not part of the pin (it never widens what is read
+  or sent).
+- **The executor is untrusting by construction**: DNS names only, every
+  resolved address public (IPv4-mapped, NAT64, 6to4 and Teredo unwrapped),
+  the connection made to that validated IP with the hostname as `Host`
+  and TLS SNI (no rebinding), `trust_env=False`, identity encoding, a
+  total deadline, streamed byte caps, a content-type allowlist, a JSON
+  depth cap, projection to declared fields only, no redirects except
+  declared same-host https ones, closed error codes only.
+- **Credentials** come only from the vault (Phase 15 D2), bound to the
+  manifest's own name, sent only as a header (never in a URL), never on a
+  redirect to another host; a response echoing the value is refused.
+- **Rate limit and cache** per manifest (shared across workspaces): a
+  fixed-window limit (`CONNECTOR_HTTP_PER_MINUTE`, `rate_limited`), an
+  upstream 429 mapped the same way, and a short cache of credential-less
+  results keyed on the operation pin and the argument hash.
+- **Writes** are not part of this amendment (Phase 15 branch 5).
+- `manage.py preflight` `connectors_http`: every declared host resolves
+  public and every pin matches (DNS lookups only, no request).
+
+## Amendment — Phase 15 D4 feeds (2026-12-04)
+
+The `feeds` connector (`connectors/bridges/feeds.py`) reads one of the
+owner's RSS/Atom feeds **by name**: the URL lives in `connectors.Feed`,
+written only by the installation owner over the web in the personal
+workspace (ASCII https URL, port 443, public DNS name — checked on save
+and by the guard on every fetch). It reuses the D3 executor with one
+extra mode, **cross-host redirects** (at most three, https only, the new
+host checked and resolved again, refused whenever a credential header is
+present). XML is parsed with `defusedxml` (no DTDs, entities or external
+references); items are reduced to title, link (http/https only),
+published and a plain-text summary. Deleting a feed is the ADR-009 trash
+move; audit rows `connector.feed_added` / `_trashed` / `_restored` /
+`_purged` carry the name and host, never the URL.
+
+## Amendment — Phase 15 branch 5 declarative HTTP writes (2026-12-04)
+
+An `HttpOperation` may be a `POST` (`method`, `body` / `body_format`,
+`request_headers`), registered like every connector write: gate-class,
+decided over the web, snapshot-backed, sent once through
+`connectors.writes`. The executor (`send_write`) adds to the D3 rules:
+never cached, never redirected (a 3xx is an unknown outcome), declared
+extra headers only (reserved and `Authorization` refused; values with
+CR/LF refused), `sent` set once a connection exists (a connect failure is
+`failed`, a timeout or 5xx after it `unknown_outcome`, never re-sent), a
+4xx a tool error (nothing happened), a 429 `rate_limited` (new
+`ErrorType`). The write fields join an operation's pin only for writes, so
+every existing GET pin is unchanged. The executor reads the execution's
+workspace for a vault credential bound to the manifest.
+
+## Amendment — Phase 15 branch 6b keyed catalogue (2026-12-04)
+
+Two small additions to the declarative HTTP bridge, both part of an
+operation's pin only when used (every earlier pin is unchanged):
+
+- A `GET` may declare **literal** `request_headers` (an API version such
+  as `Notion-Version`); `arg:` values, reserved names, `Authorization` and
+  non-ASCII / CR / LF values are refused at boot. They are never treated
+  as credentials (the credential-echo check covers the vault value only).
+- A **named reducer** (`HttpOperation.reducer`, registered on
+  `HttpBridge(reducers=...)`) runs on the parsed JSON before the
+  projection, for APIs whose text is spread over nested arrays (Notion's
+  rich text). A reducer is reviewed Python in the manifest module; any
+  exception in it fails `protocol_error`, and the projection still keeps
+  only declared fields.
+
+First keyed connectors: `todoist` (Todoist API v1) and `notion` (Notion
+REST API, `Notion-Version: 2026-03-11`), personal workspaces only, the
+owner's token in the vault as `<connector>/api_token`, reads opted into
+flows, one gated write each (`todoist_add_task`, `notion_create_page`).
+GitHub notifications (brief D5) stay with the existing `github` connector.
+
+## Amendment — Phase 17 D9: the `mcp` no-read channel (2026-12-05, Proposed with ADR-021 decision 10)
+
+Friday gains a **server** side (`mcp_server`, `POST /api/v1/mcp`) for a
+local coding agent; this amends decision 4 only. The new request channel
+`mcp` (`core.channels.CHANNEL_MCP`, an `mcp` PAT) joins
+`tools.registry.NO_READ_CHANNELS` next to `openai`, `hook`, `node` and every
+`channels` kind: no connector read and no registered read tool can ever run
+over it, whatever a manifest or `ReadToolSpec` declares (checked at
+registration). The MCP endpoint answers only from its own closed,
+`for_actor()`-scoped tools (ADR-021 decision 10). Friday's MCP **client**
+side (decisions 1-3) is unchanged; `mcp_server` uses no MCP SDK server code
+(the "production code imports only the MCP client side" contract now lists
+it).

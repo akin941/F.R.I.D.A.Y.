@@ -1,0 +1,19 @@
+from django.apps import AppConfig
+
+
+class FlowsConfig(AppConfig):
+    """Phase 14 (ADR-019 Proposed): owner-authored automation flows.
+    May import `core`, `workspaces`, `accounts`, `audit`, `tools`,
+    `ai_core` and the memory scrubber; no app imports `flows` except
+    `assistant`, `hud` and `ops` (import-linter)."""
+
+    default_auto_field = "django.db.models.BigAutoField"
+    name = "flows"
+
+    def ready(self):
+        from flows import signals  # noqa: F401 -- connects the decision receiver
+
+        # Phase 18 D5: the `flows.run_finished` event kind (core.events).
+        from flows.event_kinds import register as register_event_kinds
+
+        register_event_kinds()

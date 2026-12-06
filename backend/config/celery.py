@@ -62,6 +62,21 @@ _BEAT_SCHEDULE = {
         "task": "agents.tasks.recover_stale_agents",
         "schedule": 60.0,
     },
+    # Phase 16 D1/D2 (N3): re-enqueue stuck inbound rows, delete week-old
+    # ones; expire pairing requests past their hour.
+    "channel-inbound-sweep": {
+        "task": "channels.tasks.sweep_inbound",
+        "schedule": 60.0,
+    },
+    "channel-pairing-expiry-sweep": {
+        "task": "channels.tasks.sweep_pairing_requests",
+        "schedule": 300.0,
+    },
+    # Phase 16 D7: lost `channel_send` dispatches and workers.
+    "channel-send-recovery-scan": {
+        "task": "channels.tasks.sweep_channel_sends",
+        "schedule": 60.0,
+    },
     "telegram-link-code-expiry-sweep": {
         "task": "integrations.tasks.sweep_expired_link_codes",
         "schedule": 60.0,
@@ -83,6 +98,25 @@ _BEAT_SCHEDULE = {
     "connector-write-recovery-scan": {
         "task": "connectors.tasks.recover_stale_connector_writes",
         "schedule": 60.0,
+    },
+    # Phase 17 D8: approved `code_run` jobs -- a lost dispatch re-published
+    # (never started), a lost worker `unknown_outcome` (never run again).
+    "sandbox-code-run-recovery-scan": {
+        "task": "sandbox.tasks.recover_code_runs",
+        "schedule": 60.0,
+    },
+    # Phase 19 D7: approved `image_generate` jobs -- the same recovery rule
+    # (a lost dispatch re-published, a lost worker `unknown_outcome`).
+    "media-image-job-recovery-scan": {
+        "task": "media.tasks.recover_image_jobs",
+        "schedule": 60.0,
+    },
+    # Phase 19 D7 (ADR-009): un-kept images past IMAGE_RETENTION_DAYS move to
+    # the trash (never deleted here); trashed images past TRASH_RETENTION_DAYS
+    # are purged. No model call.
+    "media-retention-daily": {
+        "task": "media.tasks.retention",
+        "schedule": crontab(minute=35, hour=4),
     },
     "connector-pin-check": {
         "task": "connectors.tasks.check_connector_pins",
@@ -118,6 +152,30 @@ _BEAT_SCHEDULE = {
     "trash-retention-purge-documents": {
         "task": "knowledge.tasks.purge_expired_trashed_documents_task",
         "schedule": 24 * 60 * 60.0,
+    },
+    # Phase 15 D2: trashed credentials (the ciphertext goes with the row).
+    "trash-retention-purge-credentials": {
+        "task": "connectors.tasks.purge_expired_trashed_credentials_task",
+        "schedule": 24 * 60 * 60.0,
+    },
+    # Phase 15 D4: trashed feeds.
+    "trash-retention-purge-feeds": {
+        "task": "connectors.tasks.purge_expired_trashed_feeds_task",
+        "schedule": 24 * 60 * 60.0,
+    },
+    # Phase 17 D3: the web tools' URL provenance digests live 24 h.
+    "web-seen-url-retention": {
+        "task": "connectors.tasks.purge_web_seen_urls_task",
+        "schedule": 60 * 60.0,
+    },
+    # Phase 17 D4: trashed browser hosts; screenshots live 7 days.
+    "trash-retention-purge-browser-hosts": {
+        "task": "connectors.tasks.purge_expired_trashed_browser_hosts_task",
+        "schedule": 24 * 60 * 60.0,
+    },
+    "browser-capture-retention": {
+        "task": "connectors.tasks.purge_browser_captures_task",
+        "schedule": 60 * 60.0,
     },
     # Phase 8A D8: re-assemble the deterministic `self` core block (no
     # model call; a new version only when its sources changed).
@@ -201,6 +259,53 @@ _BEAT_SCHEDULE = {
     "skills-playbook-distill-nightly": {
         "task": "skills.tasks.distill_playbooks",
         "schedule": crontab(minute=45, hour=4),
+    },
+    # Phase 18 D2 (ADR-022): the static skill scanner fills a scan row for
+    # every usable current version lacking one under the current rules (a
+    # rule bump); static, no model call, changes no skill.
+    "skills-scan-usable-daily": {
+        "task": "skills.tasks.scan_usable",
+        "schedule": crontab(minute=5, hour=4),
+    },
+    # Phase 18 D3: the experience collector (every 15 min: idle owner
+    # conversations become bounded experience sources, no model call), the
+    # daily review after the 04:45 distiller (one `skills.propose` call per
+    # workspace, unattended, proposals only) and the source retention prune.
+    "assistant-experience-collect": {
+        "task": "assistant.tasks.collect_experience",
+        "schedule": 15 * 60.0,
+    },
+    "skills-experience-review-daily": {
+        "task": "skills.tasks.review_experience",
+        "schedule": crontab(minute=55, hour=4),
+    },
+    "skills-prune-daily": {
+        "task": "skills.tasks.prune",
+        "schedule": crontab(minute=20, hour=5),
+    },
+    # Phase 18 D6: standing intents past their TTL become `expired` (no
+    # notice) and trashed intents past TRASH_RETENTION_DAYS are purged. No
+    # model call; never creates an intent.
+    "intents-expire-hourly": {
+        "task": "intents.tasks.expire",
+        "schedule": 60 * 60.0,
+    },
+    # Phase 14 branch 3 (ADR-019 decision 5): the one runner of approved
+    # flow schedules, outside any proactive context; and the run prune.
+    "flows-tick": {
+        "task": "flows.tasks.tick",
+        "schedule": 60.0,
+    },
+    "flows-prune": {
+        "task": "flows.tasks.prune",
+        "schedule": 24 * 60 * 60.0,
+    },
+    # Phase 19 D4 (ADR-023): metered attempt rows left `in_flight` by a lost
+    # worker (older than AI_STALE_ATTEMPT_MINUTES) become `lost`, keeping
+    # their reserved estimate. No model call.
+    "ai-close-stale-attempts": {
+        "task": "ai_core.tasks.close_stale_attempts",
+        "schedule": 5 * 60.0,
     },
     # Phase 12 D5: read/dismissed notices past PROACTIVE_NOTICE_RETENTION_DAYS.
     "proactive-notice-prune": {

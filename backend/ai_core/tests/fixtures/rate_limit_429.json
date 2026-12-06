@@ -1,0 +1,41 @@
+{
+  "_comment": [
+    "Phase 19 branch 3 (ADR-023 D6): hand-written 429 responses for the key-pool rotation tests.",
+    "Shapes as documented (not captured live; the owner confirms with `manage.py preflight --pool-calls`):",
+    "- HTTP Retry-After: RFC 9110 section 10.2.3 (delta-seconds or an HTTP-date), https://www.rfc-editor.org/rfc/rfc9110#field.retry-after",
+    "- Anthropic: 429 rate_limit_error with a `retry-after` header in seconds, https://docs.anthropic.com/en/api/rate-limits",
+    "- OpenAI-compatible: 429 with an error object of type rate limit; `retry-after` / `retry-after-ms` headers when the server sends them, https://platform.openai.com/docs/guides/rate-limits",
+    "- OpenRouter: 429 when rate limited, https://openrouter.ai/docs/api-reference/limits",
+    "Written 2026-12-06 from the documentation as described above. Parsed tolerantly: a missing or malformed header means the default 60 s cooldown."
+  ],
+  "openai_compatible": {
+    "status": 429,
+    "headers": {"content-type": "application/json", "retry-after": "7"},
+    "body": {
+      "error": {
+        "message": "Rate limit reached for requests",
+        "type": "requests",
+        "param": null,
+        "code": "rate_limit_exceeded"
+      }
+    }
+  },
+  "openai_compatible_ms": {
+    "status": 429,
+    "headers": {"content-type": "application/json", "retry-after-ms": "1500"},
+    "body": {"error": {"message": "Rate limit reached", "type": "requests", "code": "rate_limit_exceeded"}}
+  },
+  "openai_compatible_no_header": {
+    "status": 429,
+    "headers": {"content-type": "application/json"},
+    "body": {"error": {"message": "Rate limit reached", "type": "requests", "code": "rate_limit_exceeded"}}
+  },
+  "anthropic": {
+    "status": 429,
+    "headers": {"content-type": "application/json", "retry-after": "12"},
+    "body": {
+      "type": "error",
+      "error": {"type": "rate_limit_error", "message": "Number of requests has exceeded your rate limit."}
+    }
+  }
+}

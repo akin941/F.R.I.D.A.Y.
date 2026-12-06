@@ -72,6 +72,15 @@ COMPRESSION_BYPASS = frozenset(
         # Phase 12 D18: the morning digest's number check needs the exact
         # facts it was given
         "proactive.digest",
+        # Phase 14 branch 2b: a flow step's owner instruction and fenced data
+        # must reach the model exactly as approved
+        "flows.llm",
+        # Phase 14 branch 5: the drafter's tool list and the owner's request
+        # must reach the model exactly
+        "flows.draft",
+        # Phase 18 D6: the standing-intent drafter's candidate list and the
+        # owner's request must reach the model exactly (strict JSON out)
+        "intents.draft",
         # Phase 12 D15/D18: the skill matcher needs the exact approved names
         "skills.match",
         # Phase 12 D17/D18: the playbook distiller's quotes are checked
@@ -80,9 +89,21 @@ COMPRESSION_BYPASS = frozenset(
         # Phase 12 D11/D18: an async read's follow-up answers from the exact
         # fenced result it was given
         "chat.followup",
+        # Phase 17 D7: the delegate planner must see the exact closed tool
+        # list and argument names; its summary answers from the exact
+        # fenced read results it was given
+        "agent.delegate",
+        "agent.delegate_summary",
         # Phase 12 D16/D18: the curator's proposals must pass the SKILL.md
         # parser and name only the skills it was given
         "skills.curate",
+        # Phase 18 D3: the experience review's proposals must pass the parser,
+        # name only the skills it was given and are checked against the exact
+        # owner text for verbatim copies
+        "skills.propose",
+        # Phase 18 D4: the learn job's answer is strict JSON ({name,
+        # description, index}) checked in code; the page follows it fenced
+        "skills.learn",
         # preflight probes a provider; its payload must be exactly as written
         "ops.preflight",
     }
@@ -108,9 +129,13 @@ COMPRESSION_NOT_APPLICABLE = frozenset(
         "knowledge.retrieval",
         "voice.stt",
         "voice.tts",
+        "voice.eval_stt",
+        "voice.eval_tts",
         "harness.discovery",
         "harness.implementation",
         "harness.review",
+        # Phase 19 D7: an image prompt is one owner text, sent as is.
+        "image.generate",
     }
 )
 

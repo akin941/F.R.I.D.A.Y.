@@ -2,7 +2,7 @@
 
 import anthropic
 
-from ai_core.adapters.base import AdapterError, AdapterResult, BaseAdapter
+from ai_core.adapters.base import AdapterError, AdapterResult, BaseAdapter, retry_after_of
 
 DEFAULT_MAX_TOKENS = 1024
 
@@ -12,7 +12,14 @@ def _wrap_error(exc):
     if isinstance(exc, anthropic.AuthenticationError):
         return AdapterError("auth_error", retryable=False, safe_message="authentication failed")
     if isinstance(exc, anthropic.RateLimitError):
-        return AdapterError("rate_limit", retryable=True, safe_message="rate limited")
+        # Phase 19 D6: a pooled row cools this key for the provider's
+        # `Retry-After` (capped by the gateway) and rotates at once.
+        return AdapterError(
+            "rate_limit",
+            retryable=True,
+            safe_message="rate limited",
+            retry_after=retry_after_of(exc),
+        )
     if isinstance(exc, (anthropic.APITimeoutError, anthropic.APIConnectionError)):
         return AdapterError("timeout", retryable=True, safe_message="connection/timeout error")
     if isinstance(exc, anthropic.APIStatusError):
@@ -38,6 +45,11 @@ class AnthropicAdapter(BaseAdapter):
         system_parts = [m["content"] for m in messages if m.get("role") == "system"]
         rest = [m for m in messages if m.get("role") != "system"]
         return "\n\n".join(system_parts), rest
+
+    def effective_max_output_tokens(self, params):
+        """Phase 19 D4: the request always carries `max_tokens` -- the
+        caller's, else DEFAULT_MAX_TOKENS (unchanged behaviour)."""
+        return int(params.get("max_tokens", DEFAULT_MAX_TOKENS))
 
     def _request_kwargs(self, messages, params):
         system, rest = self._split_messages(messages)

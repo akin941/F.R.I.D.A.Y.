@@ -3,6 +3,22 @@ from django.db import models
 
 from core.models import TimestampedModel
 
+# Phase 19 D3: admin help text on every price/ceiling field -- seeded prices
+# are placeholders, never a vendor quote.
+PRICE_HELP = "USD; verify against the provider's current price list."
+CEILING_HELP = (
+    "Worst-case USD per million tokens used for budget reservations "
+    "(estimate = max(price, ceiling)); verify against the provider's current price list."
+)
+POOL_HELP = (
+    "Extra key slots (env var NAMES, never values); changed only by "
+    "manage.py set_provider_key_pool."
+)
+MAX_OUTPUT_HELP = (
+    "OpenAI-compatible rows: sent as max_tokens when the caller sends none; "
+    "empty = no cap (a metered row then cannot serve budgeted purposes)."
+)
+
 
 class ModelProvider(TimestampedModel):
     """An LLM provider/model configuration.
@@ -16,11 +32,16 @@ class ModelProvider(TimestampedModel):
         OPENAI_COMPATIBLE = "openai_compatible"
         FAKE = "fake"
 
+    class Locality(models.TextChoices):
+        LOCAL = "local"
+        CLOUD = "cloud"
+
     class Capability(models.TextChoices):
         CHAT = "chat"
         EMBEDDING = "embedding"
         STT = "stt"  # speech-to-text (MVP 12)
         TTS = "tts"  # text-to-speech (MVP 12)
+        IMAGE = "image"  # image generation (Phase 19 D7)
 
     name = models.CharField(max_length=100, unique=True)
     provider_type = models.CharField(max_length=30, choices=ProviderType.choices)
@@ -32,8 +53,19 @@ class ModelProvider(TimestampedModel):
     model_id = models.CharField(max_length=100)
     base_url = models.URLField(blank=True, default="")
     api_key_env_var = models.CharField(max_length=100, blank=True, default="")
-    input_price_per_mtok = models.DecimalField(max_digits=10, decimal_places=4, default=0)
-    output_price_per_mtok = models.DecimalField(max_digits=10, decimal_places=4, default=0)
+    # Phase 19 D6 (ADR-023): the row's key POOL beyond slot 0 -- a JSON list
+    # of env var NAMES (slots 1..7; at most 8 slots with `api_key_env_var`),
+    # each matching `ai_core.pools.NAME_PATTERN` and no denied prefix.
+    # Values only in env, never here. Empty = pool size 1 (the default, no
+    # behaviour change). Read-only in the admin; changed only by the audited
+    # `manage.py set_provider_key_pool`.
+    api_key_env_vars = models.JSONField(default=list, blank=True, help_text=POOL_HELP)
+    input_price_per_mtok = models.DecimalField(
+        max_digits=10, decimal_places=4, default=0, help_text=PRICE_HELP
+    )
+    output_price_per_mtok = models.DecimalField(
+        max_digits=10, decimal_places=4, default=0, help_text=PRICE_HELP
+    )
     is_active = models.BooleanField(default=True)
     # Lower priority = tried first. The fake provider is seeded with priority 0
     # but is only selectable when settings.AI_FAKE_PROVIDER is on.
@@ -52,8 +84,58 @@ class ModelProvider(TimestampedModel):
     # characters; both 0 for local providers (which therefore never trip a
     # budget). A provider-reported cost (OpenRouter `usage.cost`) wins over
     # these configured prices when the response carries one.
-    price_per_audio_second = models.DecimalField(max_digits=12, decimal_places=8, default=0)
-    price_per_mchar = models.DecimalField(max_digits=10, decimal_places=4, default=0)
+    price_per_audio_second = models.DecimalField(
+        max_digits=12, decimal_places=8, default=0, help_text=PRICE_HELP
+    )
+    price_per_mchar = models.DecimalField(
+        max_digits=10, decimal_places=4, default=0, help_text=PRICE_HELP
+    )
+    # Phase 19 D3 (ADR-023): does a call to this row leave the Mac? Backfilled
+    # from data (fake rows and loopback `base_url` hosts are local, everything
+    # else -- an empty `base_url` included -- is cloud), read-only in the
+    # admin, changed only by the audited `manage.py set_provider_locality`.
+    # `base_url` stays admin-editable, so every reader goes through
+    # `ai_core.routing.effective_locality()`, which re-checks the host: a row
+    # declared local whose host fails the loopback rule counts as cloud.
+    locality = models.CharField(max_length=10, choices=Locality.choices, default=Locality.CLOUD)
+    # Phase 19 D3/D4 (ADR-023): worst-case prices for budget reservations.
+    # A row is METERED when it is (effectively) cloud or priced; a metered
+    # chat/embedding row needs a non-zero price or a ceiling, or it is
+    # skipped for every purpose an active AIBudget covers. The estimate
+    # price is max(configured price, ceiling) -- a ceiling matters for rows
+    # configured at 0 that report their own cost (`openrouter/auto`).
+    ceiling_input_price_per_mtok = models.DecimalField(
+        max_digits=10, decimal_places=4, null=True, blank=True, help_text=CEILING_HELP
+    )
+    ceiling_output_price_per_mtok = models.DecimalField(
+        max_digits=10, decimal_places=4, null=True, blank=True, help_text=CEILING_HELP
+    )
+    # The output cap an OpenAI-compatible row sends as `max_tokens` when the
+    # caller sent none (null = the request is exactly as before: no cap, so
+    # a metered row's worst case is unknown). Anthropic rows always send
+    # their own default (1024) and ignore it.
+    max_output_tokens = models.PositiveIntegerField(
+        null=True, blank=True, help_text=MAX_OUTPUT_HELP
+    )
+
+    # Phase 19 D7 (ADR-023): image rows are priced per generated image; the
+    # ceiling is the worst case a budget reservation prices (estimate =
+    # max(price, ceiling) x n). A metered image row with neither never
+    # serves a budgeted purpose (`image.generate` is covered by the `image`
+    # budget).
+    price_per_image = models.DecimalField(
+        max_digits=10, decimal_places=4, default=0, help_text=PRICE_HELP
+    )
+    ceiling_price_per_image = models.DecimalField(
+        max_digits=10,
+        decimal_places=4,
+        null=True,
+        blank=True,
+        help_text=(
+            "Worst-case USD per generated image used for budget reservations "
+            "(estimate = max(price, ceiling)); verify against the provider's current price list."
+        ),
+    )
 
     class Meta:
         ordering = ["priority", "name"]
@@ -68,6 +150,7 @@ class ModelProvider(TimestampedModel):
                 self.output_price_per_mtok,
                 self.price_per_audio_second,
                 self.price_per_mchar,
+                self.price_per_image,
             )
         )
 
@@ -171,12 +254,28 @@ class PromptVersion(TimestampedModel):
 
 
 class ModelUsage(TimestampedModel):
-    """One row per gateway call — success, failure, timeout, fallback, streaming
-    completion and client disconnect included. This is the cost/observability
-    backbone (ADR-003); no gateway execution path may skip it.
+    """One row per provider ATTEMPT (ADR-003 amendment 2026-11-20, ADR-023):
+    every adapter request -- each retry, each fallback -- is its own row, and
+    every gateway call has exactly one FINAL row (`is_final=True`): the
+    served attempt or, on total failure, the last attempt; a budget refusal
+    and a no-provider failure are one final row each. All rows of one
+    gateway call share `call_id`; `attempt` numbers them from 1. This is the
+    cost/observability backbone (ADR-003); no gateway execution path may
+    skip it.
+
+    Readers split by question: "how many calls / how many failed" counts
+    final rows only; "what did it cost / how many tokens" sums every row
+    (a failed attempt's cost is real spend). Rows written before the field
+    existed are final (`is_final=True`, `attempt=1`, `call_id` null).
 
     `provider` is nullable so the guarantee also holds when no provider is
     available at all (error_type="no_provider").
+
+    Phase 19 D4: a metered attempt's row is first written `in_flight` at its
+    reserved worst-case estimate (`context_report["reserved_estimate_usd"]`)
+    and then closed with the real outcome; one abandoned by a lost worker
+    becomes `lost` (estimate kept). `reservation_unavailable` is a final
+    row for a call whose metered candidates could not be reserved.
     """
 
     workspace = models.ForeignKey(
@@ -198,15 +297,26 @@ class ModelUsage(TimestampedModel):
     success = models.BooleanField(default=False)
     error_type = models.CharField(max_length=50, blank=True, default="")
     # Why THIS provider served the call (phase 0, §J/§L auditability):
-    # "tier:<name>" | "priority" | "fallback:<n>" | "only_provider";
+    # "tier:<name>" | "priority" | "fallback:<n>" | "only_provider" |
+    # "pinned" | "route:<lang>" | "chain:<i>" | "hint:<kind>" (Phase 19 D6);
     # "personal_data_required" on a no-provider failure caused by the D5
-    # personal-data filter (Phase 5). External-CLI rows
+    # personal-data filter (Phase 5), "local_only_required" on one caused by
+    # the Phase 19 L3 local-only rule. External-CLI rows
     # (`record_external_usage`) carry the harness agent's routing reason
     # instead: "policy:default" | "owner_selected" | "policy:cross_vendor".
     # Empty for rows predating the field and for other no-provider failures.
     routing_reason = models.CharField(max_length=50, blank=True, default="")
     estimated_cost = models.DecimalField(max_digits=12, decimal_places=6, default=0)
     context_report = models.JSONField(default=dict, blank=True)
+    # Phase 19 D2: one gateway call = one `call_id` (null on rows written
+    # before Phase 19); `attempt` is this row's position in the call (1 =
+    # first adapter request); `is_final` marks the call's one final row --
+    # the row `GatewayResult.usage`, `on_usage` and `Message.model_usage`
+    # see. It alone carries `context_report["attempts"]` (the summary) and
+    # `context_report["compression"]`.
+    call_id = models.UUIDField(null=True, blank=True, db_index=True)
+    attempt = models.PositiveSmallIntegerField(default=1)
+    is_final = models.BooleanField(default=True)
 
     class Meta:
         ordering = ["-created_at"]

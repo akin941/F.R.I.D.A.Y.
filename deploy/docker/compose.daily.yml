@@ -57,6 +57,14 @@ services:
       DJANGO_ALLOWED_HOSTS: web,localhost,127.0.0.1
       AI_FAKE_PROVIDER: "${AI_FAKE_PROVIDER:-false}"
 
+  # Channels poller (Phase 16 D3): prod settings like worker; still no port.
+  channels:
+    environment:
+      DJANGO_SETTINGS_MODULE: config.settings.prod
+      DJANGO_DEBUG: "false"
+      DJANGO_ALLOWED_HOSTS: web,localhost,127.0.0.1
+      AI_FAKE_PROVIDER: "${AI_FAKE_PROVIDER:-false}"
+
   # Friday Node gateway (Phase 9 branch 4): same settings module and
   # hardening as web, restarted with the stack. Still loopback only; the
   # owner's TLS reverse proxy routes wss://<host>/ws/node/v1 to it

@@ -52,6 +52,7 @@ from harness.drivers.claude_surface import load_bridge_schema, load_claude_surfa
 from harness.drivers.codex_app_server import CodexAppServerDriver
 from harness.drivers.schema import load_codex_snapshot
 from harness.drivers.session import OUTCOME_COMPLETED, OUTCOME_STOPPED, DriverSession
+from harness.event_kinds import emit_implementation_finished
 from harness.execution import (
     _fence_and_bound_transcript,
     _parse_claude_code_output,
@@ -261,6 +262,11 @@ class _SkillsUnavailable(Exception):
     """An attached skill version cannot be mounted (Phase 12 D17)."""
 
 
+class _KnowledgeSkillRefused(_SkillsUnavailable):
+    """Phase 18 D4: an attached version is a learned (knowledge) skill --
+    its page-text references are never written for the agent."""
+
+
 def _gate_a_skill_hashes(job):
     payload = {}
     if job.gate_a_request_id:
@@ -294,6 +300,8 @@ def prepare_skills(job, workspace_dir):
             workspace=job.workspace, version_ids=job.skill_version_ids
         )
     except skills_ports.SkillVersionNotAttachable as exc:
+        if exc.reason == "knowledge_skill":
+            raise _KnowledgeSkillRefused(exc.version_id) from None
         raise _SkillsUnavailable(exc.version_id) from None
     approved = _gate_a_skill_hashes(job)
     for version in versions:
@@ -455,6 +463,7 @@ def _fail_and_cleanup(
             locked, update_fields, worktree_cleanup_confirmed=worktree_cleanup_confirmed
         )
         locked.save(update_fields=update_fields)
+        emit_implementation_finished(locked)  # Phase 18 D5
         # `record_usage=False` for a driver run: its session already wrote
         # one ModelUsage row per turn (Phase 10 D10).
         if record_usage:
@@ -617,6 +626,12 @@ def run_harness_implementation_job(job_id):
     except drivers.DriverConfigurationError:
         logger.exception("Harness implementation job %s driver refused", job_id)
         status, failure_reason = "failed", HarnessImplementationJob.FailureReason.RUNNER_ERROR
+    except _KnowledgeSkillRefused:
+        logger.warning("Harness implementation job %s: a learned skill was attached", job_id)
+        status, failure_reason = (
+            "failed",
+            HarnessImplementationJob.FailureReason.KNOWLEDGE_SKILL_REFUSED,
+        )
     except _SkillsUnavailable:
         logger.warning("Harness implementation job %s: attached skill unavailable", job_id)
         status, failure_reason = (
@@ -1238,6 +1253,7 @@ def _finalize_push_success(job, *, worktree_cleanup_confirmed=True):
             locked, update_fields, worktree_cleanup_confirmed=worktree_cleanup_confirmed
         )
         locked.save(update_fields=update_fields)
+        emit_implementation_finished(locked)  # Phase 18 D5
     record_audit(
         action="harness.implementation_job_succeeded",
         actor=locked.created_by,
@@ -1269,6 +1285,7 @@ def _finalize_push_cancelled(job, *, worktree_cleanup_confirmed=True):
             locked, update_fields, worktree_cleanup_confirmed=worktree_cleanup_confirmed
         )
         locked.save(update_fields=update_fields)
+        emit_implementation_finished(locked)  # Phase 18 D5
     record_audit(
         action="harness.implementation_job_cancelled",
         actor=locked.created_by,
@@ -1298,6 +1315,7 @@ def _finalize_push_failure(job, failure_reason, *, error="", worktree_cleanup_co
             locked, update_fields, worktree_cleanup_confirmed=worktree_cleanup_confirmed
         )
         locked.save(update_fields=update_fields)
+        emit_implementation_finished(locked)  # Phase 18 D5
     record_audit(
         action="harness.implementation_job_failed",
         actor=locked.created_by,
@@ -1556,6 +1574,7 @@ def _claim_stale_implementing_job(job_id, threshold):
             else HarnessImplementationJob.FailureReason.TIMEOUT
         )
         locked.save(update_fields=["status", "failure_reason", "updated_at"])
+        emit_implementation_finished(locked)  # Phase 18 D5
         return locked
 
 
@@ -1650,6 +1669,7 @@ def _claim_stale_pushing_job(job_id, threshold):
             "error": "recovered: no live worker finalized this push in time",
         }
         locked.save(update_fields=["status", "failure_reason", "push_result", "updated_at"])
+        emit_implementation_finished(locked)  # Phase 18 D5
         return locked
 
 
@@ -1727,6 +1747,7 @@ def _sweep_expired_worktree_job(job_id):
             locked, update_fields, worktree_cleanup_confirmed=worktree_cleanup_confirmed
         )
         locked.save(update_fields=update_fields)
+        emit_implementation_finished(locked)  # Phase 18 D5
         gate_b_request = locked.gate_b_request
     record_audit(
         action="harness.implementation_job_failed",

@@ -5,6 +5,7 @@ import {
   CalendarCheck,
   Gauge,
   Brain,
+  Image as ImageIcon,
   BookOpen,
   ListTodo,
   MonitorSmartphone,
@@ -13,12 +14,14 @@ import {
   Mic,
   Plug,
   Rocket,
+  Route,
   ScrollText,
   ShieldCheck,
   Sunrise,
   Terminal,
   TerminalSquare,
   Trash2,
+  Workflow,
   type LucideIcon,
 } from "lucide-react";
 import { tr } from "@/lib/i18n/tr";
@@ -65,9 +68,13 @@ export const NAV_GROUPS: NavGroup[] = [
       { href: "/memory", label: items.memory, icon: Brain },
       { href: "/memory/learning", label: items.learning, icon: Sunrise },
       { href: "/memory/graph", label: items.graph, icon: Network },
+      // Phase 18 D7: everything learned on one timeline.
+      { href: "/journey", label: items.journey, icon: Route },
       { href: "/knowledge", label: items.knowledge, icon: BookOpen },
       { href: "/tasks", label: items.tasks, icon: ListTodo },
       { href: "/today", label: items.today, icon: CalendarCheck },
+      // Phase 19 D7: generated images.
+      { href: "/media", label: items.media, icon: ImageIcon },
       { href: "/trash", label: items.trash, icon: Trash2 },
     ],
   },
@@ -85,6 +92,7 @@ export const NAV_GROUPS: NavGroup[] = [
     items: [
       { href: "/agents", label: items.agents, icon: Bot, badge: "agents" },
       { href: "/skills", label: items.skills, icon: ScrollText },
+      { href: "/flows", label: items.flows, icon: Workflow },
     ],
   },
   {
