@@ -470,3 +470,15 @@ on the audit view.
   intents and intents with effects, flow event triggers, semantic proposal
   dedup, Journey export; the two-week go/no-go is the owner's. Next:
   Phase 19.
+- 2026-12-06: Phase 19 brief written
+  (`docs/prompts/phase-19-providers-media/brief.md`, branch
+  `docs/p19-brief`): one `ModelUsage` row per provider attempt (the
+  ADR-003 2026-11-20 amendment, never implemented: the gateway writes one
+  row per call), honest cloud pricing, worst-case estimates and
+  priced-attempt reservations so budgets hold across fallbacks, a
+  locality field with a never-fall-back-to-cloud rule for personal-data
+  and local-only calls, per-purpose chains, cost/latency/quality hints,
+  cooldowns, env-only key pools rotating on 429, `image.generate` as the
+  gated `media.image_generate` tool (local first, monthly `image` budget,
+  Postgres storage, ADR-009 trash/retention), owner-chosen TTS voices;
+  ADR-023 (Proposed) lands with branch 1. Next: `feat/p19-attempt-accounting`.
