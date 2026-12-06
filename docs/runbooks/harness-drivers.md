@@ -7,6 +7,13 @@ container's stdio, instead of one CLI run. Everything else in the Phase 3
 pipeline is unchanged — Gate A, the worktree, the wrapper-owned test run,
 the secret scan, the cross-vendor review (coder ≠ reviewer) and Gate B.
 
+> **Phase 19 (ADR-023):** `make preflight` / `manage.py preflight` now
+> calls only local and fake provider rows; every cloud provider row prints
+> `WARN  provider:<name>  owner step: cloud call skipped` (never a go/no-go
+> failure). A step below that needs a cloud row's PASS runs
+> `make preflight-owner` (owner only, on a terminal: `FRIDAY_OWNER_PROBE=1`
+> plus a typed `yes`).
+
 | Agent | Driver value | What runs in the container |
 |---|---|---|
 | `codex_cli` | `app_server` | `codex app-server` (JSON-RPC over stdio, branch 6) |

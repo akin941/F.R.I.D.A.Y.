@@ -1,15 +1,30 @@
 """InferenceGateway — the single door for every LLM call (ADR-003).
 
-Guarantees:
-- Exactly ONE ModelUsage row per gateway call — success, failure, timeout,
-  retry-then-success, fallback, streaming completion and client disconnect
-  included. Attempt details go into context_report["attempts"].
-- Real API keys never touch the database, logs or error messages.
+Guarantees (ADR-003 amendment 2026-11-20, implemented by ADR-023 / Phase 19
+branch 1a):
+- One ModelUsage row per provider ATTEMPT -- every adapter request, each
+  retry and each fallback included -- and exactly ONE FINAL row
+  (`is_final=True`) per gateway call: the served attempt or, on total
+  failure, the last attempt. Success, failure, timeout, retry-then-success,
+  fallback, streaming completion and client disconnect are all accounted.
+  A budget refusal and a no-provider failure are one final row each (no
+  adapter request was made). All rows of a call share `call_id` ("one
+  gateway call" IS one `call_id`) and are numbered by `attempt` from 1.
+  A failed attempt row carries its own provider, routing reason, error
+  type and cost (0 unless the provider reported one); the final row alone
+  carries `context_report["attempts"]` (the summary list) and
+  `context_report["compression"]`, so neither is multiplied by retries.
+- `latency_ms` on every row is the time from the call's start to the end
+  of that attempt (the final row's figure is the whole call, as before).
+- Real API keys never touch the database, logs or error messages; a row
+  names only the key slot (`context_report["key_slot"]`), never a value.
 - Fully mockable: tests patch `ai_core.gateway.get_adapter`.
 
-`complete(..., on_usage=callback)` invokes `callback(usage)` exactly once, right
-after the (single) ModelUsage row is persisted, on every accounted path. Callers
-must not raise from the callback and must never create a second ModelUsage row.
+`complete(..., on_usage=callback)` invokes `callback(usage)` exactly once, with
+the FINAL row, right after it is persisted, on every accounted path; it is
+never called for a non-final attempt row. `GatewayResult.usage` (and the
+other result types' `.usage`) is that same final row. Callers must not raise
+from the callback and must never create a ModelUsage row themselves.
 
 `record_external_usage()` (module-level, not a method) is the single
 exception to "every ModelUsage row comes from complete()/embed()": an
@@ -26,6 +41,7 @@ directly.
 import logging
 import os
 import time
+import uuid
 from dataclasses import dataclass
 from decimal import Decimal
 
@@ -37,6 +53,7 @@ from ai_core.adapters import AdapterError, get_adapter
 from ai_core.audio import wav_seconds_or_zero
 from ai_core.exceptions import BudgetExceeded, GatewayError, NoProviderAvailable
 from ai_core.models import ModelProvider, ModelUsage
+from ai_core.routing import effective_locality
 from core.context import get_request_id
 from core.unattended import current as unattended_current
 from core.unattended import deny_purpose_if_unattended
@@ -101,7 +118,53 @@ def record_external_usage(
         routing_reason=routing_reason or "",
         estimated_cost=estimated_cost,
         context_report=dict(context_report or {}),
+        # Phase 19 D2: an external call is one final row of its own call.
+        call_id=uuid.uuid4(),
+        attempt=1,
+        is_final=True,
     )
+
+
+class _Call:
+    """The accounting state of ONE gateway call (Phase 19 D2): its
+    `call_id`, the caller's context, the attempt counter and summary, the
+    compression block (written on the final row only) and the last attempt
+    row (promoted to final on total failure)."""
+
+    __slots__ = (
+        "call_id",
+        "purpose",
+        "actor",
+        "workspace",
+        "prompt_version",
+        "started",
+        "base_report",
+        "on_usage",
+        "compression",
+        "summary",
+        "count",
+        "last_row",
+    )
+
+    def __init__(
+        self, *, purpose, actor, workspace, prompt_version, started, base_report, on_usage
+    ):
+        self.call_id = uuid.uuid4()
+        self.purpose = purpose
+        self.actor = actor
+        self.workspace = workspace
+        self.prompt_version = prompt_version
+        self.started = started
+        self.base_report = base_report
+        self.on_usage = on_usage
+        self.compression = None
+        self.summary = []
+        self.count = 0
+        self.last_row = None
+
+    def next_attempt(self):
+        self.count += 1
+        return self.count
 
 
 @dataclass
@@ -168,7 +231,7 @@ class InferenceGateway:
         `personal_data=True` (D5, ADR-010 decision 5): the messages carry
         personal-class data, so only providers with
         `personal_data_allowed=True` are eligible -- primary AND fallback.
-        With none, the call fails closed (`NoProviderAvailable`, one
+        With none, the call fails closed (`NoProviderAvailable`, one final
         `ModelUsage` row, `routing_reason="personal_data_required"`); there
         is never a silent fallback to a cloud provider.
 
@@ -180,25 +243,27 @@ class InferenceGateway:
         `only_provider` (a `ModelProvider.name`; Phase 5 closeout, used by
         `manage.py preflight`) restricts selection to that one row -- still
         only if it is active, keyed and allowed for `personal_data`; there
-        is no fallback. Same single-door accounting: one `ModelUsage` row."""
+        is no fallback. Same accounting: one row per attempt, one final."""
         deny_purpose_if_unattended(purpose)
         started = time.monotonic()
         merged_params = dict(prompt_version.model_params) if prompt_version else {}
         merged_params.update(params or {})
-        base_report = self._base_report(context_report, personal_data, budget_session)
-
-        self._enforce_budget(
+        call = self._new_call(
             purpose=purpose,
-            capability=ModelProvider.Capability.CHAT,
-            personal_data=personal_data,
-            units=0,
-            session=budget_session,
             actor=actor,
             workspace=workspace,
             prompt_version=prompt_version,
             started=started,
-            report=base_report,
+            base_report=self._base_report(context_report, personal_data, budget_session),
             on_usage=on_usage,
+        )
+
+        self._enforce_budget(
+            call,
+            capability=ModelProvider.Capability.CHAT,
+            personal_data=personal_data,
+            units=0,
+            session=budget_session,
         )
         providers = self._select_providers(
             capability=ModelProvider.Capability.CHAT,
@@ -207,51 +272,21 @@ class InferenceGateway:
             only_provider=only_provider,
         )
         if not providers:
-            raise self._no_provider_error(
-                purpose=purpose,
-                actor=actor,
-                workspace=workspace,
-                prompt_version=prompt_version,
-                started=started,
-                report=base_report,
-                personal_data=personal_data,
-                on_usage=on_usage,
-            )
+            raise self._no_provider_error(call, personal_data=personal_data)
 
         # Phase 8B D11: the pre-send compression stage, after budget and
         # provider selection, before any adapter call (sync and stream alike).
         # Off by default; with it off the messages are passed through as-is.
+        # Computed once per call; its block is written on the final row only
+        # (Phase 19 D2), so attempt rows never multiply it.
         messages, compression_report = compression.apply(
             purpose, messages, model=providers[0].model_id, personal_data=personal_data
         )
-        if compression_report is not None:
-            base_report["compression"] = compression_report
+        call.compression = compression_report
 
         if stream:
-            return self._stream_generator(
-                purpose,
-                messages,
-                providers,
-                merged_params,
-                base_report,
-                actor,
-                workspace,
-                prompt_version,
-                started,
-                on_usage,
-            )
-        return self._complete_sync(
-            purpose,
-            messages,
-            providers,
-            merged_params,
-            base_report,
-            actor,
-            workspace,
-            prompt_version,
-            started,
-            on_usage,
-        )
+            return self._stream_generator(call, messages, providers, merged_params)
+        return self._complete_sync(call, messages, providers, merged_params)
 
     def embed(
         self,
@@ -269,26 +304,30 @@ class InferenceGateway:
     ):
         """Embed a batch of texts. Same retry/fallback/accounting contract as
         `complete()` (ADR-003: embeddings are a gateway call like any other,
-        exactly one ModelUsage row) -- including `personal_data`'s
-        allowed-providers-only, fail-closed selection and the budget check.
-        No streaming variant. `only_provider`: as for `complete()`."""
+        one row per attempt, exactly one final row) -- including
+        `personal_data`'s allowed-providers-only, fail-closed selection and
+        the budget check. No streaming variant. `only_provider`: as for
+        `complete()`."""
         deny_purpose_if_unattended(purpose)
         started = time.monotonic()
         base_report = self._base_report(context_report, personal_data, budget_session)
         base_report["item_count"] = len(texts)
-
-        self._enforce_budget(
+        call = self._new_call(
             purpose=purpose,
-            capability=ModelProvider.Capability.EMBEDDING,
-            personal_data=personal_data,
-            units=0,
-            session=budget_session,
             actor=actor,
             workspace=workspace,
             prompt_version=prompt_version,
             started=started,
-            report=base_report,
+            base_report=base_report,
             on_usage=on_usage,
+        )
+
+        self._enforce_budget(
+            call,
+            capability=ModelProvider.Capability.EMBEDDING,
+            personal_data=personal_data,
+            units=0,
+            session=budget_session,
         )
         providers = self._select_providers(
             capability=ModelProvider.Capability.EMBEDDING,
@@ -297,72 +336,15 @@ class InferenceGateway:
             only_provider=only_provider,
         )
         if not providers:
-            raise self._no_provider_error(
-                purpose=purpose,
-                actor=actor,
-                workspace=workspace,
-                prompt_version=prompt_version,
-                started=started,
-                report=base_report,
-                personal_data=personal_data,
-                on_usage=on_usage,
-            )
+            raise self._no_provider_error(call, personal_data=personal_data)
 
-        attempts = []
-        last_error = None
-        last_provider = None
-        for provider in providers:
-            last_provider = provider
-            adapter = self._adapter(provider)
-            for attempt in range(1, self.max_retries + 2):
-                try:
-                    result = adapter.embed(texts, purpose=purpose)
-                except AdapterError as exc:
-                    attempts.append(self._attempt_entry(provider, attempt, exc))
-                    last_error = exc
-                    if not exc.retryable:
-                        break
-                    time.sleep(self.backoff_seconds * attempt)
-                    continue
-                except Exception:
-                    exc = AdapterError("unknown", retryable=False)
-                    attempts.append(self._attempt_entry(provider, attempt, exc))
-                    last_error = exc
-                    break
-                attempts.append(self._attempt_entry(provider, attempt, None))
-                usage = self._record(
-                    purpose=purpose,
-                    actor=actor,
-                    workspace=workspace,
-                    prompt_version=prompt_version,
-                    provider=provider,
-                    result=result,
-                    success=True,
-                    error_type="",
-                    started=started,
-                    report=base_report,
-                    attempts=attempts,
-                    on_usage=on_usage,
-                )
-                return EmbeddingGatewayResult(vectors=result.vectors, usage=usage)
-        self._record(
-            purpose=purpose,
-            actor=actor,
-            workspace=workspace,
-            prompt_version=prompt_version,
-            provider=last_provider,
-            result=None,
-            success=False,
-            error_type=last_error.error_type if last_error else "unknown",
-            started=started,
-            report=base_report,
-            attempts=attempts,
-            on_usage=on_usage,
+        provider, result = self._attempt_loop(
+            call, providers, lambda adapter: adapter.embed(texts, purpose=purpose)
         )
-        raise GatewayError(
-            last_error.error_type if last_error else "unknown",
-            retryable=last_error.retryable if last_error else False,
+        usage = self._record(
+            call, provider=provider, result=result, success=True, error_type="", is_final=True
         )
+        return EmbeddingGatewayResult(vectors=result.vectors, usage=usage)
 
     def transcribe(
         self,
@@ -379,11 +361,11 @@ class InferenceGateway:
         budget_session="",
         only_provider=None,
     ):
-        """Speech-to-text (MVP 12, Phase 6 D4/D5). Same single-door/one-
-        ModelUsage-row/retry/fallback contract as `embed()` (ADR-003). `audio`
-        is D3's 16 kHz mono PCM16 WAV as bytes -- held in memory only, never
-        logged or stored; `params` may carry `language` (ISO 639-1, empty =
-        auto-detect). Always personal data (D5): only
+        """Speech-to-text (MVP 12, Phase 6 D4/D5). Same single-door/
+        per-attempt-rows/retry/fallback contract as `embed()` (ADR-003).
+        `audio` is D3's 16 kHz mono PCM16 WAV as bytes -- held in memory
+        only, never logged or stored; `params` may carry `language` (ISO
+        639-1, empty = auto-detect). Always personal data (D5): only
         `personal_data_allowed` providers, no kwarg relaxes it. No
         streaming variant. `only_provider` pins the call to one row, as in
         `complete()` (Phase 6 closeout: the preflight voice checks) -- the
@@ -518,25 +500,29 @@ class InferenceGateway:
     ):
         """Shared STT/TTS execution: budget check, then provider selection
         (personal-data providers only, D5 -- unconditionally), retry/fallback
-        and exactly one ModelUsage row, mirroring `embed()`'s non-streaming
-        shape. `adapter_call(adapter)` performs the one provider call and
-        returns a Transcribe/Synthesize AdapterResult carrying
-        `audio_seconds` (recorded in context_report). `units` is the call's
-        billable quantity known before the call -- input seconds (STT) or
-        characters (TTS) -- used for the pre-call budget estimate and the
-        configured-price cost."""
-        self._enforce_budget(
+        with one row per attempt and exactly one final row, mirroring
+        `embed()`'s non-streaming shape. `adapter_call(adapter)` performs the
+        one provider call and returns a Transcribe/Synthesize AdapterResult
+        carrying `audio_seconds` -- recorded in the FINAL row's
+        context_report only, so a fallback never doubles the seconds.
+        `units` is the call's billable quantity known before the call --
+        input seconds (STT) or characters (TTS) -- used for the pre-call
+        budget estimate and the configured-price cost."""
+        call = self._new_call(
             purpose=purpose,
-            capability=capability,
-            personal_data=True,
-            units=units,
-            session=budget_session,
             actor=actor,
             workspace=workspace,
             prompt_version=prompt_version,
             started=started,
-            report=base_report,
+            base_report=base_report,
             on_usage=on_usage,
+        )
+        self._enforce_budget(
+            call,
+            capability=capability,
+            personal_data=True,
+            units=units,
+            session=budget_session,
         )
         providers = self._select_providers(
             capability=capability,
@@ -547,82 +533,24 @@ class InferenceGateway:
             only_provider=only_provider,
         )
         if not providers:
-            raise self._no_provider_error(
-                purpose=purpose,
-                actor=actor,
-                workspace=workspace,
-                prompt_version=prompt_version,
-                started=started,
-                report=base_report,
-                personal_data=True,
-                on_usage=on_usage,
-            )
+            raise self._no_provider_error(call, personal_data=True)
 
-        attempts = []
-        last_error = None
-        last_provider = None
-        for provider in providers:
-            last_provider = provider
-            adapter = self._adapter(provider)
-            for attempt in range(1, self.max_retries + 2):
-                try:
-                    result = adapter_call(adapter)
-                except AdapterError as exc:
-                    attempts.append(self._attempt_entry(provider, attempt, exc))
-                    last_error = exc
-                    if not exc.retryable:
-                        break
-                    time.sleep(self.backoff_seconds * attempt)
-                    continue
-                except Exception:
-                    exc = AdapterError("unknown", retryable=False)
-                    attempts.append(self._attempt_entry(provider, attempt, exc))
-                    last_error = exc
-                    break
-                attempts.append(self._attempt_entry(provider, attempt, None))
-                report = dict(base_report)
-                report["audio_seconds"] = getattr(result, "audio_seconds", 0.0)
-                cost, cost_source = self._audio_cost(provider, capability, result, units)
-                report["cost_source"] = cost_source
-                generation_id = getattr(result, "generation_id", "") or ""
-                if generation_id:
-                    report["generation_id"] = generation_id
-                usage = self._record(
-                    purpose=purpose,
-                    actor=actor,
-                    workspace=workspace,
-                    prompt_version=prompt_version,
-                    provider=provider,
-                    result=result,
-                    success=True,
-                    error_type="",
-                    started=started,
-                    report=report,
-                    attempts=attempts,
-                    on_usage=on_usage,
-                    cost=cost,
-                )
-                if cost_source == "configured_price" and generation_id:
-                    self._schedule_cost_correction(usage.pk)
-                return result, usage
-        self._record(
-            purpose=purpose,
-            actor=actor,
-            workspace=workspace,
-            prompt_version=prompt_version,
-            provider=last_provider,
-            result=None,
-            success=False,
-            error_type=last_error.error_type if last_error else "unknown",
-            started=started,
-            report=base_report,
-            attempts=attempts,
-            on_usage=on_usage,
+        provider, result = self._attempt_loop(call, providers, adapter_call)
+        cost, cost_source = self._audio_cost(provider, capability, result, units)
+        usage = self._record(
+            call,
+            provider=provider,
+            result=result,
+            success=True,
+            error_type="",
+            is_final=True,
+            cost=cost,
+            extra_report={
+                "audio_seconds": getattr(result, "audio_seconds", 0.0),
+                "cost_source": cost_source,
+            },
         )
-        raise GatewayError(
-            last_error.error_type if last_error else "unknown",
-            retryable=last_error.retryable if last_error else False,
-        )
+        return result, usage
 
     @classmethod
     def _audio_cost(cls, provider, capability, result, units):
@@ -697,7 +625,13 @@ class InferenceGateway:
         only when their key env var is set, and -- with `personal_data` --
         only `personal_data_allowed` rows. Inactive (`is_active=False`)
         rows, e.g. the seeded-disabled OpenRouter audio rows, never
-        appear."""
+        appear.
+
+        Phase 19 D3: each row is annotated with its `effective_locality()`
+        for THIS call (`_effective_locality`) -- the host re-check runs on
+        the rows fetched here, every call, for pins and normal selection
+        alike -- and the row's attempt records it (`context_report
+        ["locality"]`)."""
         eligible = []
         for provider in ModelProvider.objects.filter(
             is_active=True, capability=capability
@@ -709,30 +643,18 @@ class InferenceGateway:
                 eligible.append(provider)
         if personal_data:
             eligible = [p for p in eligible if p.personal_data_allowed]
+        for provider in eligible:
+            provider._effective_locality = effective_locality(provider)
         return eligible
 
-    def _enforce_budget(
-        self,
-        *,
-        purpose,
-        capability,
-        personal_data,
-        units,
-        session,
-        actor,
-        workspace,
-        prompt_version,
-        started,
-        report,
-        on_usage,
-    ):
+    def _enforce_budget(self, call, *, capability, personal_data, units, session):
         """A3: refuse BEFORE provider selection when a covering `AIBudget`
         cap is spent or this call's worst-case estimate would break it.
         The estimate is the dearest eligible candidate's price for `units`
         (audio); a call whose every candidate is unpriced (local) is never
-        refused. A refusal writes one `budget_exceeded` row (provider None,
-        cost 0) and raises `BudgetExceeded`."""
-        if not budgets.budgets_for(purpose):
+        refused. A refusal writes one final `budget_exceeded` row (provider
+        None, cost 0) and raises `BudgetExceeded`."""
+        if not budgets.budgets_for(call.purpose):
             return
         candidates = self._eligible_providers(capability=capability, personal_data=personal_data)
         priced = any(p.is_priced for p in candidates)
@@ -742,25 +664,20 @@ class InferenceGateway:
                 (self._audio_unit_cost(p, capability, units) for p in candidates),
                 default=Decimal("0"),
             ).quantize(_COST_PRECISION)
-        refusal = budgets.find_refusal(purpose, estimate=estimate, priced=priced, session=session)
+        refusal = budgets.find_refusal(
+            call.purpose, estimate=estimate, priced=priced, session=session
+        )
         if refusal is None:
             return
-        refused_report = dict(report)
-        refused_report["budget"] = refusal.report()
         self._record(
-            purpose=purpose,
-            actor=actor,
-            workspace=workspace,
-            prompt_version=prompt_version,
+            call,
             provider=None,
             result=None,
             success=False,
             error_type="budget_exceeded",
-            started=started,
-            report=refused_report,
-            attempts=[],
-            on_usage=on_usage,
+            is_final=True,
             routing_reason=f"budget:{refusal.budget}:{refusal.window}"[:50],
+            extra_report={"budget": refusal.report()},
         )
         raise BudgetExceeded(refusal.budget, refusal.window)
 
@@ -792,7 +709,7 @@ class InferenceGateway:
         priority order behind them. With no tier configuration the result
         is byte-for-byte the old priority order. Each selected provider is
         annotated with an in-memory `_routing_reason`, persisted onto its
-        `ModelUsage` row by `_record` — the single usage writer.
+        attempt rows by `_record` — the single usage writer.
 
         `preferred` (Phase 6 A2, TTS language routes): a provider name moved
         to the front IF it is already eligible (reason `preferred_reason`,
@@ -845,32 +762,23 @@ class InferenceGateway:
                 provider._routing_reason = f"fallback:{position}"
         return selected
 
-    # --- non-streaming path ---
+    # --- attempts ---
 
-    def _complete_sync(
-        self,
-        purpose,
-        messages,
-        providers,
-        params,
-        base_report,
-        actor,
-        workspace,
-        prompt_version,
-        started,
-        on_usage=None,
-    ):
-        attempts = []
+    def _attempt_loop(self, call, providers, adapter_call):
+        """Try `adapter_call(adapter)` on each provider in order, each up to
+        `max_retries + 1` times with backoff on retryable errors. Every
+        failed adapter request is written at once as its own non-final
+        attempt row. Returns `(provider, result)` of the first success
+        (the caller writes that FINAL row); on total failure the last
+        attempt row is promoted to final and `GatewayError` is raised."""
         last_error = None
-        last_provider = None
         for provider in providers:
-            last_provider = provider
             adapter = self._adapter(provider)
             for attempt in range(1, self.max_retries + 2):
                 try:
-                    result = adapter.complete(messages, params, purpose=purpose)
+                    result = adapter_call(adapter)
                 except AdapterError as exc:
-                    attempts.append(self._attempt_entry(provider, attempt, exc))
+                    self._record_failed_attempt(call, provider, attempt, exc)
                     last_error = exc
                     if not exc.retryable:
                         break
@@ -878,85 +786,85 @@ class InferenceGateway:
                     continue
                 except Exception:
                     exc = AdapterError("unknown", retryable=False)
-                    attempts.append(self._attempt_entry(provider, attempt, exc))
+                    self._record_failed_attempt(call, provider, attempt, exc)
                     last_error = exc
                     break
-                attempts.append(self._attempt_entry(provider, attempt, None))
-                usage = self._record(
-                    purpose=purpose,
-                    actor=actor,
-                    workspace=workspace,
-                    prompt_version=prompt_version,
-                    provider=provider,
-                    result=result,
-                    success=True,
-                    error_type="",
-                    started=started,
-                    report=base_report,
-                    attempts=attempts,
-                    on_usage=on_usage,
-                )
-                return GatewayResult(
-                    text=result.text, usage=usage, finish_reason=result.finish_reason
-                )
-        self._record(
-            purpose=purpose,
-            actor=actor,
-            workspace=workspace,
-            prompt_version=prompt_version,
-            provider=last_provider,
-            result=None,
-            success=False,
-            error_type=last_error.error_type if last_error else "unknown",
-            started=started,
-            report=base_report,
-            attempts=attempts,
-            on_usage=on_usage,
-        )
+                call.summary.append(self._attempt_entry(provider, attempt, None))
+                return provider, result
+        self._finalize_failure(call)
         raise GatewayError(
             last_error.error_type if last_error else "unknown",
             retryable=last_error.retryable if last_error else False,
         )
 
+    def _record_failed_attempt(self, call, provider, attempt, exc):
+        """One failed adapter request: its summary entry and its own,
+        non-final `ModelUsage` row (cost 0 -- nothing was served, and no
+        adapter error carries a provider-reported cost today)."""
+        call.summary.append(self._attempt_entry(provider, attempt, exc))
+        self._record(
+            call,
+            provider=provider,
+            result=None,
+            success=False,
+            error_type=exc.error_type,
+            is_final=False,
+        )
+
+    def _finalize_failure(self, call):
+        """Total failure: the call's LAST attempt row becomes its final row
+        (D2) -- it gains the attempts summary and the compression block,
+        and `on_usage` sees it, exactly once."""
+        usage = call.last_row
+        report = dict(usage.context_report or {})
+        report["attempts"] = list(call.summary)
+        if call.compression is not None:
+            report["compression"] = call.compression
+        usage.context_report = report
+        usage.is_final = True
+        usage.save(update_fields=["context_report", "is_final", "updated_at"])
+        if call.on_usage is not None:
+            call.on_usage(usage)
+        return usage
+
+    # --- non-streaming path ---
+
+    def _complete_sync(self, call, messages, providers, params):
+        provider, result = self._attempt_loop(
+            call,
+            providers,
+            lambda adapter: adapter.complete(messages, params, purpose=call.purpose),
+        )
+        usage = self._record(
+            call, provider=provider, result=result, success=True, error_type="", is_final=True
+        )
+        return GatewayResult(text=result.text, usage=usage, finish_reason=result.finish_reason)
+
     # --- streaming path ---
 
-    def _stream_generator(
-        self,
-        purpose,
-        messages,
-        providers,
-        params,
-        base_report,
-        actor,
-        workspace,
-        prompt_version,
-        started,
-        on_usage=None,
-    ):
-        attempts = []
+    def _stream_generator(self, call, messages, providers, params):
         provider_used = None
         gen = None
         first_chunk = None
         empty_result = None
         last_error = None
-        last_provider = None
 
-        # Acquire the first chunk with retry/fallback; once streaming has
-        # begun, errors are terminal (no mid-stream retry).
+        # Acquire the first chunk with retry/fallback, one row per failed
+        # attempt; once streaming has begun, errors are terminal (no
+        # mid-stream retry) and land on the served attempt's final row.
         for provider in providers:
-            last_provider = provider
             adapter = self._adapter(provider)
             for attempt in range(1, self.max_retries + 2):
                 try:
-                    candidate = adapter.stream(messages, params, purpose=purpose)
+                    candidate = adapter.stream(messages, params, purpose=call.purpose)
                     first_chunk = next(candidate)
                 except StopIteration as stop:  # empty but successful stream
                     empty_result = stop.value
-                    attempts.append(self._attempt_entry(provider, attempt, None))
+                    call.summary.append(self._attempt_entry(provider, attempt, None))
                     provider_used = provider
                     break
                 except AdapterError as exc:
-                    attempts.append(self._attempt_entry(provider, attempt, exc))
+                    self._record_failed_attempt(call, provider, attempt, exc)
                     last_error = exc
                     if not exc.retryable:
                         break
@@ -964,10 +872,10 @@ class InferenceGateway:
                     continue
                 except Exception:
                     exc = AdapterError("unknown", retryable=False)
-                    attempts.append(self._attempt_entry(provider, attempt, exc))
+                    self._record_failed_attempt(call, provider, attempt, exc)
                     last_error = exc
                     break
-                attempts.append(self._attempt_entry(provider, attempt, None))
+                call.summary.append(self._attempt_entry(provider, attempt, None))
                 provider_used = provider
                 gen = candidate
                 break
@@ -975,20 +883,7 @@ class InferenceGateway:
                 break
 
         if provider_used is None:
-            self._record(
-                purpose=purpose,
-                actor=actor,
-                workspace=workspace,
-                prompt_version=prompt_version,
-                provider=last_provider,
-                result=None,
-                success=False,
-                error_type=last_error.error_type if last_error else "unknown",
-                started=started,
-                report=base_report,
-                attempts=attempts,
-                on_usage=on_usage,
-            )
+            self._finalize_failure(call)
             raise GatewayError(
                 last_error.error_type if last_error else "unknown",
                 retryable=last_error.retryable if last_error else False,
@@ -996,18 +891,12 @@ class InferenceGateway:
 
         if gen is None:  # empty stream — still a success, still accounted
             self._record(
-                purpose=purpose,
-                actor=actor,
-                workspace=workspace,
-                prompt_version=prompt_version,
+                call,
                 provider=provider_used,
                 result=empty_result,
                 success=True,
                 error_type="",
-                started=started,
-                report=base_report,
-                attempts=attempts,
-                on_usage=on_usage,
+                is_final=True,
             )
             return
 
@@ -1036,27 +925,23 @@ class InferenceGateway:
             error_type = "client_disconnect"
             raise
         finally:
-            report = dict(base_report)
-            if result is None:
-                # Interrupted stream: estimate what we managed to send.
-                report["usage_estimated"] = True
             self._record(
-                purpose=purpose,
-                actor=actor,
-                workspace=workspace,
-                prompt_version=prompt_version,
+                call,
                 provider=provider_used,
                 result=result,
                 success=error_type is None and result is not None,
                 error_type=error_type or ("" if result is not None else "unknown"),
-                started=started,
-                report=report,
-                attempts=attempts,
+                is_final=True,
+                # Interrupted stream: estimate what we managed to send.
+                extra_report={"usage_estimated": True} if result is None else None,
                 fallback_output_chars=streamed_chars,
-                on_usage=on_usage,
             )
 
     # --- accounting ---
+
+    @staticmethod
+    def _new_call(**kwargs):
+        return _Call(**kwargs)
 
     @staticmethod
     def _base_report(context_report, personal_data, budget_session=""):
@@ -1069,36 +954,19 @@ class InferenceGateway:
             report[budgets.SESSION_KEY] = str(budget_session)[:64]
         return report
 
-    def _no_provider_error(
-        self,
-        *,
-        purpose,
-        actor,
-        workspace,
-        prompt_version,
-        started,
-        report,
-        personal_data,
-        on_usage,
-    ):
+    def _no_provider_error(self, call, *, personal_data):
         """The one no-provider exit of every entry point: records exactly one
-        `ModelUsage` row (`error_type="no_provider"`) and returns the
+        final `ModelUsage` row (`error_type="no_provider"`) and returns the
         `NoProviderAvailable` the caller raises. With `personal_data` the row
         says why the eligible set was empty:
         `routing_reason="personal_data_required"`."""
         self._record(
-            purpose=purpose,
-            actor=actor,
-            workspace=workspace,
-            prompt_version=prompt_version,
+            call,
             provider=None,
             result=None,
             success=False,
             error_type="no_provider",
-            started=started,
-            report=report,
-            attempts=[],
-            on_usage=on_usage,
+            is_final=True,
             routing_reason="personal_data_required" if personal_data else "",
         )
         return NoProviderAvailable()
@@ -1120,42 +988,60 @@ class InferenceGateway:
 
     def _record(
         self,
+        call,
         *,
-        purpose,
-        actor,
-        workspace,
-        prompt_version,
         provider,
         result,
         success,
         error_type,
-        started,
-        report,
-        attempts,
+        is_final,
         fallback_output_chars=0,
-        on_usage=None,
         routing_reason="",
         cost=None,
+        extra_report=None,
     ):
-        """The single in-process `ModelUsage` writer. `cost` overrides the
-        token-priced estimate (audio rows, A3)."""
-        latency_ms = int((time.monotonic() - started) * 1000)
+        """The single in-process `ModelUsage` writer: one row per attempt
+        (Phase 19 D2). `cost` overrides the token-priced estimate (audio
+        rows, A3); `extra_report` adds keys to this row's context_report.
+
+        Every row of a call shares `call.call_id`, carries the caller's
+        context (`call.base_report`: trace id, budget session, personal-data
+        flag, ...) and, when a provider was attempted, its routing reason,
+        its locality for this call and its key slot (an index -- never the
+        env var's value). A FINAL row also carries the attempts summary and
+        the compression block and is passed to `on_usage`. A row whose
+        response carried a `generation_id` keeps it, and a row priced from
+        configuration with one gets its own cost-correction task."""
+        latency_ms = int((time.monotonic() - call.started) * 1000)
         input_tokens = result.input_tokens if result else 0
         output_tokens = result.output_tokens if result else 0
         if result is None and fallback_output_chars:
             output_tokens = max(1, fallback_output_chars // 4)
-        context_report = dict(report or {})
-        context_report["attempts"] = attempts
+        context_report = dict(call.base_report or {})
+        if provider is not None:
+            context_report["key_slot"] = 0
+            context_report["locality"] = getattr(
+                provider, "_effective_locality", None
+            ) or effective_locality(provider)
+        if extra_report:
+            context_report.update(extra_report)
+        generation_id = (getattr(result, "generation_id", "") or "") if result is not None else ""
+        if generation_id:
+            context_report["generation_id"] = generation_id
+        if is_final:
+            context_report["attempts"] = list(call.summary)
+            if call.compression is not None:
+                context_report["compression"] = call.compression
         if result is not None and result.usage_estimated:
             context_report["usage_estimated"] = True
 
-        user = actor if getattr(actor, "is_authenticated", False) else None
+        user = call.actor if getattr(call.actor, "is_authenticated", False) else None
         usage = ModelUsage.objects.create(
-            workspace=workspace,
+            workspace=call.workspace,
             user=user,
             provider=provider,
-            prompt_version=prompt_version,
-            purpose=purpose,
+            prompt_version=call.prompt_version,
+            purpose=call.purpose,
             request_id=get_request_id() or "",
             backend=self.backend,
             input_tokens=input_tokens,
@@ -1172,9 +1058,15 @@ class InferenceGateway:
                 else self._estimate_cost(provider, input_tokens, output_tokens)
             ),
             context_report=context_report,
+            call_id=call.call_id,
+            attempt=call.next_attempt(),
+            is_final=is_final,
         )
-        if on_usage is not None:
-            on_usage(usage)
+        call.last_row = usage
+        if context_report.get("cost_source") == "configured_price" and generation_id:
+            self._schedule_cost_correction(usage.pk)
+        if is_final and call.on_usage is not None:
+            call.on_usage(usage)
         return usage
 
     @staticmethod

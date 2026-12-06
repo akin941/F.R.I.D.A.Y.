@@ -8,6 +8,13 @@ Compose stack, TLS for the node gateway from a private CA, a LAN-only
 firewall, nightly encrypted off-site backups with a restore drill,
 upgrades, and the later move to a VPS.
 
+> **Phase 19 (ADR-023):** `make preflight` / `manage.py preflight` now
+> calls only local and fake provider rows; every cloud provider row prints
+> `WARN  provider:<name>  owner step: cloud call skipped` (never a go/no-go
+> failure). A step below that needs a cloud row's PASS runs
+> `make preflight-owner` (owner only, on a terminal: `FRIDAY_OWNER_PROBE=1`
+> plus a typed `yes`).
+
 **What the repo ships (Phase 13 branch 7, `feat/p13-home-server-ops`,
 2026-11-26).** The stack (`deploy/docker/compose.yml` + `compose.daily.yml`)
 plus the home override `deploy/docker/compose.home.yml` (`make up-home`);

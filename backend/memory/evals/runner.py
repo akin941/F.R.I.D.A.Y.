@@ -106,6 +106,8 @@ def db_month_spend(now=None):
 
 
 def run_spend(run_id, arm=None):
+    """This run's spend: every row, failed attempts included (Phase 19 D2 --
+    an attempt's cost is real spend)."""
     rows = ModelUsage.objects.filter(context_report__eval_run_id=str(run_id))
     if arm:
         rows = rows.filter(context_report__eval_arm=arm)
@@ -174,9 +176,11 @@ def _context_report(config):
 
 def compression_totals(run_id, arm):
     """`(pre_tokens, post_tokens, applied_calls)` summed over the compression
-    reports of one arm's `ModelUsage` rows."""
+    reports of one arm's FINAL `ModelUsage` rows (Phase 19 D2: the gateway
+    writes the compression block on a call's final row only, so each call
+    is counted once however many attempts it took)."""
     rows = ModelUsage.objects.filter(
-        context_report__eval_run_id=str(run_id), context_report__eval_arm=arm
+        context_report__eval_run_id=str(run_id), context_report__eval_arm=arm, is_final=True
     ).values_list("context_report", flat=True)
     pre = post = applied = 0
     for report in rows:

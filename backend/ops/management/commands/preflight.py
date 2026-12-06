@@ -7,12 +7,26 @@ that is not configured here is a warning, never a failure.
 are real, possibly paid calls, each recorded as `ModelUsage` with purpose
 `ops.preflight`); those providers then report `warn`.
 
+Phase 19 (ADR-023 implementation policy): cloud model calls are an OWNER
+opt-in. Pinned calls to rows whose `effective_locality` is local (the fake
+rows, Ollama, the speech server) run by default as before. A pinned call to
+a cloud row runs only when `FRIDAY_OWNER_PROBE=1` is set AND the command
+runs on an interactive TTY AND the owner types `yes` to a prompt naming the
+rows and the possible cost; otherwise each such row prints `WARN
+provider:<name>  owner step: cloud call skipped` and nothing is called.
+`make preflight-owner` runs it that way. The gate lives here, in
+`Command.handle`, only: `run_preflight()` / `check_providers()` keep today's
+defaults for every other caller. Agents and CI run `make preflight` /
+`--no-model-calls` only.
+
 Phase 6 branch 5: the summary (counts, overall status, failing check names
 -- never a detail string, which can name a host or an env var) is left in
 the shared cache under `HUD_PREFLIGHT_CACHE_KEY` for the HUD's health
 panel. A cache outage never fails the run."""
 
 import logging
+import os
+import sys
 
 from django.conf import settings
 from django.core.cache import cache
@@ -37,7 +51,9 @@ class Command(BaseCommand):
         )
 
     def handle(self, *args, **options):
-        results = preflight.run_preflight(model_calls=not options["no_model_calls"])
+        model_calls = not options["no_model_calls"]
+        allowed = self._owner_allowed_cloud_calls() if model_calls else frozenset()
+        results = preflight.run_preflight(model_calls=model_calls, allow_cloud_calls=allowed)
         styles = {
             preflight.PASS: self.style.SUCCESS,
             preflight.FAIL: self.style.ERROR,
@@ -53,6 +69,41 @@ class Command(BaseCommand):
         self.stdout.write(self.style.ERROR(summary) if failed else self.style.SUCCESS(summary))
         if failed:
             raise SystemExit(1)
+
+    def _owner_allowed_cloud_calls(self):
+        """The cloud rows the owner opted into for THIS run (a frozenset of
+        provider names; empty = none). All three must hold: the
+        `FRIDAY_OWNER_PROBE=1` env var, an interactive TTY on stdin, and a
+        literal `yes` to a prompt naming every row and the possible cost.
+        Anything else -- no variable, no TTY (CI, an agent, `make
+        preflight`), another answer, end of input -- calls no cloud row."""
+        rows = preflight.cloud_call_rows()
+        if not rows:
+            return frozenset()
+        if os.environ.get("FRIDAY_OWNER_PROBE", "") != "1":
+            return frozenset()
+        stdin = sys.stdin
+        if stdin is None or not stdin.isatty():
+            return frozenset()
+        names = [row.name for row in rows]
+        self.stdout.write(
+            "Owner step: one minimal pinned call to each cloud provider row below. "
+            "Each call leaves this Mac and may be billed at the provider's price "
+            "(a few tokens / one short audio clip per row):"
+        )
+        for row in rows:
+            self.stdout.write(f"  {row.name}  ({row.capability}, model {row.model_id})")
+        self.stdout.write("Type yes to make these calls: ", ending="")
+        self.stdout.flush()
+        try:
+            answer = stdin.readline()
+        except (EOFError, OSError):
+            answer = ""
+        self.stdout.write("")  # end the prompt line (the answer is not echoed here)
+        if (answer or "").strip().lower() != "yes":
+            self.stdout.write("Cloud calls skipped.")
+            return frozenset()
+        return frozenset(names)
 
 
 def record_last_result(results):

@@ -7,6 +7,13 @@ closeout (`chore/p9-closeout`) completed it: TLS pin, signing key generation
 and rollover, pairing, kill switch, revocation, the audit chain and the
 preflight node checks.
 
+> **Phase 19 (ADR-023):** `make preflight` / `manage.py preflight` now
+> calls only local and fake provider rows; every cloud provider row prints
+> `WARN  provider:<name>  owner step: cloud call skipped` (never a go/no-go
+> failure). A step below that needs a cloud row's PASS runs
+> `make preflight-owner` (owner only, on a terminal: `FRIDAY_OWNER_PROBE=1`
+> plus a typed `yes`).
+
 The Mac side (the Swift `friday-node` app) is **deferred to a Mac session**
 (brief "Mac session (deferred)", M1–M4). Until it exists, the only node is
 the Python reference node the tests run; every step below that happens "on

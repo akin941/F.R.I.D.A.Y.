@@ -6,6 +6,13 @@ Voice stays a transport (ADR-011): every spoken turn is an ordinary chat
 turn on the node voice channel, capped by ADR-015 (reads and proposals
 only); every draft is a card clicked on screen.
 
+> **Phase 19 (ADR-023):** `make preflight` / `manage.py preflight` now
+> calls only local and fake provider rows; every cloud provider row prints
+> `WARN  provider:<name>  owner step: cloud call skipped` (never a go/no-go
+> failure). A step below that needs a cloud row's PASS runs
+> `make preflight-owner` (owner only, on a terminal: `FRIDAY_OWNER_PROBE=1`
+> plus a typed `yes`).
+
 Sources: `docs/prompts/phase-11-live-voice/brief.md` (D1–D16, "Mac session
 (deferred)", "Go/no-go record"), ADR-011 (amendment 2026-11), ADR-013 (the
 voice child, `voice.state`), ADR-015 (decisions 4–6, d3),

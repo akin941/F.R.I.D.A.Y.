@@ -16,6 +16,10 @@ class ModelProvider(TimestampedModel):
         OPENAI_COMPATIBLE = "openai_compatible"
         FAKE = "fake"
 
+    class Locality(models.TextChoices):
+        LOCAL = "local"
+        CLOUD = "cloud"
+
     class Capability(models.TextChoices):
         CHAT = "chat"
         EMBEDDING = "embedding"
@@ -54,6 +58,14 @@ class ModelProvider(TimestampedModel):
     # these configured prices when the response carries one.
     price_per_audio_second = models.DecimalField(max_digits=12, decimal_places=8, default=0)
     price_per_mchar = models.DecimalField(max_digits=10, decimal_places=4, default=0)
+    # Phase 19 D3 (ADR-023): does a call to this row leave the Mac? Backfilled
+    # from data (fake rows and loopback `base_url` hosts are local, everything
+    # else -- an empty `base_url` included -- is cloud), read-only in the
+    # admin, changed only by the audited `manage.py set_provider_locality`.
+    # `base_url` stays admin-editable, so every reader goes through
+    # `ai_core.routing.effective_locality()`, which re-checks the host: a row
+    # declared local whose host fails the loopback rule counts as cloud.
+    locality = models.CharField(max_length=10, choices=Locality.choices, default=Locality.CLOUD)
 
     class Meta:
         ordering = ["priority", "name"]
@@ -171,9 +183,19 @@ class PromptVersion(TimestampedModel):
 
 
 class ModelUsage(TimestampedModel):
-    """One row per gateway call — success, failure, timeout, fallback, streaming
-    completion and client disconnect included. This is the cost/observability
-    backbone (ADR-003); no gateway execution path may skip it.
+    """One row per provider ATTEMPT (ADR-003 amendment 2026-11-20, ADR-023):
+    every adapter request -- each retry, each fallback -- is its own row, and
+    every gateway call has exactly one FINAL row (`is_final=True`): the
+    served attempt or, on total failure, the last attempt; a budget refusal
+    and a no-provider failure are one final row each. All rows of one
+    gateway call share `call_id`; `attempt` numbers them from 1. This is the
+    cost/observability backbone (ADR-003); no gateway execution path may
+    skip it.
+
+    Readers split by question: "how many calls / how many failed" counts
+    final rows only; "what did it cost / how many tokens" sums every row
+    (a failed attempt's cost is real spend). Rows written before the field
+    existed are final (`is_final=True`, `attempt=1`, `call_id` null).
 
     `provider` is nullable so the guarantee also holds when no provider is
     available at all (error_type="no_provider").
@@ -207,6 +229,15 @@ class ModelUsage(TimestampedModel):
     routing_reason = models.CharField(max_length=50, blank=True, default="")
     estimated_cost = models.DecimalField(max_digits=12, decimal_places=6, default=0)
     context_report = models.JSONField(default=dict, blank=True)
+    # Phase 19 D2: one gateway call = one `call_id` (null on rows written
+    # before Phase 19); `attempt` is this row's position in the call (1 =
+    # first adapter request); `is_final` marks the call's one final row --
+    # the row `GatewayResult.usage`, `on_usage` and `Message.model_usage`
+    # see. It alone carries `context_report["attempts"]` (the summary) and
+    # `context_report["compression"]`.
+    call_id = models.UUIDField(null=True, blank=True, db_index=True)
+    attempt = models.PositiveSmallIntegerField(default=1)
+    is_final = models.BooleanField(default=True)
 
     class Meta:
         ordering = ["-created_at"]

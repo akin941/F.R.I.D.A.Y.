@@ -8,6 +8,13 @@ the sha256 and the allowlist hash shown on its review, and only inside that
 allowlist (ADR-019). Every write goes through an approval card the owner
 decides; a flow never sends, deletes or deploys on its own.
 
+> **Phase 19 (ADR-023):** `make preflight` / `manage.py preflight` now
+> calls only local and fake provider rows; every cloud provider row prints
+> `WARN  provider:<name>  owner step: cloud call skipped` (never a go/no-go
+> failure). A step below that needs a cloud row's PASS runs
+> `make preflight-owner` (owner only, on a terminal: `FRIDAY_OWNER_PROBE=1`
+> plus a typed `yes`).
+
 Sources: `docs/adr/ADR-019-owner-approved-flows.md` (decisions 1–10),
 `docs/prompts/phase-14-flows/brief.md` (D1–D10),
 `docs/prompts/phase-14-flows/flows-draft.md` (the drafter's prompt).

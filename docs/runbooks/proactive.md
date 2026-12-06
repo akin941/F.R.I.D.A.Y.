@@ -6,6 +6,13 @@ a morning write one short spoken digest. Every run is **unattended**, and an
 unattended run is denied every effect except writing its own rows (ADR-016
 decision 1). Nothing here approves, sends, runs or creates anything.
 
+> **Phase 19 (ADR-023):** `make preflight` / `manage.py preflight` now
+> calls only local and fake provider rows; every cloud provider row prints
+> `WARN  provider:<name>  owner step: cloud call skipped` (never a go/no-go
+> failure). A step below that needs a cloud row's PASS runs
+> `make preflight-owner` (owner only, on a terminal: `FRIDAY_OWNER_PROBE=1`
+> plus a typed `yes`).
+
 Sources: `docs/prompts/phase-12-reach/brief.md` (D1–D8, D18–D20, "Go/no-go
 record"), ADR-016 (proactive runs, schedules and instruction skills),
 ADR-015 (the voice cap the spoken routes live inside),

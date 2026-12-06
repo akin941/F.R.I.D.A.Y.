@@ -14,7 +14,7 @@ DEV_SETTINGS := DJANGO_SETTINGS_MODULE=$${DJANGO_SETTINGS_MODULE:-config.setting
 FRONTEND := cd frontend &&
 
 .PHONY: up up-daily up-home up-mac-server up-local-tls local-tls down logs secrets test lint fmt shell migrate makemigrations \
-	harness-images harness-smoke harness-runner deploy-smoke preflight \
+	harness-images harness-smoke harness-runner deploy-smoke preflight preflight-owner \
 	test-backend test-frontend test-e2e lint-backend lint-frontend \
 	frontend-install frontend-dev frontend-build e2e-install voice-models \
 	friday-voice-test friday-voice-e2e friday-voice-install friday-voice-ca voice-models-node \
@@ -246,5 +246,16 @@ deploy-smoke:
 # check, then `N pass / N fail / N warn`; non-zero exit on any failure. Runs
 # inside `web` (its env reaches Postgres/Redis/the providers). Pass
 # PREFLIGHT_ARGS=--no-model-calls to skip the per-provider gateway calls.
+# Phase 19 (ADR-023): only local/fake provider rows are called here; every
+# cloud row prints `WARN ... owner step: cloud call skipped` (not a failure).
 preflight:
 	$(COMPOSE) exec web uv run python manage.py preflight $(PREFLIGHT_ARGS)
+
+# Phase 19 owner step: the same checks, plus the pinned calls to CLOUD
+# provider rows (possibly billed). Needs an interactive terminal (a TTY):
+# `exec -it` keeps stdin attached so the command can ask the owner to type
+# `yes`; FRIDAY_OWNER_PROBE=1 is the opt-in. Without a TTY or without `yes`,
+# cloud rows are skipped exactly as in `make preflight`. Owner only -- never
+# run by agents or CI.
+preflight-owner:
+	$(COMPOSE) exec -it -e FRIDAY_OWNER_PROBE=1 web uv run python manage.py preflight $(PREFLIGHT_ARGS)

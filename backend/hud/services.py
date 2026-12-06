@@ -69,6 +69,7 @@ from django.utils import timezone
 
 from ai_core import budgets
 from ai_core.models import AIBudget, ModelProvider, ModelUsage
+from ai_core.routing import CLOUD, LOCAL, effective_locality
 from approvals.models import ApprovalRequest
 from flows.selectors import hud_summary as flows_hud_summary
 from nodes.action_rules import repo_path_of
@@ -82,7 +83,19 @@ from tools.home_ports import home_direct_status, not_configured_status
 ZERO = Decimal("0")
 # Errors that say nothing about whether a provider is up: the caller hung
 # up, or a local budget refused the call before the provider was asked.
-_NOT_PROVIDER_FAILURES = {"client_disconnect", "budget_exceeded", "no_provider"}
+# Phase 19 D2 adds the attempt-row outcomes that are not the provider's
+# answer either: a reservation still open (`in_flight`), a lost worker
+# (`lost`), the reservation connection down (`reservation_unavailable`)
+# and output Friday rejected after a successful response (`invalid_output`).
+_NOT_PROVIDER_FAILURES = {
+    "client_disconnect",
+    "budget_exceeded",
+    "no_provider",
+    "in_flight",
+    "lost",
+    "reservation_unavailable",
+    "invalid_output",
+}
 _HEALTH_CAPABILITIES = (
     ModelProvider.Capability.CHAT,
     ModelProvider.Capability.EMBEDDING,
@@ -164,12 +177,18 @@ def tasks_section(actor, workspace, *, today=None):
 
 
 def cost_section(workspace):
-    """Today's `ModelUsage` in this workspace: numbers only."""
+    """Today's `ModelUsage` in this workspace: numbers only.
+
+    Phase 19 D2: one row per provider attempt, so `calls` / `failed_calls`
+    count FINAL rows (one per gateway call) while tokens and cost sum every
+    row (a failed attempt's cost is real spend). `local_only` (D3) is
+    locality, not cost: no attempt row today reached an (effectively)
+    cloud row."""
     start = budgets.window_start("daily")
     rows = ModelUsage.objects.filter(workspace=workspace, created_at__gte=start)
     totals = rows.aggregate(
-        calls=Count("id"),
-        failed=Count("id", filter=Q(success=False)),
+        calls=Count("id", filter=Q(is_final=True)),
+        failed=Count("id", filter=Q(is_final=True, success=False)),
         input_tokens=Sum("input_tokens"),
         output_tokens=Sum("output_tokens"),
         cost=Sum("estimated_cost"),
@@ -181,8 +200,34 @@ def cost_section(workspace):
         "input_tokens": totals["input_tokens"] or 0,
         "output_tokens": totals["output_tokens"] or 0,
         "estimated_cost": _money(totals["cost"]),
-        "local_only": not rows.filter(estimated_cost__gt=0).exists(),
+        "local_only": not _served_by_cloud(rows),
     }
+
+
+def _served_by_cloud(rows):
+    """Did any attempt row in `rows` -- final or not -- reach a cloud
+    provider? A cloud primary that failed before a local fallback served
+    still sent the request off the Mac. Each row records the locality its
+    provider had for that call (`context_report["locality"]`, the gateway's
+    selection-time `effective_locality`); rows written before Phase 19
+    carry none and are judged by the provider's locality now. Rows with no
+    provider (a budget refusal, no provider, an external CLI report)
+    reached nothing."""
+    attempted = (
+        rows.filter(provider__isnull=False)
+        .values_list("provider_id", "context_report__locality")
+        .distinct()
+    )
+    unknown = set()
+    for provider_id, locality in attempted:
+        if locality == CLOUD:
+            return True
+        if locality != LOCAL:
+            unknown.add(provider_id)
+    return any(
+        effective_locality(provider) == CLOUD
+        for provider in ModelProvider.objects.filter(pk__in=unknown)
+    )
 
 
 def _provider_status(provider, usage_rows, since):
@@ -198,17 +243,6 @@ def _provider_status(provider, usage_rows, since):
         return "unknown", None
     status = "ok" if last.success else "down"
     return status, {"at": _iso(last.created_at), "error_type": last.error_type or None}
-
-
-def _is_priced(provider):
-    return any(
-        (
-            provider.input_price_per_mtok,
-            provider.output_price_per_mtok,
-            provider.price_per_audio_second,
-            provider.price_per_mchar,
-        )
-    )
 
 
 def _budget_rows():
@@ -349,7 +383,9 @@ def health_section(workspace, actor=None):
                 "capability": provider.capability,
                 "status": status,
                 "personal_data_allowed": provider.personal_data_allowed,
-                "local": not _is_priced(provider),
+                # Phase 19 D3: locality, not price (an unpriced OpenRouter
+                # row is still cloud).
+                "local": effective_locality(provider) == LOCAL,
                 "last_call": last_call,
             }
         )

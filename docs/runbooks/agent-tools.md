@@ -8,6 +8,13 @@ Claude Code / Codex as a local MCP server. This runbook covers turning each
 of these on, the memory budget on the 8 GB Mac, the preflight rows and the
 live security suites.
 
+> **Phase 19 (ADR-023):** `make preflight` / `manage.py preflight` now
+> calls only local and fake provider rows; every cloud provider row prints
+> `WARN  provider:<name>  owner step: cloud call skipped` (never a go/no-go
+> failure). A step below that needs a cloud row's PASS runs
+> `make preflight-owner` (owner only, on a terminal: `FRIDAY_OWNER_PROBE=1`
+> plus a typed `yes`).
+
 Every tool keeps Friday's rules (ADR-021):
 
 - **Untrusted data.** Everything fetched from the internet (search hits,
