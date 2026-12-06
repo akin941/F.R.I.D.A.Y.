@@ -10,6 +10,10 @@ CEILING_HELP = (
     "Worst-case USD per million tokens used for budget reservations "
     "(estimate = max(price, ceiling)); verify against the provider's current price list."
 )
+POOL_HELP = (
+    "Extra key slots (env var NAMES, never values); changed only by "
+    "manage.py set_provider_key_pool."
+)
 MAX_OUTPUT_HELP = (
     "OpenAI-compatible rows: sent as max_tokens when the caller sends none; "
     "empty = no cap (a metered row then cannot serve budgeted purposes)."
@@ -48,6 +52,13 @@ class ModelProvider(TimestampedModel):
     model_id = models.CharField(max_length=100)
     base_url = models.URLField(blank=True, default="")
     api_key_env_var = models.CharField(max_length=100, blank=True, default="")
+    # Phase 19 D6 (ADR-023): the row's key POOL beyond slot 0 -- a JSON list
+    # of env var NAMES (slots 1..7; at most 8 slots with `api_key_env_var`),
+    # each matching `ai_core.pools.NAME_PATTERN` and no denied prefix.
+    # Values only in env, never here. Empty = pool size 1 (the default, no
+    # behaviour change). Read-only in the admin; changed only by the audited
+    # `manage.py set_provider_key_pool`.
+    api_key_env_vars = models.JSONField(default=list, blank=True, help_text=POOL_HELP)
     input_price_per_mtok = models.DecimalField(
         max_digits=10, decimal_places=4, default=0, help_text=PRICE_HELP
     )

@@ -1,5 +1,7 @@
+from django import forms
 from django.contrib import admin
 
+from ai_core import pools
 from ai_core.models import (
     AIBudget,
     ModelProvider,
@@ -32,8 +34,29 @@ class ModelTierAdmin(admin.ModelAdmin):
     list_filter = ["tier"]
 
 
+class ModelProviderForm(forms.ModelForm):
+    """Phase 19 D6: a slot-0 key env var NAME typed in the admin must pass
+    the key-pool name rule (`ai_core.pools.name_error`), so the admin can no
+    more point a row at an unrelated secret than `set_provider_key_pool`
+    can. Only a changed name is checked (an existing row keeps saving)."""
+
+    class Meta:
+        model = ModelProvider
+        # The admin's own field list overrides this (modelform_factory).
+        fields = ["api_key_env_var"]
+
+    def clean_api_key_env_var(self):
+        name = self.cleaned_data.get("api_key_env_var") or ""
+        if name and name != (self.initial.get("api_key_env_var") or ""):
+            problem = pools.name_error(name)
+            if problem:
+                raise forms.ValidationError(f"Key env var name refused: {problem}.")
+        return name
+
+
 @admin.register(ModelProvider)
 class ModelProviderAdmin(admin.ModelAdmin):
+    form = ModelProviderForm
     list_display = [
         "name",
         "provider_type",
@@ -66,7 +89,9 @@ class ModelProviderAdmin(admin.ModelAdmin):
     # (or set once by `seed_ai_defaults` for local providers) -- never by an
     # unaudited admin form save. Phase 19 D3: `locality` likewise, only by
     # the audited `manage.py set_provider_locality`.
-    readonly_fields = ["personal_data_allowed", "locality"]
+    # Phase 19 D6: `api_key_env_vars` (key pool names) only by the audited
+    # `manage.py set_provider_key_pool`.
+    readonly_fields = ["personal_data_allowed", "locality", "api_key_env_vars"]
 
 
 class PromptVersionInline(admin.TabularInline):

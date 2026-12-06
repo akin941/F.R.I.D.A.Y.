@@ -44,7 +44,15 @@ def apply_cost_correction(usage_id):
     generation_id = report.get("generation_id")
     if report.get("cost_source") != "configured_price" or not generation_id:
         return "skipped"
-    cost = get_adapter(usage.provider).generation_cost(generation_id)
+    # Phase 19 D6: the lookup uses the key slot the attempt itself used (the
+    # row records only its index), so a pooled call is looked up with the
+    # same key; slot 0 builds the adapter exactly as before.
+    slot = report.get("key_slot")
+    if isinstance(slot, int) and not isinstance(slot, bool) and slot > 0:
+        adapter = get_adapter(usage.provider, key_slot=slot)
+    else:
+        adapter = get_adapter(usage.provider)
+    cost = adapter.generation_cost(generation_id)
     if cost is None:
         raise CostNotYetAvailable
     # Phase 19 D4: the row of a metered attempt is written only through the

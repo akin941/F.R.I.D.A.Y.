@@ -223,6 +223,10 @@ ignore_imports = [
     # exception; its tests read the audit row back.
     "ai_core.management.commands.seed_ai_defaults -> audit.services",
     "ai_core.tests.test_budget_ceilings -> audit.models",
+    # Phase 19 D6 (ADR-023): `set_provider_key_pool` (key pool env var NAMES)
+    # is audited the same way; its tests read the audit rows back.
+    "ai_core.management.commands.set_provider_key_pool -> audit.services",
+    "ai_core.tests.test_key_pools -> audit.models",
 ]
 
 [[tool.importlinter.contracts]]

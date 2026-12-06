@@ -24,6 +24,12 @@ one tiny pinned call to the `openrouter` row reporting only whether its
 response carried a cost field. It joins the same prompt and the same
 three-part opt-in; otherwise it is `WARN cost_probe  owner step: ...`.
 
+`--pool-calls` (Phase 19 D6) adds one owner-gated row per set key-pool slot,
+`pool_call:<row>:<slot>`: one minimal call pinned to that slot of that row
+(`only_key_slot`). It spends money on every slot, so it needs the same
+three-part opt-in -- whatever the row's locality -- and is listed in the
+same prompt; otherwise each slot is `WARN pool_call:...  owner step: ...`.
+
 Phase 6 branch 5: the summary (counts, overall status, failing check names
 -- never a detail string, which can name a host or an env var) is left in
 the shared cache under `HUD_PREFLIGHT_CACHE_KEY` for the HUD's health
@@ -46,6 +52,8 @@ _LABELS = {preflight.PASS: "PASS", preflight.FAIL: "FAIL", preflight.WARN: "WARN
 # Phase 19 D3: the `--cost-probe` entry of the owner's allowed set (never a
 # provider name: those have no colon).
 COST_PROBE_MARKER = "cost-probe:openrouter"
+# Phase 19 D6: the `--pool-calls` entry of the owner's allowed set.
+POOL_CALLS_MARKER = "pool-calls"
 
 
 class Command(BaseCommand):
@@ -66,12 +74,24 @@ class Command(BaseCommand):
                 "a TTY and a typed yes (make preflight-owner PREFLIGHT_ARGS=--cost-probe)."
             ),
         )
+        parser.add_argument(
+            "--pool-calls",
+            action="store_true",
+            help=(
+                "Owner step (Phase 19 D6): one minimal pinned call per set key-pool slot "
+                "(it spends money on each). Needs FRIDAY_OWNER_PROBE=1, a TTY and a typed "
+                "yes (make preflight-owner PREFLIGHT_ARGS=--pool-calls)."
+            ),
+        )
 
     def handle(self, *args, **options):
         model_calls = not options["no_model_calls"]
         cost_probe = bool(options.get("cost_probe"))
+        pool_calls = bool(options.get("pool_calls"))
         allowed = (
-            self._owner_allowed_cloud_calls(cost_probe=cost_probe) if model_calls else frozenset()
+            self._owner_allowed_cloud_calls(cost_probe=cost_probe, pool_calls=pool_calls)
+            if model_calls
+            else frozenset()
         )
         results = preflight.run_preflight(model_calls=model_calls, allow_cloud_calls=allowed)
         if cost_probe:
@@ -81,6 +101,15 @@ class Command(BaseCommand):
                 results.append(
                     preflight.CheckResult(
                         "cost_probe", preflight.WARN, "skipped (--no-model-calls)"
+                    )
+                )
+        if pool_calls:
+            if model_calls:
+                results.extend(preflight.check_pool_calls(allowed=POOL_CALLS_MARKER in allowed))
+            else:
+                results.append(
+                    preflight.CheckResult(
+                        "pool_calls", preflight.WARN, "skipped (--no-model-calls)"
                     )
                 )
         styles = {
@@ -99,16 +128,18 @@ class Command(BaseCommand):
         if failed:
             raise SystemExit(1)
 
-    def _owner_allowed_cloud_calls(self, *, cost_probe=False):
+    def _owner_allowed_cloud_calls(self, *, cost_probe=False, pool_calls=False):
         """The cloud rows the owner opted into for THIS run (a frozenset of
-        provider names, plus `COST_PROBE_MARKER` when `--cost-probe` was
-        confirmed; empty = none). All three must hold: the
+        provider names, plus `COST_PROBE_MARKER` when `--cost-probe` and
+        `POOL_CALLS_MARKER` when `--pool-calls` was confirmed; empty =
+        none). All three must hold: the
         `FRIDAY_OWNER_PROBE=1` env var, an interactive TTY on stdin, and a
         literal `yes` to a prompt naming every row and the possible cost.
         Anything else -- no variable, no TTY (CI, an agent, `make
         preflight`), another answer, end of input -- calls no cloud row."""
         rows = preflight.cloud_call_rows()
-        if not rows and not cost_probe:
+        pool_slots = preflight.pool_call_slots() if pool_calls else []
+        if not rows and not cost_probe and not pool_slots:
             return frozenset()
         if os.environ.get("FRIDAY_OWNER_PROBE", "") != "1":
             return frozenset()
@@ -129,6 +160,14 @@ class Command(BaseCommand):
                 "(reports only whether a cost field came back)"
             )
             names.append(COST_PROBE_MARKER)
+        if pool_slots:
+            self.stdout.write(
+                "  pool calls: one more minimal call per key-pool slot below (each may be billed):"
+            )
+            for provider, slot, env_name in pool_slots:
+                # The env var NAME only -- never its value.
+                self.stdout.write(f"    {provider.name} slot {slot} ({env_name})")
+            names.append(POOL_CALLS_MARKER)
         self.stdout.write("Type yes to make these calls: ", ending="")
         self.stdout.flush()
         try:

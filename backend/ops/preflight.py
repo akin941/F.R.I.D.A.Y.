@@ -176,6 +176,15 @@ fails the loopback rule (FAIL), a smaller later context window, a hint on a
 chained purpose, providers cooling down and a LocMem cache (per-process
 cooldowns) (WARN).
 
+Phase 19 branch 3 (ADR-023 D6) adds `check_provider_pools` (read-only, no
+model call): `provider_pools:<row>:<slot>` per key-pool slot -- env var set
+(PASS) or not (WARN), a name failing the pool rule or a bad pool (FAIL), a
+slot cooling after a 429 (WARN) or an auth error (WARN, "check the key"),
+and `provider_pools:cache` (LocMem: slot cooldowns per process; WARN). Names
+only, never a value. `check_providers` pins a pooled row's call to slot 0.
+`--pool-calls` adds the owner-gated `pool_call:<row>:<slot>` rows (one
+pinned call per set slot; `check_pool_calls`).
+
 Rules this module keeps:
 
 - Provider calls go through the single door (ADR-003): one minimal
@@ -500,7 +509,11 @@ def _provider_skip_reason(provider):
         if not getattr(settings, "AI_FAKE_PROVIDER", False):
             return "fake provider off (AI_FAKE_PROVIDER)"
         return ""
-    if not os.environ.get(provider.api_key_env_var or ""):
+    from ai_core import pools
+
+    # Phase 19 D6: keyed when ANY usable pool slot is set (slot 0 alone for
+    # a row without a pool, as before).
+    if not pools.has_key(provider):
         return f"{provider.api_key_env_var or 'key env var'} not set"
     return ""
 
@@ -517,11 +530,30 @@ def _provider_call_skip(provider):
     would): the row is off/keyless, or (D5) an audio row the gateway would
     refuse because it is not personal-data-allowed."""
     skip = _provider_skip_reason(provider)
+    if not skip and _slot0_pin(provider) is not None:
+        from ai_core import pools
+
+        if not pools.slot_is_set(provider.api_key_env_var or ""):
+            # Phase 19 D6: the pinned call uses slot 0; the pool's other
+            # slots are `provider_pools` / the owner's `--pool-calls`.
+            skip = (
+                f"slot 0 {provider.api_key_env_var or 'key env var'} not set "
+                "(pool slots: provider_pools, --pool-calls)"
+            )
     if not skip and provider.capability in AUDIO_CAPABILITIES:
         # D5: audio is always personal data, so the gateway would refuse
         # a disallowed row anyway -- the owner's d2 toggle is off.
         skip = "" if provider.personal_data_allowed else "not personal_data_allowed (d2)"
     return skip
+
+
+def _slot0_pin(provider):
+    """Phase 19 D6: `{"only_key_slot": 0}` for a POOLED row (its pinned
+    call covers slot 0; the other slots are `--pool-calls`), else None -- a
+    row without a pool is called exactly as before."""
+    from ai_core import pools
+
+    return {"only_key_slot": 0} if pools.is_pool(provider) else None
 
 
 def cloud_call_rows():
@@ -585,26 +617,35 @@ def check_providers(*, model_calls=True, allow_cloud_calls=True):
             continue
         if gateway is None:
             gateway = gateway_factory()
-        if provider.capability in AUDIO_CAPABILITIES:
-            results.append(_check_speech_provider(gateway, provider))
-            continue
-        try:
-            if provider.capability == ModelProvider.Capability.EMBEDDING:
-                gateway.embed(PREFLIGHT_PURPOSE, PREFLIGHT_EMBED_TEXTS, only_provider=provider.name)
-            else:
-                gateway.complete(
-                    PREFLIGHT_PURPOSE,
-                    PREFLIGHT_MESSAGES,
-                    params=dict(PREFLIGHT_PARAMS),
-                    only_provider=provider.name,
-                )
-        except Exception as exc:
-            results.append(
-                CheckResult(name, FAIL, f"model {provider.model_id}: {_error_label(exc)}")
-            )
-            continue
-        results.append(CheckResult(name, PASS, f"model {provider.model_id} answered"))
+        results.append(_pinned_provider_call(gateway, provider, name, _slot0_pin(provider)))
     return results
+
+
+def _pinned_provider_call(gateway, provider, name, pin=None):
+    """One minimal pinned call to `provider` (its capability's entry point),
+    as one `CheckResult` named `name`. `pin` adds gateway kwargs (Phase 19
+    D6: `{"only_key_slot": n}`); None = exactly today's call."""
+    from ai_core.models import ModelProvider
+
+    extra = dict(pin or {})
+    if provider.capability in AUDIO_CAPABILITIES:
+        return _check_speech_provider(gateway, provider, name=name, extra=extra)
+    try:
+        if provider.capability == ModelProvider.Capability.EMBEDDING:
+            gateway.embed(
+                PREFLIGHT_PURPOSE, PREFLIGHT_EMBED_TEXTS, only_provider=provider.name, **extra
+            )
+        else:
+            gateway.complete(
+                PREFLIGHT_PURPOSE,
+                PREFLIGHT_MESSAGES,
+                params=dict(PREFLIGHT_PARAMS),
+                only_provider=provider.name,
+                **extra,
+            )
+    except Exception as exc:
+        return CheckResult(name, FAIL, f"model {provider.model_id}: {_error_label(exc)}")
+    return CheckResult(name, PASS, f"model {provider.model_id} answered")
 
 
 def check_mcp_pins():
@@ -765,16 +806,18 @@ def _route_language_for(provider_name):
     return ""
 
 
-def _check_speech_provider(gateway, provider):
+def _check_speech_provider(gateway, provider, *, name=None, extra=None):
     """STT: the fixture WAV through `transcribe()`; TTS: the fixed sentence
     through `synthesize()` and its audio through D3's output rule (the same
     `normalize_tts_wav` the speech endpoint applies). Both pinned, purpose
     `ops.preflight`, one `ModelUsage` row each. Neither the transcript nor
-    the audio is printed or kept."""
+    the audio is printed or kept. `name`/`extra` (Phase 19 D6): the row
+    name and extra gateway kwargs (a key-slot pin) of a pool-slot call."""
     from ai_core.audio import InvalidAudio, normalize_tts_wav
     from ai_core.models import ModelProvider
 
-    name = f"provider:{provider.name}"
+    name = name or f"provider:{provider.name}"
+    extra = dict(extra or {})
     model = f"model {provider.model_id}"
     if provider.capability == ModelProvider.Capability.STT:
         try:
@@ -784,6 +827,7 @@ def _check_speech_provider(gateway, provider):
                 content_type="audio/wav",
                 params={"language": getattr(settings, "VOICE_STT_LANGUAGE", "")},
                 only_provider=provider.name,
+                **extra,
             )
         except Exception as exc:
             return CheckResult(name, FAIL, f"{model}: {_error_label(exc)}")
@@ -795,6 +839,7 @@ def _check_speech_provider(gateway, provider):
             PREFLIGHT_TTS_TEXT,
             params={"language": language} if language else {},
             only_provider=provider.name,
+            **extra,
         )
     except Exception as exc:
         return CheckResult(name, FAIL, f"{model}: {_error_label(exc)}")
@@ -5718,6 +5763,125 @@ def check_routing():
     return _guarded_rows("routing_chains", _check_routing_chains)
 
 
+# --- Phase 19 branch 3: key pools (D6) -------------------------------------
+
+
+def _check_provider_pools():
+    """`provider_pools` (D6/D10), read-only (no model call, nothing written):
+    one row per slot of every row WITH a pool (`provider_pools:<row>:<slot>`):
+    PASS when its env var is set, WARN when not, FAIL when a pool name fails
+    the name rule (it is never read) or the pool itself is malformed
+    (duplicates, too many slots); a slot cooling after a 429 WARNs, after an
+    auth error WARNs "check the key" (one revoked key does not stop the
+    pool). Slot 0 is the row's long-standing `api_key_env_var`: a name that
+    does not follow the pool rule only WARNs. `provider_pools:cache` WARNs on
+    LocMem (slot cooldowns per process). Env var NAMES only, never a value."""
+    from ai_core import pools, routing
+    from ai_core.models import ModelProvider
+
+    results = []
+    pooled = [p for p in ModelProvider.objects.order_by("name") if pools.is_pool(p)]
+    if not pooled:
+        return [CheckResult("provider_pools", PASS, "no key pools (pool size 1 everywhere)")]
+    for provider in pooled:
+        base = f"provider_pools:{provider.name}"
+        errors = pools.pool_errors(provider.api_key_env_var, pools.extra_names(provider))
+        if errors:
+            results.append(CheckResult(base, FAIL, "; ".join(errors)))
+        usable = dict(pools.slot_names(provider))
+        cooling = pools.cooling_slots(provider)
+        names = [provider.api_key_env_var or "", *pools.extra_names(provider)]
+        for slot, env_name in enumerate(names[: pools.MAX_POOL_SLOTS]):
+            name = f"{base}:{slot}"
+            if slot not in usable:
+                results.append(CheckResult(name, FAIL, f"{env_name!r} refused: never read"))
+                continue
+            if slot == 0 and env_name and pools.name_error(env_name):
+                results.append(
+                    CheckResult(
+                        name,
+                        WARN,
+                        f"{env_name}: slot 0 name does not follow the pool rule "
+                        f"({pools.name_error(env_name)})",
+                    )
+                )
+                continue
+            if not pools.slot_is_set(env_name):
+                results.append(CheckResult(name, WARN, f"{env_name or 'slot 0'} not set"))
+            elif cooling.get(slot) == pools.AUTH_ERROR:
+                results.append(
+                    CheckResult(
+                        name,
+                        WARN,
+                        f"{env_name} cooling after an auth error: check the key "
+                        "(revoked or wrong?)",
+                    )
+                )
+            elif slot in cooling:
+                results.append(CheckResult(name, WARN, f"{env_name} cooling after a rate limit"))
+            else:
+                results.append(CheckResult(name, PASS, f"{env_name} set"))
+    if routing.cache_is_per_process():
+        results.append(
+            CheckResult(
+                "provider_pools:cache",
+                WARN,
+                "cache is LocMem (no Redis): key-slot cooldowns are per process",
+            )
+        )
+    return results
+
+
+def check_provider_pools():
+    """Phase 19 branch 3 (D6/D10): `provider_pools`. Read-only."""
+    return _guarded_rows("provider_pools", _check_provider_pools)
+
+
+def pool_call_slots():
+    """`[(provider, slot, env var name)]` the owner's `--pool-calls` would
+    call: every set, usable slot of every callable row WITH a pool (slot 0
+    included, so a pooled row's whole pool is exercised in one run)."""
+    from ai_core import pools
+    from ai_core.models import ModelProvider
+
+    slots = []
+    for provider in ModelProvider.objects.order_by("capability", "priority", "name"):
+        if not pools.is_pool(provider) or _provider_skip_reason(provider):
+            continue
+        if provider.capability in AUDIO_CAPABILITIES and not provider.personal_data_allowed:
+            continue
+        for slot, env_name in pools.slot_names(provider):
+            if pools.slot_is_set(env_name):
+                slots.append((provider, slot, env_name))
+    return slots
+
+
+def check_pool_calls(*, allowed):
+    """`pool_call:<row>:<slot>` (D6/D10, owner step `--pool-calls`): ONE
+    minimal pinned call per set pool slot (`only_key_slot`, slot cooldowns
+    ignored), each its own `ModelUsage` row recording only the slot index.
+    It spends money, so it runs only when the owner opted in (`allowed`,
+    decided in `Command.handle`: `FRIDAY_OWNER_PROBE=1` + TTY + `yes`) --
+    whatever the row's locality; otherwise every slot is `WARN owner step`
+    and nothing is called. No default for `allowed`: a direct caller must
+    say so."""
+    slots = pool_call_slots()
+    if not slots:
+        return [CheckResult("pool_calls", WARN, "no pool slot set")]
+    if not allowed:
+        return [
+            CheckResult(f"pool_call:{provider.name}:{slot}", WARN, OWNER_STEP_SKIPPED)
+            for provider, slot, _ in slots
+        ]
+    gateway = gateway_factory()
+    return [
+        _pinned_provider_call(
+            gateway, provider, f"pool_call:{provider.name}:{slot}", {"only_key_slot": slot}
+        )
+        for provider, slot, _ in slots
+    ]
+
+
 COST_PROBE_PROVIDER = "openrouter"
 
 
@@ -5761,6 +5925,7 @@ CHECKS = (
     ("providers", check_providers),
     ("ai_spend", check_ai_spend),
     ("routing", check_routing),
+    ("pools", check_provider_pools),
     ("mcp_pins", check_mcp_pins),
     ("frontend_build", check_frontend_build),
     ("browser_secrets", check_browser_secrets),
