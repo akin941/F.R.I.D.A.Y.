@@ -120,6 +120,15 @@ usage row carries the configured price and a Celery task
 generation lookup. Reply **text** (not mic audio) leaves the device when TTS
 is routed there; STT stays local unless the STT row is also enabled.
 
+**Phase 19 branch 2 (ADR-023 L2) — declared behaviour change.** A
+personal-data call (every audio call is one) whose primary is a **local**
+row never falls back to a cloud row. So with the `tr` route on
+`voice-tts-local` and `openrouter-tts` enabled behind it, a failing local
+voice now fails the sentence instead of sending its text to OpenRouter.
+Routing `tr` **to** `openrouter-tts` (a cloud primary) still falls back to
+the local row as before. To have a cloud voice serve Turkish, route to it
+explicitly.
+
 ### Budgets (A3)
 
 The `audio` `AIBudget` row (admin → Ai core → AI budgets) caps

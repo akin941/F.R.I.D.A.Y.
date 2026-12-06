@@ -559,6 +559,36 @@ calls reroute to local rows, or fail closed). Do this **before** pulling
       end, Celery task hooks). A metered attempt is never sent while the
       alias cannot connect (`reservation_unavailable`, fail closed).
 
+### A3c. Phase 19 branch 2 (routing chains) — what changes, owner choices
+
+Branch 2 (`feat/p19-routing-chains`, ADR-023 decisions 5–6) changes no
+selection by default (no chain, no hint, no local-only purpose), with **one
+declared exception**: a personal-data call whose primary is a local row no
+longer falls back to a cloud row (L2) — e.g. the `tr` TTS route on
+`voice-tts-local` with `openrouter-tts` enabled behind it now fails closed
+instead of reaching OpenRouter (`docs/runbooks/voice-setup.md`).
+
+Optional owner settings (env, in `deploy/docker/.env`; restart web and
+worker; invalid JSON or a malformed chain refuses to start):
+
+- `AI_ROUTING_CHAINS_JSON` — `{"purpose": ["row", …]}`, at most 4 rows, the
+  whole chain walked in order (each attempt its own `ModelUsage` row, each
+  metered one reserved), e.g. `{"chat": ["ollama-local", "deepseek",
+  "openai-primary"]}`.
+- `AI_ROUTING_HINTS_JSON` — `{"purpose": "cost"|"latency"|"quality"}` for
+  purposes without a chain.
+- `AI_LOCAL_ONLY_PURPOSES` — comma list of purposes that must never leave
+  this Mac (fail closed).
+- `AI_PROVIDER_FAILURE_THRESHOLD` (3) / `AI_PROVIDER_COOLDOWN_SECONDS` (60) —
+  the circuit breaker for chained/hinted purposes; it lives in the cache,
+  so it is shared by web and worker only with Redis (preflight
+  `routing_chains:cache` WARNs on LocMem).
+
+After changing any of them: `make preflight` — `routing_chains:<purpose>`
+must PASS (every name an existing row of the purpose's capability) and no
+`routing_chains:locality:<row>` FAIL (a row declared local whose host is
+not loopback). Record the chains in use here: ______
+
 ### A4. Host-side backend for the conformance servers
 
 The conformance servers run from the repo checkout on the Mac, against the

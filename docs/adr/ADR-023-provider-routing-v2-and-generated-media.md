@@ -15,6 +15,8 @@ the voice half of decision 7. Each records "as landed" notes and deviations
 here. Becomes Accepted on the owner's review after the Phase 19 closeout.
 Amended 2026-12-06 by branch 1b: decisions 3 and 4 landed (see "As landed
 — branch 1b").
+Amended 2026-12-06 by branch 2: decision 5 and the chain/hint/cooldown
+half of decision 6 landed (see "As landed — branch 2").
 
 **Implements the ADR-003 amendment of 2026-11-20** ("each attempt is its
 own `ModelUsage` row") and corrects the gateway's former "exactly one row
@@ -280,3 +282,82 @@ Decisions 3 and 4 as the brief's D3/D4/D10 state them, with these notes:
   run's other backends before `close_all()`, since a worker thread's
   connection is out of `close_all()`'s reach — `--reuse-db`, two parallel
   runs). Dedicated isolation tests: `ai_core/tests/test_reservations_db.py`.
+
+## As landed — branch 2 (`feat/p19-routing-chains`)
+Decision 5 and the chain/hint/cooldown half of decision 6, as the brief's
+D5/D6/D10 state them, with these notes:
+
+- **Where.** `ai_core.routing` holds the configuration readers
+  (`chain_for`, `hint_for`, `local_only_purpose`, `validate_config`), the
+  L2 filter (`drop_cloud_after_local`), the latency p50 query and the
+  cooldown; `InferenceGateway._select_providers` is the one place that
+  applies them to a call. No new model, migration or business import.
+- **Chains are settings, not rows.** `AI_ROUTING_CHAINS` (from
+  `AI_ROUTING_CHAINS_JSON`, default `{}`), at most `AI_ROUTING_MAX_CHAIN`
+  = 4 names, no duplicates. The owner edits them in env; the brief defers
+  a UI/database editor, so the admin shows nothing new. Structure is
+  validated at startup (`AiCoreConfig.ready()` raises
+  `ImproperlyConfigured`; invalid JSON already fails the settings import);
+  "every name an existing row of the purpose's capability" is preflight
+  `routing_chains` (a database fact). At call time a chain is defensive:
+  unknown or ineligible names are simply not candidates.
+- **A chain is walked whole.** With a chain the candidates are the
+  chain's eligible rows in the chain's order (eligible = active, keyed,
+  L1–L3, `no_ceiling` for budgeted purposes, not cooling down) — every one
+  is tried, not the old primary + one cut; `routing_reason="chain:<i>"`
+  with `i` the entry's index in the configured chain (so a skipped entry
+  stays visible in the numbering). Rows not named in the chain are never
+  candidates. Each attempt is its own `ModelUsage` row and each metered
+  attempt is reserved first (branch 1b, unchanged), so an exhausted cloud
+  budget falls through to an unmetered local entry (`skipped:budget:
+  <name>` entries in the final row's attempts summary). A TTS language
+  route (`preferred`) on a chained purpose moves to the front of the
+  chain's eligible rows only.
+- **Hints.** `AI_ROUTING_HINTS` (`AI_ROUTING_HINTS_JSON`) orders a purpose
+  **without** a chain, each tier group on its own (tier members first, as
+  before), and keeps the primary + one cut: `cost` — unmetered rows first,
+  then the cheapest worst-case estimate of one attempt (the 1b estimate),
+  a metered row with an unknown worst case (no price/ceiling or no output
+  cap) last; `latency` — rows with ≥ 5 successful attempt rows in 24 h by
+  their p50 `latency_ms` (Postgres `percentile_cont`), then the rest in
+  priority order; `quality` — best tier membership strong > mid > cheap,
+  then priority. Primary reason `hint:<kind>`, then `fallback:<n>`. A hint
+  on a chained purpose is ignored (preflight WARN).
+- **Cooldown.** A retryable adapter failure increments a cache counter
+  per provider id; at `AI_PROVIDER_FAILURE_THRESHOLD` (3) consecutive ones
+  the provider gets a cooldown key for `AI_PROVIDER_COOLDOWN_SECONDS` (60)
+  and the count restarts; a served attempt clears the count. No DB write;
+  cache errors are swallowed (the breaker is advisory, a call never fails
+  over it). Failures are counted on every call, but the cooldown only
+  **skips** providers for purposes with a chain or hint
+  (`skipped:cooldown`), so a purpose with neither selects byte for byte as
+  before. Pinned (`only_provider`) calls and preflight's "which purposes
+  does a row serve" view ignore cooldowns. Without Redis the cache is
+  LocMem and cooldowns are per process; preflight `routing_chains:cache`
+  WARNs.
+- **L2** applies to personal-data calls (audio included) on the final
+  candidate list, after the chain/route/tier/hint ordering and the cut:
+  when the first candidate is effectively local, later cloud candidates are
+  dropped and listed as `skipped:cloud_after_local`. Without a chain the
+  cut is still primary + one, so the declared change is exactly "the local
+  → cloud case loses its cloud fallback" (no third row is promoted in its
+  place). A cloud primary is followed as before (L1 only). Pinned tests:
+  `ai_core/tests/test_routing_chains.py` `test_pinned_a_…`, `…_b_…`,
+  `…_c_…` and the `tr` → `openrouter-tts` case.
+- **L3.** `complete/embed(..., local_only=True)` and
+  `AI_LOCAL_ONLY_PURPOSES` (comma list, default empty; also applies to
+  STT/TTS purposes) keep only effectively local rows before every ordering,
+  pins included; with none the one final row is `no_provider` with
+  `routing_reason="local_only_required"`. `has_eligible_provider` takes
+  `local_only` too. `generate_image` gets the same argument in branch 4.
+- **Preflight** `check_routing` (registered after `ai_spend`):
+  `routing_chains:config` FAIL (structure), `routing_chains:<purpose>`
+  PASS/FAIL (rows exist with the purpose's capability; rows not callable
+  right now are listed), `routing_chains:<purpose>:context` WARN (a later
+  entry's known context window, from the optional
+  `AI_MODEL_CONTEXT_WINDOWS_JSON` `{model_id: tokens}`, is smaller than the
+  first's — compression is sized for the first; with no data nothing is
+  claimed), `routing_chains:<purpose>:hint` WARN, `routing_chains:locality:
+  <row>` FAIL (declared local, host not loopback), `routing_chains:cooldown`
+  WARN (providers cooling now), `routing_chains:cache` WARN (LocMem).
+
