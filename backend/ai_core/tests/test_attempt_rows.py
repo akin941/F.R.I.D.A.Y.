@@ -3,7 +3,6 @@ attempt, exactly one final row per gateway call. Mock adapters only -- no
 SDK, no network, no provider key."""
 
 from decimal import Decimal
-from importlib import import_module
 from unittest import mock
 
 import pytest
@@ -408,10 +407,126 @@ def test_migration_leaves_existing_rows_final_first_attempt_without_call_id():
     assert ModelProvider.objects.get(pk=cloud.pk).locality == "cloud"
 
 
-def test_migration_module_backfills_through_the_routing_rule():
-    """The backfill calls `ai_core.routing.effective_locality` -- the one
-    implementation of the loopback rule -- rather than a copy of it."""
-    migration = import_module("ai_core.migrations.0020_attempt_rows_and_locality")
-    from ai_core import routing
+# --- streams after a failed attempt; embed and transcribe fallbacks -------------
 
-    assert migration.effective_locality is routing.effective_locality
+
+def _failing_stream(messages, params, **kwargs):
+    raise AdapterError("auth_error", retryable=False)
+    yield  # pragma: no cover
+
+
+def test_stream_disconnect_after_a_failed_first_attempt(user, workspace):
+    """The client hangs up mid-stream on the fallback: one non-final row for
+    the failed primary, ONE final row `client_disconnect`, on_usage once."""
+    provider("primary", priority=1)
+    provider("secondary", priority=2)
+
+    def working(messages, params, **kwargs):
+        yield "a"
+        yield "b"
+        yield "c"
+        return ok()
+
+    primary = mock.Mock()
+    primary.stream.side_effect = _failing_stream
+    secondary = mock.Mock()
+    secondary.stream.side_effect = working
+    received = []
+    with adapters({"primary": primary, "secondary": secondary}):
+        stream = InferenceGateway().complete(
+            "chat", MESSAGES, stream=True, on_usage=received.append
+        )
+        assert next(stream) == "a"
+        stream.close()
+    rows = list(ModelUsage.objects.order_by("attempt"))
+    assert [(r.provider.name, r.is_final, r.error_type) for r in rows] == [
+        ("primary", False, "auth_error"),
+        ("secondary", True, "client_disconnect"),
+    ]
+    assert received == [rows[1]]
+    assert rows[1].context_report["usage_estimated"] is True
+    assert rows[1].output_tokens >= 1
+
+
+def test_mid_stream_error_after_a_failed_first_attempt(user, workspace):
+    """Once the fallback has yielded, an adapter error is terminal: it lands
+    on the served attempt's final row; no further attempt is made."""
+    provider("primary", priority=1)
+    provider("secondary", priority=2)
+
+    def breaking(messages, params, **kwargs):
+        yield "a"
+        raise AdapterError("timeout", retryable=True)
+
+    primary = mock.Mock()
+    primary.stream.side_effect = _failing_stream
+    secondary = mock.Mock()
+    secondary.stream.side_effect = breaking
+    received = []
+    with adapters({"primary": primary, "secondary": secondary}):
+        stream = InferenceGateway().complete(
+            "chat", MESSAGES, stream=True, on_usage=received.append
+        )
+        assert next(stream) == "a"
+        with pytest.raises(GatewayError) as excinfo:
+            next(stream)
+    assert excinfo.value.retryable is True
+    rows = list(ModelUsage.objects.order_by("attempt"))
+    assert [(r.provider.name, r.is_final, r.error_type) for r in rows] == [
+        ("primary", False, "auth_error"),
+        ("secondary", True, "timeout"),
+    ]
+    assert received == [rows[1]]
+    assert secondary.stream.call_count == 1
+
+
+def test_embed_fallback_writes_an_attempt_row_per_request(user, workspace):
+    from ai_core.adapters.base import EmbedAdapterResult
+
+    emb = ModelProvider.Capability.EMBEDDING
+    provider("emb-a", priority=1, capability=emb)
+    provider("emb-b", priority=2, capability=emb)
+    failing = mock.Mock()
+    failing.embed.side_effect = [
+        AdapterError("timeout", retryable=True),
+        AdapterError("auth_error", retryable=False),
+    ]
+    working = mock.Mock()
+    working.embed.return_value = EmbedAdapterResult(vectors=[[0.1]], input_tokens=3)
+    received = []
+    with adapters({"emb-a": failing, "emb-b": working}):
+        result = InferenceGateway().embed("knowledge.embed", ["hi"], on_usage=received.append)
+    rows = list(ModelUsage.objects.order_by("attempt"))
+    assert [(r.provider.name, r.error_type, r.is_final) for r in rows] == [
+        ("emb-a", "timeout", False),
+        ("emb-a", "auth_error", False),
+        ("emb-b", "", True),
+    ]
+    assert result.usage == rows[-1] and received == [rows[-1]]
+    assert all(r.context_report["item_count"] == 1 for r in rows)
+
+
+def test_transcribe_fallback_writes_an_attempt_row_per_request(user, workspace):
+    from ai_core.adapters.base import TranscribeAdapterResult
+
+    stt = ModelProvider.Capability.STT
+    provider("stt-a", priority=1, capability=stt, personal_data_allowed=True)
+    provider("stt-b", priority=2, capability=stt, personal_data_allowed=True)
+    failing = mock.Mock()
+    failing.transcribe.side_effect = AdapterError("provider_error", retryable=False)
+    working = mock.Mock()
+    working.transcribe.return_value = TranscribeAdapterResult(text="ok", audio_seconds=3.0)
+    received = []
+    with adapters({"stt-a": failing, "stt-b": working}):
+        result = InferenceGateway().transcribe("voice.stt", b"x", on_usage=received.append)
+    failed, final = ModelUsage.objects.order_by("attempt")
+    assert (failed.provider.name, failed.is_final, failed.error_type) == (
+        "stt-a",
+        False,
+        "provider_error",
+    )
+    assert "audio_seconds" not in failed.context_report
+    assert (final.provider.name, final.is_final) == ("stt-b", True)
+    assert final.context_report["audio_seconds"] == 3.0
+    assert failed.context_report["personal_data"] is True
+    assert result.usage == final and received == [final]

@@ -74,8 +74,10 @@ from reaching a real provider with the owner's key.
    refused unless the row passes the rule). One function,
    `ai_core.routing.effective_locality(provider)`, implements the rule and
    is used everywhere — gateway selection (normal and `only_provider`
-   pins, so preflight included), the 0020 backfill migration, the seed,
-   the command, preflight and the HUD: a `fake` row is local; any other row
+   pins, so preflight included), the seed,
+   the command, preflight and the HUD (the 0020 backfill carries a frozen,
+   test-pinned copy, since migrations never import app code): a `fake` row
+   is local; any other row
    is local only when declared local **and** its `base_url` host is
    loopback (`127.0.0.0/8`, `::1`, `localhost`) or `host.docker.internal`.
    An empty `base_url` (the vendor's cloud endpoint), any LAN address and
@@ -83,9 +85,11 @@ from reaching a real provider with the owner's key.
    the rule is re-checked at every call: a row declared local whose host was
    edited to a cloud host counts as cloud from the next call (recorded on
    its rows as `context_report["locality"]`). The backfill is from data,
-   never names. `hud.cost_section.local_only` is "no final row today was
-   served by an (effectively) cloud row" — locality, not cost; the HUD
-   provider list's `local` flag is locality too. In 1a locality changes no
+   never names. `hud.cost_section.local_only` is "no attempt row today —
+   final or not — reached an (effectively) cloud row" (a cloud primary that
+   failed before a local fallback served still sent the request off the
+   Mac); the voice receipt's `local_only` uses the same rule. Locality, not
+   cost; the HUD provider list's `local` flag is locality too. In 1a locality changes no
    routing.
 
 3. **Metered rows, ceilings and effective output caps** (branch 1b, as the
@@ -173,8 +177,9 @@ from reaching a real provider with the owner's key.
 ## As landed — branch 1a (`feat/p19-attempt-rows`)
 - Migration `ai_core/0020_attempt_rows_and_locality` (the brief reserved
   `0020` for the image budget of branch 4; that migration takes the next
-  free number). The backfill imports `ai_core.routing.effective_locality`
-  deliberately instead of copying the rule.
+  free number). The backfill uses a frozen private copy of the loopback
+  rule (migrations never import app code); a test pins it against
+  `ai_core.routing.effective_locality`.
 - `seed_ai_defaults` sets locality only on the rows it creates in that run
   (same rule); existing rows are never touched.
 - A total failure writes each attempt row as it happens and then promotes

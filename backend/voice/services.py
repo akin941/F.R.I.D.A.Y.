@@ -33,6 +33,7 @@ from ai_core.audio import InvalidAudio, normalize_tts_wav, parse_stt_input
 from ai_core.exceptions import BudgetExceeded, GatewayError, NoProviderAvailable
 from ai_core.gateway import InferenceGateway
 from ai_core.models import ModelUsage
+from ai_core.routing import CLOUD, LOCAL, effective_locality
 from assistant.models import Message
 from core.tracing import TRACE_REPORT_KEY, trace_report
 from voice.models import CLIENT_STAGES, MAX_STAGE_MS, SOURCE_WEB, SOURCES, VoiceTurnTrace
@@ -266,6 +267,19 @@ def _money(value):
     return str((value or Decimal("0")).quantize(Decimal("0.000001")))
 
 
+def _reached_cloud(row):
+    """Phase 19 D3: did this attempt row (final or not) reach a cloud
+    provider? Locality, not cost: the locality recorded on the row at the
+    call, else (rows before Phase 19) the provider's locality now. A row
+    with no provider reached nothing."""
+    if row.provider is None:
+        return False
+    recorded = (row.context_report or {}).get("locality")
+    if recorded in (LOCAL, CLOUD):
+        return recorded == CLOUD
+    return effective_locality(row.provider) == CLOUD
+
+
 def usage_receipt(*, conversation, trace_id=""):
     """The "bu ne kadar tuttu?" voice route (Phase 6 A7): a READ of the
     `ModelUsage` rows already written -- the cost of the turn that carried
@@ -279,7 +293,8 @@ def usage_receipt(*, conversation, trace_id=""):
     calls and the per-purpose counts count FINAL rows (one per gateway
     call); tokens and cost sum every row (a failed attempt's cost is real
     spend); `audio_seconds` is read from final rows only, so an audio
-    fallback never doubles the seconds."""
+    fallback never doubles the seconds. `local_only` is locality: no
+    attempt row of the turn reached a cloud provider."""
     workspace_rows = ModelUsage.objects.filter(workspace=conversation.workspace)
     turn = None
     if trace_id:
@@ -306,7 +321,7 @@ def usage_receipt(*, conversation, trace_id=""):
                 "output_tokens": sum(row.output_tokens for row in rows),
                 "audio_seconds": round(audio_seconds, 3),
                 "estimated_cost": _money(sum((row.estimated_cost for row in rows), Decimal("0"))),
-                "local_only": all(row.provider is None or row.estimated_cost == 0 for row in rows),
+                "local_only": not any(_reached_cloud(row) for row in rows),
                 "purposes": purposes,
             }
     start = timezone.localtime().replace(hour=0, minute=0, second=0, microsecond=0)

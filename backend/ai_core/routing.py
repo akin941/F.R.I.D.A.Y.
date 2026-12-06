@@ -2,10 +2,10 @@
 
 Branch 1a holds only the locality rule. `effective_locality()` is the ONE
 implementation of "does a call to this row stay on this Mac?" -- used by
-normal selection, `only_provider` pins (preflight included), the
-`ModelProvider.locality` backfill migration, `manage.py
-set_provider_locality`, preflight and the HUD. There is no second copy of
-the loopback check anywhere.
+normal selection, `only_provider` pins (preflight included), the seed,
+`manage.py set_provider_locality`, preflight and the HUD. The only other
+copy is the FROZEN one inside migration `0020` (migrations never import app
+code); `ai_core/tests/test_locality.py` pins it against this one.
 
 The rule (D3): a `fake` row (no network at all) is local; any other row is
 local only when it is declared local AND its `base_url` host is loopback --
@@ -61,11 +61,11 @@ def effective_locality(provider, *, declared=None):
 
     A `fake` row is always local: its adapter is in-process and makes no
     network request at all. Otherwise `declared` defaults to the row's
-    stored `locality`; the backfill, the seed and `set_provider_locality
-    --local` pass `declared="local"` to ask "would this row qualify as
-    local?" -- the same rule, not a copy of it. A row declared cloud is
-    always cloud (the owner may keep a loopback proxy that forwards to a
-    vendor, and mark it cloud)."""
+    stored `locality`; the seed and `set_provider_locality --local` pass
+    `declared="local"` to ask "would this row qualify as local?" -- the
+    same rule, not a copy of it. A row declared cloud is always cloud (the
+    owner may keep a loopback proxy that forwards to a vendor, and mark it
+    cloud)."""
     if getattr(provider, "provider_type", "") == _FAKE_PROVIDER_TYPE:
         return LOCAL
     if declared is None:

@@ -182,7 +182,7 @@ def cost_section(workspace):
     Phase 19 D2: one row per provider attempt, so `calls` / `failed_calls`
     count FINAL rows (one per gateway call) while tokens and cost sum every
     row (a failed attempt's cost is real spend). `local_only` (D3) is
-    locality, not cost: no final row today was served by an (effectively)
+    locality, not cost: no attempt row today reached an (effectively)
     cloud row."""
     start = budgets.window_start("daily")
     rows = ModelUsage.objects.filter(workspace=workspace, created_at__gte=start)
@@ -205,19 +205,21 @@ def cost_section(workspace):
 
 
 def _served_by_cloud(rows):
-    """Did any final row in `rows` reach a cloud provider? Each row records
-    the locality its provider had for that call (`context_report
-    ["locality"]`, the gateway's selection-time `effective_locality`);
-    rows written before Phase 19 carry none and are judged by the
-    provider's locality now. Rows with no provider (a budget refusal, no
-    provider, an external CLI report) served nothing here."""
-    served = (
-        rows.filter(is_final=True, provider__isnull=False)
+    """Did any attempt row in `rows` -- final or not -- reach a cloud
+    provider? A cloud primary that failed before a local fallback served
+    still sent the request off the Mac. Each row records the locality its
+    provider had for that call (`context_report["locality"]`, the gateway's
+    selection-time `effective_locality`); rows written before Phase 19
+    carry none and are judged by the provider's locality now. Rows with no
+    provider (a budget refusal, no provider, an external CLI report)
+    reached nothing."""
+    attempted = (
+        rows.filter(provider__isnull=False)
         .values_list("provider_id", "context_report__locality")
         .distinct()
     )
     unknown = set()
-    for provider_id, locality in served:
+    for provider_id, locality in attempted:
         if locality == CLOUD:
             return True
         if locality != LOCAL:

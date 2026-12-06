@@ -73,6 +73,34 @@ def test_loopback_rule(base_url, local):
     assert effective_locality(row) == (LOCAL if local else CLOUD)
 
 
+@pytest.mark.parametrize(
+    "base_url",
+    [
+        "http://127.0.0.1:11434/v1",
+        "http://[::1]:8000/v1",
+        "http://localhost:8000/v1",
+        "http://host.docker.internal:8000/v1",
+        "http://[::ffff:127.0.0.1]:8000/v1",
+        "",
+        "http://friday-mac.local:11434/v1",
+        "http://192.168.1.20:11434/v1",
+        "https://openrouter.ai/api/v1",
+        "http://localhost.evil.test/v1",
+        "not a url",
+        "http://[bad",
+    ],
+)
+@pytest.mark.parametrize("provider_type", ["fake", "openai_compatible", "anthropic"])
+def test_the_migrations_frozen_copy_matches_the_routing_rule(provider_type, base_url):
+    """0020 carries its own frozen copy of the rule (migrations never import
+    app code); today it must agree with `ai_core.routing` exactly."""
+    migration = import_module("ai_core.migrations.0020_attempt_rows_and_locality")
+    row = SimpleNamespace(provider_type=provider_type, base_url=base_url, locality=CLOUD)
+    assert migration.locality_from_data(provider_type, base_url) == effective_locality(
+        row, declared=LOCAL
+    )
+
+
 def test_fake_rows_are_always_local_and_declared_cloud_wins_otherwise():
     fake = SimpleNamespace(provider_type="fake", base_url="", locality=CLOUD)
     assert effective_locality(fake) == LOCAL

@@ -297,11 +297,35 @@ def test_cost_local_only_is_locality_not_cost(stream, workspace):
         provider_type=ModelProvider.ProviderType.OPENAI_COMPATIBLE,
         base_url="https://openrouter.ai/api/v1",
     )
-    # A failed cloud attempt that did not serve the call keeps the badge...
-    _usage(workspace, cloud, success=False, error_type="timeout", is_final=False)
-    assert stream(workspace.id)[1]["cost"]["local_only"] is True
-    # ...a final row served by the cloud row does not.
     _usage(workspace, cloud, cost="0")
+    assert stream(workspace.id)[1]["cost"]["local_only"] is False
+
+
+def test_cost_local_only_counts_a_failed_cloud_attempt(stream, workspace):
+    """A cloud primary that failed before a local fallback served still
+    sent the request off the Mac: the badge goes."""
+    local = _provider(
+        "ollama-y",
+        provider_type=ModelProvider.ProviderType.OPENAI_COMPATIBLE,
+        base_url="http://127.0.0.1:11434/v1",
+        locality="local",
+    )
+    cloud = _provider(
+        "cloud-y",
+        provider_type=ModelProvider.ProviderType.OPENAI_COMPATIBLE,
+        base_url="https://api.example.test/v1",
+    )
+    call_id = uuid.uuid4()
+    _usage(
+        workspace,
+        cloud,
+        success=False,
+        error_type="timeout",
+        call_id=call_id,
+        attempt=1,
+        is_final=False,
+    )
+    _usage(workspace, local, call_id=call_id, attempt=2, is_final=True)
     assert stream(workspace.id)[1]["cost"]["local_only"] is False
 
 

@@ -77,21 +77,73 @@ BROWSER_ENV = {
 SANDBOX_ENV = {"CODE_RUNNER_LIVE_URL": "http://code-runner:8080", "CODE_RUNNER_LIVE_TOKEN": "t"}
 
 
+# A fake resolver (the guard never patches getaddrinfo; tests inject theirs).
+FAKE_DNS = {
+    "browser": "198.51.100.10",
+    "egress-proxy": "198.51.100.11",
+    "code-runner": "198.51.100.12",
+}
+
+
+def fake_resolver(host, port, *args, **kwargs):
+    if host not in FAKE_DNS:
+        raise socket.gaierror(socket.EAI_NONAME, "unknown host")
+    return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", (FAKE_DNS[host], 0))]
+
+
+def hosts_for(node, env):
+    return root_conftest.live_marker_hosts(node, env, resolver=fake_resolver)
+
+
 def test_exemption_needs_the_marker_and_every_env_value():
     env = {**BROWSER_ENV, **SANDBOX_ENV}
-    assert root_conftest.live_marker_hosts(_node(), env) == frozenset()
-    assert root_conftest.live_marker_hosts(_node("browser_live"), env) == {
+    assert hosts_for(_node(), env) == frozenset()
+    assert hosts_for(_node("browser_live"), env) == {
         "browser",
+        "198.51.100.10",
         "egress-proxy",
+        "198.51.100.11",
     }
-    assert root_conftest.live_marker_hosts(_node("sandbox_live"), env) == {"code-runner"}
+    assert hosts_for(_node("sandbox_live"), env) == {"code-runner", "198.51.100.12"}
     missing_token = {**BROWSER_ENV, "EGRESS_PROXY_LIVE_TOKEN": ""}
-    assert root_conftest.live_marker_hosts(_node("browser_live"), missing_token) == frozenset()
+    assert hosts_for(_node("browser_live"), missing_token) == frozenset()
     # srt has no exemption: its suite runs commands in a subprocess.
-    assert root_conftest.live_marker_hosts(_node("srt"), env) == frozenset()
-    hosts = root_conftest.live_marker_hosts(_node("sandbox_live"), env)
+    assert hosts_for(_node("srt"), env) == frozenset()
+    hosts = hosts_for(_node("sandbox_live"), env)
     assert root_conftest.connect_allowed(("code-runner", 8080), hosts)
+    assert root_conftest.connect_allowed(("198.51.100.12", 8080), hosts)
     assert not root_conftest.connect_allowed(("browser", 8080), hosts)
+    assert not root_conftest.connect_allowed(("198.51.100.10", 8080), hosts)
+
+
+def test_an_unresolvable_live_host_allows_nothing():
+    env = {"CODE_RUNNER_LIVE_URL": "http://nowhere-sidecar:8080", "CODE_RUNNER_LIVE_TOKEN": "t"}
+    assert hosts_for(_node("sandbox_live"), env) == frozenset()
+
+
+def test_a_resolved_exemption_passes_through_the_real_hook(monkeypatch, _no_live_network):
+    """An HTTP client connects to the RESOLVED address, never the name: the
+    installed hook lets the marker's resolved IP through, and still refuses
+    any other non-loopback address. The real connect is replaced by a
+    recorder, so nothing is sent."""
+    hosts = hosts_for(_node("sandbox_live"), SANDBOX_ENV)
+    sent = []
+    blocked = root_conftest.install_network_guard(
+        monkeypatch,
+        hosts,
+        real_connect=lambda sock, address: sent.append(address),
+        real_connect_ex=lambda sock, address: sent.append(address) or 0,
+    )
+    sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    try:
+        sock.connect(("198.51.100.12", 8080))
+        assert sock.connect_ex(("198.51.100.12", 8080)) == 0
+        with pytest.raises(root_conftest.NetworkBlocked):
+            sock.connect(("198.51.100.10", 8080))
+    finally:
+        sock.close()
+    assert sent == [("198.51.100.12", 8080)] * 2
+    assert blocked == ["('198.51.100.10', 8080)"]
 
 
 def test_an_unmarked_test_cannot_use_an_exemption(monkeypatch, _no_live_network):

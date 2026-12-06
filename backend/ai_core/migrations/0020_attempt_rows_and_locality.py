@@ -5,27 +5,55 @@
   of its call, so the column defaults are exactly right for it -- final
   (`is_final=True`), first attempt (`attempt=1`), no call id (null).
 - `ModelProvider.locality`, backfilled from data, never from names: the
-  rule is `ai_core.routing.effective_locality(row, declared="local")` --
+  rule of `ai_core.routing.effective_locality(row, declared="local")` --
   fake rows and rows whose `base_url` host is loopback (or
   `host.docker.internal`) become local; everything else, an empty
   `base_url` and `.local` names included, stays cloud.
 
-The backfill deliberately imports `ai_core.routing` instead of copying the
-loopback rule (the brief's "one function, used everywhere" -- the backfill
-included). The function is pure and depends only on the `provider_type`
-and `base_url` columns, which the historical model has. Reverse leaves the
-rows alone (the column is dropped by the AddField reverse anyway).
+The backfill uses a FROZEN private copy of the rule as it stood when this
+migration was written (migrations must not import application code that
+can change later). `ai_core.routing.effective_locality` stays the one
+runtime implementation; `ai_core/tests/test_locality.py` pins this copy
+against it. Reverse leaves the rows alone (the column is dropped by the
+AddField reverse anyway).
 """
+
+import ipaddress
+from urllib.parse import urlsplit
 
 from django.db import migrations, models
 
-from ai_core.routing import LOCAL, effective_locality
+_LOCAL_HOST_NAMES = frozenset({"localhost", "host.docker.internal"})
+
+
+def _host_is_local(base_url):
+    try:
+        host = (urlsplit(str(base_url or "").strip()).hostname or "").lower()
+    except ValueError:
+        return False
+    if not host:
+        return False
+    if host in _LOCAL_HOST_NAMES:
+        return True
+    try:
+        address = ipaddress.ip_address(host)
+    except ValueError:
+        return False
+    mapped = getattr(address, "ipv4_mapped", None)
+    return (mapped or address).is_loopback
+
+
+def locality_from_data(provider_type, base_url):
+    """Frozen copy of `effective_locality(row, declared="local")` (2026-12-06)."""
+    if provider_type == "fake":
+        return "local"
+    return "local" if _host_is_local(base_url) else "cloud"
 
 
 def backfill_locality(apps, schema_editor):
     ModelProvider = apps.get_model("ai_core", "ModelProvider")
     for provider in ModelProvider.objects.all():
-        locality = effective_locality(provider, declared=LOCAL)
+        locality = locality_from_data(provider.provider_type, provider.base_url)
         if provider.locality != locality:
             provider.locality = locality
             provider.save(update_fields=["locality"])
