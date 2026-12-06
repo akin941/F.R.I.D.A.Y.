@@ -804,3 +804,77 @@ def test_cost_correction_uses_the_rows_key_slot(user, workspace):
     with mock.patch("ai_core.tasks.get_adapter", return_value=adapter) as factory:
         assert apply_cost_correction(usage.pk) == "corrected"
     assert factory.call_args.kwargs == {"key_slot": 2}
+
+
+# --- branch 3 review follow-ups ----------------------------------------------------
+
+
+@pytest.mark.parametrize("name", ["OPENAI_API_KEY\n", "POOLTEST_API_KEY_2\n", "SSH_KEY\n"])
+def test_a_trailing_newline_never_passes_the_name_rule(name):
+    """`re.match` with `$` accepts a name ending in "\\n"; the rule uses
+    fullmatch, so such a name is malformed (never read, never stored)."""
+    assert pools.name_error(name) == "must match [A-Z][A-Z0-9_]*_(API_KEY|KEY)(_<n>)?"
+    assert pools.pool_errors(SLOT0, [name])
+
+
+@pytest.mark.parametrize("name", ["CODEX_API_KEY", "CODEX_API_KEY_2", "HARNESS_GIT_KEY"])
+def test_the_harness_credentials_are_denied(name):
+    assert pools.name_error(name).startswith("denied prefix")
+
+
+def test_voice_api_key_stays_a_valid_provider_key_name():
+    # VOICE_API_KEY is the local speech rows' slot-0 placeholder: its pool
+    # names follow the `<slot-0>_<n>` convention and stay allowed.
+    for name in ("VOICE_API_KEY", "VOICE_API_KEY_2"):
+        assert pools.name_error(name) == ""
+
+
+class _MidStream(BaseAdapter):
+    """Yields one chunk, then fails with `error` (a mid-stream answer)."""
+
+    error = None
+
+    def stream(self, messages, params, *, purpose=""):
+        yield "o"
+        raise _MidStream.error
+
+
+def _stream_until_error(user, workspace):
+    with mock.patch("ai_core.gateway.get_adapter", side_effect=lambda p, **kw: _MidStream(p, **kw)):
+        stream = InferenceGateway().complete(
+            "chat", MESSAGES, actor=user, workspace=workspace, stream=True
+        )
+        assert next(stream) == "o"
+        with pytest.raises(GatewayError) as info:
+            next(stream)
+    return info.value
+
+
+@pytest.mark.parametrize("error_type", ["rate_limit", "auth_error"])
+def test_a_rotating_error_mid_stream_cools_the_slot_and_stays_terminal(user, workspace, error_type):
+    provider = row()
+    _MidStream.error = AdapterError(
+        error_type, retryable=error_type == "rate_limit", retry_after=12
+    )
+    error = _stream_until_error(user, workspace)
+    assert error.error_type == error_type
+    assert pools.cooling_slots(provider) == {0: error_type}
+    # Terminal: one attempt row, the final one, no rotation mid-stream.
+    final = ModelUsage.objects.get()
+    assert final.is_final and final.error_type == error_type
+    # The next call starts on the next usable slot.
+    assert pools.pick_slot(provider) == 1
+
+
+def test_a_mid_stream_error_on_a_row_without_a_pool_cools_nothing(user, workspace):
+    provider = row(pool=[])
+    _MidStream.error = AdapterError("rate_limit", retryable=True)
+    _stream_until_error(user, workspace)
+    assert pools.cooling_slots(provider) == {}
+
+
+def test_a_non_rotating_error_mid_stream_cools_nothing(user, workspace):
+    provider = row()
+    _MidStream.error = AdapterError("provider_error", retryable=True)
+    _stream_until_error(user, workspace)
+    assert pools.cooling_slots(provider) == {}

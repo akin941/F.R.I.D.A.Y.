@@ -1738,6 +1738,12 @@ class InferenceGateway:
                     break
                 except AdapterError as exc:
                     error_type = exc.error_type
+                    # Phase 19 D6 (branch 3 review): a 429 or an auth error
+                    # after the first chunk is still terminal for this
+                    # stream, but it says the same about the KEY as one
+                    # before it -- cool that pooled slot, so the next call
+                    # starts on another key instead of the one just refused.
+                    self._cool_slot_mid_stream(provider_used, exc)
                     # Once streaming has begun there is no mid-stream retry
                     # (the docstring's own rule), but the adapter's
                     # classification still matters to a caller deciding
@@ -1762,6 +1768,20 @@ class InferenceGateway:
                 fallback_output_chars=streamed_chars,
                 reservation=reservation,
             )
+
+    @staticmethod
+    def _cool_slot_mid_stream(provider, exc):
+        """Cool the served attempt's key slot after a rotating error
+        (`rate_limit` / `auth_error`) raised mid-stream. Pooled rows only
+        (a row without a pool, or a pinned slot, never cools -- as in the
+        attempt loop); best effort, the cooldown is advisory."""
+        if not getattr(provider, "_key_pooled", False):
+            return
+        if exc.error_type not in pools.ROTATING_ERRORS:
+            return
+        pools.cool_slot(
+            provider, getattr(provider, "_key_slot", 0), exc.error_type, exc.retry_after
+        )
 
     # --- accounting ---
 

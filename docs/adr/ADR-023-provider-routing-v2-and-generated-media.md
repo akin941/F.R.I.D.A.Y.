@@ -477,6 +477,25 @@ notes:
   OpenRouter rate-limit docs cited in its header), not captured live; the
   owner's `--pool-calls` is the live confirmation.
 
+## Branch 3 review follow-ups (landed with branch 4)
+The approved key-pool review's minor findings, fixed in their own commit:
+
+- **Name rule uses `fullmatch`.** `re.match` with `$` accepted a name
+  ending in a newline (`"OPENAI_API_KEY\n"`); `ai_core.pools.name_error`
+  now uses `NAME_PATTERN.fullmatch`, so such a name is malformed (refused by
+  the command and preflight, never read at call time).
+- **Denied prefixes gain `CODEX_` and `HARNESS_`** (the harness's own
+  credentials, e.g. `CODEX_API_KEY`, `HARNESS_*`: keys of an external CLI,
+  never of a provider row). `VOICE_` is deliberately **not** denied:
+  `VOICE_API_KEY` is itself the local speech rows' slot-0 name (a
+  placeholder), so `VOICE_API_KEY_2` stays a valid pool name.
+- **A 429 or auth error mid-stream cools the slot.** After the first chunk
+  the error is still terminal for that stream (no mid-stream retry, the
+  final row carries it), but on a pooled row it now cools the served slot
+  (`Retry-After` / 1 h, as in the attempt loop), so the next call starts on
+  another key. A row without a pool, a pinned slot and non-rotating errors
+  cool nothing.
+
 ## As landed — branch 4 (`feat/p19-image-generate`)
 The image half of decision 7, as the brief's D7/D10 state it, with these
 notes:
