@@ -361,3 +361,48 @@ D5/D6/D10 state them, with these notes:
   <row>` FAIL (declared local, host not loopback), `routing_chains:cooldown`
   WARN (providers cooling now), `routing_chains:cache` WARN (LocMem).
 
+
+## Branch 1b review follow-ups (landed with branch 2)
+The approved 1b review's minor findings, fixed in their own commit:
+
+- **`provider_pricing` on a priced row with no output cap.**
+  `--fill-ceilings` never touches a row that already has a price or
+  ceiling, so the FAIL/WARN for such a row now says "unknown output cap
+  (max_output_tokens is empty)" and points at the admin (`set
+  max_output_tokens on this row in the admin … or accept the reroute`)
+  instead of the `--fill-ceilings` hint, which stays on unpriced rows only.
+- **Unbudgeted purposes fall back to reserving on `default`** (a narrow,
+  recorded deviation from D4's "every write to a metered attempt row goes
+  through the reservation connection"). When the alias's reserve step is
+  unavailable and **no active budget covers the purpose**, the attempt is
+  no longer skipped: its `in_flight` row is written on `default` inside a
+  savepoint (no advisory lock, no `lock_timeout` — there is no cap to
+  protect, and a `SET LOCAL` would outlive the savepoint in the caller's
+  transaction), marked `context_report["reservation_db"] = "default"`, and
+  closed there. The case that motivated it: a caller's open atomic block
+  created the workspace/user the row points at, which the alias's
+  connection cannot see (the FK check fails), so every metered attempt of
+  that call used to be skipped. Such a row shares the caller's transaction
+  — the caller's rollback removes it (no row is left `in_flight`, and no
+  budget relies on it). The alias is still tried first, and a **budgeted**
+  purpose still fails closed (`skipped:reservation` /
+  `budget_unavailable`, then `reservation_unavailable`).
+- **`prod.py` refuses `AI_RESERVATION_DB_ALIAS` empty or `default`**
+  (`ImproperlyConfigured` at import): the test-settings override must never
+  reach production.
+- **The test-session finalizer** terminates other backends only after
+  `SELECT current_database()` shows a test database — a `test_` prefix or
+  exactly the connection's TEST NAME (`DJANGO_TEST_DATABASE_NAME`) — never
+  a development or production one (`conftest.is_test_database`).
+- **Metered cloud audio priced at 0 in an exhausted window.** Audio rows
+  keep their configured prices (no ceiling fields), but an effectively
+  cloud audio row is still metered and therefore reserved. A reservation is
+  refused whenever a covering window is already at or over its limit
+  (`spent >= limit`), whatever the estimate — so in an exhausted `audio`
+  window such a row is skipped (`skipped:budget:<name>`) even at a
+  configured price of 0 (e.g. an OpenRouter row that reports its own cost),
+  and the call falls to a local row or ends `budget_exceeded`. The entry
+  check alone would not refuse it (it sees no configured price).
+- **`--fill-ceilings` writes its audit row only when it filled at least one
+  row**; a run that changes nothing prints "nothing filled" and records
+  nothing.

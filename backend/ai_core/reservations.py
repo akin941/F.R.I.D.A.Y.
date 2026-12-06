@@ -103,12 +103,38 @@ def reserve(*, budget_rows, estimate, session, fields):
     return row, None
 
 
-def close(row, update_fields):
-    """Persist `update_fields` of `row` (already set on the instance) on the
-    alias, in autocommit. The instance is then marked as a `default` row so
-    callers relate it and save it like any other (same database)."""
-    db = alias()
-    row.save(using=db, update_fields=[*update_fields, "updated_at"])
+def reserve_unbudgeted(*, estimate, fields):
+    """The fallback for a purpose NO active budget covers, when `reserve()`
+    on the alias was unavailable (e.g. the row's workspace or user is still
+    uncommitted inside the caller's atomic block, so the alias's connection
+    cannot see it): the same `in_flight` row, written on `default` inside a
+    savepoint -- no lock (no cap to protect), no `lock_timeout` (it would
+    outlive the savepoint in the caller's transaction). The row then shares
+    the caller's transaction: its rollback removes it. Raises
+    `ReservationUnavailable("reservation")` when that fails too."""
+    try:
+        with transaction.atomic(using="default"):
+            return ModelUsage.objects.using("default").create(
+                **fields,
+                estimated_cost=estimate,
+                success=False,
+                error_type=IN_FLIGHT,
+                is_final=False,
+            )
+    except DatabaseError as exc:
+        logger.warning("ai_core: unbudgeted reservation unavailable: %s", type(exc).__name__)
+        raise ReservationUnavailable("reservation") from exc
+
+
+def close(row, update_fields, *, using=None):
+    """Persist `update_fields` of `row` (already set on the instance) on
+    `using` (default: the alias, in autocommit; `default` for an unbudgeted
+    fallback row, in a savepoint). The instance is then marked as a
+    `default` row so callers relate it and save it like any other (same
+    database)."""
+    db = using or alias()
+    with transaction.atomic(using=db):
+        row.save(using=db, update_fields=[*update_fields, "updated_at"])
     row._state.db = "default"
     return row
 

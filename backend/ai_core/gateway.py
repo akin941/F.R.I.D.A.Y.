@@ -203,6 +203,10 @@ class _Reservation:
 
     row: ModelUsage
     estimate: Decimal
+    # The connection that holds the row: the reservation alias, or
+    # `default` for an unbudgeted purpose whose alias insert failed.
+    db: str = "default"
+    unbudgeted_fallback: bool = False
 
 
 class _AttemptSkipped(Exception):  # noqa: N818 -- control flow, never escapes the gateway
@@ -830,19 +834,40 @@ class InferenceGateway:
             "call_id": call.call_id,
             "attempt": attempt,
         }
+        db = reservations.alias()
+        fallback = False
         try:
             row, refusal = reservations.reserve(
                 budget_rows=call.budgets, estimate=estimate, session=call.session, fields=fields
             )
         except reservations.ReservationUnavailable as exc:
-            raise _AttemptSkipped({"provider": provider.name, "skipped": exc.reason}) from exc
+            if call.budgets:
+                raise _AttemptSkipped({"provider": provider.name, "skipped": exc.reason}) from exc
+            # No budget covers the purpose, so there is no cap to protect:
+            # rather than skip the attempt (e.g. the row's workspace/user is
+            # still uncommitted inside the caller's atomic block, invisible
+            # to the alias's connection), write it on `default`.
+            row, refusal, db = self._reserve_unbudgeted(provider, fields, estimate)
+            fallback = True
         if refusal is not None:
             raise _AttemptSkipped(
                 {"provider": provider.name, "skipped": f"budget:{refusal.budget}"},
                 refusal=refusal,
             )
         call.count = attempt
-        return _Reservation(row=row, estimate=estimate)
+        return _Reservation(row=row, estimate=estimate, db=db, unbudgeted_fallback=fallback)
+
+    @staticmethod
+    def _reserve_unbudgeted(provider, fields, estimate):
+        """The unbudgeted fallback of `_reserve`: the `in_flight` row on
+        `default` (in a savepoint), marked `reservation_db="default"`."""
+        fields = dict(fields)
+        fields["context_report"] = {**fields["context_report"], "reservation_db": "default"}
+        try:
+            row = reservations.reserve_unbudgeted(estimate=estimate, fields=fields)
+        except reservations.ReservationUnavailable as exc:
+            raise _AttemptSkipped({"provider": provider.name, "skipped": exc.reason}) from exc
+        return row, None, "default"
 
     def _abandon(self, call, provider, reservation):
         """An attempt interrupted by a BaseException (worker shutdown, a
@@ -1566,9 +1591,11 @@ class InferenceGateway:
             usage = reservation.row
             for field, value in values.items():
                 setattr(usage, field, value)
-            written_on = reservations.alias()
+            written_on = reservation.db
+            if reservation.unbudgeted_fallback:
+                context_report["reservation_db"] = "default"
             try:
-                reservations.close(usage, list(values))
+                reservations.close(usage, list(values), using=reservation.db)
             except DatabaseError:
                 # The row stays `in_flight` at its estimate (conservative);
                 # the stale-attempt beat closes it `lost`. Never fail a call

@@ -396,6 +396,7 @@ def test_unmetered_rows_are_written_as_before(user, workspace):
 
 def test_reservation_unavailable_fails_closed_without_a_provider_call(user, workspace):
     priced()
+    budget("5", purposes=("chat",))  # budgeted: fail closed
     adapter = mock.Mock()
     with (
         adapters({"priced": adapter}),
@@ -420,6 +421,7 @@ def test_reservation_unavailable_fails_closed_without_a_provider_call(user, work
 
 def test_reservation_unavailable_still_serves_an_unmetered_candidate(user, workspace):
     priced()
+    budget("5", purposes=("chat",))
     fake(priority=2)
     local = mock.Mock()
     local.complete.return_value = ok("local")
@@ -436,6 +438,47 @@ def test_reservation_unavailable_still_serves_an_unmetered_candidate(user, works
         "provider": "priced",
         "skipped": "budget_unavailable",
     }
+
+
+def test_unbudgeted_purpose_falls_back_to_reserving_on_default(user, workspace):
+    """No budget covers `chat`: an unavailable alias does not skip the
+    metered attempt; it is reserved and closed on `default` instead."""
+    priced()
+    adapter = mock.Mock()
+    adapter.complete.return_value = ok("served")
+    with (
+        adapters({"priced": adapter}),
+        mock.patch(
+            "ai_core.gateway.reservations.reserve",
+            side_effect=reservations.ReservationUnavailable("reservation"),
+        ),
+    ):
+        result = complete("chat", actor=user, workspace=workspace)
+    assert result.text == "served"
+    row = ModelUsage.objects.get()
+    assert (row.success, row.is_final, row.error_type) == (True, True, "")
+    assert row.context_report["reservation_db"] == "default"
+    assert row.context_report["reserved_estimate_usd"] == "0.002010"
+
+
+def test_unbudgeted_fallback_failing_too_skips_the_attempt(user, workspace):
+    priced()
+    adapter = mock.Mock()
+    with (
+        adapters({"priced": adapter}),
+        mock.patch(
+            "ai_core.gateway.reservations.reserve",
+            side_effect=reservations.ReservationUnavailable("reservation"),
+        ),
+        mock.patch(
+            "ai_core.gateway.reservations.reserve_unbudgeted",
+            side_effect=reservations.ReservationUnavailable("reservation"),
+        ),
+        pytest.raises(GatewayError),
+    ):
+        complete("chat", actor=user, workspace=workspace)
+    adapter.complete.assert_not_called()
+    assert ModelUsage.objects.get().error_type == "reservation_unavailable"
 
 
 def test_streaming_client_disconnect_closes_the_reserved_row(user, workspace):
@@ -649,6 +692,17 @@ def test_fill_ceilings_fills_only_unpriced_rows_and_is_audited():
     assert already.max_output_tokens is None  # a priced row is never touched
     entry = AuditLog.objects.get(action="ai_core.provider_ceilings_filled")
     assert [r["provider"] for r in entry.metadata["rows"]] == ["deepseek", "owner-added"]
+
+
+def test_fill_ceilings_writes_no_audit_row_when_nothing_was_filled():
+    row = cloud("owner-added", priority=40)
+    out = StringIO()
+    with mock.patch("ai_core.metering.placeholder_for", return_value={}):
+        call_command("seed_ai_defaults", "--fill-ceilings", stdout=out)
+    assert "nothing filled" in out.getvalue()
+    row.refresh_from_db()
+    assert not metering.has_price_or_ceiling(row)
+    assert not AuditLog.objects.filter(action="ai_core.provider_ceilings_filled").exists()
 
 
 def test_dry_run_without_fill_ceilings_is_refused():

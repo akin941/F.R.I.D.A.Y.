@@ -1382,7 +1382,8 @@ class Command(BaseCommand):
         ceiling, the budgeted purposes it serves right now, and the
         placeholder values; without `--dry-run` writes them -- never touching
         a row that already has a price or ceiling -- and records one
-        `ai_core.provider_ceilings_filled` audit row (names and values)."""
+        `ai_core.provider_ceilings_filled` audit row (names and values) when
+        at least one row was filled."""
         purposes = pricing_report.budgeted_purposes()
         rows = pricing_report.unpriced_metered_rows()
         if not rows:
@@ -1415,6 +1416,11 @@ class Command(BaseCommand):
             )
         if dry_run:
             self.stdout.write("fill-ceilings: dry run -- nothing written.")
+            return
+        if not filled:
+            # Every listed row had no placeholder or was priced meanwhile:
+            # nothing changed, so nothing is audited.
+            self.stdout.write("fill-ceilings: nothing filled.")
             return
         record_audit(
             action="ai_core.provider_ceilings_filled",

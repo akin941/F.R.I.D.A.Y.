@@ -249,20 +249,37 @@ def django_db_setup(django_db_setup, django_db_blocker):
     DROP fail ("database is being accessed by other users"; measured in the
     1b spike, docs/prompts/phase-19-providers-media/1b-db-spike.md). So the
     finalizer terminates every OTHER backend on the test database, then
-    closes every alias's connection in this thread."""
+    closes every alias's connection in this thread -- but only after
+    checking that the connection really is on a TEST database
+    (`is_test_database`): never a development or production one."""
     yield
     from django.db import connections
 
     with django_db_blocker.unblock():
         try:
-            with connections["default"].cursor() as cursor:
-                cursor.execute(
-                    "SELECT pg_terminate_backend(pid) FROM pg_stat_activity "
-                    "WHERE datname = current_database() AND pid <> pg_backend_pid()"
-                )
+            connection = connections["default"]
+            with connection.cursor() as cursor:
+                cursor.execute("SELECT current_database()")
+                current = cursor.fetchone()[0]
+                test_name = (connection.settings_dict.get("TEST") or {}).get("NAME")
+                if is_test_database(current, test_name):
+                    cursor.execute(
+                        "SELECT pg_terminate_backend(pid) FROM pg_stat_activity "
+                        "WHERE datname = current_database() AND pid <> pg_backend_pid()"
+                    )
         except Exception:  # noqa: BLE001 -- best effort; the DROP reports the rest
             pass
         connections.close_all()
+
+
+def is_test_database(current, test_name):
+    """May the session finalizer terminate other sessions on `current`?
+    Only a database named like Django's test databases (`test_` prefix) or
+    exactly the configured TEST NAME (`DJANGO_TEST_DATABASE_NAME`)."""
+    current = str(current or "")
+    if not current:
+        return False
+    return current.startswith("test_") or (bool(test_name) and current == test_name)
 
 
 @pytest.fixture(autouse=True)

@@ -5310,6 +5310,11 @@ def check_agent_tools():
 # --- Phase 19 branch 1b: pricing, budgets, reservations (D3/D4/D10) --------
 
 FILL_CEILINGS_HINT = "run `manage.py seed_ai_defaults --fill-ceilings` or accept the reroute"
+# A priced/ceilinged row whose only gap is its output cap: the owner sets it.
+CAP_HINT = (
+    "set max_output_tokens on this row in the admin (verify against the model's limit) "
+    "or accept the reroute"
+)
 # Pinned owner probes (`ops.preflight`) and external-CLI rows are not
 # routed purposes a budget should cover.
 _AI_BUDGETS_EXEMPT = {PREFLIGHT_PURPOSE}
@@ -5348,11 +5353,14 @@ def _check_provider_pricing():
         name = f"provider_pricing:{provider.name}"
         reason = metering.unbudgetable_reason(provider, capability=provider.capability)
         if reason:
-            what = (
-                "no price and no ceiling"
-                if not metering.has_price_or_ceiling(provider)
-                else "unknown output cap (set max_output_tokens)"
-            )
+            if metering.has_price_or_ceiling(provider):
+                # `--fill-ceilings` never touches a row that already has a
+                # price or ceiling, so it cannot fix this one.
+                what = "unknown output cap (max_output_tokens is empty)"
+                hint = CAP_HINT
+            else:
+                what = "no price and no ceiling"
+                hint = FILL_CEILINGS_HINT
             served = pricing_report.purposes_served(provider, budgeted)
             if served:
                 results.append(
@@ -5360,7 +5368,7 @@ def _check_provider_pricing():
                         name,
                         FAIL,
                         f"{what}; budgeted purposes it serves (skipped for them): "
-                        f"{', '.join(served)} -- {FILL_CEILINGS_HINT}",
+                        f"{', '.join(served)} -- {hint}",
                     )
                 )
             else:
