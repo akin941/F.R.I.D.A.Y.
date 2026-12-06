@@ -610,6 +610,40 @@ notes:
   servers with their licences and model licences, the enabling steps and
   the owner's record tables (nothing installed or downloaded by the agent).
 
+## Branch 4 review follow-ups (landed with branch 5)
+The approved image review's minor findings, fixed in their own commit:
+
+- **A billed answer the adapter refuses keeps its cost and is terminal.**
+  The OpenAI-compatible adapter used to RAISE `invalid_output` for a 200
+  carrying only a `url`, invalid base64 or an image over the cap -- an
+  `AdapterError`, so the attempt row was written at cost 0 and the call fell
+  back to the next row, unlike the gateway's own rule for a served image that
+  fails `ai_core.images` (final row, cost kept, no fallback). Now the adapter
+  reads the cost, generation id and tokens first and returns
+  `ImageAdapterResult(images=[], refusal=<url_only | not_base64 | too_large>)`;
+  the gateway treats a refusal exactly like a failed check: the call's final
+  `invalid_output` row (`context_report["invalid_output"]` = the code) with
+  the reported cost (`cost_source="provider"`), else the configured
+  `price_per_image` (`configured_price`), and `GatewayError("invalid_output")`
+  with no fallback. Non-JSON and empty-`data` answers stay `provider_error`.
+- **The image response is streamed with a running byte count.** The body is
+  read with `httpx`'s streaming API; reading stops as soon as it passes the
+  cap (4/3 x `IMAGE_MAX_BYTES` + 64 KiB of JSON framing), and a declared
+  `Content-Length` over the cap is refused before any byte is read -- an
+  oversized response is never buffered whole. Such an answer is a
+  `too_large` refusal (billed: configured cost, no fallback).
+- **PNG needs image data, JPEG needs scan data.** `ai_core.images` refuses a
+  PNG with no non-empty `IDAT` chunk before `IEND`, and a JPEG whose scan
+  header runs straight into `FFD9` (no entropy-coded data), both
+  `truncated`.
+- **A smuggled `provider_class` in a chat draft stays local.** An end-to-end
+  test drives `assistant.services.draft_tool_payload` with a router answer
+  carrying `provider_class: "any"` while an eligible cloud image row is first
+  by priority: the draft serializer drops it, the card is `local`, the job
+  runs `local_only` + personal and the cloud row is never called. (The test
+  lives in `media/tests/`; the media contract gains the test-only ignore
+  `media.tests.test_draft_local_only -> assistant.**`.)
+
 ## Branch 1b review follow-ups (landed with branch 2)
 The approved 1b review's minor findings, fixed in their own commit:
 

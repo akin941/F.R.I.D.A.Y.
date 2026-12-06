@@ -1107,6 +1107,9 @@ forbidden_modules = ["config", "assistant", "memory", "knowledge", "tasks", "app
 ignore_imports = [
     "media.tests.** -> approvals.**",
     "media.tests.** -> tools.**",
+    # The branch-4 review follow-up's end-to-end test drives the chat
+    # router's draft step (`assistant.services.draft_tool_payload`).
+    "media.tests.test_draft_local_only -> assistant.**",
 ]
 
 # ...and only `tools.purge` (the `purge_trash` `image_ids` key) and `ops`

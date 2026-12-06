@@ -690,7 +690,9 @@ class InferenceGateway:
         attempt whose output fails the check is the call's final row with
         `error_type="invalid_output"` (its cost kept -- the provider was
         paid) and `GatewayError("invalid_output")` is raised: the bytes are
-        dropped. Never inside an unattended run (`deny_purpose_if_unattended`:
+        dropped. An adapter's own refusal of a billed answer
+        (`ImageAdapterResult.refusal`: URL-only, invalid base64, over the
+        cap) follows the same rule. Never inside an unattended run (`deny_purpose_if_unattended`:
         no unattended context allows `image.generate`)."""
         deny_purpose_if_unattended(purpose)
         from ai_core import images as image_checks
@@ -752,7 +754,12 @@ class InferenceGateway:
         checked = []
         failure = ""
         raw_images = list(getattr(result, "images", None) or [])
-        if len(raw_images) != 1:
+        refusal = str(getattr(result, "refusal", "") or "")
+        if refusal:
+            # The adapter refused a billed answer (URL-only, invalid base64,
+            # over the cap): the same terminal, cost-keeping rule as below.
+            failure = refusal[:40]
+        elif len(raw_images) != 1:
             failure = "count"
         else:
             try:

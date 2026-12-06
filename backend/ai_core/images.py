@@ -6,11 +6,13 @@ byte signature (never by a provider's declared type): PNG, JPEG and WebP.
 SVG, GIF, HTML or anything else is refused -- nothing that can carry script
 is ever stored or served. Each format is checked for truncation:
 
-- PNG: the 8-byte signature, `IHDR` as the first chunk (13 bytes), every
+- PNG: the 8-byte signature, `IHDR` as the first chunk (13 bytes), at
+  least one non-empty `IDAT` chunk (image data) before the end, every
   chunk's length walked (and its CRC checked) up to an `IEND` chunk that ends
   exactly at the last byte;
 - JPEG: `FFD8` start, a `SOFn` frame header before the first scan (`SOS`),
-  `FFD9` as the last two bytes;
+  entropy-coded scan data after the scan header, `FFD9` as the last two
+  bytes;
 - WebP: `RIFF` with a size field equal to `len - 8`, the `WEBP` form type and
   a `VP8 ` / `VP8L` / `VP8X` first chunk with readable dimensions (an
   animated `VP8X` is refused).
@@ -112,6 +114,7 @@ def inspect(data, *, limit=None):
 def _png(data):
     offset = len(_PNG_SIGNATURE)
     first = True
+    has_data = False
     width = height = 0
     while True:
         if offset + 8 > len(data):
@@ -130,10 +133,15 @@ def _png(data):
                 raise InvalidImage(MALFORMED)
             width, height = struct.unpack(">II", body[:8])
             first = False
+        if chunk_type == b"IDAT" and length > 0:
+            has_data = True
         if chunk_type == b"IEND":
             if length != 0 or end != len(data):
                 # Bytes after IEND are not an image (a polyglot's payload).
                 raise InvalidImage(MALFORMED)
+            if not has_data:
+                # Header and end only: no pixels at all.
+                raise InvalidImage(TRUNCATED)
             return width, height
         offset = end
 
@@ -173,6 +181,9 @@ def _jpeg(data):
         if marker == 0xDA:  # start of scan: entropy-coded data follows
             if size is None:
                 raise InvalidImage(MALFORMED)
+            if offset + 2 + length >= len(data) - 2:
+                # The scan header runs straight into EOI: no image data.
+                raise InvalidImage(TRUNCATED)
             return size
         offset += 2 + length
     raise InvalidImage(TRUNCATED)

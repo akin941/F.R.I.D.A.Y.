@@ -12,6 +12,7 @@ import openai
 from django.conf import settings
 from openai import OpenAI
 
+from ai_core import images as image_checks
 from ai_core.adapters.base import (
     AdapterError,
     AdapterResult,
@@ -110,6 +111,62 @@ def _invalid_audio(exc):
     return AdapterError(
         "invalid_audio", retryable=False, safe_message=f"invalid audio: {exc.reason}"
     )
+
+
+# Phase 19 D7 review follow-up: closed refusal codes of a billed image
+# answer the adapter will not pass on (`ImageAdapterResult.refusal`; the
+# oversize cases use `ai_core.images.TOO_LARGE`).
+IMAGE_REFUSED_URL_ONLY = "url_only"
+IMAGE_REFUSED_NOT_BASE64 = "not_base64"
+# JSON framing (keys, the usage block, ids) allowed around the base64 body.
+_IMAGE_RESPONSE_OVERHEAD = 65536
+
+
+def _image_response_cap():
+    """The most bytes of a 200 image response this adapter reads: room for
+    one base64 image at `IMAGE_MAX_BYTES` (4/3 of it) plus JSON framing.
+    Applied while streaming, so an oversized body is never buffered."""
+    return (image_checks.max_bytes() * 4) // 3 + 8 + _IMAGE_RESPONSE_OVERHEAD
+
+
+def _raise_for_image_status(response):
+    status_code = response.status_code
+    if status_code in (401, 403):
+        raise AdapterError("auth_error", retryable=False, safe_message="authentication failed")
+    if status_code == 429:
+        raise AdapterError(
+            "rate_limit",
+            retryable=True,
+            safe_message="rate limited",
+            retry_after=parse_retry_after(response.headers),
+        )
+    if status_code >= 400:
+        raise AdapterError(
+            "provider_error",
+            retryable=status_code >= 500,
+            safe_message=f"provider returned status {status_code}",
+        )
+
+
+def _read_capped(response, cap):
+    """The streamed body, or None as soon as more than `cap` bytes arrived
+    (a declared `Content-Length` over the cap is refused before reading).
+    Reading stops there: the rest of an oversized body is never pulled."""
+    declared = response.headers.get("content-length")
+    if declared is not None:
+        try:
+            if int(declared) > cap:
+                return None
+        except ValueError:
+            pass
+    chunks = []
+    total = 0
+    for chunk in response.iter_bytes():
+        total += len(chunk)
+        if total > cap:
+            return None
+        chunks.append(chunk)
+    return b"".join(chunks)
 
 
 class OpenAICompatibleAdapter(BaseAdapter):
@@ -357,14 +414,20 @@ class OpenAICompatibleAdapter(BaseAdapter):
         request and response shape). Request: `model`, `prompt`, `n`, `size`
         and `response_format="b64_json"` -- the image comes back inline;
         a response carrying only a `url` is refused (Friday never fetches
-        a provider-chosen URL). The response is parsed tolerantly from the
-        documented shape (fixtures `ai_core/tests/fixtures/
-        openai_images_generation.json` and `openrouter_images.json`, doc URLs
-        and dates in their headers): unknown fields ignored, `usage.cost`
-        (OpenRouter, USD) is the reported cost when present and numeric, a
-        `gen-` response `id` the generation id. The bytes are NOT trusted
-        here: the gateway checks every image (`ai_core.images.inspect`). No
-        prompt text ever reaches an error message."""
+        a provider-chosen URL). The body is STREAMED with a running byte
+        count (`_read_capped`): a 200 over the cap stops being read at the
+        cap. A billed answer the adapter refuses (URL-only, invalid base64,
+        over the cap) comes back as `ImageAdapterResult(refusal=...)` with
+        the reported cost, not as an exception (see `_image_result`).
+
+        The response is parsed tolerantly from the documented shape
+        (fixtures `ai_core/tests/fixtures/openai_images_generation.json`
+        and `openrouter_images.json`, doc URLs and dates in their headers):
+        unknown fields ignored, `usage.cost` (OpenRouter, USD) is the
+        reported cost when present and numeric, a `gen-` response `id` the
+        generation id. The bytes are NOT trusted here: the gateway checks
+        every image (`ai_core.images.inspect`). No prompt text ever reaches
+        an error message."""
         params = params or {}
         body = {
             "model": self.provider.model_id,
@@ -378,46 +441,45 @@ class OpenAICompatibleAdapter(BaseAdapter):
         read_timeout = max(
             float(self.read_timeout or 0), float(getattr(settings, "IMAGE_TIMEOUT_READ", 180))
         )
+        cap = _image_response_cap()
         try:
-            with httpx.Client(
-                transport=self.http_transport,
-                timeout=httpx.Timeout(read_timeout, connect=self.connect_timeout),
-            ) as client:
-                response = client.post(
+            with (
+                httpx.Client(
+                    transport=self.http_transport,
+                    timeout=httpx.Timeout(read_timeout, connect=self.connect_timeout),
+                ) as client,
+                client.stream(
+                    "POST",
                     self._image_url(),
                     json=body,
                     headers={"Authorization": f"Bearer {api_key}"},
-                )
+                ) as response,
+            ):
+                _raise_for_image_status(response)
+                raw = _read_capped(response, cap)
         except httpx.HTTPError as exc:
             raise AdapterError(
                 "timeout", retryable=True, safe_message="connection/timeout error"
             ) from exc
-        status_code = response.status_code
-        if status_code in (401, 403):
-            raise AdapterError("auth_error", retryable=False, safe_message="authentication failed")
-        if status_code == 429:
-            raise AdapterError(
-                "rate_limit",
-                retryable=True,
-                safe_message="rate limited",
-                retry_after=parse_retry_after(response.headers),
-            )
-        if status_code >= 400:
-            raise AdapterError(
-                "provider_error",
-                retryable=status_code >= 500,
-                safe_message=f"provider returned status {status_code}",
-            )
-        return self._image_result(response)
+        if raw is None:
+            # A 200 over the cap: the provider answered (and billed), so
+            # this is a refused output, not a provider failure -- the
+            # gateway keeps the configured cost and does not fall back.
+            # Nothing past the cap was read.
+            return ImageAdapterResult(images=[], refusal=image_checks.TOO_LARGE)
+        return self._image_result(raw)
 
-    def _image_result(self, response):
-        limit = int(getattr(settings, "IMAGE_MAX_BYTES", 8 * 1024 * 1024))
-        if len(response.content) > limit * 2 + 65536:
-            raise AdapterError(
-                "invalid_output", retryable=False, safe_message="image response too large"
-            )
+    def _image_result(self, raw):
+        """Parse a 200 image response body (bytes, already capped). The
+        cost, generation id and token counts are read FIRST, so an answer
+        refused below (URL-only, invalid base64, an image over the cap)
+        still carries what the provider reported -- it is returned as an
+        `ImageAdapterResult` with `refusal` set and no images, never raised:
+        the provider was paid, and the gateway records that attempt as the
+        call's final `invalid_output` row with its cost (no fallback)."""
+        limit = image_checks.max_bytes()
         try:
-            payload = response.json()
+            payload = json.loads(raw)
         except (ValueError, UnicodeDecodeError) as exc:
             raise AdapterError(
                 "provider_error", retryable=False, safe_message="image response not JSON"
@@ -427,27 +489,6 @@ class OpenAICompatibleAdapter(BaseAdapter):
             raise AdapterError(
                 "provider_error", retryable=False, safe_message="image response has no data"
             )
-        images = []
-        content_type = ""
-        for item in data:
-            encoded = item.get("b64_json") if isinstance(item, dict) else None
-            if not isinstance(encoded, str) or not encoded:
-                raise AdapterError(
-                    "invalid_output", retryable=False, safe_message="no inline image in response"
-                )
-            if len(encoded) > (limit * 4) // 3 + 8:
-                raise AdapterError(
-                    "invalid_output", retryable=False, safe_message="image too large"
-                )
-            try:
-                images.append(base64.b64decode(encoded, validate=True))
-            except (binascii.Error, ValueError) as exc:
-                raise AdapterError(
-                    "invalid_output", retryable=False, safe_message="image is not base64"
-                ) from exc
-            media_type = item.get("media_type")
-            if not content_type and isinstance(media_type, str):
-                content_type = media_type[:40]
         usage = payload.get("usage") if isinstance(payload.get("usage"), dict) else {}
         response_id = payload.get("id")
         generation_id = ""
@@ -459,20 +500,35 @@ class OpenAICompatibleAdapter(BaseAdapter):
         output_tokens = _int_or_none(usage.get("completion_tokens"))
         if output_tokens is None:
             output_tokens = _int_or_none(usage.get("output_tokens"))
-        return ImageAdapterResult(
-            images=images,
-            content_type=content_type,
-            input_tokens=input_tokens or 0,
-            output_tokens=output_tokens or 0,
+        meta = {
+            "input_tokens": input_tokens or 0,
+            "output_tokens": output_tokens or 0,
             # Numbers only: never a prompt or a provider string.
-            raw_usage={
+            "raw_usage": {
                 k: v
                 for k, v in usage.items()
                 if isinstance(v, int | float) and not isinstance(v, bool)
             },
-            reported_cost=_decimal_or_none(usage.get("cost")),
-            generation_id=generation_id,
-        )
+            "reported_cost": _decimal_or_none(usage.get("cost")),
+            "generation_id": generation_id,
+        }
+        images = []
+        content_type = ""
+        for item in data:
+            encoded = item.get("b64_json") if isinstance(item, dict) else None
+            if not isinstance(encoded, str) or not encoded:
+                # A URL-only answer: Friday never fetches a provider URL.
+                return ImageAdapterResult(images=[], refusal=IMAGE_REFUSED_URL_ONLY, **meta)
+            if len(encoded) > (limit * 4) // 3 + 8:
+                return ImageAdapterResult(images=[], refusal=image_checks.TOO_LARGE, **meta)
+            try:
+                images.append(base64.b64decode(encoded, validate=True))
+            except (binascii.Error, ValueError):
+                return ImageAdapterResult(images=[], refusal=IMAGE_REFUSED_NOT_BASE64, **meta)
+            media_type = item.get("media_type")
+            if not content_type and isinstance(media_type, str):
+                content_type = media_type[:40]
+        return ImageAdapterResult(images=images, content_type=content_type, **meta)
 
     def generation_cost(self, generation_id):
         """OpenRouter's generation lookup, `GET {base_url}/generation?id=`:

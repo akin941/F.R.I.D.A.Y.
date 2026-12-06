@@ -101,7 +101,15 @@ class ImageAdapterResult:
     provider declared (informational only: the gateway checks every image's
     signature, `ai_core.images.inspect`, and records the type it finds).
     Images are priced per image; the token fields exist for `_record()`
-    uniformity (a provider may report image tokens)."""
+    uniformity (a provider may report image tokens).
+
+    `refusal` (a closed reason code, "" = none): the provider ANSWERED --
+    a 200, so the call was billed -- but the adapter refused what came back
+    (a URL-only answer, invalid base64, a response or image over the size
+    cap). `images` is then empty; the gateway records the attempt as the
+    call's final `invalid_output` row with its cost kept (the reported cost
+    when the response carried one, else the configured price) and never
+    falls back -- the same rule as an image that fails `ai_core.images`."""
 
     images: list
     content_type: str = ""
@@ -111,6 +119,7 @@ class ImageAdapterResult:
     usage_estimated: bool = False
     reported_cost: Decimal | None = None
     generation_id: str = ""
+    refusal: str = ""
 
 
 class AdapterError(Exception):
