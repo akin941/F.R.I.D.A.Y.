@@ -589,6 +589,42 @@ must PASS (every name an existing row of the purpose's capability) and no
 `routing_chains:locality:<row>` FAIL (a row declared local whose host is
 not loopback). Record the chains in use here: ______
 
+### A3d. Phase 19 branch 3 (key pools) — owner choices
+
+Branch 3 (`feat/p19-key-pools`, ADR-023 decision 6) changes nothing by
+default: every row keeps a pool of one key (its existing env var), and a
+429 on that key still retries it with backoff as before.
+
+A pool is several of **your own** keys for one provider, used within that
+provider's terms (never shared or borrowed keys). To add one:
+
+1. Put the extra keys in `deploy/docker/.env` only, named after the row's
+   slot-0 variable with a `_<n>` suffix (e.g. `OPENROUTER_API_KEY_2`,
+   `OPENROUTER_API_KEY_3`; at most 8 slots per row). Names must end in
+   `_API_KEY` / `_KEY`; `DJANGO_*`, `DATABASE_*`, `POSTGRES_*`, `REDIS_*`,
+   `CELERY_*`, `SECRET_*`, `FRIDAY_*`, `AWS_*`, `GITHUB_*`, `SSH_*`,
+   `AGE_*`, `NODE_SIGNING_*`, `MINIO_*` are refused.
+2. Register the NAMES (never values) with the audited command, then
+   restart web and worker:
+   `make shell` → `uv run python manage.py set_provider_key_pool openrouter
+   OPENROUTER_API_KEY_2 OPENROUTER_API_KEY_3` (`--clear` returns to one key).
+3. `make preflight` — every `provider_pools:<row>:<slot>` PASS (env var set);
+   a FAIL names a refused name. `provider_pools:cache` WARNs without Redis
+   (slot cooldowns are then per process).
+4. Optional, spends money on every slot: `make preflight-owner
+   PREFLIGHT_ARGS=--pool-calls` (`FRIDAY_OWNER_PROBE=1`, a TTY and a typed
+   `yes`), one tiny pinned call per slot. Record the date and the
+   `pool_call:` lines here: ______
+
+Behaviour with a pool: the first slot that is set and not cooling serves;
+on a 429 that slot cools for the provider's `Retry-After` (≤ 300 s, default
+60 s) and the next slot is tried at once (no backoff sleep); when every
+slot cools the call moves to the next provider (or fails `rate_limit`,
+reason `keys_cooling`). An auth error cools that one slot for an hour and
+shows as `provider_pools:<row>:<slot>` WARN "check the key". Every slot
+attempt is its own `ModelUsage` row naming only the slot index
+(`context_report["key_slot"]`); keys are never logged or audited.
+
 ### A4. Host-side backend for the conformance servers
 
 The conformance servers run from the repo checkout on the Mac, against the

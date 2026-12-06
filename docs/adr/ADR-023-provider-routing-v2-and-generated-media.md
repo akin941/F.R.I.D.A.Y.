@@ -17,6 +17,8 @@ Amended 2026-12-06 by branch 1b: decisions 3 and 4 landed (see "As landed
 — branch 1b").
 Amended 2026-12-06 by branch 2: decision 5 and the chain/hint/cooldown
 half of decision 6 landed (see "As landed — branch 2").
+Amended 2026-12-06 by branch 3: the key-pool half of decision 6 landed
+(see "As landed — branch 3").
 
 **Implements the ADR-003 amendment of 2026-11-20** ("each attempt is its
 own `ModelUsage` row") and corrects the gateway's former "exactly one row
@@ -378,6 +380,100 @@ D5/D6/D10 state them, with these notes:
   WARN (providers cooling now), `routing_chains:cache` WARN (LocMem, only
   when a chain or hint is configured: cooldowns steer nothing else).
 
+## As landed — branch 3 (`feat/p19-key-pools`)
+The key-pool half of decision 6, as the brief's D6/D10 state it, with these
+notes:
+
+- **Where.** `ai_core.pools` (name rule, slot list, sticky pick, per-slot
+  cooldown in the cache); the gateway's one attempt loop
+  (`InferenceGateway._attempt_loop`, now also used by the streaming path
+  until its first chunk) applies it through a per-provider `_KeyCursor`.
+  Migration `ai_core/0022_provider_key_pools`: `ModelProvider.
+  api_key_env_vars` (JSON list, default `[]`). No business import.
+- **Shape of the pool.** Slot 0 is the row's existing `api_key_env_var`;
+  `api_key_env_vars` holds the **extra** names (slots 1..7), at most 8
+  slots in all. Slot numbers are positions in that list, so a refused name
+  leaves a gap rather than shifting the others. Empty = pool size 1, the
+  default; such a row runs exactly the old loop (adapter built with the
+  same kwargs, a 429 retried on the one key with backoff, `Retry-After`
+  ignored) — no behaviour change without configuration.
+- **Name rule** (`ai_core.pools.name_error`):
+  `^[A-Z][A-Z0-9_]{0,90}_(API_KEY|KEY)(_[0-9]{1,2})?$` and no denied
+  prefix. **Deviation (stricter):** the denylist is the brief's
+  (`DJANGO_`, `DATABASE_`, `POSTGRES_`, `REDIS_`, `CELERY_`, `SECRET_`,
+  `FRIDAY_CREDENTIAL_KEY`, `AWS_`, `GITHUB_`, `SSH_`, `AGE_`) plus
+  `FRIDAY_` (every install-internal name), `NODE_SIGNING_` and `MINIO_` —
+  install secrets that also match the suffix rule. Enforced by
+  `set_provider_key_pool`, re-checked at every call (a pool name that
+  fails it, e.g. written into the database by hand, is never read) and by
+  preflight. Slot 0 is the row's long-standing name and is read as before
+  (no call-time rule, so existing rows keep working); preflight WARNs when
+  a pooled row's slot-0 name is off the rule, and the admin form checks a
+  **newly typed** slot-0 name against it.
+- **Changed only by** the audited `manage.py set_provider_key_pool <name>
+  VAR … | --clear` (`ai_core.provider_key_pool_changed`: previous and
+  requested names, pool size, changed/refused — never a value; a refusal
+  and a no-op are audited too). The admin shows the list read-only. The
+  command joins the narrow `→ audit.services` operator-command exception.
+  A name outside the `<slot-0 name>_<n>` convention is accepted with a
+  printed note (the test suite does not unset it).
+- **Eligibility**: a row is keyed when any usable slot's env var is set
+  (`pools.has_key`, also used by preflight's "not configured" rule).
+- **Rotation** (pooled rows only): sticky selection = the first set slot
+  not cooling. A `rate_limit` writes its attempt row, cools the slot for
+  `Retry-After` (adapters parse `retry-after-ms`, then `retry-after` as
+  seconds or an HTTP-date; capped at 300 s; absent/invalid → 60 s) and the
+  next slot is tried **at once, with a fresh retry budget and no backoff
+  sleep**. An `auth_error` cools that slot for 1 h and continues. Other
+  retryable errors keep the retry/backoff on the same slot. With no usable
+  slot left the call moves to the next provider; a pooled row whose every
+  slot is already cooling is skipped without a request or a row
+  (`{"provider", "skipped": "key_cooldown"}` in the attempts summary). If
+  that leaves no attempt at all, the one final row is `error_type=
+  "rate_limit"`, `routing_reason="keys_cooling"`, provider None, and the
+  call raises a retryable `GatewayError("rate_limit")`.
+- **Accounting**: every slot attempt is its own `ModelUsage` row with
+  `context_report["key_slot"]` (the index); a pooled row's attempts-summary
+  entries carry `key_slot` too (a pool-size-1 row's entries are unchanged).
+  Each metered slot attempt is reserved before its request (branch 1b,
+  unchanged): a budget refusal skips the provider without rotating (the
+  estimate is the same for every slot). Cost correction looks the
+  generation up with the key slot the row recorded.
+- **Interaction with the routing cooldown** (branch 2): a pooled row's
+  429 that rotated to another slot is a key-level answer and does **not**
+  count towards the provider's circuit breaker; a 429 that exhausts the
+  pool counts once. Auth errors are non-retryable and never counted (as
+  before). Provider cooldowns are evaluated at selection, slot cooldowns at
+  the attempt; both live in the cache (per process with LocMem).
+- **Pins.** `complete/embed/transcribe/synthesize(..., only_key_slot=n)`
+  (requires `only_provider`) pins one slot: no rotation, slot cooldowns
+  ignored. `check_providers` pins a **pooled** row to slot 0 (and WARNs,
+  calling nothing, when slot 0 itself is unset); a row without a pool is
+  called exactly as before.
+- **Keys never leave env**: adapters read the slot's value at request time
+  (`BaseAdapter._api_key`, `key_slot` passed by `get_adapter` — only when
+  non-zero, so pool-size-1 adapters are built as before); exceptions name
+  the env var NAME at most; rows, logs and audit rows carry indices and
+  names only (tested with distinctive placeholder values).
+- **`PROVIDER_KEY_ENV_VARS`** = the slot-0 names (`SLOT0_KEY_ENV_VARS`) plus
+  each one's `_1`..`_8` names (`POOL_SLOT_SUFFIXES`), so a full pool in
+  either numbering is unset by the test-suite guard; the coverage tests
+  check the tuple, the seed's names and every seeded row's slots.
+- **Preflight** `check_provider_pools` (registered after `routing`):
+  `provider_pools` PASS when no row has a pool; else per slot
+  `provider_pools:<row>:<slot>` PASS (set) / WARN (unset, cooling after a
+  rate limit, cooling after an auth error "check the key") / FAIL (a name
+  the rule refuses — never read); `provider_pools:<row>` FAIL for a
+  malformed pool; `provider_pools:cache` WARN on LocMem. `--pool-calls`
+  adds `pool_call:<row>:<slot>` — one pinned call per set slot of every
+  pooled row — under the same `FRIDAY_OWNER_PROBE=1` + TTY + `yes` gate as
+  cloud rows **whatever the row's locality** (it spends money per slot);
+  otherwise each is `WARN … owner step`, and `--no-model-calls` prints
+  `pool_calls  skipped (--no-model-calls)`.
+- **Fixture**: `ai_core/tests/fixtures/rate_limit_429.json` — hand-written
+  429 shapes (RFC 9110 `Retry-After`; Anthropic, OpenAI-compatible and
+  OpenRouter rate-limit docs cited in its header), not captured live; the
+  owner's `--pool-calls` is the live confirmation.
 
 ## Branch 1b review follow-ups (landed with branch 2)
 The approved 1b review's minor findings, fixed in their own commit:

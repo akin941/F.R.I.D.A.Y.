@@ -7,7 +7,11 @@ secrets leak into exception messages.
 
 import os
 from dataclasses import dataclass, field
+from datetime import UTC, datetime
 from decimal import Decimal
+from email.utils import parsedate_to_datetime
+
+from ai_core.pools import slot_env_name
 
 
 @dataclass
@@ -96,25 +100,85 @@ class AdapterError(Exception):
     `safe_message` must never contain API keys or raw provider payloads.
     """
 
-    def __init__(self, error_type, *, retryable, safe_message=""):
+    def __init__(self, error_type, *, retryable, safe_message="", retry_after=None):
         self.error_type = error_type
         self.retryable = retryable
+        # Phase 19 D6: seconds the provider asked us to wait (a 429's
+        # `Retry-After`), parsed by the adapter; None when absent/unreadable.
+        self.retry_after = retry_after
         super().__init__(safe_message or error_type)
 
 
+def parse_retry_after(headers, *, now=None):
+    """Phase 19 D6: seconds to wait from a 429 response's headers, or None.
+    Reads `retry-after-ms` (milliseconds, sent by some OpenAI-compatible
+    servers) first, then `retry-after` -- delta-seconds or an HTTP-date
+    (RFC 9110 §10.2.3). Negative, non-finite or unparsable values -> None.
+    The gateway caps the result (`ai_core.pools.RETRY_AFTER_CAP_SECONDS`)."""
+    if headers is None:
+        return None
+    try:
+        millis = headers.get("retry-after-ms")
+        value = headers.get("retry-after")
+    except Exception:  # noqa: BLE001 -- tolerant: no header object, no wait
+        return None
+    if millis not in (None, ""):
+        try:
+            seconds = float(str(millis).strip()) / 1000
+        except ValueError:
+            seconds = None
+        if seconds is not None and seconds == seconds and 0 <= seconds < float("inf"):
+            return seconds
+    if value in (None, ""):
+        return None
+    text = str(value).strip()
+    try:
+        seconds = float(text)
+    except ValueError:
+        try:
+            when = parsedate_to_datetime(text)
+        except (TypeError, ValueError, IndexError):
+            return None
+        if when is None:
+            return None
+        if when.tzinfo is None:
+            when = when.replace(tzinfo=UTC)
+        seconds = (when - (now or datetime.now(UTC))).total_seconds()
+        return max(0.0, seconds)
+    if seconds != seconds or seconds < 0 or seconds == float("inf"):
+        return None
+    return seconds
+
+
+def retry_after_of(exc):
+    """`parse_retry_after` of an SDK exception's HTTP response, if any."""
+    response = getattr(exc, "response", None)
+    return parse_retry_after(getattr(response, "headers", None))
+
+
 class BaseAdapter:
-    def __init__(self, provider, *, connect_timeout=10, read_timeout=60):
+    def __init__(self, provider, *, connect_timeout=10, read_timeout=60, key_slot=0):
         self.provider = provider
         self.connect_timeout = connect_timeout
         self.read_timeout = read_timeout
+        # Phase 19 D6: which pool slot's env var this adapter reads (an
+        # index; slot 0 = the row's `api_key_env_var`, as before).
+        self.key_slot = key_slot
 
     def _api_key(self):
-        key = os.environ.get(self.provider.api_key_env_var or "", "")
+        name = (
+            (self.provider.api_key_env_var or "")
+            if not self.key_slot
+            else slot_env_name(self.provider, self.key_slot)
+        )
+        key = os.environ.get(name or "", "") if name else ""
         if not key:
+            # Names only, never a value (the slot's env var is unset).
+            label = repr(name) if name else f"for key slot {self.key_slot}"
             raise AdapterError(
                 "auth_error",
                 retryable=False,
-                safe_message=f"env var {self.provider.api_key_env_var!r} is not set",
+                safe_message=f"env var {label} is not set",
             )
         return key
 

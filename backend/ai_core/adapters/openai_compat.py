@@ -17,6 +17,7 @@ from ai_core.adapters.base import (
     EmbedAdapterResult,
     SynthesizeAdapterResult,
     TranscribeAdapterResult,
+    retry_after_of,
 )
 from ai_core.audio import (
     InvalidAudio,
@@ -41,7 +42,14 @@ def _wrap_error(exc):
     if isinstance(exc, openai.AuthenticationError):
         return AdapterError("auth_error", retryable=False, safe_message="authentication failed")
     if isinstance(exc, openai.RateLimitError):
-        return AdapterError("rate_limit", retryable=True, safe_message="rate limited")
+        # Phase 19 D6: a pooled row cools this key for the provider's
+        # `Retry-After` (capped by the gateway) and rotates at once.
+        return AdapterError(
+            "rate_limit",
+            retryable=True,
+            safe_message="rate limited",
+            retry_after=retry_after_of(exc),
+        )
     if isinstance(exc, (openai.APITimeoutError, openai.APIConnectionError)):
         return AdapterError("timeout", retryable=True, safe_message="connection/timeout error")
     if isinstance(exc, openai.APIStatusError):

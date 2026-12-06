@@ -6,6 +6,7 @@ from ai_core.adapters.base import (
     EmbedAdapterResult,
     SynthesizeAdapterResult,
     TranscribeAdapterResult,
+    parse_retry_after,
 )
 from ai_core.adapters.fake import FakeAdapter
 from ai_core.adapters.openai_compat import OpenAICompatibleAdapter
@@ -18,9 +19,14 @@ _ADAPTERS = {
 }
 
 
-def get_adapter(provider, *, connect_timeout=10, read_timeout=60):
+def get_adapter(provider, *, connect_timeout=10, read_timeout=60, key_slot=0):
+    """The row's adapter. `key_slot` (Phase 19 D6) picks which pool slot's
+    env var the adapter reads -- an index, never a value; 0 = the row's
+    `api_key_env_var`, as before."""
     adapter_cls = _ADAPTERS[provider.provider_type]
-    return adapter_cls(provider, connect_timeout=connect_timeout, read_timeout=read_timeout)
+    return adapter_cls(
+        provider, connect_timeout=connect_timeout, read_timeout=read_timeout, key_slot=key_slot
+    )
 
 
 def effective_max_output_tokens(provider, params):
@@ -43,4 +49,5 @@ __all__ = [
     "TranscribeAdapterResult",
     "effective_max_output_tokens",
     "get_adapter",
+    "parse_retry_after",
 ]

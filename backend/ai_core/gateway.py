@@ -31,6 +31,14 @@ branch 1a):
   primary is local never falls back to cloud (L2) and a local-only call
   reaches local rows only (L3). Without a chain or hint, selection is the
   old primary + one fallback.
+- Key pools (Phase 19 D6, ADR-023, `ai_core.pools`): a row may carry
+  several of the owner's own keys (env var names; slot 0 is
+  `api_key_env_var`). Sticky selection takes the first slot that is set and
+  not cooling; on a 429 the attempt row is written, that slot cools for the
+  provider's `Retry-After` (capped) and the next slot is tried at once,
+  without the backoff sleep; an auth error cools one slot for an hour.
+  Every slot attempt is its own row (reserved first when metered). A row
+  without a pool behaves exactly as before.
 - Real API keys never touch the database, logs or error messages; a row
   names only the key slot (`context_report["key_slot"]`), never a value.
 - Fully mockable: tests patch `ai_core.gateway.get_adapter`.
@@ -54,7 +62,6 @@ directly.
 """
 
 import logging
-import os
 import time
 import uuid
 from dataclasses import dataclass
@@ -63,7 +70,7 @@ from decimal import Decimal
 from django.conf import settings
 from django.db import DatabaseError, transaction
 
-from ai_core import budgets, compression, metering, reservations, routing
+from ai_core import budgets, compression, metering, pools, reservations, routing
 from ai_core.adapters import AdapterError, effective_max_output_tokens, get_adapter
 from ai_core.audio import wav_seconds_or_zero
 from ai_core.exceptions import BudgetExceeded, GatewayError, NoProviderAvailable
@@ -167,6 +174,7 @@ class _Call:
         "budgets",
         "session",
         "all_cooling",
+        "key_slot_pin",
     )
 
     def __init__(
@@ -194,6 +202,9 @@ class _Call:
         self.session = ""
         # Phase 19 D6: selection emptied only because every candidate cools.
         self.all_cooling = False
+        # Phase 19 D6: a pinned key slot (`only_key_slot`, preflight's
+        # `--pool-calls`): that slot only, no rotation, cooldowns ignored.
+        self.key_slot_pin = None
 
     def next_attempt(self):
         self.count += 1
@@ -225,14 +236,16 @@ class _AttemptSkipped(Exception):  # noqa: N818 -- control flow, never escapes t
 
 class _Failure:
     """Why no attempt of a call was served: the last adapter error, the
-    first budget refusal and whether a reservation was unavailable."""
+    first budget refusal, whether a reservation was unavailable and whether
+    a pooled provider was skipped because every key slot was cooling."""
 
-    __slots__ = ("last_error", "refusal", "unavailable")
+    __slots__ = ("last_error", "refusal", "unavailable", "cooling")
 
     def __init__(self):
         self.last_error = None
         self.refusal = None
         self.unavailable = False
+        self.cooling = False
 
     def skip(self, call, skipped):
         call.summary.append(skipped.entry)
@@ -240,6 +253,42 @@ class _Failure:
             self.refusal = self.refusal or skipped.refusal
         else:
             self.unavailable = True
+
+
+class _KeyCursor:
+    """One provider's key slot within one call (Phase 19 D6). A row without
+    a pool, or a pinned slot, stays on one slot (no rotation, as before); a
+    pooled row starts on its sticky slot and rotates on a 429 or an auth
+    error -- cooling the slot it leaves -- until no usable slot is left."""
+
+    __slots__ = ("provider", "pooled", "slot", "tried")
+
+    def __init__(self, provider, pinned=None):
+        self.provider = provider
+        self.pooled = pinned is None and pools.is_pool(provider)
+        self.tried = set()
+        self.slot = pinned if pinned is not None else pools.pick_slot(provider)
+        self._mark()
+
+    def _mark(self):
+        # The attempt rows and summary entries read these (an index only).
+        self.provider._key_slot = self.slot or 0
+        self.provider._key_pooled = self.pooled
+
+    def rotates_on(self, exc):
+        return self.pooled and exc.error_type in pools.ROTATING_ERRORS
+
+    def rotate(self, exc):
+        """Cool the current slot (`Retry-After` / 1 h) and move to the next
+        usable one; False when none is left (the call moves on)."""
+        pools.cool_slot(self.provider, self.slot, exc.error_type, exc.retry_after)
+        self.tried.add(self.slot)
+        following = pools.pick_slot(self.provider, exclude=self.tried)
+        if following is None:
+            return False
+        self.slot = following
+        self._mark()
+        return True
 
 
 @dataclass
@@ -298,6 +347,7 @@ class InferenceGateway:
         budget_session="",
         only_provider=None,
         local_only=False,
+        only_key_slot=None,
     ):
         """One chat completion (or, with `stream=True`, a generator of
         chunks). Provider selection -- including the `personal_data` filter
@@ -325,6 +375,12 @@ class InferenceGateway:
         down after repeated failures. Without a chain or hint the selection
         is today's (primary + one fallback).
 
+        Key pools (Phase 19 D6): a pooled row rotates to its next key slot on
+        a 429 (no backoff sleep, `Retry-After` honoured) or an auth error.
+        `only_key_slot` (with `only_provider` only: preflight's owner-gated
+        `--pool-calls`) pins the call to that slot of the pinned row -- no
+        rotation, slot cooldowns ignored.
+
         Budgets (A3): a configured `AIBudget` covering `purpose` is checked
         first, also eagerly; a refusal raises `BudgetExceeded` with one
         `budget_exceeded` row. Token cost cannot be known before the call,
@@ -347,6 +403,7 @@ class InferenceGateway:
             base_report=self._base_report(context_report, personal_data, budget_session),
             on_usage=on_usage,
         )
+        call.key_slot_pin = self._key_slot_pin(only_provider, only_key_slot)
         self._prepare_metering(
             call,
             capability=ModelProvider.Capability.CHAT,
@@ -410,6 +467,7 @@ class InferenceGateway:
         budget_session="",
         only_provider=None,
         local_only=False,
+        only_key_slot=None,
     ):
         """Embed a batch of texts. Same retry/fallback/accounting contract as
         `complete()` (ADR-003: embeddings are a gateway call like any other,
@@ -431,6 +489,7 @@ class InferenceGateway:
             base_report=base_report,
             on_usage=on_usage,
         )
+        call.key_slot_pin = self._key_slot_pin(only_provider, only_key_slot)
         self._prepare_metering(
             call, capability=ModelProvider.Capability.EMBEDDING, params={}, session=budget_session
         )
@@ -486,6 +545,7 @@ class InferenceGateway:
         on_usage=None,
         budget_session="",
         only_provider=None,
+        only_key_slot=None,
     ):
         """Speech-to-text (MVP 12, Phase 6 D4/D5). Same single-door/
         per-attempt-rows/retry/fallback contract as `embed()` (ADR-003).
@@ -519,6 +579,7 @@ class InferenceGateway:
             on_usage=on_usage,
             budget_session=budget_session,
             only_provider=only_provider,
+            only_key_slot=only_key_slot,
         )
         return TranscribeGatewayResult(
             text=result.text,
@@ -540,6 +601,7 @@ class InferenceGateway:
         on_usage=None,
         budget_session="",
         only_provider=None,
+        only_key_slot=None,
     ):
         """Text-to-speech (MVP 12, Phase 6 D4/D5/A2). Same contract as
         `transcribe()`, personal data included. `params["language"]` selects
@@ -578,6 +640,7 @@ class InferenceGateway:
             preferred=route.get("provider") or "",
             preferred_reason=f"route:{language}"[:50] if language else "",
             only_provider=only_provider,
+            only_key_slot=only_key_slot,
         )
         return SynthesizeGatewayResult(
             audio=result.audio,
@@ -623,6 +686,7 @@ class InferenceGateway:
         preferred="",
         preferred_reason="",
         only_provider=None,
+        only_key_slot=None,
     ):
         """Shared STT/TTS execution: budget check, then provider selection
         (personal-data providers only, D5 -- unconditionally), retry/fallback
@@ -643,6 +707,7 @@ class InferenceGateway:
             base_report=base_report,
             on_usage=on_usage,
         )
+        call.key_slot_pin = self._key_slot_pin(only_provider, only_key_slot)
         self._prepare_metering(call, capability=capability, params={}, session=budget_session)
         call.units = units
         local_only = routing.local_only_purpose(purpose)
@@ -777,6 +842,19 @@ class InferenceGateway:
                 call=probe,
             )
         )
+
+    @staticmethod
+    def _key_slot_pin(only_provider, only_key_slot):
+        """Phase 19 D6: a key-slot pin names a slot of the PINNED row, so it
+        needs `only_provider`; None = no pin."""
+        if only_key_slot is None:
+            return None
+        if only_provider is None:
+            raise ValueError("only_key_slot requires only_provider")
+        slot = int(only_key_slot)
+        if not 0 <= slot < pools.MAX_POOL_SLOTS:
+            raise ValueError("only_key_slot is out of range")
+        return slot
 
     # --- metering (Phase 19 D3/D4) ---
 
@@ -927,6 +1005,19 @@ class InferenceGateway:
                 extra_report={"budget": refusal.report()},
             )
             raise BudgetExceeded(refusal.budget, refusal.window)
+        if failure.cooling and not failure.unavailable:
+            # Phase 19 D6: every candidate was a pool whose usable key slots
+            # all cool after 429s / auth errors -- nothing was sent.
+            self._record(
+                call,
+                provider=None,
+                result=None,
+                success=False,
+                error_type="rate_limit",
+                is_final=True,
+                routing_reason="keys_cooling",
+            )
+            raise GatewayError("rate_limit", retryable=True)
         self._record(
             call,
             provider=None,
@@ -960,7 +1051,9 @@ class InferenceGateway:
             if provider.provider_type == ModelProvider.ProviderType.FAKE:
                 if getattr(settings, "AI_FAKE_PROVIDER", False):
                     eligible.append(provider)
-            elif os.environ.get(provider.api_key_env_var or "", ""):
+            elif pools.has_key(provider):
+                # Phase 19 D6: keyed when ANY usable pool slot's env var is
+                # set (slot 0 alone for a row without a pool, as before).
                 eligible.append(provider)
         if personal_data:
             eligible = [p for p in eligible if p.personal_data_allowed]
@@ -1311,47 +1404,81 @@ class InferenceGateway:
         skipped without a request (`skipped:budget:<name>` /
         `skipped:reservation` / `skipped:budget_unavailable`) and selection
         moves to the next provider -- so a refused primary falls to a
-        fallback that is unmetered or fits."""
+        fallback that is unmetered or fits.
+
+        Phase 19 D6 (key pools): each provider is tried on its key slot
+        (`_KeyCursor`). A POOLED row answers a 429 or an auth error by
+        cooling that slot and trying its next usable slot at once -- no
+        backoff sleep, a fresh retry budget -- and moves to the next
+        provider only when no slot is left (`skipped:key_cooldown` when none
+        was usable from the start). Every slot attempt is its own row,
+        reserved first when metered. A row without a pool runs exactly the
+        old loop."""
         failure = _Failure()
         for provider in providers:
-            adapter = self._adapter(provider)
-            for attempt in range(1, self.max_retries + 2):
-                try:
-                    reservation = self._reserve(call, provider)
-                except _AttemptSkipped as skipped:
-                    failure.skip(call, skipped)
-                    break
-                try:
-                    result = adapter_call(adapter)
-                except AdapterError as exc:
-                    self._record_failed_attempt(call, provider, attempt, exc, reservation)
-                    failure.last_error = exc
-                    if not exc.retryable:
+            cursor = _KeyCursor(provider, call.key_slot_pin)
+            if cursor.slot is None:
+                call.summary.append({"provider": provider.name, "skipped": "key_cooldown"})
+                failure.cooling = True
+                continue
+            adapter = self._adapter(provider, cursor.slot)
+            request = 0
+            rotated = True
+            while rotated:
+                rotated = False
+                for attempt in range(1, self.max_retries + 2):
+                    request += 1
+                    try:
+                        reservation = self._reserve(call, provider)
+                    except _AttemptSkipped as skipped:
+                        failure.skip(call, skipped)
                         break
-                    time.sleep(self.backoff_seconds * attempt)
-                    continue
-                except Exception:
-                    exc = AdapterError("unknown", retryable=False)
-                    self._record_failed_attempt(call, provider, attempt, exc, reservation)
-                    failure.last_error = exc
-                    break
-                except BaseException:
-                    self._abandon(call, provider, reservation)
-                    raise
-                call.summary.append(self._attempt_entry(provider, attempt, None))
-                routing.note_success(provider)
-                return provider, result, reservation
+                    try:
+                        result = adapter_call(adapter)
+                    except AdapterError as exc:
+                        failure.last_error = exc
+                        if cursor.rotates_on(exc):
+                            # A key-level answer: not the provider's failure
+                            # unless the pool runs dry.
+                            self._record_failed_attempt(
+                                call, provider, request, exc, reservation, count_failure=False
+                            )
+                            if cursor.rotate(exc):
+                                adapter = self._adapter(provider, cursor.slot)
+                                rotated = True
+                            elif exc.retryable:
+                                routing.note_failure(provider)
+                            break
+                        self._record_failed_attempt(call, provider, request, exc, reservation)
+                        if not exc.retryable:
+                            break
+                        time.sleep(self.backoff_seconds * attempt)
+                        continue
+                    except Exception:
+                        exc = AdapterError("unknown", retryable=False)
+                        self._record_failed_attempt(call, provider, request, exc, reservation)
+                        failure.last_error = exc
+                        break
+                    except BaseException:
+                        self._abandon(call, provider, reservation)
+                        raise
+                    call.summary.append(self._attempt_entry(provider, request, None))
+                    routing.note_success(provider)
+                    return provider, result, reservation
         self._raise_failure(call, failure)
 
-    def _record_failed_attempt(self, call, provider, attempt, exc, reservation=None):
+    def _record_failed_attempt(
+        self, call, provider, attempt, exc, reservation=None, *, count_failure=True
+    ):
         """One failed adapter request: its summary entry and its own,
         non-final `ModelUsage` row (cost 0 -- nothing was served, and no
         adapter error carries a provider-reported cost today). A metered
         attempt's reserved row is closed (its reservation released).
         A retryable failure also counts towards the provider's cooldown
-        (Phase 19 D6, `ai_core.routing.note_failure`)."""
+        (Phase 19 D6, `ai_core.routing.note_failure`) -- except a pooled
+        row's 429 that rotated to another key (`count_failure=False`)."""
         call.summary.append(self._attempt_entry(provider, attempt, exc))
-        if exc.retryable:
+        if exc.retryable and count_failure:
             routing.note_failure(provider)
         self._record(
             call,
@@ -1405,63 +1532,23 @@ class InferenceGateway:
     # --- streaming path ---
 
     def _stream_generator(self, call, messages, providers, params):
-        provider_used = None
-        reservation = None
-        gen = None
-        first_chunk = None
-        empty_result = None
-        failure = _Failure()
+        # Acquire the first chunk with retry/fallback (and, Phase 19 D6, key
+        # pool rotation), one row per failed attempt -- the same
+        # `_attempt_loop` as the synchronous path; once streaming has begun,
+        # errors are terminal (no mid-stream retry) and land on the served
+        # attempt's final row. Phase 19 D4: each metered attempt is reserved
+        # first; the served attempt's reserved row is closed in the
+        # `finally` below -- success, error and client disconnect alike.
+        def first_chunk_of(adapter):
+            candidate = adapter.stream(messages, params, purpose=call.purpose)
+            try:
+                chunk = next(candidate)
+            except StopIteration as stop:  # empty but successful stream
+                return None, None, stop.value
+            return candidate, chunk, None
 
-        # Acquire the first chunk with retry/fallback, one row per failed
-        # attempt; once streaming has begun, errors are terminal (no
-        # mid-stream retry) and land on the served attempt's final row.
-        # Phase 19 D4: each metered attempt is reserved first (as in
-        # `_attempt_loop`); the served attempt's reserved row is closed in
-        # the `finally` below -- success, error and client disconnect alike.
-        for provider in providers:
-            adapter = self._adapter(provider)
-            for attempt in range(1, self.max_retries + 2):
-                try:
-                    attempt_reservation = self._reserve(call, provider)
-                except _AttemptSkipped as skipped:
-                    failure.skip(call, skipped)
-                    break
-                try:
-                    candidate = adapter.stream(messages, params, purpose=call.purpose)
-                    first_chunk = next(candidate)
-                except StopIteration as stop:  # empty but successful stream
-                    empty_result = stop.value
-                    call.summary.append(self._attempt_entry(provider, attempt, None))
-                    routing.note_success(provider)
-                    provider_used = provider
-                    reservation = attempt_reservation
-                    break
-                except AdapterError as exc:
-                    self._record_failed_attempt(call, provider, attempt, exc, attempt_reservation)
-                    failure.last_error = exc
-                    if not exc.retryable:
-                        break
-                    time.sleep(self.backoff_seconds * attempt)
-                    continue
-                except Exception:
-                    exc = AdapterError("unknown", retryable=False)
-                    self._record_failed_attempt(call, provider, attempt, exc, attempt_reservation)
-                    failure.last_error = exc
-                    break
-                except BaseException:
-                    self._abandon(call, provider, attempt_reservation)
-                    raise
-                call.summary.append(self._attempt_entry(provider, attempt, None))
-                routing.note_success(provider)
-                provider_used = provider
-                reservation = attempt_reservation
-                gen = candidate
-                break
-            if provider_used:
-                break
-
-        if provider_used is None:
-            self._raise_failure(call, failure)
+        provider_used, acquired, reservation = self._attempt_loop(call, providers, first_chunk_of)
+        gen, first_chunk, empty_result = acquired
 
         if gen is None:  # empty stream — still a success, still accounted
             self._record(
@@ -1554,29 +1641,35 @@ class InferenceGateway:
         )
         return NoProviderAvailable()
 
-    def _adapter(self, provider):
-        return get_adapter(
-            provider,
-            connect_timeout=self.connect_timeout,
-            read_timeout=self.read_timeout,
-        )
+    def _adapter(self, provider, key_slot=0):
+        kwargs = {"connect_timeout": self.connect_timeout, "read_timeout": self.read_timeout}
+        if key_slot:
+            # Phase 19 D6: only a non-zero slot is passed, so a row without a
+            # pool builds its adapter exactly as before.
+            kwargs["key_slot"] = key_slot
+        return get_adapter(provider, **kwargs)
 
     @staticmethod
     def _attempt_entry(provider, attempt, exc):
-        return {
+        entry = {
             "provider": provider.name,
             "attempt": attempt,
             "error_type": exc.error_type if exc else None,
         }
+        if getattr(provider, "_key_pooled", False):
+            # Phase 19 D6: a pooled row's entries name the slot (an index).
+            entry["key_slot"] = getattr(provider, "_key_slot", 0)
+        return entry
 
     @staticmethod
     def _row_report(call, provider):
         """The context report every row of the call starts from: the
         caller's context plus, for a provider attempt, its key slot (an
-        index, never a value) and its locality for this call."""
+        index, never a value -- Phase 19 D6: the pool slot this attempt
+        used) and its locality for this call."""
         context_report = dict(call.base_report or {})
         if provider is not None:
-            context_report["key_slot"] = 0
+            context_report["key_slot"] = getattr(provider, "_key_slot", 0)
             context_report["locality"] = metering.locality_of(provider)
         return context_report
 
