@@ -43,17 +43,25 @@ class ModelProviderAdmin(admin.ModelAdmin):
         "priority",
         "is_active",
         "personal_data_allowed",
+        "locality",
         "input_price_per_mtok",
         "output_price_per_mtok",
         "price_per_audio_second",
         "price_per_mchar",
     ]
-    list_filter = ["provider_type", "capability", "is_active", "personal_data_allowed"]
+    list_filter = [
+        "provider_type",
+        "capability",
+        "is_active",
+        "personal_data_allowed",
+        "locality",
+    ]
     search_fields = ["name", "model_id"]
     # D5: changed only by the audited `manage.py set_provider_personal_data`
     # (or set once by `seed_ai_defaults` for local providers) -- never by an
-    # unaudited admin form save.
-    readonly_fields = ["personal_data_allowed"]
+    # unaudited admin form save. Phase 19 D3: `locality` likewise, only by
+    # the audited `manage.py set_provider_locality`.
+    readonly_fields = ["personal_data_allowed", "locality"]
 
 
 class PromptVersionInline(admin.TabularInline):
@@ -95,8 +103,10 @@ class ModelUsageAdmin(admin.ModelAdmin):
         "estimated_cost",
         "success",
         "error_type",
+        "attempt",
+        "is_final",
     ]
-    list_filter = ["purpose", "success", "provider", "backend"]
+    list_filter = ["purpose", "success", "is_final", "provider", "backend"]
     search_fields = ["purpose", "request_id", "error_type"]
     date_hierarchy = "created_at"
 

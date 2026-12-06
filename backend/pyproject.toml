@@ -212,6 +212,11 @@ ignore_imports = [
     "ai_core.tests.test_personal_data -> audit.models",
     # Phase 6 branch 1: the `--activate` (d2 toggle) path is audited too.
     "ai_core.tests.test_speech_gateway -> audit.models",
+    # Phase 19 D3 (ADR-023): `set_provider_locality` is audited the same way
+    # (the same narrow operator-command exception), and its tests read the
+    # audit rows back.
+    "ai_core.management.commands.set_provider_locality -> audit.services",
+    "ai_core.tests.test_locality -> audit.models",
 ]
 
 [[tool.importlinter.contracts]]

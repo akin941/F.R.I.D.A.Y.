@@ -6,6 +6,13 @@ sessions show up in `GET /api/v1/memory/sessions` (and, from branch 6, the
 HUD sessions panel) with live status. Everything below runs on the **owner's
 Mac**; nothing here is needed on the server beyond the deployed code.
 
+> **Phase 19 (ADR-023):** `make preflight` / `manage.py preflight` now
+> calls only local and fake provider rows; every cloud provider row prints
+> `WARN  provider:<name>  owner step: cloud call skipped` (never a go/no-go
+> failure). A step below that needs a cloud row's PASS runs
+> `make preflight-owner` (owner only, on a terminal: `FRIDAY_OWNER_PROBE=1`
+> plus a typed `yes`).
+
 What leaves the Mac per event: the event name (`SessionStart`,
 `Notification`, `Stop`, `SessionEnd`), the session id, the working directory
 (`cwd`, used only for workspace mapping; the server keeps its last path

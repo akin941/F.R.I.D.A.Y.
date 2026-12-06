@@ -147,7 +147,8 @@ def ok_result():
     return AdapterResult(text="ok", input_tokens=10, output_tokens=5, finish_reason="stop")
 
 
-def test_retryable_error_then_success_single_usage(user, workspace):
+def test_retryable_error_then_success_one_row_per_attempt(user, workspace):
+    """Phase 19 D2: the failed attempt is its own row; one final row."""
     make_real_provider()
     adapter = mock.Mock()
     adapter.complete.side_effect = [
@@ -157,9 +158,14 @@ def test_retryable_error_then_success_single_usage(user, workspace):
     with mock.patch("ai_core.gateway.get_adapter", return_value=adapter):
         result = call(InferenceGateway(), actor=user, workspace=workspace)
     assert result.text == "ok"
-    usage = ModelUsage.objects.get()  # exactly one row
-    assert usage.success is True
+    failed, usage = ModelUsage.objects.order_by("attempt")
+    assert (failed.attempt, failed.is_final, failed.success) == (1, False, False)
+    assert failed.error_type == "rate_limit"
+    assert usage == result.usage
+    assert (usage.attempt, usage.is_final, usage.success) == (2, True, True)
+    assert failed.call_id == usage.call_id
     assert [a["error_type"] for a in usage.context_report["attempts"]] == ["rate_limit", None]
+    assert "attempts" not in failed.context_report
 
 
 def test_permanent_failure_single_usage(user, workspace):
@@ -170,9 +176,14 @@ def test_permanent_failure_single_usage(user, workspace):
         with pytest.raises(GatewayError) as excinfo:
             call(InferenceGateway(), actor=user, workspace=workspace)
     assert excinfo.value.error_type == "provider_error"
-    usage = ModelUsage.objects.get()
+    # Phase 19 D2: every retry is a row; the LAST attempt is the final row.
+    rows = list(ModelUsage.objects.order_by("attempt"))
+    assert len(rows) == InferenceGateway().max_retries + 1
+    assert [r.is_final for r in rows] == [False] * (len(rows) - 1) + [True]
+    usage = ModelUsage.objects.get(is_final=True)
     assert usage.success is False
     assert usage.error_type == "provider_error"
+    assert len(usage.context_report["attempts"]) == len(rows)
 
 
 def test_fallback_to_second_provider(user, workspace):
@@ -190,9 +201,13 @@ def test_fallback_to_second_provider(user, workspace):
     with mock.patch("ai_core.gateway.get_adapter", side_effect=adapter_for):
         result = call(InferenceGateway(), actor=user, workspace=workspace)
     assert result.text == "ok"
-    usage = ModelUsage.objects.get()
+    primary = ModelUsage.objects.get(is_final=False)
+    assert primary.provider == first and primary.error_type == "auth_error"
+    assert primary.routing_reason == "priority"
+    usage = ModelUsage.objects.get(is_final=True)
     assert usage.success is True
     assert usage.provider == second
+    assert usage.routing_reason == "fallback:1"
     providers_tried = [a["provider"] for a in usage.context_report["attempts"]]
     assert providers_tried == ["real-a", "real-b"]
 
@@ -361,7 +376,11 @@ def test_stream_start_failure_falls_back(user, workspace):
     with mock.patch("ai_core.gateway.get_adapter", side_effect=adapter_for):
         chunks = list(call(InferenceGateway(), actor=user, workspace=workspace, stream=True))
     assert chunks == ["ok"]
-    usage = ModelUsage.objects.get()
+    # Phase 19 D2: each pre-first-chunk attempt on real-a is its own row.
+    failed = ModelUsage.objects.filter(is_final=False)
+    assert failed.count() == InferenceGateway().max_retries + 1
+    assert {row.provider.name for row in failed} == {"real-a"}
+    usage = ModelUsage.objects.get(is_final=True)
     assert usage.success is True
     assert usage.provider.name == "real-b"
 
@@ -518,7 +537,7 @@ def ok_embed_result():
     return EmbedAdapterResult(vectors=[[0.1, 0.2]], input_tokens=5)
 
 
-def test_embed_retryable_error_then_success_single_usage(user, workspace):
+def test_embed_retryable_error_then_success_one_row_per_attempt(user, workspace):
     make_real_embedding_provider()
     adapter = mock.Mock()
     adapter.embed.side_effect = [
@@ -530,7 +549,9 @@ def test_embed_retryable_error_then_success_single_usage(user, workspace):
             purpose="knowledge.embed", texts=["hi"], actor=user, workspace=workspace
         )
     assert result.vectors == [[0.1, 0.2]]
-    usage = ModelUsage.objects.get()  # exactly one row
+    assert ModelUsage.objects.filter(is_final=False, error_type="rate_limit").count() == 1
+    usage = ModelUsage.objects.get(is_final=True)
+    assert usage == result.usage
     assert usage.success is True
     assert [a["error_type"] for a in usage.context_report["attempts"]] == ["rate_limit", None]
 
@@ -567,7 +588,8 @@ def test_embed_fallback_to_second_provider(user, workspace):
             purpose="knowledge.embed", texts=["hi"], actor=user, workspace=workspace
         )
     assert result.vectors == [[0.1, 0.2]]
-    usage = ModelUsage.objects.get()
+    assert ModelUsage.objects.get(is_final=False).provider == first
+    usage = ModelUsage.objects.get(is_final=True)
     assert usage.success is True
     assert usage.provider == second
 
@@ -699,7 +721,7 @@ def test_transcribe_no_provider_records_usage_and_raises(user, workspace):
     assert excinfo.value.retryable is True
 
 
-def test_transcribe_retryable_error_then_success_single_usage(user, workspace):
+def test_transcribe_retryable_error_then_success_one_row_per_attempt(user, workspace):
     ModelProvider.objects.create(
         name="real-stt",
         provider_type=ModelProvider.ProviderType.OPENAI_COMPATIBLE,
@@ -719,8 +741,12 @@ def test_transcribe_retryable_error_then_success_single_usage(user, workspace):
             purpose="voice.stt", audio=b"x", actor=user, workspace=workspace
         )
     assert result.text == "ok"
-    usage = ModelUsage.objects.get()  # exactly one row
+    failed = ModelUsage.objects.get(is_final=False)
+    assert failed.error_type == "timeout"
+    assert "audio_seconds" not in failed.context_report
+    usage = ModelUsage.objects.get(is_final=True)
     assert usage.success is True
+    assert usage.context_report["audio_seconds"] == 2.0
     assert [a["error_type"] for a in usage.context_report["attempts"]] == ["timeout", None]
 
 

@@ -336,6 +336,18 @@ Each speech call is a `ModelUsage` row like the chat rows' (paid only for
 an enabled cloud row; `--no-model-calls` skips all of them). Nothing
 personal is sent and neither the transcript nor the audio is printed.
 
+**Phase 19 (ADR-023): cloud rows are an owner step.** `make preflight`
+calls only rows whose effective locality is local (the fake rows and the
+speech server on `host.docker.internal`/loopback). An enabled cloud audio
+row (`openrouter-stt`, `openrouter-tts`) prints `WARN
+provider:openrouter-tts  owner step: cloud call skipped` and is not called
+— not a failure. Its PASS, and the cost it records, come from
+`make preflight-owner` (owner only, on a terminal: it sets
+`FRIDAY_OWNER_PROBE=1`, lists the cloud rows and the possible cost, and
+calls them only after you type `yes`). Record that run's
+`provider:openrouter-*` lines as the evidence wherever this runbook asks
+for a cloud row's preflight result.
+
 `voice_mute` is browser behaviour, so it runs a real browser: the
 Playwright spec `frontend/e2e/voice-mute.e2e.ts` opens `/voice?mute=1`,
 holds push-to-talk and sends a typed turn, and asserts no microphone was

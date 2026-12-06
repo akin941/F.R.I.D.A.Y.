@@ -19,6 +19,7 @@ from django.conf import settings
 from django.core.management.base import BaseCommand, CommandError
 
 from ai_core.models import AIBudget, ModelProvider, ModelTier, PromptTemplate, PromptVersion
+from ai_core.routing import LOCAL, effective_locality
 
 
 def _usd_or_none(value):
@@ -744,6 +745,7 @@ class Command(BaseCommand):
     help = "Seed the friday_system prompt and LLM providers (idempotent)."
 
     def handle(self, *args, **options):
+        existing_provider_ids = set(ModelProvider.objects.values_list("pk", flat=True))
         template, created = PromptTemplate.objects.get_or_create(
             name="friday_system", defaults={"purpose": "chat"}
         )
@@ -1306,8 +1308,22 @@ class Command(BaseCommand):
             self._log("ollama-embedding provider", created)
 
         self._seed_default_tiers()
+        self._set_new_provider_locality(existing_provider_ids)
 
         self.stdout.write(self.style.SUCCESS("seed_ai_defaults completed."))
+
+    @staticmethod
+    def _set_new_provider_locality(existing_provider_ids):
+        """Phase 19 D3: a row created by THIS run gets its locality from
+        data -- the same `effective_locality(row, declared="local")` rule
+        the 0020 backfill applied (fake and loopback hosts local, everything
+        else cloud). Rows that already existed are never touched: their
+        locality changes only through `manage.py set_provider_locality`."""
+        for provider in ModelProvider.objects.exclude(pk__in=existing_provider_ids):
+            locality = effective_locality(provider, declared=LOCAL)
+            if provider.locality != locality:
+                provider.locality = locality
+                provider.save(update_fields=["locality", "updated_at"])
 
     def _seed_speech_providers(self):
         """Phase 6 branch 1 (D4, D5, A1, A3). Audio calls are always

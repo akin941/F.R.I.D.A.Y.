@@ -8,6 +8,13 @@ everything it learned on one timeline (`/journey`). This runbook covers the
 owner steps, budgets, reading scanner findings, the journey, retention, the
 preflight rows and the residual risks.
 
+> **Phase 19 (ADR-023):** `make preflight` / `manage.py preflight` now
+> calls only local and fake provider rows; every cloud provider row prints
+> `WARN  provider:<name>  owner step: cloud call skipped` (never a go/no-go
+> failure). A step below that needs a cloud row's PASS runs
+> `make preflight-owner` (owner only, on a terminal: `FRIDAY_OWNER_PROBE=1`
+> plus a typed `yes`).
+
 The rules Phase 18 keeps (ADR-022):
 
 - **Nothing learned is used until you approve that exact version on the

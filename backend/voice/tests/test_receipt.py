@@ -91,6 +91,50 @@ def test_receipt_sums_the_turn_by_trace_id(owner, workspace, conversation, web_c
     assert body["today"]["estimated_cost"] == "1.002100"
 
 
+def test_receipt_counts_calls_once_and_audio_seconds_from_final_rows(
+    owner, workspace, conversation, web_client
+):
+    """Phase 19 D2: a TTS call that fell back is two rows (one per attempt).
+    It is ONE call; both rows' tokens and cost count; its audio seconds are
+    read from the final row only, so the fallback never doubles them."""
+    trace = str(uuid.uuid4())
+    call_id = uuid.uuid4()
+    _usage(
+        workspace,
+        "voice.tts",
+        trace,
+        cost="0.000300",
+        tokens=(3, 0),
+        seconds=1.5,  # a stray figure on a non-final row is never counted
+        success=False,
+        error_type="timeout",
+        call_id=call_id,
+        attempt=1,
+        is_final=False,
+    )
+    _usage(
+        workspace,
+        "voice.tts",
+        trace,
+        cost="0.000200",
+        tokens=(2, 0),
+        seconds=1.5,
+        call_id=call_id,
+        attempt=2,
+        is_final=True,
+    )
+    body = _get(web_client(owner), conversation.id, trace).json()
+    turn = body["turn"]
+    assert turn["calls"] == 1
+    assert turn["failed_calls"] == 0
+    assert turn["purposes"] == {"voice.tts": 1}
+    assert turn["audio_seconds"] == 1.5
+    assert turn["input_tokens"] == 5
+    assert turn["estimated_cost"] == "0.000500"
+    assert body["today"]["calls"] == 1
+    assert body["today"]["estimated_cost"] == "0.000500"
+
+
 def test_receipt_holds_numbers_only(owner, workspace, conversation, web_client):
     trace = str(uuid.uuid4())
     _usage(workspace, "chat", trace, tokens=(1, 1))

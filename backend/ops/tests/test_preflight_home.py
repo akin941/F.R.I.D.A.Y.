@@ -177,7 +177,9 @@ def test_the_command_prints_the_home_rows_and_never_a_path(home, resolver, monke
     monkeypatch.setattr(
         preflight,
         "run_preflight",
-        lambda model_calls: run(model_calls=model_calls, checks=(("home", preflight.check_home),)),
+        lambda model_calls, **kwargs: run(
+            model_calls=model_calls, checks=(("home", preflight.check_home),), **kwargs
+        ),
     )
     (home / "status.json").write_text("not json")
     out = StringIO()

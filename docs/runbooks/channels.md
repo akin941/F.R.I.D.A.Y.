@@ -4,6 +4,13 @@ Phase 16 is complete (2026-12-05): Telegram, Discord, Slack, Signal and
 email reach Friday, and `channel_send` lets Friday start a message on a
 chat channel behind an approval card. This runbook covers all of it.
 
+> **Phase 19 (ADR-023):** `make preflight` / `manage.py preflight` now
+> calls only local and fake provider rows; every cloud provider row prints
+> `WARN  provider:<name>  owner step: cloud call skipped` (never a go/no-go
+> failure). A step below that needs a cloud row's PASS runs
+> `make preflight-owner` (owner only, on a terminal: `FRIDAY_OWNER_PROBE=1`
+> plus a typed `yes`).
+
 Friday reaches the owner's chat apps by **dialing out** only: nothing listens
 beyond 127.0.0.1. Each channel kind is low trust (chat only, no connector
 read, never a card). The `channels` compose service runs

@@ -11,6 +11,15 @@
 > required (fallback / optional later: A1-F). `scripts/build-sign-notarize.sh`
 > is replaced by `scripts/build-sign-local.sh`.
 
+> **Phase 19 (ADR-023):** `make preflight` / `manage.py preflight` now
+> calls only local and fake provider rows; every cloud provider row prints
+> `WARN  provider:<name>  owner step: cloud call skipped` (never a go/no-go
+> failure). Every step below that cites a cloud provider row (OpenRouter, the
+> Anthropic/OpenAI/NVIDIA/DeepSeek rows, an enabled cloud audio row) as
+> preflight evidence runs
+> `make preflight-owner` (owner only, on a terminal: `FRIDAY_OWNER_PROBE=1`
+> plus a typed `yes`).
+
 ## How to use this file
 
 You are a Claude Code session on the owner's MacBook. The server half of
@@ -1255,9 +1264,11 @@ in the record, with the dominant stage named.
       record the summary line in the Phase 5 brief §10.
       Done 2026-11-27: `49 pass / 0 fail / 30 warn` (recorded there).
 - [ ] `OPENROUTER_API_KEY` in `deploy/docker/.env`, re-run
-      `seed_ai_defaults` (or enable the `openrouter` row), `make preflight`:
-      `provider:openrouter` passes and one `ops.preflight` `ModelUsage` row
-      shows its cost.
+      `seed_ai_defaults` (or enable the `openrouter` row), then
+      `make preflight-owner` (Phase 19: cloud rows are an owner step --
+      `make preflight` only prints `WARN  provider:openrouter  owner step:
+      cloud call skipped`): type `yes` at the prompt; `provider:openrouter`
+      passes and one `ops.preflight` `ModelUsage` row shows its cost.
 - [ ] `make deploy-smoke` against the local sshd target; then by hand: a
       real harness job → "PR aç" → "Deploy" on staging → `work_log` rows on
       Hafıza. Force one attention state (failing health check) and confirm

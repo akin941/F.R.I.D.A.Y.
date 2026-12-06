@@ -488,15 +488,63 @@ def _provider_skip_reason(provider):
 
 
 AUDIO_CAPABILITIES = ("stt", "tts")
+# Phase 19 (ADR-023 implementation policy): the detail of a cloud row whose
+# pinned call was not opted into by the owner. Never a failure for any
+# go/no-go; cloud evidence comes from `make preflight-owner`.
+OWNER_STEP_SKIPPED = "owner step: cloud call skipped"
 
 
-def check_providers(*, model_calls=True):
+def _provider_call_skip(provider):
+    """Why `check_providers` would not call this row at all ("" = it
+    would): the row is off/keyless, or (D5) an audio row the gateway would
+    refuse because it is not personal-data-allowed."""
+    skip = _provider_skip_reason(provider)
+    if not skip and provider.capability in AUDIO_CAPABILITIES:
+        # D5: audio is always personal data, so the gateway would refuse
+        # a disallowed row anyway -- the owner's d2 toggle is off.
+        skip = "" if provider.personal_data_allowed else "not personal_data_allowed (d2)"
+    return skip
+
+
+def cloud_call_rows():
+    """The provider rows whose pinned preflight call would leave this Mac:
+    rows `check_providers` would call whose `effective_locality` (the one
+    loopback rule, `ai_core.routing`) is cloud. `manage.py preflight` names
+    them in the owner's `yes` prompt."""
+    from ai_core.models import ModelProvider
+    from ai_core.routing import CLOUD, effective_locality
+
+    return [
+        provider
+        for provider in ModelProvider.objects.order_by("capability", "priority", "name")
+        if not _provider_call_skip(provider) and effective_locality(provider) == CLOUD
+    ]
+
+
+def _cloud_call_allowed(provider, allow_cloud_calls):
+    if allow_cloud_calls is True:
+        return True
+    if not allow_cloud_calls:
+        return False
+    return provider.name in allow_cloud_calls
+
+
+def check_providers(*, model_calls=True, allow_cloud_calls=True):
     """One minimal gateway call per seeded provider (chat: `complete`,
     embedding: `embed`, Phase 6: STT `transcribe` on the fixture WAV, TTS
     `synthesize` on the fixed sentence), each pinned to its provider so a
     fallback can never hide a broken one. A success proves the provider AND
-    its configured `model_id` answer."""
+    its configured `model_id` answer.
+
+    Phase 19 (ADR-023): `allow_cloud_calls` -- True (the default, today's
+    behaviour for direct callers), False, or a collection of provider names
+    -- decides which (effectively) cloud rows may be called. A cloud row
+    outside it is `WARN  owner step: cloud call skipped` and nothing is
+    called. Local and fake rows are always called (they cost nothing and
+    never leave the Mac). Only `manage.py preflight`'s `Command.handle`
+    narrows it, after the owner's opt-in."""
     from ai_core.models import ModelProvider
+    from ai_core.routing import CLOUD, effective_locality
 
     results = []
     providers = list(ModelProvider.objects.order_by("capability", "priority", "name"))
@@ -505,16 +553,17 @@ def check_providers(*, model_calls=True):
     gateway = None
     for provider in providers:
         name = f"provider:{provider.name}"
-        skip = _provider_skip_reason(provider)
-        if not skip and provider.capability in AUDIO_CAPABILITIES:
-            # D5: audio is always personal data, so the gateway would refuse
-            # a disallowed row anyway -- the owner's d2 toggle is off.
-            skip = "" if provider.personal_data_allowed else "not personal_data_allowed (d2)"
+        skip = _provider_call_skip(provider)
         if skip:
             results.append(CheckResult(name, WARN, f"not configured: {skip}"))
             continue
         if not model_calls:
             results.append(CheckResult(name, WARN, "skipped (--no-model-calls)"))
+            continue
+        if effective_locality(provider) == CLOUD and not _cloud_call_allowed(
+            provider, allow_cloud_calls
+        ):
+            results.append(CheckResult(name, WARN, OWNER_STEP_SKIPPED))
             continue
         if gateway is None:
             gateway = gateway_factory()
@@ -5273,14 +5322,16 @@ CHECKS = (
 )
 
 
-def run_preflight(*, model_calls=True, checks=CHECKS):
+def run_preflight(*, model_calls=True, checks=CHECKS, allow_cloud_calls=True):
     """Run every check; a check that raises unexpectedly becomes one `fail`
-    row rather than aborting the run (later checks still report)."""
+    row rather than aborting the run (later checks still report).
+    `allow_cloud_calls` is passed to `check_providers` (default: today's
+    behaviour; only `manage.py preflight` narrows it, Phase 19)."""
     results = []
     for name, check in checks:
         try:
             if check is check_providers:
-                results.extend(check(model_calls=model_calls))
+                results.extend(check(model_calls=model_calls, allow_cloud_calls=allow_cloud_calls))
             else:
                 results.extend(check())
         except Exception as exc:

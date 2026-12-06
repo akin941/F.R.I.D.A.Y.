@@ -26,7 +26,7 @@ from decimal import Decimal
 
 from django.conf import settings
 from django.db import IntegrityError, transaction
-from django.db.models import Count, Sum
+from django.db.models import Count, Q, Sum
 from django.utils import timezone
 
 from ai_core.audio import InvalidAudio, normalize_tts_wav, parse_stt_input
@@ -273,7 +273,13 @@ def usage_receipt(*, conversation, trace_id=""):
     today's total in the conversation's workspace. Numbers only: purposes,
     counts, tokens, audio seconds and the estimated cost; never a prompt,
     transcript or reply. The conversation was resolved through
-    `for_actor()`, so the workspace is one the actor can reach."""
+    `for_actor()`, so the workspace is one the actor can reach.
+
+    Phase 19 D2 (one `ModelUsage` row per provider attempt): calls, failed
+    calls and the per-purpose counts count FINAL rows (one per gateway
+    call); tokens and cost sum every row (a failed attempt's cost is real
+    spend); `audio_seconds` is read from final rows only, so an audio
+    fallback never doubles the seconds."""
     workspace_rows = ModelUsage.objects.filter(workspace=conversation.workspace)
     turn = None
     if trace_id:
@@ -283,18 +289,19 @@ def usage_receipt(*, conversation, trace_id=""):
             .order_by("created_at")[:_RECEIPT_MAX_ROWS]
         )
         if rows:
+            final_rows = [row for row in rows if row.is_final]
             purposes = {}
-            for row in rows:
+            for row in final_rows:
                 purposes[row.purpose] = purposes.get(row.purpose, 0) + 1
             audio_seconds = 0.0
-            for row in rows:
+            for row in final_rows:
                 value = (row.context_report or {}).get("audio_seconds", 0)
                 if isinstance(value, int | float) and not isinstance(value, bool):
                     audio_seconds += float(value)
             turn = {
                 "trace_id": trace_id,
-                "calls": len(rows),
-                "failed_calls": sum(1 for row in rows if not row.success),
+                "calls": len(final_rows),
+                "failed_calls": sum(1 for row in final_rows if not row.success),
                 "input_tokens": sum(row.input_tokens for row in rows),
                 "output_tokens": sum(row.output_tokens for row in rows),
                 "audio_seconds": round(audio_seconds, 3),
@@ -304,7 +311,7 @@ def usage_receipt(*, conversation, trace_id=""):
             }
     start = timezone.localtime().replace(hour=0, minute=0, second=0, microsecond=0)
     today = workspace_rows.filter(created_at__gte=start).aggregate(
-        calls=Count("id"),
+        calls=Count("id", filter=Q(is_final=True)),
         input_tokens=Sum("input_tokens"),
         output_tokens=Sum("output_tokens"),
         cost=Sum("estimated_cost"),
