@@ -613,6 +613,8 @@ def test_seed_local_speech_rows_with_voice_key_and_idempotent(monkeypatch):
         "skills_learn_daily",
         # Phase 18 D6 (ai_core 0019): the standing-intent drafter's cap.
         "intents",
+        # Phase 19 D7 (ai_core 0023): the image generation cap.
+        "image",
         # Phase 6 branch 3a: the evaluation set's own audio cap.
         "voice_eval",
     }

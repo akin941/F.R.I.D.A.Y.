@@ -15,6 +15,7 @@ import {
   harnessImplementRenderer,
   harnessPushRenderer,
 } from "@/components/approvals/renderers/harness";
+import { imageGenerateRenderer } from "@/components/approvals/renderers/image-generate";
 import { nodeActionRenderer } from "@/components/approvals/renderers/node-action";
 import { purgeTrashRenderer } from "@/components/approvals/renderers/purge-trash";
 import { taskCreateRenderer } from "@/components/approvals/renderers/task-create";
@@ -39,6 +40,7 @@ const RENDERERS: Record<string, ApprovalRenderer> = Object.fromEntries(
     browserActRenderer,
     codeRunRenderer,
     taskCreateRenderer,
+    imageGenerateRenderer,
   ].map((renderer) => [renderer.toolName, renderer]),
 );
 

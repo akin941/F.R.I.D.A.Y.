@@ -76,6 +76,9 @@ class ModelProviderAdmin(admin.ModelAdmin):
         "ceiling_input_price_per_mtok",
         "ceiling_output_price_per_mtok",
         "max_output_tokens",
+        # Phase 19 D7: per-image price and ceiling (image rows).
+        "price_per_image",
+        "ceiling_price_per_image",
     ]
     list_filter = [
         "provider_type",

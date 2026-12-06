@@ -493,6 +493,7 @@ export const tr = {
       skills: "Beceriler",
       flows: "Akışlar",
       journey: "Yolculuk",
+      media: "Görseller",
     },
     pendingApprovals: (count: number) => `${count} bekleyen onay`,
     pendingElsewhere: (count: number) => `Diğer çalışma alanlarında ${count} bekleyen onay`,
@@ -1161,6 +1162,73 @@ export const tr = {
     purgeRequested: "Kalıcı silme onay isteği oluşturuldu. Karar Onaylar sayfasında verilir.",
     openRequest: "Onay isteğini aç",
   },
+  // Phase 19 D7: generated images (/media). Prompts are owner text and
+  // render as plain text only.
+  media: {
+    title: "Görseller",
+    description: (retentionDays: number) =>
+      `Onayladığın görsel üretimleri burada durur. “Sakla” ile işaretlemediğin görseller ${retentionDays} gün sonra çöp kutusuna taşınır.`,
+    personalOnly: "Görseller yalnızca kişisel çalışma alanında kullanılabilir.",
+    tabs: { label: "Görünüm", images: "Görseller", trash: "Çöp kutusu" },
+    storage: (used: string, max: string) => `Depolama: ${used} / ${max}`,
+    loadFailed: "Görseller yüklenemedi.",
+    empty: "Henüz görsel yok",
+    emptyHint: "Yeni bir görsel isteği oluştur; Onaylar sayfasında onayladığında burada görünür.",
+    trashEmpty: "Çöp kutusunda görsel yok.",
+    trashEmptyHint: (days: number) =>
+      `Çöp kutusuna taşınan görseller ${days} gün geri yüklenebilir, sonra kalıcı olarak silinir.`,
+    alt: (prompt: string) => `Üretilen görsel: ${prompt}`,
+    size: (width: number, height: number) => `${width}×${height}`,
+    cost: (cost: string) => `Maliyet: ${cost}`,
+    created: (date: string) => `Oluşturuldu: ${date}`,
+    expiresAt: (date: string) => `Çöp kutusuna taşınacak: ${date}`,
+    purgesAt: (date: string) => `Kalıcı silinme: ${date}`,
+    keep: "Sakla",
+    keepHint: "Saklanan görseller kendiliğinden çöp kutusuna taşınmaz.",
+    keepFailed: "Saklama ayarı değiştirilemedi.",
+    open: "Aç",
+    openLabel: (prompt: string) => `Görseli yeni sekmede aç: ${prompt}`,
+    trash: "Çöp kutusuna taşı",
+    trashTitle: "Görsel çöp kutusuna taşınsın mı?",
+    trashDescription: (prompt: string, days: number) =>
+      `“${prompt}” görseli çöp kutusuna taşınır. ${days} gün boyunca geri yüklenebilir, sonra kalıcı olarak silinir.`,
+    trashing: "Taşınıyor…",
+    trashFailed: "Görsel çöp kutusuna taşınamadı.",
+    restore: "Geri yükle",
+    restoring: "Geri yükleniyor…",
+    restoreFailed: "Görsel geri yüklenemedi.",
+    purge: "Kalıcı olarak sil",
+    purgeTitle: "Kalıcı silme için onay istensin mi?",
+    purgeDescription: (prompt: string) =>
+      `“${prompt}” görseli için bir onay isteği oluşturulur. Kalıcı silme geri alınamaz; yalnızca bu isteği Onaylar sayfasında ayrıca onayladığında gerçekleşir. O zamana kadar görsel çöp kutusunda kalır ve geri yüklenebilir.`,
+    purgeConfirm: "Onay isteği oluştur",
+    purging: "İsteniyor…",
+    purgeFailed: "Kalıcı silme isteği oluşturulamadı.",
+    purgeRequested: "Kalıcı silme onay isteği oluşturuldu. Karar Onaylar sayfasında verilir.",
+    openRequest: "Onay isteğini aç",
+    form: {
+      title: "Yeni görsel",
+      prompt: "Ne çizilsin?",
+      promptCount: (used: number, max: number) => `${used} / ${max} karakter`,
+      size: "Boyut",
+      providerClass: "Nerede üretilsin?",
+      providerClasses: {
+        local: "Yalnızca yerel",
+        any: "Bulut dahil (OpenRouter)",
+      } as Record<string, string>,
+      submit: "Onay isteği oluştur",
+      submitting: "İsteniyor…",
+      failed: "Görsel isteği oluşturulamadı.",
+      requested: "Görsel isteği oluşturuldu. Görsel, isteği Onaylar sayfasında onayladığında üretilir.",
+      optionsFailed: "Görsel seçenekleri yüklenemedi.",
+      notConfigured:
+        "Yerel görsel sunucusu yapılandırılmamış. Kurulum sahibin adımıdır: docs/runbooks/providers-media-images.md.",
+      budget: (left: string) => `Bu ayki görsel bütçesinden kalan: ${left}`,
+      noBudget: "Görsel bütçesi tanımlı değil.",
+      today: (count: number, max: number) => `Bugün: ${count} / ${max} görsel`,
+      dailyLimit: "Bugünkü görsel sınırına ulaşıldı.",
+    },
+  },
   // Confirmation dialogs in front of every destructive action (Phase 4
   // branch 5). Each names the object and states the consequence.
   confirm: {
@@ -1539,7 +1607,43 @@ export const tr = {
       browser_act: "Tarayıcıda işlem onayı",
       code_run: "Kod çalıştırma onayı",
       task_create: "Görev oluşturma onayı",
+      image_generate: "Görsel üretme onayı",
     } as Record<string, string>,
+    // Phase 19 D7: the gated image generation's card.
+    imageGenerate: {
+      prompt: (chars: number) => `Görsel tarifi (tamamı, ${chars} karakter)`,
+      size: "Boyut",
+      providerClass: "Nerede",
+      candidates: "Olası sağlayıcılar",
+      noCandidates: "Uygun sağlayıcı yok",
+      estimatedCost: "Tahmini en yüksek maliyet",
+      budgetLeft: "Bu ay kalan görsel bütçesi",
+      noBudget: "Bütçe tanımlı değil",
+      status: "Üretim durumu:",
+      statuses: {
+        pending: "Üretilmesi bekleniyor",
+        running: "Üretiliyor",
+        succeeded: "Üretildi",
+        failed: "Başarısız — görsel üretilmedi",
+        unknown_outcome: "Sonuç bilinmiyor — yeniden denenmez",
+      } as Record<string, string>,
+      result: (width: number, height: number, provider: string, cost: string) =>
+        `${width}×${height} · ${provider} · ${cost}`,
+      alt: "Bu onayla üretilen görsel",
+      openMedia: "Görsellere git",
+      ownerOnly: "Görsel yalnızca sana gösterilir; hiçbir modele ya da kanala verilmez.",
+      outcome: {
+        done: "Görsel üretildi",
+        budget_exceeded: "Görsel bütçesi doldu — üretilmedi",
+        storage_full: "Görsel depolaması dolu — üretilmedi",
+        daily_limit: "Bugünkü görsel sınırı doldu — üretilmedi",
+        no_provider: "Uygun görsel sağlayıcısı yok — üretilmedi",
+        invalid_output: "Sağlayıcının çıktısı geçerli bir görsel değildi — kaydedilmedi",
+        provider_error: "Sağlayıcı hata verdi — görsel üretilmedi",
+        worker_lost: "Çalışan kayboldu — sonuç bilinmiyor",
+        unknown: "Sonuç bilinmiyor",
+      } as Record<string, string>,
+    },
     // Phase 17 D9: a task proposed over Friday's MCP endpoint.
     taskCreate: {
       proposedBy: "Claude Code önerdi",
@@ -1740,6 +1844,12 @@ export const tr = {
         approve: "Onaylarsan bu görev tam olarak yukarıdaki başlık ve notlarla görev listene eklenir.",
         reject: "Reddedersen hiçbir görev oluşturulmaz.",
       },
+      // Phase 19 D7: the gated image generation.
+      image_generate: {
+        approve:
+          "Onaylarsan Friday yukarıdaki tarifle bir kez görsel üretir. Görseli yalnızca bu kartta ve Görseller sayfasında görürsün; sonuç belirsiz kalırsa yeniden denenmez.",
+        reject: "Reddedersen hiçbir görsel üretilmez.",
+      },
       // Phase 17 D8: the gated code run.
       code_run: {
         approve:
@@ -1765,6 +1875,7 @@ export const tr = {
     noSummary: "Bu istek için özet bilgisi yok.",
     purgeSummary: (tasks: number, documents: number) =>
       `Kalıcı olarak silinecek: ${tasks} görev, ${documents} belge`,
+    purgeImages: (images: number) => `, ${images} görsel`,
     more: (count: number) => `+${count} daha`,
     openJob: "Uygulama işini aç",
     origin: {

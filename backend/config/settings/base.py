@@ -131,6 +131,9 @@ INSTALLED_APPS = [
     # Phase 18 D7 (ADR-022): the learning timeline (`/journey`) -- reads and
     # delegating actions only, no model. Only ops may import it.
     "journey",
+    # Phase 19 D7 (ADR-023): generated images and the gated image_generate
+    # tool. Only tools.purge and ops import it; config routes it.
+    "media",
 ]
 
 AUTH_USER_MODEL = "accounts.User"
@@ -734,6 +737,8 @@ AI_UNTIERED_PURPOSES = frozenset(
         # `manage.py preflight` (Phase 5 closeout): pinned to one provider at
         # a time (`only_provider`), so a tier would never apply.
         "ops.preflight",
+        # Phase 19 D7: image generation -- the capability selects the row.
+        "image.generate",
     }
 )
 
@@ -839,6 +844,42 @@ AI_BUDGET_SKILLS_LEARN_DAILY_USD = env("AI_BUDGET_SKILLS_LEARN_DAILY_USD", defau
 # month; the `intents` row, ai_core migration 0019). A refused draft call
 # answers with Friday's template; nothing is drafted.
 AI_BUDGET_INTENTS_MONTHLY_USD = env("AI_BUDGET_INTENTS_MONTHLY_USD", default="1")
+# Phase 19 D7 (ADR-023): the `image` cap over `image.generate` (the `image`
+# row, ai_core migration 0023; seed_ai_defaults creates it too). A refused
+# image job ends `budget_exceeded` with nothing stored. Local images cost 0,
+# so IMAGE_MAX_PER_DAY caps their count instead.
+AI_BUDGET_IMAGE_MONTHLY_USD = env("AI_BUDGET_IMAGE_MONTHLY_USD", default="3")
+AI_BUDGET_IMAGE_DAILY_USD = env("AI_BUDGET_IMAGE_DAILY_USD", default="0.5")
+
+# --- Generated images (Phase 19 D7, ADR-023; `media` app) ---
+# Output checks are stdlib only (`ai_core.images`): PNG/JPEG/WebP by
+# signature, at most IMAGE_MAX_BYTES, each side within IMAGE_MIN_SIDE..
+# IMAGE_MAX_SIDE (providers round sizes; the actual size is recorded). The
+# requested size is one of IMAGE_SIZES (a closed set). Images live in Postgres
+# (no files on disk); one not marked `kept` moves to the trash after
+# IMAGE_RETENTION_DAYS (restorable for TRASH_RETENTION_DAYS more). A
+# workspace's images (trashed included, until purged) may use at most
+# IMAGE_STORAGE_MAX_MB: a new card is refused `storage_full` and Friday never
+# deletes to make room.
+IMAGE_MAX_BYTES = env.int("IMAGE_MAX_BYTES", default=8 * 1024 * 1024)
+IMAGE_MIN_SIDE = 256
+IMAGE_MAX_SIDE = 2048
+IMAGE_SIZES = ("512x512", "1024x1024", "1024x1536", "1536x1024")
+IMAGE_DEFAULT_SIZE = "1024x1024"
+IMAGE_RETENTION_DAYS = env.int("IMAGE_RETENTION_DAYS", default=90)
+IMAGE_STORAGE_MAX_MB = env.int("IMAGE_STORAGE_MAX_MB", default=512)
+IMAGE_MAX_PER_DAY = env.int("IMAGE_MAX_PER_DAY", default=20)
+# Image servers are slow: the read timeout of one image request (seconds).
+IMAGE_TIMEOUT_READ = env.int("IMAGE_TIMEOUT_READ", default=180)
+# The path under a row's base_url the OpenAI-compatible adapter posts to:
+# the OpenAI shape `images/generations` (a local image server), except rows
+# named here. OpenRouter documents `POST /api/v1/images` (same request and
+# response shape; fixture ai_core/tests/fixtures/openrouter_images.json).
+IMAGE_ENDPOINT_PATHS = {"openrouter-image": "images"}
+if not 1 <= IMAGE_MAX_PER_DAY <= 1000:
+    raise ImproperlyConfigured("IMAGE_MAX_PER_DAY must be between 1 and 1000.")
+if not 1 <= IMAGE_MAX_BYTES <= 32 * 1024 * 1024:
+    raise ImproperlyConfigured("IMAGE_MAX_BYTES must be between 1 byte and 32 MB.")
 
 # --- Pre-send compression stage (Phase 8B branch 6, brief D11) ---
 # `ai_core/compression.py`: shortens long prior assistant replies through

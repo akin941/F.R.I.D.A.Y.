@@ -134,6 +134,8 @@ COMPRESSION_NOT_APPLICABLE = frozenset(
         "harness.discovery",
         "harness.implementation",
         "harness.review",
+        # Phase 19 D7: an image prompt is one owner text, sent as is.
+        "image.generate",
     }
 )
 

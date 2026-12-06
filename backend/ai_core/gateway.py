@@ -320,6 +320,15 @@ class SynthesizeGatewayResult:
     audio_seconds: float = 0.0
 
 
+@dataclass
+class ImageGatewayResult:
+    """Phase 19 D7: the checked images (`ai_core.images.ImageInfo` + bytes,
+    in `images` as `(bytes, info)` pairs) and the call's FINAL usage row."""
+
+    images: list
+    usage: ModelUsage
+
+
 class InferenceGateway:
     backend = "in_process"
 
@@ -649,6 +658,152 @@ class InferenceGateway:
             audio_seconds=result.audio_seconds,
         )
 
+    def generate_image(
+        self,
+        purpose,
+        prompt,
+        *,
+        params=None,
+        actor=None,
+        workspace=None,
+        prompt_version=None,
+        context_report=None,
+        on_usage=None,
+        personal_data=False,
+        local_only=False,
+        budget_session="",
+        only_provider=None,
+        only_key_slot=None,
+    ):
+        """Image generation (Phase 19 D7, ADR-023). Same single-door
+        contract as `embed()`: one row per attempt and exactly one final
+        row, the budget entry check and a per-attempt reservation for every
+        METERED attempt at its worst case (max(`price_per_image`,
+        `ceiling_price_per_image`) x n), L1 (`personal_data`), L2 and L3
+        (`local_only`, `AI_LOCAL_ONLY_PURPOSES`), chains, hints, cooldowns
+        and key pools. `prompt` is the owner's own text, sent as is; it is
+        never written to a row (only its length). `params["size"]` must be
+        one of `IMAGE_SIZES`; `n` is 1 in v1.
+
+        Every returned image is checked (`ai_core.images.inspect`: PNG/JPEG/
+        WebP by signature, size cap, truncation, dimensions); a served
+        attempt whose output fails the check is the call's final row with
+        `error_type="invalid_output"` (its cost kept -- the provider was
+        paid) and `GatewayError("invalid_output")` is raised: the bytes are
+        dropped. Never inside an unattended run (`deny_purpose_if_unattended`:
+        no unattended context allows `image.generate`)."""
+        deny_purpose_if_unattended(purpose)
+        from ai_core import images as image_checks
+
+        params = dict(params or {})
+        count = int(params.get("n") or 1)
+        if count != 1:
+            raise ValueError("image generation supports n = 1 only (v1)")
+        size = str(params.get("size") or getattr(settings, "IMAGE_DEFAULT_SIZE", "1024x1024"))
+        image_checks.parse_size(size)
+        params = {"size": size, "n": 1}
+        started = time.monotonic()
+        base_report = self._base_report(context_report, personal_data, budget_session)
+        base_report["image_size"] = size
+        base_report["image_count"] = 1
+        base_report["prompt_chars"] = len(prompt or "")
+        call = self._new_call(
+            purpose=purpose,
+            actor=actor,
+            workspace=workspace,
+            prompt_version=prompt_version,
+            started=started,
+            base_report=base_report,
+            on_usage=on_usage,
+        )
+        call.key_slot_pin = self._key_slot_pin(only_provider, only_key_slot)
+        self._prepare_metering(
+            call, capability=ModelProvider.Capability.IMAGE, params={}, session=budget_session
+        )
+        call.units = 1
+        local_only = bool(local_only) or routing.local_only_purpose(purpose)
+        selection = {
+            "capability": ModelProvider.Capability.IMAGE,
+            "purpose": purpose,
+            "personal_data": personal_data,
+            "only_provider": only_provider,
+            "skip_reason": self._skip_rule(call),
+            "local_only": local_only,
+            "call": call,
+        }
+        self._enforce_budget(
+            call,
+            capability=ModelProvider.Capability.IMAGE,
+            personal_data=personal_data,
+            units=1,
+            session=budget_session,
+            selection=selection,
+        )
+        providers = self._select_providers(**selection, skipped=call.summary)
+        if not providers:
+            raise self._no_provider_error(call, personal_data=personal_data, local_only=local_only)
+
+        provider, result, reservation = self._attempt_loop(
+            call,
+            providers,
+            lambda adapter: adapter.generate_image(prompt, params=dict(params), purpose=purpose),
+        )
+        cost, cost_source = self._image_cost(provider, result, 1)
+        checked = []
+        failure = ""
+        raw_images = list(getattr(result, "images", None) or [])
+        if len(raw_images) != 1:
+            failure = "count"
+        else:
+            try:
+                checked = [(bytes(raw), image_checks.inspect(raw)) for raw in raw_images]
+            except image_checks.InvalidImage as exc:
+                failure = exc.reason
+        extra = {"cost_source": cost_source}
+        if failure:
+            extra["invalid_output"] = failure
+            call.summary.append({"provider": provider.name, "invalid_output": failure})
+            self._record(
+                call,
+                provider=provider,
+                result=result,
+                success=False,
+                error_type="invalid_output",
+                is_final=True,
+                reservation=reservation,
+                cost=cost,
+                extra_report=extra,
+            )
+            raise GatewayError("invalid_output", retryable=False)
+        extra["images"] = [
+            {"content_type": info.content_type, "width": info.width, "height": info.height}
+            for _, info in checked
+        ]
+        usage = self._record(
+            call,
+            provider=provider,
+            result=result,
+            success=True,
+            error_type="",
+            is_final=True,
+            reservation=reservation,
+            cost=cost,
+            extra_report=extra,
+        )
+        return ImageGatewayResult(images=checked, usage=usage)
+
+    @staticmethod
+    def _image_cost(provider, result, count):
+        """`(cost, cost_source)` of one image attempt: the provider-reported
+        cost (`"provider"`), else the row's `price_per_image` x n
+        (`"configured_price"`, corrected later when a generation id came
+        back), `"free"` when that is 0."""
+        reported = getattr(result, "reported_cost", None)
+        if isinstance(reported, Decimal):
+            return reported.quantize(_COST_PRECISION), "provider"
+        cost = (Decimal(provider.price_per_image or 0) * Decimal(count)).quantize(_COST_PRECISION)
+        return cost, ("configured_price" if cost > 0 or metering.is_metered(provider) else "free")
+
     @staticmethod
     def _tts_params(provider, params, route):
         """Effective TTS params for one provider: the global default voice
@@ -877,7 +1032,9 @@ class InferenceGateway:
         )
 
     def _attempt_estimate(self, call, provider):
-        """Worst-case USD of ONE attempt on `provider` (D4)."""
+        """Worst-case USD of ONE attempt on `provider` (D4; D7: images)."""
+        if call.capability == ModelProvider.Capability.IMAGE:
+            return metering.image_estimate(provider, call.units or 1)
         if call.capability in _AUDIO_CAPABILITIES:
             return self._audio_unit_cost(provider, call.capability, call.units).quantize(
                 _COST_PRECISION
@@ -1094,6 +1251,9 @@ class InferenceGateway:
                 (self._audio_unit_cost(p, capability, units) for p in candidates),
                 default=Decimal("0"),
             ).quantize(_COST_PRECISION)
+        # Phase 19 D7: images take no entry estimate (like chat): a spent
+        # window refuses here, and the per-attempt reservation is the binding
+        # check, so a cloud row that would not fit falls through to a local one.
         refusal = budgets.find_refusal(
             call.purpose, estimate=estimate, priced=priced, session=session
         )
@@ -1365,7 +1525,10 @@ class InferenceGateway:
         or no output cap) sorts last."""
         if not metering.is_metered(provider):
             return (0, Decimal("0"))
-        if call.capability not in _AUDIO_CAPABILITIES:
+        if call.capability == ModelProvider.Capability.IMAGE:
+            if not metering.has_price_or_ceiling(provider):
+                return (2, Decimal("0"))
+        elif call.capability not in _AUDIO_CAPABILITIES:
             unknown_cap = (
                 call.capability == ModelProvider.Capability.CHAT
                 and effective_max_output_tokens(provider, call.params) is None

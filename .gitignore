@@ -13,7 +13,9 @@ uv.lock.tmp
 
 # Django
 *.sqlite3
-media/
+# Django upload dir at the repo root only (Phase 19 D7: Friday stores no
+# media files on disk; `backend/media/` and the frontend's /media are source).
+/media/
 staticfiles/
 
 # Celery beat local runtime state

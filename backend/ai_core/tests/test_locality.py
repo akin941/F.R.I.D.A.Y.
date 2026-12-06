@@ -132,6 +132,10 @@ EXPECTED_SEEDED = {
     "openrouter-stt": CLOUD,
     "openrouter-tts": CLOUD,
     "openrouter": CLOUD,
+    # Phase 19 D7: image rows.
+    "fake-image-local": LOCAL,
+    "image-local": LOCAL,  # host.docker.internal
+    "openrouter-image": CLOUD,
 }
 
 

@@ -94,6 +94,25 @@ class SynthesizeAdapterResult:
     generation_id: str = ""
 
 
+@dataclass
+class ImageAdapterResult:
+    """Image generation result (Phase 19 D7). `images` are the raw bytes the
+    provider returned (n = 1 in v1) and `content_type` the type the
+    provider declared (informational only: the gateway checks every image's
+    signature, `ai_core.images.inspect`, and records the type it finds).
+    Images are priced per image; the token fields exist for `_record()`
+    uniformity (a provider may report image tokens)."""
+
+    images: list
+    content_type: str = ""
+    input_tokens: int = 0
+    output_tokens: int = 0
+    raw_usage: dict = field(default_factory=dict)
+    usage_estimated: bool = False
+    reported_cost: Decimal | None = None
+    generation_id: str = ""
+
+
 class AdapterError(Exception):
     """Provider failure with a secret-safe classification.
 
@@ -224,6 +243,14 @@ class BaseAdapter:
         no TTS endpoint inherit this default (MVP 12)."""
         raise AdapterError(
             "not_supported", retryable=False, safe_message="provider does not support synthesis"
+        )
+
+    def generate_image(self, prompt, *, params=None, purpose=""):
+        """Return an ImageAdapterResult (Phase 19 D7). `params` carries
+        `size` (one of `IMAGE_SIZES`) and `n` (1 in v1). Providers with
+        no image endpoint inherit this default."""
+        raise AdapterError(
+            "not_supported", retryable=False, safe_message="provider does not support images"
         )
 
     def generation_cost(self, generation_id):

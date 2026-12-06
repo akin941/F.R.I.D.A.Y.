@@ -105,6 +105,19 @@ _BEAT_SCHEDULE = {
         "task": "sandbox.tasks.recover_code_runs",
         "schedule": 60.0,
     },
+    # Phase 19 D7: approved `image_generate` jobs -- the same recovery rule
+    # (a lost dispatch re-published, a lost worker `unknown_outcome`).
+    "media-image-job-recovery-scan": {
+        "task": "media.tasks.recover_image_jobs",
+        "schedule": 60.0,
+    },
+    # Phase 19 D7 (ADR-009): un-kept images past IMAGE_RETENTION_DAYS move to
+    # the trash (never deleted here); trashed images past TRASH_RETENTION_DAYS
+    # are purged. No model call.
+    "media-retention-daily": {
+        "task": "media.tasks.retention",
+        "schedule": crontab(minute=35, hour=4),
+    },
     "connector-pin-check": {
         "task": "connectors.tasks.check_connector_pins",
         "schedule": 15 * 60.0,

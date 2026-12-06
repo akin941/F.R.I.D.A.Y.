@@ -10,6 +10,8 @@ network (`ai_core.reservations`) at its WORST-CASE estimate:
   Anthropic always sends one, OpenAI-compatible only the caller's or the
   row's `max_output_tokens`), each priced at max(configured price, ceiling);
 - embedding: input tokens only;
+- image (Phase 19 D7): max(`price_per_image`, `ceiling_price_per_image`)
+  x n images;
 - audio (STT/TTS): unchanged -- the configured per-second / per-character
   price (`InferenceGateway._audio_unit_cost`), no ceiling fields.
 
@@ -74,6 +76,9 @@ PLACEHOLDER_PRICES = {
         "ceiling_output_price_per_mtok": Decimal("75.0"),
         "max_output_tokens": 4096,
     },
+    # Phase 19 D7: `openrouter-image` (seeded disabled) reports its own cost
+    # (`usage.cost`); configured 0, a conservative per-image ceiling.
+    "openrouter-image": {"ceiling_price_per_image": Decimal("0.2")},
 }
 # For an owner-added cloud row the table does not name: conservative.
 GENERIC_PLACEHOLDER = {
@@ -83,12 +88,16 @@ GENERIC_PLACEHOLDER = {
         "max_output_tokens": 4096,
     },
     "embedding": {"ceiling_input_price_per_mtok": Decimal("0.2")},
+    # Phase 19 D7: an owner-added cloud image row.
+    "image": {"ceiling_price_per_image": Decimal("0.2")},
 }
 PRICE_FIELDS = (
     "input_price_per_mtok",
     "output_price_per_mtok",
     "ceiling_input_price_per_mtok",
     "ceiling_output_price_per_mtok",
+    "price_per_image",
+    "ceiling_price_per_image",
 )
 
 
@@ -145,7 +154,22 @@ def estimate_prices(provider):
 
 
 def has_price_or_ceiling(provider):
+    if provider.capability == ModelProvider.Capability.IMAGE:
+        return image_price(provider) > 0
     return any(price > 0 for price in estimate_prices(provider))
+
+
+def image_price(provider):
+    """Phase 19 D7: worst-case USD of ONE image on this row --
+    max(`price_per_image`, `ceiling_price_per_image`)."""
+    price = Decimal(provider.price_per_image or 0)
+    ceiling = provider.ceiling_price_per_image
+    return max(price, Decimal(ceiling)) if ceiling is not None else price
+
+
+def image_estimate(provider, count=1):
+    """Worst-case USD of one image attempt producing `count` images."""
+    return (image_price(provider) * Decimal(max(1, int(count or 1)))).quantize(_COST_PRECISION)
 
 
 def estimate_tokens(texts):
@@ -163,6 +187,11 @@ def unbudgetable_reason(provider, *, capability, params=None):
     metered chat/embedding row without a non-zero price or ceiling, or a
     metered chat row whose effective output cap is unknown. None otherwise
     (unmetered rows and audio rows always pass)."""
+    if capability == ModelProvider.Capability.IMAGE:
+        # Phase 19 D7: a metered image row needs a per-image price/ceiling.
+        if is_metered(provider) and image_price(provider) <= 0:
+            return NO_CEILING
+        return None
     if capability not in _TOKEN_CAPABILITIES or not is_metered(provider):
         return None
     if not has_price_or_ceiling(provider):
@@ -192,6 +221,7 @@ def token_estimate(provider, *, capability, input_tokens, params=None):
 EMBEDDING_PURPOSES = frozenset({"memory.retrieval", "knowledge.embedding", "knowledge.retrieval"})
 STT_PURPOSES = frozenset({"voice.stt", "voice.eval_stt"})
 TTS_PURPOSES = frozenset({"voice.tts", "voice.eval_tts"})
+IMAGE_PURPOSES = frozenset({"image.generate"})
 EXTERNAL_PURPOSE_PREFIXES = ("harness.",)
 
 
@@ -204,6 +234,8 @@ def purpose_capability(purpose):
         return ModelProvider.Capability.STT
     if purpose in TTS_PURPOSES:
         return ModelProvider.Capability.TTS
+    if purpose in IMAGE_PURPOSES:
+        return ModelProvider.Capability.IMAGE
     if purpose.startswith(EXTERNAL_PURPOSE_PREFIXES):
         return None
     return ModelProvider.Capability.CHAT

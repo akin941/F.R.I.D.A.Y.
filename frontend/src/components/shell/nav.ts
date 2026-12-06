@@ -5,6 +5,7 @@ import {
   CalendarCheck,
   Gauge,
   Brain,
+  Image as ImageIcon,
   BookOpen,
   ListTodo,
   MonitorSmartphone,
@@ -72,6 +73,8 @@ export const NAV_GROUPS: NavGroup[] = [
       { href: "/knowledge", label: items.knowledge, icon: BookOpen },
       { href: "/tasks", label: items.tasks, icon: ListTodo },
       { href: "/today", label: items.today, icon: CalendarCheck },
+      // Phase 19 D7: generated images.
+      { href: "/media", label: items.media, icon: ImageIcon },
       { href: "/trash", label: items.trash, icon: Trash2 },
     ],
   },

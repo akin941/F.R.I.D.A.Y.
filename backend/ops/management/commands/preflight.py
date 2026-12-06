@@ -30,6 +30,12 @@ three-part opt-in; otherwise it is `WARN cost_probe  owner step: ...`.
 three-part opt-in -- whatever the row's locality -- and is listed in the
 same prompt; otherwise each slot is `WARN pool_call:...  owner step: ...`.
 
+`--image-calls` (Phase 19 D7) adds one owner-gated row per active, keyed
+cloud image row, `image_call:<row>`: one small pinned image (billed per
+image). It needs the same three-part opt-in and is listed in the same
+prompt; otherwise each row is `WARN image_call:...  owner step: ...`. Cloud
+image rows are never called by the default provider rows.
+
 Phase 6 branch 5: the summary (counts, overall status, failing check names
 -- never a detail string, which can name a host or an env var) is left in
 the shared cache under `HUD_PREFLIGHT_CACHE_KEY` for the HUD's health
@@ -54,6 +60,8 @@ _LABELS = {preflight.PASS: "PASS", preflight.FAIL: "FAIL", preflight.WARN: "WARN
 COST_PROBE_MARKER = "cost-probe:openrouter"
 # Phase 19 D6: the `--pool-calls` entry of the owner's allowed set.
 POOL_CALLS_MARKER = "pool-calls"
+# Phase 19 D7: the `--image-calls` entry of the owner's allowed set.
+IMAGE_CALLS_MARKER = "image-calls"
 
 
 class Command(BaseCommand):
@@ -84,12 +92,25 @@ class Command(BaseCommand):
             ),
         )
 
+        parser.add_argument(
+            "--image-calls",
+            action="store_true",
+            help=(
+                "Owner step (Phase 19 D7): one small pinned image per active cloud image row "
+                "(billed per image). Needs FRIDAY_OWNER_PROBE=1, a TTY and a typed yes "
+                "(make preflight-owner PREFLIGHT_ARGS=--image-calls)."
+            ),
+        )
+
     def handle(self, *args, **options):
         model_calls = not options["no_model_calls"]
         cost_probe = bool(options.get("cost_probe"))
         pool_calls = bool(options.get("pool_calls"))
+        image_calls = bool(options.get("image_calls"))
         allowed = (
-            self._owner_allowed_cloud_calls(cost_probe=cost_probe, pool_calls=pool_calls)
+            self._owner_allowed_cloud_calls(
+                cost_probe=cost_probe, pool_calls=pool_calls, image_calls=image_calls
+            )
             if model_calls
             else frozenset()
         )
@@ -112,6 +133,15 @@ class Command(BaseCommand):
                         "pool_calls", preflight.WARN, "skipped (--no-model-calls)"
                     )
                 )
+        if image_calls:
+            if model_calls:
+                results.extend(preflight.check_image_calls(allowed=IMAGE_CALLS_MARKER in allowed))
+            else:
+                results.append(
+                    preflight.CheckResult(
+                        "image_calls", preflight.WARN, "skipped (--no-model-calls)"
+                    )
+                )
         styles = {
             preflight.PASS: self.style.SUCCESS,
             preflight.FAIL: self.style.ERROR,
@@ -128,7 +158,7 @@ class Command(BaseCommand):
         if failed:
             raise SystemExit(1)
 
-    def _owner_allowed_cloud_calls(self, *, cost_probe=False, pool_calls=False):
+    def _owner_allowed_cloud_calls(self, *, cost_probe=False, pool_calls=False, image_calls=False):
         """The cloud rows the owner opted into for THIS run (a frozenset of
         provider names, plus `COST_PROBE_MARKER` when `--cost-probe` and
         `POOL_CALLS_MARKER` when `--pool-calls` was confirmed; empty =
@@ -139,7 +169,8 @@ class Command(BaseCommand):
         preflight`), another answer, end of input -- calls no cloud row."""
         rows = preflight.cloud_call_rows()
         pool_slots = preflight.pool_call_slots() if pool_calls else []
-        if not rows and not cost_probe and not pool_slots:
+        image_rows = preflight.image_call_rows() if image_calls else []
+        if not rows and not cost_probe and not pool_slots and not image_rows:
             return frozenset()
         if os.environ.get("FRIDAY_OWNER_PROBE", "") != "1":
             return frozenset()
@@ -168,6 +199,13 @@ class Command(BaseCommand):
                 # The env var NAME only -- never its value.
                 self.stdout.write(f"    {provider.name} slot {slot} ({env_name})")
             names.append(POOL_CALLS_MARKER)
+        if image_rows:
+            self.stdout.write(
+                "  image calls: one small image per cloud image row below (each billed per image):"
+            )
+            for row in image_rows:
+                self.stdout.write(f"    {row.name}  (model {row.model_id})")
+            names.append(IMAGE_CALLS_MARKER)
         self.stdout.write("Type yes to make these calls: ", ending="")
         self.stdout.flush()
         try:
