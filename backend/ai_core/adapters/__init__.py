@@ -23,6 +23,17 @@ def get_adapter(provider, *, connect_timeout=10, read_timeout=60):
     return adapter_cls(provider, connect_timeout=connect_timeout, read_timeout=read_timeout)
 
 
+def effective_max_output_tokens(provider, params):
+    """Phase 19 D4: the output cap the row's REAL adapter class would send
+    for `params` (None = no cap, worst case unknown). Built from the adapter
+    class directly, never through `get_adapter` (which tests replace with
+    mocks), so a reservation's estimate is the production rule."""
+    adapter_cls = _ADAPTERS.get(provider.provider_type)
+    if adapter_cls is None:
+        return None
+    return adapter_cls(provider).effective_max_output_tokens(dict(params or {}))
+
+
 __all__ = [
     "AdapterError",
     "AdapterResult",
@@ -30,5 +41,6 @@ __all__ = [
     "EmbedAdapterResult",
     "SynthesizeAdapterResult",
     "TranscribeAdapterResult",
+    "effective_max_output_tokens",
     "get_adapter",
 ]

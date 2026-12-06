@@ -185,6 +185,38 @@ _TEST_DATABASE_NAME = env("DJANGO_TEST_DATABASE_NAME", default="")
 if _TEST_DATABASE_NAME:
     DATABASES["default"]["TEST"] = {"NAME": _TEST_DATABASE_NAME}
 
+# Phase 19 D4 (ADR-023): the gateway's budget reservations run on their own
+# connection -- a second alias that is a COPY of `default`'s settings (same
+# database, user and host), so every write to a metered attempt row commits
+# independently of a caller's open transaction on `default`, and the
+# reserve step's advisory lock is released before the provider call. Under
+# test the alias MIRRORS `default` (no second test database: the
+# DJANGO_TEST_DATABASE_NAME name stays the only one), and
+# config/settings/test.py points AI_RESERVATION_DB_ALIAS back at `default`
+# for ordinary tests. Migrations never run on it (ai_core.db_router).
+# Settings modules that rebuild DATABASES (prod.py, eval.py) call
+# `with_reservation_alias()` again so the copy follows `default`.
+# Each web/worker thread making a metered call holds up to TWO Postgres
+# connections: size max_connections as workers x threads x 2 + headroom.
+AI_RESERVATION_DB_ALIAS = env("AI_RESERVATION_DB_ALIAS", default="ai_reservations")
+
+
+def with_reservation_alias(databases, alias="ai_reservations"):
+    """`databases` plus `alias` as an autocommit copy of `default` that
+    mirrors it under test. Returns the same dict (mutated)."""
+    if alias and alias != "default":
+        copy = {key: value for key, value in databases["default"].items() if key != "TEST"}
+        copy["OPTIONS"] = dict(databases["default"].get("OPTIONS") or {})
+        copy["AUTOCOMMIT"] = True
+        copy["ATOMIC_REQUESTS"] = False
+        copy["TEST"] = {"MIRROR": "default"}
+        databases[alias] = copy
+    return databases
+
+
+DATABASES = with_reservation_alias(DATABASES, AI_RESERVATION_DB_ALIAS)
+DATABASE_ROUTERS = ["ai_core.db_router.ReservationRouter"]
+
 DEFAULT_AUTO_FIELD = "django.db.models.BigAutoField"
 
 LANGUAGE_CODE = "en-us"
@@ -561,6 +593,16 @@ AI_TIMEOUT_CONNECT = env.int("AI_TIMEOUT_CONNECT", default=10)
 AI_TIMEOUT_READ = env.int("AI_TIMEOUT_READ", default=60)
 AI_MAX_RETRIES = env.int("AI_MAX_RETRIES", default=2)
 AI_RETRY_BACKOFF_SECONDS = env.float("AI_RETRY_BACKOFF_SECONDS", default=0.5)
+# Phase 19 D4 (ADR-023): a metered attempt row left `in_flight` this long
+# (a lost worker) is closed `lost` by the `ai-close-stale-attempts` beat
+# (every 5 min); preflight `ai_in_flight` FAILs on one older than
+# AI_IN_FLIGHT_ALERT_MINUTES (the beat is behind).
+AI_STALE_ATTEMPT_MINUTES = env.int("AI_STALE_ATTEMPT_MINUTES", default=20)
+AI_IN_FLIGHT_ALERT_MINUTES = env.int("AI_IN_FLIGHT_ALERT_MINUTES", default=60)
+# Phase 19 D10: the date (YYYY-MM-DD) preflight `ai_budget_overrun` counts
+# from -- the branch-1b merge date, set at the Phase 19 closeout. Empty =
+# not counting yet (the row WARNs).
+AI_BUDGET_OVERRUN_SINCE = env("AI_BUDGET_OVERRUN_SINCE", default="")
 # Tier routing map (phase 0 skeleton, MASTER_PLAN §J; full map Phase 5 D11,
 # docs/cost/token-optimization.md layer 4): purpose -> tier name
 # ("cheap"/"mid"/"strong", ai_core.ModelTier). A purpose's tier only

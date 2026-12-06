@@ -48,6 +48,11 @@ class ModelProviderAdmin(admin.ModelAdmin):
         "output_price_per_mtok",
         "price_per_audio_second",
         "price_per_mchar",
+        # Phase 19 D3/D4: owner-editable worst-case prices and output cap
+        # (help text: verify against the provider's current price list).
+        "ceiling_input_price_per_mtok",
+        "ceiling_output_price_per_mtok",
+        "max_output_tokens",
     ]
     list_filter = [
         "provider_type",

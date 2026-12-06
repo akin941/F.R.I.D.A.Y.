@@ -16,6 +16,15 @@ branch 1a):
   `context_report["compression"]`, so neither is multiplied by retries.
 - `latency_ms` on every row is the time from the call's start to the end
   of that attempt (the final row's figure is the whole call, as before).
+- Budgets hold across attempts (Phase 19 D3/D4, ADR-023): every METERED
+  attempt (an effectively cloud or priced row) is reserved at its worst-case
+  estimate before its adapter request -- its row committed `in_flight` on
+  the reservation alias (`ai_core.reservations`), checked against every
+  covering budget -- and closed there after the call; a refused or
+  unreservable candidate is skipped without a request. A metered
+  chat/embedding row with no price/ceiling (or no known output cap) never
+  serves a budgeted purpose. Unmetered (local, fake) attempts are written
+  on `default` after the call, as before.
 - Real API keys never touch the database, logs or error messages; a row
   names only the key slot (`context_report["key_slot"]`), never a value.
 - Fully mockable: tests patch `ai_core.gateway.get_adapter`.
@@ -46,9 +55,9 @@ from dataclasses import dataclass
 from decimal import Decimal
 
 from django.conf import settings
-from django.db import transaction
+from django.db import DatabaseError, transaction
 
-from ai_core import budgets, compression
+from ai_core import budgets, compression, metering, reservations
 from ai_core.adapters import AdapterError, get_adapter
 from ai_core.audio import wav_seconds_or_zero
 from ai_core.exceptions import BudgetExceeded, GatewayError, NoProviderAvailable
@@ -144,6 +153,13 @@ class _Call:
         "summary",
         "count",
         "last_row",
+        "last_row_db",
+        "capability",
+        "params",
+        "input_tokens",
+        "units",
+        "budgets",
+        "session",
     )
 
     def __init__(
@@ -161,10 +177,56 @@ class _Call:
         self.summary = []
         self.count = 0
         self.last_row = None
+        self.last_row_db = "default"
+        # Phase 19 D4: what a metered attempt's worst-case estimate needs.
+        self.capability = ModelProvider.Capability.CHAT
+        self.params = {}
+        self.input_tokens = 0
+        self.units = 0
+        self.budgets = []
+        self.session = ""
 
     def next_attempt(self):
         self.count += 1
         return self.count
+
+
+@dataclass
+class _Reservation:
+    """A metered attempt's committed `in_flight` row and its estimate."""
+
+    row: ModelUsage
+    estimate: Decimal
+
+
+class _AttemptSkipped(Exception):  # noqa: N818 -- control flow, never escapes the gateway
+    """A metered candidate the gateway did not send (Phase 19 D4): the
+    attempts-summary `entry`, and the budget `refusal` when a cap refused it
+    (else the reservation step itself was unavailable)."""
+
+    def __init__(self, entry, *, refusal=None):
+        self.entry = entry
+        self.refusal = refusal
+        super().__init__(entry.get("skipped", ""))
+
+
+class _Failure:
+    """Why no attempt of a call was served: the last adapter error, the
+    first budget refusal and whether a reservation was unavailable."""
+
+    __slots__ = ("last_error", "refusal", "unavailable")
+
+    def __init__(self):
+        self.last_error = None
+        self.refusal = None
+        self.unavailable = False
+
+    def skip(self, call, skipped):
+        call.summary.append(skipped.entry)
+        if skipped.refusal is not None:
+            self.refusal = self.refusal or skipped.refusal
+        else:
+            self.unavailable = True
 
 
 @dataclass
@@ -257,6 +319,12 @@ class InferenceGateway:
             base_report=self._base_report(context_report, personal_data, budget_session),
             on_usage=on_usage,
         )
+        self._prepare_metering(
+            call,
+            capability=ModelProvider.Capability.CHAT,
+            params=merged_params,
+            session=budget_session,
+        )
 
         self._enforce_budget(
             call,
@@ -270,6 +338,8 @@ class InferenceGateway:
             purpose=purpose,
             personal_data=personal_data,
             only_provider=only_provider,
+            skip_reason=self._skip_rule(call),
+            skipped=call.summary,
         )
         if not providers:
             raise self._no_provider_error(call, personal_data=personal_data)
@@ -283,6 +353,9 @@ class InferenceGateway:
             purpose, messages, model=providers[0].model_id, personal_data=personal_data
         )
         call.compression = compression_report
+        # Phase 19 D4: the worst-case input of every metered attempt is the
+        # messages actually sent (after compression).
+        call.input_tokens = metering.message_tokens(messages)
 
         if stream:
             return self._stream_generator(call, messages, providers, merged_params)
@@ -321,6 +394,10 @@ class InferenceGateway:
             base_report=base_report,
             on_usage=on_usage,
         )
+        self._prepare_metering(
+            call, capability=ModelProvider.Capability.EMBEDDING, params={}, session=budget_session
+        )
+        call.input_tokens = metering.estimate_tokens(texts)
 
         self._enforce_budget(
             call,
@@ -334,15 +411,23 @@ class InferenceGateway:
             purpose=purpose,
             personal_data=personal_data,
             only_provider=only_provider,
+            skip_reason=self._skip_rule(call),
+            skipped=call.summary,
         )
         if not providers:
             raise self._no_provider_error(call, personal_data=personal_data)
 
-        provider, result = self._attempt_loop(
+        provider, result, reservation = self._attempt_loop(
             call, providers, lambda adapter: adapter.embed(texts, purpose=purpose)
         )
         usage = self._record(
-            call, provider=provider, result=result, success=True, error_type="", is_final=True
+            call,
+            provider=provider,
+            result=result,
+            success=True,
+            error_type="",
+            is_final=True,
+            reservation=reservation,
         )
         return EmbeddingGatewayResult(vectors=result.vectors, usage=usage)
 
@@ -517,6 +602,8 @@ class InferenceGateway:
             base_report=base_report,
             on_usage=on_usage,
         )
+        self._prepare_metering(call, capability=capability, params={}, session=budget_session)
+        call.units = units
         self._enforce_budget(
             call,
             capability=capability,
@@ -535,7 +622,7 @@ class InferenceGateway:
         if not providers:
             raise self._no_provider_error(call, personal_data=True)
 
-        provider, result = self._attempt_loop(call, providers, adapter_call)
+        provider, result, reservation = self._attempt_loop(call, providers, adapter_call)
         cost, cost_source = self._audio_cost(provider, capability, result, units)
         usage = self._record(
             call,
@@ -544,6 +631,7 @@ class InferenceGateway:
             success=True,
             error_type="",
             is_final=True,
+            reservation=reservation,
             cost=cost,
             extra_report={
                 "audio_seconds": getattr(result, "audio_seconds", 0.0),
@@ -577,11 +665,14 @@ class InferenceGateway:
         return Decimal("0")
 
     @staticmethod
-    def _schedule_cost_correction(usage_id):
+    def _schedule_cost_correction(usage_id, using="default"):
         """A1/A3: the response carried no cost, so the row holds the
         configured-price estimate; a Celery task replaces it with the
         provider's generation-lookup figure once the transaction commits.
-        Best effort -- a broker outage leaves the estimate in place."""
+        Best effort -- a broker outage leaves the estimate in place.
+        `using`: the connection that wrote the row (Phase 19 D4: a metered
+        row is committed on the reservation alias, in autocommit, so the
+        task is enqueued at once rather than with the caller's commit)."""
 
         def enqueue():
             # Inside an unattended run (a proactive run, an approved flow)
@@ -597,7 +688,10 @@ class InferenceGateway:
             except Exception:  # noqa: BLE001 -- accounting already holds an estimate
                 logger.warning("ai_core: could not enqueue cost correction for usage %s", usage_id)
 
-        transaction.on_commit(enqueue)
+        if using == "default":
+            transaction.on_commit(enqueue)
+        else:
+            transaction.on_commit(enqueue, using=using)
 
     def has_eligible_provider(
         self, *, purpose, personal_data=False, capability=ModelProvider.Capability.CHAT
@@ -607,14 +701,158 @@ class InferenceGateway:
         including the `personal_data` filter -- but no LLM call is made and
         no `ModelUsage` row is written (nothing was attempted). A connector
         read that must not happen without an allowed provider asks this
-        first. Audio capabilities are always personal data (Phase 6 D5)."""
+        first. Audio capabilities are always personal data (Phase 6 D5).
+        Phase 19 D3: a metered row without a ceiling does not count for a
+        budgeted purpose (as in the call itself, with no caller params)."""
+        probe = _Call(
+            purpose=purpose,
+            actor=None,
+            workspace=None,
+            prompt_version=None,
+            started=0,
+            base_report={},
+            on_usage=None,
+        )
+        self._prepare_metering(probe, capability=capability, params={}, session="")
         return bool(
             self._select_providers(
                 capability=capability,
                 purpose=purpose,
                 personal_data=personal_data or capability in _AUDIO_CAPABILITIES,
+                skip_reason=self._skip_rule(probe),
             )
         )
+
+    # --- metering (Phase 19 D3/D4) ---
+
+    @staticmethod
+    def _prepare_metering(call, *, capability, params, session):
+        call.capability = capability
+        call.params = dict(params or {})
+        call.session = str(session or "")[:64]
+        call.budgets = budgets.budgets_for(call.purpose)
+
+    @staticmethod
+    def _skip_rule(call):
+        """For a purpose an active AIBudget covers: the D3 "no ceiling, no
+        budgeted call" filter (chat/embedding rows only; audio unchanged).
+        None when no budget covers the purpose."""
+        if not call.budgets or call.capability in _AUDIO_CAPABILITIES:
+            return None
+        return lambda provider: metering.unbudgetable_reason(
+            provider, capability=call.capability, params=call.params
+        )
+
+    def _attempt_estimate(self, call, provider):
+        """Worst-case USD of ONE attempt on `provider` (D4)."""
+        if call.capability in _AUDIO_CAPABILITIES:
+            return self._audio_unit_cost(provider, call.capability, call.units).quantize(
+                _COST_PRECISION
+            )
+        return metering.token_estimate(
+            provider,
+            capability=call.capability,
+            input_tokens=call.input_tokens,
+            params=call.params,
+        )
+
+    def _reserve(self, call, provider):
+        """D4: reserve a METERED attempt on the reservation alias before the
+        network -- its own committed `in_flight` row at its worst-case
+        estimate, checked against every covering budget (the call's earlier
+        attempts included: they are committed rows). Returns None for an
+        unmetered attempt (no lock; written on `default` after the call, as
+        before). Raises `_AttemptSkipped` when a cap refuses it
+        (`budget:<name>`) or the reservation step is unavailable
+        (`reservation` / `budget_unavailable`) -- that attempt is NOT sent."""
+        if not metering.is_metered(provider):
+            return None
+        estimate = self._attempt_estimate(call, provider)
+        attempt = call.count + 1
+        report = self._row_report(call, provider)
+        report["reserved_estimate_usd"] = str(estimate)
+        user = call.actor if getattr(call.actor, "is_authenticated", False) else None
+        fields = {
+            "workspace_id": getattr(call.workspace, "pk", None),
+            "user_id": getattr(user, "pk", None),
+            "provider_id": provider.pk,
+            "prompt_version_id": getattr(call.prompt_version, "pk", None),
+            "purpose": call.purpose,
+            "request_id": get_request_id() or "",
+            "backend": self.backend,
+            "routing_reason": getattr(provider, "_routing_reason", ""),
+            "context_report": report,
+            "call_id": call.call_id,
+            "attempt": attempt,
+        }
+        try:
+            row, refusal = reservations.reserve(
+                budget_rows=call.budgets, estimate=estimate, session=call.session, fields=fields
+            )
+        except reservations.ReservationUnavailable as exc:
+            raise _AttemptSkipped({"provider": provider.name, "skipped": exc.reason}) from exc
+        if refusal is not None:
+            raise _AttemptSkipped(
+                {"provider": provider.name, "skipped": f"budget:{refusal.budget}"},
+                refusal=refusal,
+            )
+        call.count = attempt
+        return _Reservation(row=row, estimate=estimate)
+
+    def _abandon(self, call, provider, reservation):
+        """An attempt interrupted by a BaseException (worker shutdown, a
+        soft time limit): close its reservation so it is not left
+        `in_flight` -- best effort; the stale-attempt beat is the backstop."""
+        if reservation is None:
+            return
+        try:
+            self._record(
+                call,
+                provider=provider,
+                result=None,
+                success=False,
+                error_type="unknown",
+                is_final=False,
+                reservation=reservation,
+            )
+        except Exception:  # noqa: BLE001 -- the original exception wins
+            logger.warning("ai_core: could not close an interrupted reservation")
+
+    def _raise_failure(self, call, failure):
+        """No attempt was served. With an attempt row, the last one becomes
+        final and the last adapter error is raised (as before). Without any
+        (every candidate was skipped before the network): one final row on
+        `default` -- `budget_exceeded` (a cap refused, `BudgetExceeded`) or
+        `reservation_unavailable` (fail closed, `GatewayError`)."""
+        if call.last_row is not None:
+            self._finalize_failure(call)
+            last_error = failure.last_error
+            raise GatewayError(
+                last_error.error_type if last_error else "unknown",
+                retryable=last_error.retryable if last_error else False,
+            )
+        if failure.refusal is not None:
+            refusal = failure.refusal
+            self._record(
+                call,
+                provider=None,
+                result=None,
+                success=False,
+                error_type="budget_exceeded",
+                is_final=True,
+                routing_reason=f"budget:{refusal.budget}:{refusal.window}"[:50],
+                extra_report={"budget": refusal.report()},
+            )
+            raise BudgetExceeded(refusal.budget, refusal.window)
+        self._record(
+            call,
+            provider=None,
+            result=None,
+            success=False,
+            error_type="reservation_unavailable",
+            is_final=True,
+        )
+        raise GatewayError("reservation_unavailable", retryable=True)
 
     # --- provider selection ---
 
@@ -690,6 +928,8 @@ class InferenceGateway:
         preferred="",
         preferred_reason="",
         only_provider=None,
+        skip_reason=None,
+        skipped=None,
     ):
         """Active providers of the given capability, by priority; fake only
         behind the flag, real ones only when their key env var is actually
@@ -718,12 +958,28 @@ class InferenceGateway:
         route can never widen the eligible set.
 
         `only_provider` (Phase 5 closeout): selection is pinned to that one
-        eligible row, with no fallback (reason "pinned")."""
+        eligible row, with no fallback (reason "pinned").
+
+        `skip_reason` (Phase 19 D3, budgeted purposes only): a row it names a
+        reason for (`no_ceiling`) is ineligible -- removed before every
+        ordering and the cut, pins included -- and listed in `skipped` as
+        `{"provider": name, "skipped": reason}` (the attempts summary)."""
         eligible = self._eligible_providers(capability=capability, personal_data=personal_data)
+        if only_provider is not None:
+            eligible = [p for p in eligible if p.name == only_provider]
+        if skip_reason is not None:
+            kept = []
+            for provider in eligible:
+                reason = skip_reason(provider)
+                if reason:
+                    if skipped is not None:
+                        skipped.append({"provider": provider.name, "skipped": reason})
+                else:
+                    kept.append(provider)
+            eligible = kept
         if only_provider is not None:
             # Phase 5 closeout pin (`manage.py preflight`): that one row or
             # nothing -- no route, tier or fallback can widen it.
-            eligible = [p for p in eligible if p.name == only_provider]
             for provider in eligible:
                 provider._routing_reason = "pinned"
             return eligible[:1]
@@ -768,39 +1024,52 @@ class InferenceGateway:
         """Try `adapter_call(adapter)` on each provider in order, each up to
         `max_retries + 1` times with backoff on retryable errors. Every
         failed adapter request is written at once as its own non-final
-        attempt row. Returns `(provider, result)` of the first success
-        (the caller writes that FINAL row); on total failure the last
-        attempt row is promoted to final and `GatewayError` is raised."""
-        last_error = None
+        attempt row. Returns `(provider, result, reservation)` of the first
+        success (the caller writes that FINAL row, onto the reservation's
+        row when the attempt was metered); on total failure
+        `_raise_failure` writes/promotes the final row and raises.
+
+        Phase 19 D4: before every METERED adapter request the attempt is
+        reserved (`_reserve`); a refused or unreservable candidate is
+        skipped without a request (`skipped:budget:<name>` /
+        `skipped:reservation` / `skipped:budget_unavailable`) and selection
+        moves to the next provider -- so a refused primary falls to a
+        fallback that is unmetered or fits."""
+        failure = _Failure()
         for provider in providers:
             adapter = self._adapter(provider)
             for attempt in range(1, self.max_retries + 2):
                 try:
+                    reservation = self._reserve(call, provider)
+                except _AttemptSkipped as skipped:
+                    failure.skip(call, skipped)
+                    break
+                try:
                     result = adapter_call(adapter)
                 except AdapterError as exc:
-                    self._record_failed_attempt(call, provider, attempt, exc)
-                    last_error = exc
+                    self._record_failed_attempt(call, provider, attempt, exc, reservation)
+                    failure.last_error = exc
                     if not exc.retryable:
                         break
                     time.sleep(self.backoff_seconds * attempt)
                     continue
                 except Exception:
                     exc = AdapterError("unknown", retryable=False)
-                    self._record_failed_attempt(call, provider, attempt, exc)
-                    last_error = exc
+                    self._record_failed_attempt(call, provider, attempt, exc, reservation)
+                    failure.last_error = exc
                     break
+                except BaseException:
+                    self._abandon(call, provider, reservation)
+                    raise
                 call.summary.append(self._attempt_entry(provider, attempt, None))
-                return provider, result
-        self._finalize_failure(call)
-        raise GatewayError(
-            last_error.error_type if last_error else "unknown",
-            retryable=last_error.retryable if last_error else False,
-        )
+                return provider, result, reservation
+        self._raise_failure(call, failure)
 
-    def _record_failed_attempt(self, call, provider, attempt, exc):
+    def _record_failed_attempt(self, call, provider, attempt, exc, reservation=None):
         """One failed adapter request: its summary entry and its own,
         non-final `ModelUsage` row (cost 0 -- nothing was served, and no
-        adapter error carries a provider-reported cost today)."""
+        adapter error carries a provider-reported cost today). A metered
+        attempt's reserved row is closed (its reservation released)."""
         call.summary.append(self._attempt_entry(provider, attempt, exc))
         self._record(
             call,
@@ -809,12 +1078,14 @@ class InferenceGateway:
             success=False,
             error_type=exc.error_type,
             is_final=False,
+            reservation=reservation,
         )
 
     def _finalize_failure(self, call):
         """Total failure: the call's LAST attempt row becomes its final row
         (D2) -- it gains the attempts summary and the compression block,
-        and `on_usage` sees it, exactly once."""
+        and `on_usage` sees it, exactly once. Saved on the connection that
+        wrote it (the reservation alias for a metered attempt, D4)."""
         usage = call.last_row
         report = dict(usage.context_report or {})
         report["attempts"] = list(call.summary)
@@ -822,7 +1093,10 @@ class InferenceGateway:
             report["compression"] = call.compression
         usage.context_report = report
         usage.is_final = True
-        usage.save(update_fields=["context_report", "is_final", "updated_at"])
+        usage.save(
+            using=call.last_row_db, update_fields=["context_report", "is_final", "updated_at"]
+        )
+        usage._state.db = "default"
         if call.on_usage is not None:
             call.on_usage(usage)
         return usage
@@ -830,13 +1104,19 @@ class InferenceGateway:
     # --- non-streaming path ---
 
     def _complete_sync(self, call, messages, providers, params):
-        provider, result = self._attempt_loop(
+        provider, result, reservation = self._attempt_loop(
             call,
             providers,
             lambda adapter: adapter.complete(messages, params, purpose=call.purpose),
         )
         usage = self._record(
-            call, provider=provider, result=result, success=True, error_type="", is_final=True
+            call,
+            provider=provider,
+            result=result,
+            success=True,
+            error_type="",
+            is_final=True,
+            reservation=reservation,
         )
         return GatewayResult(text=result.text, usage=usage, finish_reason=result.finish_reason)
 
@@ -844,17 +1124,26 @@ class InferenceGateway:
 
     def _stream_generator(self, call, messages, providers, params):
         provider_used = None
+        reservation = None
         gen = None
         first_chunk = None
         empty_result = None
-        last_error = None
+        failure = _Failure()
 
         # Acquire the first chunk with retry/fallback, one row per failed
         # attempt; once streaming has begun, errors are terminal (no
         # mid-stream retry) and land on the served attempt's final row.
+        # Phase 19 D4: each metered attempt is reserved first (as in
+        # `_attempt_loop`); the served attempt's reserved row is closed in
+        # the `finally` below -- success, error and client disconnect alike.
         for provider in providers:
             adapter = self._adapter(provider)
             for attempt in range(1, self.max_retries + 2):
+                try:
+                    attempt_reservation = self._reserve(call, provider)
+                except _AttemptSkipped as skipped:
+                    failure.skip(call, skipped)
+                    break
                 try:
                     candidate = adapter.stream(messages, params, purpose=call.purpose)
                     first_chunk = next(candidate)
@@ -862,32 +1151,33 @@ class InferenceGateway:
                     empty_result = stop.value
                     call.summary.append(self._attempt_entry(provider, attempt, None))
                     provider_used = provider
+                    reservation = attempt_reservation
                     break
                 except AdapterError as exc:
-                    self._record_failed_attempt(call, provider, attempt, exc)
-                    last_error = exc
+                    self._record_failed_attempt(call, provider, attempt, exc, attempt_reservation)
+                    failure.last_error = exc
                     if not exc.retryable:
                         break
                     time.sleep(self.backoff_seconds * attempt)
                     continue
                 except Exception:
                     exc = AdapterError("unknown", retryable=False)
-                    self._record_failed_attempt(call, provider, attempt, exc)
-                    last_error = exc
+                    self._record_failed_attempt(call, provider, attempt, exc, attempt_reservation)
+                    failure.last_error = exc
                     break
+                except BaseException:
+                    self._abandon(call, provider, attempt_reservation)
+                    raise
                 call.summary.append(self._attempt_entry(provider, attempt, None))
                 provider_used = provider
+                reservation = attempt_reservation
                 gen = candidate
                 break
             if provider_used:
                 break
 
         if provider_used is None:
-            self._finalize_failure(call)
-            raise GatewayError(
-                last_error.error_type if last_error else "unknown",
-                retryable=last_error.retryable if last_error else False,
-            )
+            self._raise_failure(call, failure)
 
         if gen is None:  # empty stream — still a success, still accounted
             self._record(
@@ -897,6 +1187,7 @@ class InferenceGateway:
                 success=True,
                 error_type="",
                 is_final=True,
+                reservation=reservation,
             )
             return
 
@@ -935,6 +1226,7 @@ class InferenceGateway:
                 # Interrupted stream: estimate what we managed to send.
                 extra_report={"usage_estimated": True} if result is None else None,
                 fallback_output_chars=streamed_chars,
+                reservation=reservation,
             )
 
     # --- accounting ---
@@ -986,6 +1278,17 @@ class InferenceGateway:
             "error_type": exc.error_type if exc else None,
         }
 
+    @staticmethod
+    def _row_report(call, provider):
+        """The context report every row of the call starts from: the
+        caller's context plus, for a provider attempt, its key slot (an
+        index, never a value) and its locality for this call."""
+        context_report = dict(call.base_report or {})
+        if provider is not None:
+            context_report["key_slot"] = 0
+            context_report["locality"] = metering.locality_of(provider)
+        return context_report
+
     def _record(
         self,
         call,
@@ -999,10 +1302,11 @@ class InferenceGateway:
         routing_reason="",
         cost=None,
         extra_report=None,
+        reservation=None,
     ):
         """The single in-process `ModelUsage` writer: one row per attempt
-        (Phase 19 D2). `cost` overrides the token-priced estimate (audio
-        rows, A3); `extra_report` adds keys to this row's context_report.
+        (Phase 19 D2). `cost` overrides the token-priced cost (audio rows,
+        A3); `extra_report` adds keys to this row's context_report.
 
         Every row of a call shares `call.call_id`, carries the caller's
         context (`call.base_report`: trace id, budget session, personal-data
@@ -1011,18 +1315,23 @@ class InferenceGateway:
         env var's value). A FINAL row also carries the attempts summary and
         the compression block and is passed to `on_usage`. A row whose
         response carried a `generation_id` keeps it, and a row priced from
-        configuration with one gets its own cost-correction task."""
+        configuration with one gets its own cost-correction task.
+
+        Phase 19 D3/D4: a METERED attempt's row already exists -- the
+        reservation committed it `in_flight` on the reservation alias -- so
+        its outcome is written onto that row, on the alias, in autocommit
+        (`reservations.close`), keeping `reserved_estimate_usd`; a cost above
+        the reservation (a provider-reported one) also keeps
+        `estimated_cost_before_correction`. A metered chat/embedding row
+        carries `cost_source`: `provider` (the response reported its cost)
+        or `configured_price`. Unmetered rows are created on `default`
+        after the call, exactly as before."""
         latency_ms = int((time.monotonic() - call.started) * 1000)
         input_tokens = result.input_tokens if result else 0
         output_tokens = result.output_tokens if result else 0
         if result is None and fallback_output_chars:
             output_tokens = max(1, fallback_output_chars // 4)
-        context_report = dict(call.base_report or {})
-        if provider is not None:
-            context_report["key_slot"] = 0
-            context_report["locality"] = getattr(
-                provider, "_effective_locality", None
-            ) or effective_locality(provider)
+        context_report = self._row_report(call, provider)
         if extra_report:
             context_report.update(extra_report)
         generation_id = (getattr(result, "generation_id", "") or "") if result is not None else ""
@@ -1034,40 +1343,79 @@ class InferenceGateway:
                 context_report["compression"] = call.compression
         if result is not None and result.usage_estimated:
             context_report["usage_estimated"] = True
+        if cost is None:
+            cost, cost_source = self._token_cost(provider, result, input_tokens, output_tokens)
+            if cost_source:
+                context_report["cost_source"] = cost_source
+        if reservation is not None:
+            context_report["reserved_estimate_usd"] = str(reservation.estimate)
+            if cost > reservation.estimate:
+                context_report["estimated_cost_before_correction"] = str(reservation.estimate)
 
-        user = call.actor if getattr(call.actor, "is_authenticated", False) else None
-        usage = ModelUsage.objects.create(
-            workspace=call.workspace,
-            user=user,
-            provider=provider,
-            prompt_version=call.prompt_version,
-            purpose=call.purpose,
-            request_id=get_request_id() or "",
-            backend=self.backend,
-            input_tokens=input_tokens,
-            output_tokens=output_tokens,
-            latency_ms=latency_ms,
-            success=success,
-            error_type=error_type or "",
-            routing_reason=(
+        values = {
+            "input_tokens": input_tokens,
+            "output_tokens": output_tokens,
+            "latency_ms": latency_ms,
+            "success": success,
+            "error_type": error_type or "",
+            "routing_reason": (
                 getattr(provider, "_routing_reason", "") if provider else routing_reason
             ),
-            estimated_cost=(
-                cost
-                if cost is not None
-                else self._estimate_cost(provider, input_tokens, output_tokens)
-            ),
-            context_report=context_report,
-            call_id=call.call_id,
-            attempt=call.next_attempt(),
-            is_final=is_final,
-        )
+            "estimated_cost": cost,
+            "context_report": context_report,
+            "is_final": is_final,
+        }
+        if reservation is not None:
+            usage = reservation.row
+            for field, value in values.items():
+                setattr(usage, field, value)
+            written_on = reservations.alias()
+            try:
+                reservations.close(usage, list(values))
+            except DatabaseError:
+                # The row stays `in_flight` at its estimate (conservative);
+                # the stale-attempt beat closes it `lost`. Never fail a call
+                # the provider already served over the accounting write.
+                logger.warning("ai_core: could not close reservation for usage %s", usage.pk)
+                usage._state.db = "default"
+        else:
+            user = call.actor if getattr(call.actor, "is_authenticated", False) else None
+            usage = ModelUsage.objects.create(
+                workspace=call.workspace,
+                user=user,
+                provider=provider,
+                prompt_version=call.prompt_version,
+                purpose=call.purpose,
+                request_id=get_request_id() or "",
+                backend=self.backend,
+                call_id=call.call_id,
+                attempt=call.next_attempt(),
+                **values,
+            )
+            written_on = "default"
         call.last_row = usage
+        call.last_row_db = written_on
         if context_report.get("cost_source") == "configured_price" and generation_id:
-            self._schedule_cost_correction(usage.pk)
+            self._schedule_cost_correction(usage.pk, using=written_on)
         if is_final and call.on_usage is not None:
             call.on_usage(usage)
         return usage
+
+    @classmethod
+    def _token_cost(cls, provider, result, input_tokens, output_tokens):
+        """`(cost, cost_source)` of a chat/embedding row. Unmetered rows:
+        the configured price (0 for local rows), no source -- as before.
+        A metered row that returned a result: the provider-reported cost
+        when present (`"provider"`), else the configured price
+        (`"configured_price"`, corrected later when a generation id came
+        back)."""
+        configured = cls._estimate_cost(provider, input_tokens, output_tokens)
+        if provider is None or result is None or not metering.is_metered(provider):
+            return configured, ""
+        reported = getattr(result, "reported_cost", None)
+        if isinstance(reported, Decimal):
+            return reported.quantize(_COST_PRECISION), "provider"
+        return configured, "configured_price"
 
     @staticmethod
     def _estimate_cost(provider, input_tokens, output_tokens):

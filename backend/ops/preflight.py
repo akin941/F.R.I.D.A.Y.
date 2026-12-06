@@ -158,6 +158,17 @@ row `channels_email_auth` (N4: an enabled email account whose last accepted
 mail carried no `Authentication-Results`, so its sender could not be
 verified; WARN).
 
+Phase 19 branch 1b (ADR-023 D3/D4/D10) adds `check_ai_spend` (read-only, no
+model call): `provider_pricing` (a metered chat/embedding row without a
+price/ceiling or output cap that serves a budgeted purpose FAILs with the
+upgrade table; placeholder prices WARN "verify"), `ai_budgets` (metered
+purposes no active budget covers; WARN), `ai_in_flight` (a reservation
+`in_flight` past AI_IN_FLIGHT_ALERT_MINUTES; FAIL) and `ai_budget_overrun`
+(the go/no-go grading from AI_BUDGET_OVERRUN_SINCE: FAIL "reservation",
+WARN "correction"). `--cost-probe` adds the owner-gated `cost_probe` row.
+`ops.preflight` reads `ModelUsage` here: `ai_in_flight` counts in-flight
+attempt rows; `ai_budget_overrun` sums every row (spend: all attempts).
+
 Rules this module keeps:
 
 - Provider calls go through the single door (ADR-003): one minimal
@@ -5289,6 +5300,327 @@ def check_agent_tools():
     ]
 
 
+# --- Phase 19 branch 1b: pricing, budgets, reservations (D3/D4/D10) --------
+
+FILL_CEILINGS_HINT = "run `manage.py seed_ai_defaults --fill-ceilings` or accept the reroute"
+# Pinned owner probes (`ops.preflight`) and external-CLI rows are not
+# routed purposes a budget should cover.
+_AI_BUDGETS_EXEMPT = {PREFLIGHT_PURPOSE}
+
+
+def _metered_token_rows():
+    """Active, keyed (or fake-enabled) chat/embedding rows that are metered
+    (effectively cloud, or priced), by capability, priority, name."""
+    from ai_core import metering
+    from ai_core.models import ModelProvider
+
+    rows = []
+    for provider in ModelProvider.objects.filter(
+        capability__in=[ModelProvider.Capability.CHAT, ModelProvider.Capability.EMBEDDING]
+    ).order_by("capability", "priority", "name"):
+        if _provider_skip_reason(provider):
+            continue
+        if metering.is_metered(provider):
+            rows.append(provider)
+    return rows
+
+
+def _check_provider_pricing():
+    """`provider_pricing` (D3/D4/D10). FAIL: an active, keyed, metered
+    chat/embedding row with no non-zero price and no ceiling, or (chat) an
+    unknown effective output cap, that serves a purpose an active budget
+    covers -- the D3 upgrade table (row -> budgeted purposes -> "run
+    `--fill-ceilings` or accept the reroute"); such a row is skipped for
+    those purposes. WARN: the same row reached only by unbudgeted purposes,
+    and rows still at the seeded placeholder prices ("verify")."""
+    from ai_core import metering, pricing_report
+
+    budgeted = pricing_report.budgeted_purposes()
+    results = []
+    for provider in _metered_token_rows():
+        name = f"provider_pricing:{provider.name}"
+        reason = metering.unbudgetable_reason(provider, capability=provider.capability)
+        if reason:
+            what = (
+                "no price and no ceiling"
+                if not metering.has_price_or_ceiling(provider)
+                else "unknown output cap (set max_output_tokens)"
+            )
+            served = pricing_report.purposes_served(provider, budgeted)
+            if served:
+                results.append(
+                    CheckResult(
+                        name,
+                        FAIL,
+                        f"{what}; budgeted purposes it serves (skipped for them): "
+                        f"{', '.join(served)} -- {FILL_CEILINGS_HINT}",
+                    )
+                )
+            else:
+                results.append(
+                    CheckResult(name, WARN, f"{what}; only unbudgeted purposes reach it")
+                )
+        elif metering.at_placeholder(provider):
+            results.append(
+                CheckResult(
+                    name,
+                    WARN,
+                    "seeded placeholder prices: verify against the provider's current price list",
+                )
+            )
+    if not results:
+        count = len(_metered_token_rows())
+        results.append(
+            CheckResult("provider_pricing", PASS, f"{count} metered row(s) priced or capped")
+        )
+    return results
+
+
+def _check_ai_budgets():
+    """`ai_budgets` (D10): every purpose a metered, eligible row could serve
+    is covered by an active AIBudget; else WARN listing the uncovered
+    purposes (their spend is metered but uncapped)."""
+    from ai_core import budgets, metering, pricing_report
+
+    purposes = sorted(metering.known_purposes() - _AI_BUDGETS_EXEMPT)
+    uncovered = set()
+    for provider in _metered_token_rows():
+        for purpose in pricing_report.purposes_served(provider, purposes):
+            if not budgets.budgets_for(purpose):
+                uncovered.add(purpose)
+    if uncovered:
+        return CheckResult(
+            "ai_budgets",
+            WARN,
+            f"metered purposes with no active budget: {', '.join(sorted(uncovered))}",
+        )
+    return CheckResult("ai_budgets", PASS, "every metered purpose is budgeted")
+
+
+def _stale_in_flight_count():
+    from datetime import timedelta
+
+    from django.utils import timezone
+
+    from ai_core.models import ModelUsage
+    from ai_core.reservations import IN_FLIGHT
+
+    minutes = getattr(settings, "AI_IN_FLIGHT_ALERT_MINUTES", 60)
+    cutoff = timezone.now() - timedelta(minutes=minutes)
+    return (
+        ModelUsage.objects.filter(error_type=IN_FLIGHT, created_at__lt=cutoff).count(),
+        minutes,
+    )
+
+
+def _check_ai_in_flight():
+    """`ai_in_flight` (D4): FAIL on any reservation still `in_flight` after
+    AI_IN_FLIGHT_ALERT_MINUTES (60) -- the stale-attempt beat (20 min) is
+    behind or not running."""
+    stale, minutes = _stale_in_flight_count()
+    if stale:
+        return CheckResult(
+            "ai_in_flight",
+            FAIL,
+            f"{stale} reservation(s) in flight for over {minutes} min: "
+            "is the ai-close-stale-attempts beat running?",
+        )
+    return CheckResult("ai_in_flight", PASS, f"no reservation older than {minutes} min")
+
+
+def _month_start(day):
+    return day.replace(day=1)
+
+
+def _previous_month_start(day):
+    from datetime import timedelta
+
+    first = _month_start(day)
+    return (first - timedelta(days=1)).replace(day=1)
+
+
+def grade_budget_overrun(rows, budget_rows, *, since, today):
+    """Grade every daily/monthly window of every budget in the current and
+    the previous calendar month (from `since`). `rows`: dicts with `day`
+    (local date), `purpose`, `cost` (Decimal, the written cost), `reserved`
+    (reservation-time estimate or None), `before` (pre-correction figure or
+    None) and `error_type`. Returns `(fails, warns)` lists of strings.
+
+    A row's reservation-time figure is its cost capped at its estimate
+    (`reserved_estimate_usd` for metered rows, else the pre-correction
+    figure, else the written cost): the reservation guarantees the sum of
+    those stays within each limit, so a window over the limit on that sum
+    is a FAIL "reservation"; a window over the limit only on written costs
+    (a reported or corrected cost above its estimate) is a WARN
+    "correction". A `lost` row counts at its estimate in both sums and is
+    never a correction."""
+    from decimal import Decimal
+
+    start = max(_previous_month_start(today), since)
+    fails, warns = [], []
+    for budget in budget_rows:
+        purposes = set(budget.purposes or [])
+        mine = [r for r in rows if r["purpose"] in purposes and r["day"] >= start]
+        windows = []
+        if budget.daily_limit_usd is not None:
+            days = sorted({r["day"] for r in mine})
+            windows += [("daily", d.isoformat(), budget.daily_limit_usd, {d}) for d in days]
+        if budget.monthly_limit_usd is not None:
+            months = sorted({_month_start(r["day"]) for r in mine})
+            windows += [
+                ("monthly", m.strftime("%Y-%m"), budget.monthly_limit_usd, m) for m in months
+            ]
+        for window, label, limit, key in windows:
+            if window == "daily":
+                members = [r for r in mine if r["day"] in key]
+            else:
+                members = [r for r in mine if _month_start(r["day"]) == key]
+            written = sum((r["cost"] for r in members), Decimal("0"))
+            capped = Decimal("0")
+            for r in members:
+                estimate = r["reserved"] if r["reserved"] is not None else r["before"]
+                if r["error_type"] == "lost" or estimate is None:
+                    capped += r["cost"]
+                else:
+                    capped += min(r["cost"], estimate)
+            if capped > limit:
+                fails.append(
+                    f"{budget.name} {window} {label}: {capped:f} > {limit:f} (reservation)"
+                )
+            elif written > limit:
+                warns.append(
+                    f"{budget.name} {window} {label}: {written:f} > {limit:f} "
+                    f"(correction, +{written - limit:f})"
+                )
+    return fails, warns
+
+
+def _overrun_rows(start):
+    from decimal import Decimal, InvalidOperation
+
+    from django.db.models.fields.json import KeyTextTransform
+    from django.utils import timezone
+
+    from ai_core.models import ModelUsage
+
+    def _decimal(value):
+        if value in (None, ""):
+            return None
+        try:
+            return Decimal(str(value))
+        except InvalidOperation:
+            return None
+
+    rows = []
+    for row in (
+        ModelUsage.objects.filter(created_at__gte=start)
+        .annotate(
+            reserved=KeyTextTransform("reserved_estimate_usd", "context_report"),
+            before=KeyTextTransform("estimated_cost_before_correction", "context_report"),
+        )
+        .values("created_at", "purpose", "estimated_cost", "error_type", "reserved", "before")
+        .iterator()
+    ):
+        rows.append(
+            {
+                "day": timezone.localtime(row["created_at"]).date(),
+                "purpose": row["purpose"],
+                "cost": row["estimated_cost"] or Decimal("0"),
+                "reserved": _decimal(row["reserved"]),
+                "before": _decimal(row["before"]),
+                "error_type": row["error_type"],
+            }
+        )
+    return rows
+
+
+def _check_ai_budget_overrun():
+    """`ai_budget_overrun` (D10, the go/no-go): counted from
+    `AI_BUDGET_OVERRUN_SINCE` (the 1b merge date, set at the closeout);
+    WARN while unset. FAIL "reservation" / WARN "correction" per
+    `grade_budget_overrun`; also FAIL on a stale `in_flight` row."""
+    from datetime import date, datetime
+
+    from django.utils import timezone
+
+    from ai_core.models import AIBudget
+
+    raw = str(getattr(settings, "AI_BUDGET_OVERRUN_SINCE", "") or "").strip()
+    if not raw:
+        return CheckResult(
+            "ai_budget_overrun", WARN, "AI_BUDGET_OVERRUN_SINCE not set (set at the closeout)"
+        )
+    try:
+        since = date.fromisoformat(raw)
+    except ValueError:
+        return CheckResult("ai_budget_overrun", FAIL, "AI_BUDGET_OVERRUN_SINCE is not YYYY-MM-DD")
+    today = timezone.localdate()
+    start_day = max(_previous_month_start(today), since)
+    start = timezone.make_aware(datetime.combine(start_day, datetime.min.time()))
+    fails, warns = grade_budget_overrun(
+        _overrun_rows(start),
+        list(AIBudget.objects.filter(is_active=True).order_by("name")),
+        since=since,
+        today=today,
+    )
+    stale, minutes = _stale_in_flight_count()
+    if stale:
+        fails.append(f"{stale} in-flight row(s) older than {minutes} min")
+    if fails:
+        return CheckResult("ai_budget_overrun", FAIL, "; ".join(fails + warns))
+    if warns:
+        return CheckResult("ai_budget_overrun", WARN, "; ".join(warns))
+    return CheckResult(
+        "ai_budget_overrun", PASS, f"no window over its limit since {since.isoformat()}"
+    )
+
+
+def check_ai_spend():
+    """Phase 19 branch 1b (D3/D4/D10), read-only (no model call, nothing
+    written): `provider_pricing`, `ai_budgets`, `ai_in_flight`,
+    `ai_budget_overrun`. Details carry row names, purposes, budget names
+    and amounts -- never a key or content."""
+    return [
+        *_guarded_rows("provider_pricing", _check_provider_pricing),
+        _guarded("ai_budgets", _check_ai_budgets),
+        _guarded("ai_in_flight", _check_ai_in_flight),
+        _guarded("ai_budget_overrun", _check_ai_budget_overrun),
+    ]
+
+
+COST_PROBE_PROVIDER = "openrouter"
+
+
+def check_cost_probe(*, allowed):
+    """`cost_probe` (D3, owner step `--cost-probe`): ONE tiny pinned call to
+    the `openrouter` row, reporting only whether the response carried a cost
+    field (the final row's `cost_source == "provider"`). Runs only when the
+    owner opted in (`allowed`, decided in `Command.handle`); otherwise WARN
+    owner step and nothing is called."""
+    from ai_core.models import ModelProvider
+
+    provider = ModelProvider.objects.filter(name=COST_PROBE_PROVIDER).first()
+    if provider is None or _provider_call_skip(provider):
+        return CheckResult("cost_probe", WARN, f"{COST_PROBE_PROVIDER} row not configured")
+    if not allowed:
+        return CheckResult("cost_probe", WARN, OWNER_STEP_SKIPPED)
+    try:
+        result = gateway_factory().complete(
+            PREFLIGHT_PURPOSE,
+            PREFLIGHT_MESSAGES,
+            params=dict(PREFLIGHT_PARAMS),
+            only_provider=provider.name,
+        )
+    except Exception as exc:
+        return CheckResult("cost_probe", FAIL, f"call failed: {_error_label(exc)}")
+    source = (result.usage.context_report or {}).get("cost_source", "")
+    if source == "provider":
+        return CheckResult("cost_probe", PASS, "response carried a cost field (usage.cost)")
+    return CheckResult(
+        "cost_probe", WARN, "no cost field in the response: configured price + lookup used"
+    )
+
+
 CHECKS = (
     ("web", check_web),
     ("bff", check_bff),
@@ -5297,6 +5629,7 @@ CHECKS = (
     ("redis", check_redis),
     ("celery", check_celery),
     ("providers", check_providers),
+    ("ai_spend", check_ai_spend),
     ("mcp_pins", check_mcp_pins),
     ("frontend_build", check_frontend_build),
     ("browser_secrets", check_browser_secrets),

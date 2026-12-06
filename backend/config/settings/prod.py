@@ -18,7 +18,13 @@ is served directly over HTTPS.
 from django.core.exceptions import ImproperlyConfigured
 
 from .base import *  # noqa: F403
-from .base import DEV_FALLBACK_SECRET_KEY, env, redis_cache_location
+from .base import (
+    AI_RESERVATION_DB_ALIAS,
+    DEV_FALLBACK_SECRET_KEY,
+    env,
+    redis_cache_location,
+    with_reservation_alias,
+)
 
 
 def _required(name):
@@ -34,7 +40,9 @@ SECRET_KEY = _required("DJANGO_SECRET_KEY")
 if SECRET_KEY == DEV_FALLBACK_SECRET_KEY:
     raise ImproperlyConfigured("DJANGO_SECRET_KEY must not be the development fallback.")
 
-DATABASES = {"default": env.db_url_config(_required("DATABASE_URL"))}
+DATABASES = with_reservation_alias(
+    {"default": env.db_url_config(_required("DATABASE_URL"))}, AI_RESERVATION_DB_ALIAS
+)
 
 ALLOWED_HOSTS = [host.strip() for host in _required("DJANGO_ALLOWED_HOSTS").split(",")]
 ALLOWED_HOSTS = [host for host in ALLOWED_HOSTS if host]

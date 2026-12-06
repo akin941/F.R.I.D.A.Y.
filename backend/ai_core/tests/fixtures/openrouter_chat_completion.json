@@ -1,0 +1,35 @@
+{
+  "_fixture": {
+    "what": "Hand-written OpenRouter chat completion response (non-streaming), Phase 19 branch 1b. Not a captured live response.",
+    "source": "https://openrouter.ai/docs/use-cases/usage-accounting",
+    "read_on": "2026-12-06",
+    "notes": [
+      "The page documents the usage object as: prompt_tokens, completion_tokens, total_tokens, cost (number, credits = USD), cost_details.upstream_inference_cost, prompt_tokens_details.cached_tokens / cache_write_tokens / audio_tokens, completion_tokens_details.reasoning_tokens; usage is always included (usage.include is deprecated).",
+      "The response id is the key for GET /api/v1/generation?id=; the page does not spell out its format. The gen- prefix used here (and required by the adapter before it records an id as a lookup key) is the owner's to confirm with `manage.py preflight --cost-probe`; fixtures are updated from that result in a later, separately reviewed commit.",
+      "Unknown keys (this _fixture block included) must be ignored by the parser."
+    ]
+  },
+  "id": "gen-1765000000-AbCdEfGhIjKlMnOp",
+  "provider": "SomeUpstream",
+  "model": "openrouter/auto",
+  "object": "chat.completion",
+  "created": 1765000000,
+  "choices": [
+    {
+      "index": 0,
+      "finish_reason": "stop",
+      "native_finish_reason": "stop",
+      "message": {"role": "assistant", "content": "ok", "refusal": null}
+    }
+  ],
+  "usage": {
+    "prompt_tokens": 12,
+    "completion_tokens": 3,
+    "total_tokens": 15,
+    "cost": 0.0000435,
+    "is_byok": false,
+    "prompt_tokens_details": {"cached_tokens": 0, "cache_write_tokens": 0, "audio_tokens": 0},
+    "cost_details": {"upstream_inference_cost": null},
+    "completion_tokens_details": {"reasoning_tokens": 0}
+  }
+}

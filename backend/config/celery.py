@@ -287,6 +287,13 @@ _BEAT_SCHEDULE = {
         "task": "flows.tasks.prune",
         "schedule": 24 * 60 * 60.0,
     },
+    # Phase 19 D4 (ADR-023): metered attempt rows left `in_flight` by a lost
+    # worker (older than AI_STALE_ATTEMPT_MINUTES) become `lost`, keeping
+    # their reserved estimate. No model call.
+    "ai-close-stale-attempts": {
+        "task": "ai_core.tasks.close_stale_attempts",
+        "schedule": 5 * 60.0,
+    },
     # Phase 12 D5: read/dismissed notices past PROACTIVE_NOTICE_RETENTION_DAYS.
     "proactive-notice-prune": {
         "task": "proactive.tasks.prune",

@@ -14,6 +14,12 @@ upgrades, and the later move to a VPS.
 > failure). A step below that needs a cloud row's PASS runs
 > `make preflight-owner` (owner only, on a terminal: `FRIDAY_OWNER_PROBE=1`
 > plus a typed `yes`).
+>
+> **Phase 19 branch 1b:** before deploying it, run the owner step in
+> `docs/runbooks/mac-session-handoff.md` § A3b (`seed_ai_defaults
+> --fill-ceilings --dry-run`, then fill and verify or accept the reroute),
+> and size Postgres `max_connections` for two connections per web/worker
+> thread (the `ai_reservations` alias).
 
 **What the repo ships (Phase 13 branch 7, `feat/p13-home-server-ops`,
 2026-11-26).** The stack (`deploy/docker/compose.yml` + `compose.daily.yml`)

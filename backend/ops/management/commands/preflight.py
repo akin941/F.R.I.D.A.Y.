@@ -19,6 +19,11 @@ provider:<name>  owner step: cloud call skipped` and nothing is called.
 defaults for every other caller. Agents and CI run `make preflight` /
 `--no-model-calls` only.
 
+`--cost-probe` (Phase 19 D3) adds one more owner-gated row, `cost_probe`:
+one tiny pinned call to the `openrouter` row reporting only whether its
+response carried a cost field. It joins the same prompt and the same
+three-part opt-in; otherwise it is `WARN cost_probe  owner step: ...`.
+
 Phase 6 branch 5: the summary (counts, overall status, failing check names
 -- never a detail string, which can name a host or an env var) is left in
 the shared cache under `HUD_PREFLIGHT_CACHE_KEY` for the HUD's health
@@ -38,6 +43,9 @@ from ops import preflight
 logger = logging.getLogger(__name__)
 
 _LABELS = {preflight.PASS: "PASS", preflight.FAIL: "FAIL", preflight.WARN: "WARN"}
+# Phase 19 D3: the `--cost-probe` entry of the owner's allowed set (never a
+# provider name: those have no colon).
+COST_PROBE_MARKER = "cost-probe:openrouter"
 
 
 class Command(BaseCommand):
@@ -49,11 +57,32 @@ class Command(BaseCommand):
             action="store_true",
             help="Skip the one minimal gateway call per provider (no ModelUsage rows).",
         )
+        parser.add_argument(
+            "--cost-probe",
+            action="store_true",
+            help=(
+                "Owner step (Phase 19 D3): one tiny pinned call to the openrouter row, "
+                "reporting only whether a cost field came back. Needs FRIDAY_OWNER_PROBE=1, "
+                "a TTY and a typed yes (make preflight-owner PREFLIGHT_ARGS=--cost-probe)."
+            ),
+        )
 
     def handle(self, *args, **options):
         model_calls = not options["no_model_calls"]
-        allowed = self._owner_allowed_cloud_calls() if model_calls else frozenset()
+        cost_probe = bool(options.get("cost_probe"))
+        allowed = (
+            self._owner_allowed_cloud_calls(cost_probe=cost_probe) if model_calls else frozenset()
+        )
         results = preflight.run_preflight(model_calls=model_calls, allow_cloud_calls=allowed)
+        if cost_probe:
+            if model_calls:
+                results.append(preflight.check_cost_probe(allowed=COST_PROBE_MARKER in allowed))
+            else:
+                results.append(
+                    preflight.CheckResult(
+                        "cost_probe", preflight.WARN, "skipped (--no-model-calls)"
+                    )
+                )
         styles = {
             preflight.PASS: self.style.SUCCESS,
             preflight.FAIL: self.style.ERROR,
@@ -70,15 +99,16 @@ class Command(BaseCommand):
         if failed:
             raise SystemExit(1)
 
-    def _owner_allowed_cloud_calls(self):
+    def _owner_allowed_cloud_calls(self, *, cost_probe=False):
         """The cloud rows the owner opted into for THIS run (a frozenset of
-        provider names; empty = none). All three must hold: the
+        provider names, plus `COST_PROBE_MARKER` when `--cost-probe` was
+        confirmed; empty = none). All three must hold: the
         `FRIDAY_OWNER_PROBE=1` env var, an interactive TTY on stdin, and a
         literal `yes` to a prompt naming every row and the possible cost.
         Anything else -- no variable, no TTY (CI, an agent, `make
         preflight`), another answer, end of input -- calls no cloud row."""
         rows = preflight.cloud_call_rows()
-        if not rows:
+        if not rows and not cost_probe:
             return frozenset()
         if os.environ.get("FRIDAY_OWNER_PROBE", "") != "1":
             return frozenset()
@@ -93,6 +123,12 @@ class Command(BaseCommand):
         )
         for row in rows:
             self.stdout.write(f"  {row.name}  ({row.capability}, model {row.model_id})")
+        if cost_probe:
+            self.stdout.write(
+                f"  cost probe: one more tiny call to {preflight.COST_PROBE_PROVIDER} "
+                "(reports only whether a cost field came back)"
+            )
+            names.append(COST_PROBE_MARKER)
         self.stdout.write("Type yes to make these calls: ", ending="")
         self.stdout.flush()
         try:
