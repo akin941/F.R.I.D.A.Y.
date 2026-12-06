@@ -3,7 +3,9 @@
 Status: written 2026-12-06 after Phase 18 closed on `integ/phase-13`
 (`docs/research/2026-12-friday-v2-plan.md` §D Phase 19); revised the same
 day after an independent review (REVISE: 7 major, 9 minor; baseline
-confirmed). Integration branch: `integ/phase-13`. Not started; every branch
+confirmed) and again after its re-review (REVISE: the reservation
+connection design, the test-database wiring, the upgrade path for existing
+rows and an airtight no-live-calls rule). Integration branch: `integ/phase-13`. Not started; every branch
 below is reviewed by an independent Sonnet reviewer (APPROVE) before it
 merges. Everything stays on this Mac: no new sidecar is required, no new
 published port, no new listener. A local image server, if the owner runs
@@ -22,6 +24,32 @@ to the configured/ceiling price). Live confirmation is an **owner step**
 (`manage.py preflight --cost-probe`, `--image-calls`, or a documented
 manual `curl`) whose result is recorded in the runbook; fixtures are
 updated from it in a later, separately reviewed commit.
+
+This is made airtight in branch 1a, not left to discipline:
+- **Preflight model calls become owner opt-in.** Today `manage.py
+  preflight` makes one real pinned gateway call per configured provider
+  unless `--no-model-calls` is passed (`ops/management/commands/
+  preflight.py:34`, `:40`; `check_providers` `ops/preflight.py:493`).
+  After 1a, model calls (and every new probe flag: `--cost-probe`,
+  `--image-calls`, `--pool-calls`) run only when `FRIDAY_OWNER_PROBE=1` is
+  set **and** the command runs on an interactive TTY and the owner types
+  `yes` to a prompt naming the rows and the possible cost; otherwise each
+  such row prints `WARN owner step: model calls skipped` and nothing is
+  called. `--no-model-calls` stays accepted (now the default). Agents and
+  CI always run preflight with model calls off; the runbook says so.
+- **A test-suite network guard.** An autouse fixture in
+  `backend/conftest.py` (a `socket.socket.connect`/`getaddrinfo` patch;
+  `pytest-socket` only if its licence and pin pass review) refuses every
+  non-loopback connection, so a missing mock fails the test instead of
+  reaching a provider. Today there are only per-service guards (e.g.
+  `_no_telegram_network`, `backend/conftest.py:21`). Postgres and Redis on
+  loopback/compose service names stay allowed by an explicit allowlist of
+  the configured hosts.
+- **Tests run without provider keys.** The same autouse fixture unsets
+  every provider key env var named by a `ModelProvider` row or matching
+  the D6 key-name rule (`monkeypatch.delenv`), so a real key on a
+  developer machine can never be read by a test; tests that need a key set
+  a fake value explicitly.
 
 ## Goal
 Make the single gateway door sturdier and more honest without widening it:
@@ -159,8 +187,10 @@ can pick and preview.
   today; only named purposes (audio, learning, skills, flows, …) are. A
   refusal is one row `error_type="budget_exceeded"`,
   `routing_reason="budget:<name>:<window>"`. There is no weekly window.
-  `DATABASES` has one alias, `default` (`base.py:181`); no
-  `ATOMIC_REQUESTS`.
+  `DATABASES` has one alias, `default` (`base.py:181`), whose test
+  database name comes from `DJANGO_TEST_DATABASE_NAME` (`:184`–`:186`) so
+  parallel worktree runs do not collide; `config/settings/test.py` is the
+  test settings module; no `ATOMIC_REQUESTS`.
 - **Personal data and fail-closed routing.** `complete(...,
   personal_data=True)` keeps only `personal_data_allowed` rows, primary
   **and** fallback, and fails closed with `NoProviderAvailable` +
@@ -279,7 +309,7 @@ existing one. Each branch adds its contracts; the reviewer runs
   |---|---|---|
   | `ai_core.budgets.spent` | all | attempt cost is real spend; `in_flight` estimates count (D4) |
   | `hud.cost_section` | calls / failed: `is_final`; tokens, cost: all | `local_only` from locality (below) |
-  | `hud._provider_status` | all attempt rows | `_NOT_PROVIDER_FAILURES` gains `in_flight`, `lost`, `invalid_output`, `budget_exceeded` stays; a failing primary is visible even when the fallback served |
+  | `hud._provider_status` | all attempt rows | `_NOT_PROVIDER_FAILURES` gains `in_flight`, `lost` (a lost worker says nothing about the provider), `reservation_unavailable` and `invalid_output`; `budget_exceeded` stays; a failing primary is visible even when the fallback served |
   | `hud` usage rows (`:340`) | per the same split | |
   | `voice.usage_receipt` | calls, failed calls, per-purpose counts: `is_final`; tokens, cost: all; `audio_seconds`: `is_final` only | an audio fallback must not double the seconds |
   | `memory.evals.runner.db_month_spend`, `run_spend` | all | cost |
@@ -305,7 +335,11 @@ existing one. Each branch adds its contracts; the reviewer runs
   the host passes the loopback rule). Because `base_url` stays
   admin-editable, the rule is **re-checked at selection time**: a row
   marked `local` whose current host fails it is treated as `cloud` for
-  that call, and preflight `routing_chains` FAILs on it.
+  that call, and preflight `routing_chains` FAILs on it. One function,
+  `ai_core.routing.effective_locality(provider)`, implements the rule and
+  is used everywhere: normal selection, `only_provider` pins (preflight
+  included), the backfill, `set_provider_locality` and the preflight rows
+  — no second copy of the loopback check.
 - `hud.cost_section.local_only` becomes "no final row today served by a
   row that is (effectively) cloud" — locality, not cost.
 - **Metered.** A row is *metered* when `locality == cloud` **or**
@@ -324,13 +358,37 @@ existing one. Each branch adds its contracts; the reviewer runs
   budgeted purposes it would serve. Unbudgeted purposes (plain `chat`
   today) are unaffected, so nothing breaks silently; the owner either adds
   a ceiling or a budget.
+- **Upgrade path for existing rows (owner step before deploying 1b).**
+  The rows already on the Mac (`openai-primary`, `nvidia-nim`, `deepseek`,
+  `openrouter`, any owner-added cloud row) are unpriced with no ceiling,
+  so on the day 1b merges they would silently stop serving budgeted
+  purposes and those calls would reroute (to local rows, or fail closed).
+  Branch 1b therefore ships:
+  - `manage.py seed_ai_defaults --fill-ceilings [--dry-run]`: opt-in, for
+    each active cloud row with no price and no ceiling, prints the
+    budgeted purposes it currently serves (from the budgets, tiers and
+    eligibility) and, without `--dry-run`, writes the seed's documented
+    placeholder ceiling (and `max_output_tokens` for OpenAI-compatible
+    rows) — never touching a row that already has a price or ceiling;
+    audited `ai_core.provider_ceilings_filled` (row names, values).
+  - preflight `provider_pricing` lists the same row → budgeted-purposes
+    table with "run `seed_ai_defaults --fill-ceilings` or accept the
+    reroute" until the owner acts.
+  - The runbook's **"before deploying 1b"** step: run `--fill-ceilings
+    --dry-run`, then either run it (and verify the values) or record that
+    the listed purposes may reroute. The 1b PR description repeats the
+    step; merging 1b to the owner's running install waits for it.
 - **Reported cost.** The chat adapter parses OpenRouter's reported cost
   and generation id when present (`AdapterResult.reported_cost` /
   `generation_id`, the audio fields' pattern) from a hand-written fixture
   of the documented response shape (fixture header: doc URL + date read);
   absent or malformed → configured price, row marked
   `cost_source="configured_price"`; `correct_usage_cost` also corrects
-  chat rows. The owner confirms the live shape with `manage.py preflight
+  chat rows. Every row whose cost changes after it was first written —
+  chat, embedding, audio, image; by a reported cost above the reservation
+  or by a lookup correction — keeps `context_report["estimated_cost_
+  before_correction"]` (today written for audio corrections only,
+  `ai_core/tasks.py:51`) next to `reserved_estimate_usd` (D4). The owner confirms the live shape with `manage.py preflight
   --cost-probe` (one tiny pinned call to the `openrouter` row, prints only
   whether a cost field came back) and records it in the runbook.
 - **Seeded placeholder prices** are added for the seeded cloud chat rows
@@ -358,27 +416,69 @@ existing one. Each branch adds its contracts; the reviewer runs
   is treated like a row with no ceiling (ineligible for budgeted purposes,
   `provider_pricing` FAIL). Images: ceiling per image × n (D7). Audio:
   unchanged (`_audio_unit_cost`).
-- **Reservation, committed before the network.** For a metered attempt
-  only, the gateway runs a short `transaction.atomic()` on a **dedicated
-  database alias** `ai_reservations` (same database, its own connection,
-  added to `DATABASES` by branch 1b; tests configure it too) so the
-  reservation commits even when the caller is itself inside an atomic
-  block on `default`. Inside it: a transaction-scoped Postgres advisory
-  lock per covering budget (sorted by name, no deadlock), re-read spend,
-  insert the attempt row with `estimated_cost = estimate`,
-  `success=False`, `error_type="in_flight"`, commit — the lock is released
-  at that commit, **never held across the provider call**. After the call
-  the same row is updated (real tokens/cost/outcome, `is_final` as
-  appropriate) on `default`. Streaming: the reserved row is closed in a
-  `finally` — success, error, and `GeneratorExit` (client disconnect,
-  `error_type="client_disconnect"` as today) alike. Unmetered (local,
-  fake) attempts take no lock and are written after the call, as today —
-  the local hot path does not change.
+- **Reservation connection.** `settings.AI_RESERVATION_DB_ALIAS`
+  (default `ai_reservations`) names a second alias that is a copy of
+  `default`'s settings (same database, user and host; its own
+  connection), built in `base.py` from `DATABASES["default"]` with
+  `TEST = {"MIRROR": "default"}` — so the test runner creates **no second
+  test database** (the `DJANGO_TEST_DATABASE_NAME` name stays the only
+  one; parallel worktree runs cannot collide) — and
+  `AUTOCOMMIT = True`, `CONN_MAX_AGE` as `default`. Migrations run on
+  `default` only (a router returns `allow_migrate=False` for the alias).
+  `config/settings/test.py` sets `AI_RESERVATION_DB_ALIAS = "default"`,
+  so ordinary tests keep today's single-connection behaviour (fixture rows
+  inside the test transaction stay visible, no Django `databases`
+  restriction trips); only the dedicated tests below switch it back to the
+  real alias with `pytest.mark.django_db(transaction=True,
+  databases=["default", "ai_reservations"])`. **Before 1b merges** the
+  branch records a spike result in its PR: the MIRROR alias against the
+  test database under `DJANGO_TEST_DATABASE_NAME`, one dedicated test
+  green, no extra test database created.
+- **Every write to an attempt row of a metered attempt goes through the
+  reservation connection, in autocommit** — the reserve insert, the
+  final update after the call, and the `finally` close — never through
+  `default`. So a caller's open atomic block on `default` can neither hide
+  an attempt's real cost from the next attempt's budget check (the
+  fallback is judged on committed spend) nor, by rolling back, leave a row
+  stuck `in_flight`; the attempt row commits independently of the
+  caller's transaction, which is correct: the money was spent either way.
+  (`Message.model_usage` and other caller-side FKs to the final row are
+  written by the caller on `default` after the row is committed, so they
+  see it.)
+- **The reserve step.** A short `transaction.atomic(using=alias)` with
+  `SET LOCAL lock_timeout = '2s'` (so it can never wait forever behind a
+  caller that holds `FOR UPDATE` on spend-relevant rows): a
+  transaction-scoped Postgres advisory lock per covering budget (sorted by
+  name, no deadlock), re-read spend on the alias, insert the attempt row
+  with `estimated_cost = estimate`, `success=False`,
+  `error_type="in_flight"`, commit — the lock is released at that commit,
+  **never held across the provider call**. A lock timeout is a
+  `budget_unavailable` skip of that candidate. After the call the same
+  row is updated on the alias (real tokens/cost/outcome, `is_final` as
+  appropriate); the reservation-time estimate stays in
+  `context_report["reserved_estimate_usd"]` (D10 grading). Streaming: the
+  reserved row is closed on the alias in a `finally` — success, error, and
+  `GeneratorExit` (client disconnect, `error_type="client_disconnect"` as
+  today) alike.
+- **Reservation connection down → fail closed.** If the alias cannot
+  connect or the reserve transaction errors, the metered attempt is **not
+  sent** (no provider call); the gateway skips it (`skipped:reservation`)
+  and continues with unmetered candidates; with none left it writes one
+  final row on `default` (`error_type="reservation_unavailable"`, cost 0)
+  and raises a `GatewayError`. Unmetered (local, fake) attempts take no
+  lock and are written on `default` after the call, as today — the local
+  hot path does not change.
+- **Connections.** Each web/worker thread that makes a metered call holds
+  up to two Postgres connections; the runbook notes the
+  `max_connections` budget (workers × threads × 2 + headroom).
+  `close_old_connections` (Django's request signals, Celery's task
+  hooks) iterates all aliases, so the reservation alias is recycled like
+  `default`; a test asserts the alias is closed at request end.
 - **Stale reservations.** A row left `in_flight` by a lost worker keeps
   its estimate (conservative) and is closed to `error_type="lost"` by a
   beat (`ai_core.tasks.close_stale_attempts`, every 5 min, rows older
-  than **20 min**); preflight flags any `in_flight` row older than
-  **60 min** (the beat is behind).
+  than **20 min**, on the alias); preflight flags any `in_flight` row
+  older than **60 min** (the beat is behind).
 - **Refusal inside a chain.** A metered candidate that would break a cap
   is skipped (`skipped:budget:<name>` in the attempts summary; no row —
   nothing was attempted) and selection continues. In branch 1b, with no
@@ -616,7 +716,9 @@ existing one. Each branch adds its contracts; the reviewer runs
   no non-zero price and no ceiling, or with an unknown effective output
   cap, when an active budget covers a purpose it can serve; WARN for the
   same row when only unbudgeted purposes reach it. Lists rows still at
-  seeded-placeholder prices as WARN "verify".
+  seeded-placeholder prices as WARN "verify". Until the owner acts, it
+  prints the D3 upgrade table (existing row → budgeted purposes it serves
+  → "run `seed_ai_defaults --fill-ceilings` or accept the reroute").
 - `routing_chains` (D5/D6): chains and hints valid; a `local` row whose
   host fails the loopback rule FAILs; context-window mismatch WARN; cache
   backend LocMem WARN; cooling providers listed.
@@ -630,11 +732,13 @@ existing one. Each branch adds its contracts; the reviewer runs
   closeout): for the current and the previous calendar month, every
   daily/monthly window of every budget is graded —
   **FAIL "reservation"** when spend counted from reservation-time
-  estimates (rows as written at reservation, `estimated_cost_before_
-  correction` where present) already exceeds the limit (the reservation
-  logic failed); **WARN "correction"** when the window exceeds its limit
-  only because reported or lookup-corrected costs exceeded their
-  estimates (amount shown); PASS otherwise. Also FAIL on any `in_flight`
+  estimates (`reserved_estimate_usd` for metered rows, the written cost
+  for unmetered rows) already exceeds the limit (the reservation logic
+  failed); **WARN "correction"** when the window exceeds its limit only
+  because reported or lookup-corrected costs (`estimated_cost_before_
+  correction` present) exceeded their estimates (amount shown); PASS
+  otherwise. `lost` rows count at their reserved estimate in both sums
+  and are never graded as a correction. Also FAIL on any `in_flight`
   row older than 60 min. The owner records each month's result (date,
   the row's output line) in the go/no-go table of
   `docs/runbooks/providers-media.md`.
@@ -644,7 +748,9 @@ existing one. Each branch adds its contracts; the reviewer runs
 - `voice_catalogue` (D8): every catalogue row and preference names an
   eligible row; extends `voice_routes`.
 - `check_providers` covers the `image` capability and pool slot 0;
-  `--cost-probe` (D3) is a separate, owner-run flag.
+  `--cost-probe` (D3) is a separate, owner-run flag. Every row that would
+  call a model obeys the owner-opt-in rule of the implementation policy
+  (`FRIDAY_OWNER_PROBE=1` + interactive `yes`), else `WARN owner step`.
 
 ## Branches (in order; each reviewed by an independent Sonnet reviewer,
 APPROVE before merge into `integ/phase-13`)
@@ -653,16 +759,24 @@ APPROVE before merge into `integ/phase-13`)
    test, one row per adapter request, `generation_id` per attempt row,
    compression on the final row, every reader in the D2 table with its own
    test, `ModelProvider.locality` + data backfill + `set_provider_locality`
-   + selection-time host re-check, HUD `local_only` from locality. No
-   budget or routing behaviour changes. Lands first.
+   + selection-time host re-check (`effective_locality`), HUD
+   `local_only` from locality; the no-live-calls enforcement (preflight
+   model calls owner-opt-in, the autouse network guard, provider key env
+   vars unset in tests). No budget or routing behaviour changes. Lands
+   first.
 1b. `feat/p19-budget-reservations` — D3 (metered, ceilings, reported chat
    cost from documented-shape fixtures, chat cost correction, seeded
-   placeholder prices + admin help text, `--cost-probe` owner flag) + D4
-   (effective output caps, `max_output_tokens`, per-attempt checks,
-   `ai_reservations` alias, reservations committed before the call,
-   streaming `finally`, `close_stale_attempts` beat, refusal-then-fallback
-   within `eligible[:2]`) + preflight `provider_pricing`, `ai_budgets`,
-   `ai_budget_overrun`.
+   placeholder prices + admin help text, `seed_ai_defaults
+   --fill-ceilings`, `--cost-probe` owner flag) + D4 (effective output
+   caps, `max_output_tokens`, per-attempt checks, `AI_RESERVATION_DB_ALIAS`
+   with the MIRROR test wiring and the test-settings override, every
+   attempt-row write on the alias in autocommit, `lock_timeout`, fail
+   closed when the alias is down, streaming `finally`,
+   `close_stale_attempts` beat, refusal-then-fallback within
+   `eligible[:2]`) + preflight `provider_pricing`, `ai_budgets`,
+   `ai_budget_overrun`. Merge prerequisites: the test-DB spike result in
+   the PR; deploying to the owner's install waits for the owner's
+   "before deploying 1b" step (D3 upgrade path).
 2. `feat/p19-routing-chains` — D5 (L2 with the declared change and its
    three pinned tests, L3, `local_only`, `AI_LOCAL_ONLY_PURPOSES`) + D6
    (chains, hints, cooldowns) + preflight `routing_chains`.
@@ -689,7 +803,7 @@ APPROVE before merge into `integ/phase-13`)
    `docs/runbooks/providers-media.md` (owner steps: prices and ceilings for
    existing rows, `max_output_tokens`, chains, pools, `--cost-probe`,
    enabling `openrouter-image` and `--image-calls`, installing a local
-   image server, adding voices; the L2 change; budgets; retention;
+   image server, adding voices; the "before deploying 1b" step; owner-opt-in probes (`FRIDAY_OWNER_PROBE`); `max_connections` for two connections per thread; the L2 change; budgets; retention;
    preflight rows; the monthly go/no-go table; residual risks); v2 plan §G.
 
 ## Tests (every branch)
@@ -738,14 +852,36 @@ APPROVE before merge into `integ/phase-13`)
   purpose and served for an unbudgeted one; a call whose worst case would
   break a cap is refused before the call; a metered fallback is checked
   again with the primary's attempt included; an exhausted cloud budget
-  falls through to an unmetered entry; the reservation commits while the
-  caller holds an open atomic block on `default`; concurrent metered
-  calls (two threads, `pytest.mark.django_db(transaction=True)`, real
-  Postgres) never end a window over its limit; no advisory lock is held
-  during the (mocked, delayed) provider call; a disconnected stream closes
-  its reserved row; `in_flight` rows are closed by the beat; the overrun
-  row grades a seeded reservation overrun FAIL and a seeded correction
-  overrun WARN; the `image` budget refuses and nothing is stored.
+  falls through to an unmetered entry. Dedicated reservation tests
+  (`transaction=True`, `databases=["default", "ai_reservations"]`, the
+  alias switched back from the test-settings `default`): **the caller
+  holds an open atomic block on `default`, the primary fails, the
+  fallback fits and is served** (the primary's committed attempt row is
+  counted, not hidden); the caller then rolls back and no row is left
+  `in_flight`; concurrent metered calls (two threads, real Postgres) never
+  end a window over its limit; no advisory lock is held during the
+  (mocked, delayed) provider call; a caller holding `FOR UPDATE` makes
+  the reserve step time out into a `budget_unavailable` skip, not a hang;
+  the alias down → no provider call and one `reservation_unavailable`
+  final row; the alias is closed at request end; a disconnected stream
+  closes its reserved row. `in_flight` rows are closed by the beat; the
+  overrun row grades a seeded reservation overrun FAIL, a seeded
+  correction overrun WARN, and a `lost` row neither as a correction; every
+  corrected row type keeps `estimated_cost_before_correction` and
+  `reserved_estimate_usd`; the `image` budget refuses and nothing is
+  stored.
+- **Upgrade path:** `--fill-ceilings --dry-run` lists each unpriced cloud
+  row with the budgeted purposes it serves and writes nothing; without
+  `--dry-run` it fills only rows lacking price and ceiling, audited; a
+  priced row is never touched; `provider_pricing` shows the table until
+  then.
+- **No live calls:** the autouse guard refuses a non-loopback connect (a
+  test proves it fires); provider key env vars are unset inside tests;
+  preflight without `FRIDAY_OWNER_PROBE=1` + `yes` makes no gateway call
+  and prints `WARN owner step`; with the variable but no TTY it still
+  skips.
+- **Locality function:** `only_provider` pins and normal selection give
+  the same `effective_locality` for an edited `base_url`.
 - **Image output:** oversized, wrong type (SVG/HTML/GIF), out-of-range
   dimensions and each truncation case (no `IEND`, no `FFD9`, bad RIFF
   size) are dropped `invalid_output`; actual dimensions recorded; the
@@ -785,8 +921,11 @@ later); streaming TTS and cloud realtime (the ADR-003 "second amendment");
 OpenRouter's `openrouter/auto` quality routing as a Friday hint.
 
 ## Go / no-go (owner)
-Before the month starts: every existing cloud row has a verified price or
-ceiling (seeded placeholders reach new rows only), and
+Before deploying 1b: the owner has run `seed_ai_defaults --fill-ceilings
+--dry-run` and either filled (and verified) the ceilings or recorded that
+the listed budgeted purposes may reroute. Before the month starts: every
+existing cloud row has a verified price or ceiling (seeded placeholders
+reach new rows only), and
 `AI_BUDGET_OVERRUN_SINCE` is set. Over one calendar month:
 `ai_budget_overrun` PASS — no window graded FAIL "reservation", no stale
 `in_flight` row (a WARN "correction" is recorded with its amount and
