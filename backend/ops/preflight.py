@@ -5615,7 +5615,9 @@ def _check_routing_chains():
     window than the first (`AI_MODEL_CONTEXT_WINDOWS`; compression is sized
     for the first), a hint on a chained purpose (ignored), the cache
     backend being LocMem (cooldowns per process) and providers cooling down
-    right now. Details carry purposes and row names only."""
+    right now. The LocMem WARN appears only when a chain or hint is
+    configured (cooldowns steer nothing else). Details carry purposes and
+    row names only."""
     from ai_core import metering, routing
     from ai_core.models import ModelProvider
 
@@ -5690,7 +5692,9 @@ def _check_routing_chains():
         results.append(
             CheckResult("routing_chains:cooldown", WARN, f"cooling down: {', '.join(names)}")
         )
-    if routing.cache_is_per_process():
+    configured = bool(chains) or bool(hints)
+    if configured and routing.cache_is_per_process():
+        # Cooldowns only steer chained/hinted purposes.
         results.append(
             CheckResult(
                 "routing_chains:cache",

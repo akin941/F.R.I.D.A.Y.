@@ -395,13 +395,14 @@ def test_estimate_that_would_cross_the_cap_is_refused(user, workspace, calls):
     _assert_refused("monthly", calls)
 
 
-def test_refusal_happens_before_provider_selection(user, workspace, calls):
+def test_refusal_happens_before_any_attempt(user, workspace, calls):
+    # Phase 19 D6: the entry check now asks the call's own selection (chain,
+    # L1-L3, cooldowns) which candidates could cost anything, so selection
+    # runs -- but no adapter is ever built or called before the refusal.
     _budget(monthly_limit_usd=Decimal("1"))
     _priced_tts()
     _spend("5")
-    with mock.patch.object(
-        InferenceGateway, "_select_providers", side_effect=AssertionError("selected")
-    ):
+    with mock.patch("ai_core.gateway.get_adapter", side_effect=AssertionError("attempted")):
         with pytest.raises(BudgetExceeded):
             tts(actor=user, workspace=workspace)
     assert ModelUsage.objects.filter(error_type="no_provider").count() == 0

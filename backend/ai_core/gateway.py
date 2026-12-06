@@ -166,6 +166,7 @@ class _Call:
         "units",
         "budgets",
         "session",
+        "all_cooling",
     )
 
     def __init__(
@@ -191,6 +192,8 @@ class _Call:
         self.units = 0
         self.budgets = []
         self.session = ""
+        # Phase 19 D6: selection emptied only because every candidate cools.
+        self.all_cooling = False
 
     def next_attempt(self):
         self.count += 1
@@ -355,23 +358,24 @@ class InferenceGateway:
         # compression below for the reservations.
         call.input_tokens = metering.message_tokens(messages)
 
+        selection = {
+            "capability": ModelProvider.Capability.CHAT,
+            "purpose": purpose,
+            "personal_data": personal_data,
+            "only_provider": only_provider,
+            "skip_reason": self._skip_rule(call),
+            "local_only": local_only,
+            "call": call,
+        }
         self._enforce_budget(
             call,
             capability=ModelProvider.Capability.CHAT,
             personal_data=personal_data,
             units=0,
             session=budget_session,
+            selection=selection,
         )
-        providers = self._select_providers(
-            capability=ModelProvider.Capability.CHAT,
-            purpose=purpose,
-            personal_data=personal_data,
-            only_provider=only_provider,
-            skip_reason=self._skip_rule(call),
-            skipped=call.summary,
-            local_only=local_only,
-            call=call,
-        )
+        providers = self._select_providers(**selection, skipped=call.summary)
         if not providers:
             raise self._no_provider_error(call, personal_data=personal_data, local_only=local_only)
 
@@ -433,23 +437,24 @@ class InferenceGateway:
         call.input_tokens = metering.estimate_tokens(texts)
         local_only = bool(local_only) or routing.local_only_purpose(purpose)
 
+        selection = {
+            "capability": ModelProvider.Capability.EMBEDDING,
+            "purpose": purpose,
+            "personal_data": personal_data,
+            "only_provider": only_provider,
+            "skip_reason": self._skip_rule(call),
+            "local_only": local_only,
+            "call": call,
+        }
         self._enforce_budget(
             call,
             capability=ModelProvider.Capability.EMBEDDING,
             personal_data=personal_data,
             units=0,
             session=budget_session,
+            selection=selection,
         )
-        providers = self._select_providers(
-            capability=ModelProvider.Capability.EMBEDDING,
-            purpose=purpose,
-            personal_data=personal_data,
-            only_provider=only_provider,
-            skip_reason=self._skip_rule(call),
-            skipped=call.summary,
-            local_only=local_only,
-            call=call,
-        )
+        providers = self._select_providers(**selection, skipped=call.summary)
         if not providers:
             raise self._no_provider_error(call, personal_data=personal_data, local_only=local_only)
 
@@ -640,25 +645,26 @@ class InferenceGateway:
         )
         self._prepare_metering(call, capability=capability, params={}, session=budget_session)
         call.units = units
+        local_only = routing.local_only_purpose(purpose)
+        selection = {
+            "capability": capability,
+            "purpose": purpose,
+            "personal_data": True,
+            "preferred": preferred,
+            "preferred_reason": preferred_reason,
+            "only_provider": only_provider,
+            "local_only": local_only,
+            "call": call,
+        }
         self._enforce_budget(
             call,
             capability=capability,
             personal_data=True,
             units=units,
             session=budget_session,
+            selection=selection,
         )
-        local_only = routing.local_only_purpose(purpose)
-        providers = self._select_providers(
-            capability=capability,
-            purpose=purpose,
-            personal_data=True,
-            preferred=preferred,
-            preferred_reason=preferred_reason,
-            only_provider=only_provider,
-            skipped=call.summary,
-            local_only=local_only,
-            call=call,
-        )
+        providers = self._select_providers(**selection, skipped=call.summary)
         if not providers:
             raise self._no_provider_error(call, personal_data=True, local_only=local_only)
 
@@ -867,6 +873,13 @@ class InferenceGateway:
             row = reservations.reserve_unbudgeted(estimate=estimate, fields=fields)
         except reservations.ReservationUnavailable as exc:
             raise _AttemptSkipped({"provider": provider.name, "skipped": exc.reason}) from exc
+        # Content-free: a caller rollback would now drop this attempt's
+        # usage row (a spend-reporting gap, never a budget bypass).
+        logger.warning(
+            "ai_core: metered attempt for unbudgeted purpose %s reserved on default "
+            "(reservation alias unavailable); a caller rollback drops its usage row",
+            fields.get("purpose", ""),
+        )
         return row, None, "default"
 
     def _abandon(self, call, provider, reservation):
@@ -955,16 +968,32 @@ class InferenceGateway:
             provider._effective_locality = effective_locality(provider)
         return eligible
 
-    def _enforce_budget(self, call, *, capability, personal_data, units, session):
-        """A3: refuse BEFORE provider selection when a covering `AIBudget`
-        cap is spent or this call's worst-case estimate would break it.
-        The estimate is the dearest eligible candidate's price for `units`
-        (audio); a call whose every candidate is unpriced (local) is never
-        refused. A refusal writes one final `budget_exceeded` row (provider
-        None, cost 0) and raises `BudgetExceeded`."""
+    def _enforce_budget(self, call, *, capability, personal_data, units, session, selection=None):
+        """A3: refuse BEFORE the attempts when a covering `AIBudget` cap is
+        spent or this call's worst-case estimate would break it. The
+        estimate is the dearest candidate's price for `units` (audio); a
+        call whose every candidate is unpriced (local) is never refused. A
+        refusal writes one final `budget_exceeded` row (provider None, cost
+        0) and raises `BudgetExceeded`.
+
+        Phase 19 D6: the candidates are the ones this call's selection
+        (`selection`, the `_select_providers` arguments: chain, L1-L3,
+        cooldowns, the cut; the `no_ceiling` filter excepted) would try --
+        so a priced row outside the purpose's chain no longer makes an
+        all-local chain "priced". Nothing is written to the attempts
+        summary by this probe."""
         if not budgets.budgets_for(call.purpose):
             return
-        candidates = self._eligible_providers(capability=capability, personal_data=personal_data)
+        if selection is not None:
+            # The D3 ceiling filter stays out of this probe (as in 1b): a
+            # priced row skipped as `no_ceiling` still makes a spent window
+            # refuse, rather than turning the refusal into `no_provider`.
+            probe = {**selection, "skip_reason": None}
+            candidates = self._select_providers(**probe, skipped=None)
+        else:
+            candidates = self._eligible_providers(
+                capability=capability, personal_data=personal_data
+            )
         priced = any(p.is_priced for p in candidates)
         estimate = Decimal("0")
         if capability in _AUDIO_CAPABILITIES and units:
@@ -1020,13 +1049,21 @@ class InferenceGateway:
         `local_only=True` (Phase 19 L3): only (effectively) local rows,
         primary included -- pins too; empty = fail closed.
 
-        L2 (Phase 19 D5, personal-data calls only): once the selected
-        primary is (effectively) local, every later candidate -- fallback,
-        chain entry, tier, priority, hint or route -- must be local; cloud
-        candidates after it are dropped (`{"provider", "skipped":
-        "cloud_after_local"}` in the attempts summary). A cloud primary is
-        followed exactly as before (L1 only). The declared behaviour change:
-        a personal call whose order is local -> cloud loses that fallback.
+        L2 (Phase 19 D5, personal-data calls only): once the would-be
+        primary -- the first row of the chain / route / tier / hint order,
+        decided BEFORE cooldowns -- is (effectively) local, every candidate
+        must be local; cloud rows are dropped (`{"provider", "skipped":
+        "cloud_after_local"}` in the attempts summary) before cooldowns and
+        before the primary + one cut, so a cooling local primary never
+        promotes a cloud row and a later local row is kept as the fallback.
+        A cloud primary is followed exactly as before (L1 only). The
+        declared behaviour change: a personal call whose order is local ->
+        cloud loses that fallback.
+
+        All candidates cooling (chained/hinted purposes): a non-personal,
+        non-local-only call fails open -- the cooling rows are tried anyway,
+        reason `all_cooling`; a personal or local-only call fails closed
+        (`call.all_cooling`, the no-provider row's reason `all_cooling`).
 
         Tier routing skeleton (phase 0, §J): if `purpose` maps to a tier in
         `settings.AI_PURPOSE_TIERS` and that tier has eligible providers
@@ -1090,73 +1127,103 @@ class InferenceGateway:
                 provider._routing_reason = "pinned"
             return eligible[:1]
 
+        if call is not None:
+            call.all_cooling = False
         chain = routing.chain_for(purpose)
         hint = "" if chain else routing.hint_for(purpose)
-        if (chain or hint) and apply_cooldown:
-            cooling = routing.cooling_ids(p.pk for p in eligible)
-            if cooling:
-                for provider in eligible:
-                    if provider.pk in cooling and skipped is not None:
-                        skipped.append({"provider": provider.name, "skipped": "cooldown"})
-                eligible = [p for p in eligible if p.pk not in cooling]
+        only_one = len(eligible) == 1
 
+        # 1. The full order, before L2 and cooldowns: chain, else route,
+        #    else tier-first (+ hint). Reasons are set on the chain's rows
+        #    here; the others get theirs after the cut.
+        primary_reason = "priority"
+        routed_first = False
         if chain:
-            selected = self._chain_order(eligible, chain, preferred, preferred_reason)
-            return self._apply_l2(selected, personal_data, skipped)
-
-        if preferred:
-            routed = [p for p in eligible if p.name == preferred]
+            ordered = self._chain_order(eligible, chain, preferred, preferred_reason)
+        else:
+            routed = [p for p in eligible if preferred and p.name == preferred]
             if routed:
-                eligible = routed + [p for p in eligible if p.name != preferred]
-                selected = eligible[:2]
-                for position, provider in enumerate(selected):
-                    provider._routing_reason = (
-                        (preferred_reason or "route") if position == 0 else f"fallback:{position}"
-                    )
-                return self._apply_l2(selected, personal_data, skipped)
+                ordered = routed + [p for p in eligible if p.name != preferred]
+                primary_reason = preferred_reason or "route"
+                routed_first = True
+            else:
+                ordered, primary_reason = self._tier_hint_order(
+                    eligible, purpose, hint, capability, call
+                )
 
+        # 2. L2 on that order, BEFORE cooldowns and the cut: a local
+        #    would-be primary keeps the call local even while it cools down
+        #    (no cloud row is promoted into its place), and a later local row
+        #    is not lost to the primary + one cut.
+        if personal_data:
+            ordered, dropped = routing.drop_cloud_after_local(ordered)
+            if skipped is not None:
+                for provider in dropped:
+                    skipped.append({"provider": provider.name, "skipped": "cloud_after_local"})
+
+        # 3. Cooldowns (chained/hinted purposes only).
+        all_cooling = False
+        if (chain or hint) and apply_cooldown and ordered:
+            cooling = routing.cooling_ids(p.pk for p in ordered)
+            if cooling:
+                remaining = [p for p in ordered if p.pk not in cooling]
+                if remaining or personal_data or local_only:
+                    # Personal/local-only calls never fail open: with every
+                    # remaining (L1-L3-filtered) row cooling, fail closed.
+                    if skipped is not None:
+                        for provider in ordered:
+                            if provider.pk in cooling:
+                                skipped.append({"provider": provider.name, "skipped": "cooldown"})
+                    if not remaining and call is not None:
+                        call.all_cooling = True
+                    ordered = remaining
+                else:
+                    # Non-personal, every candidate cooling: fail open --
+                    # try them anyway rather than refuse the call.
+                    all_cooling = True
+
+        # 4. The cut and the reasons.
+        if chain:
+            selected = ordered
+        else:
+            selected = ordered[:2]
+            for position, provider in enumerate(selected):
+                if position:
+                    provider._routing_reason = f"fallback:{position}"
+                elif only_one and not routed_first:
+                    provider._routing_reason = "only_provider"
+                else:
+                    provider._routing_reason = primary_reason
+        if all_cooling:
+            for provider in selected:
+                provider._routing_reason = "all_cooling"
+        return selected
+
+    def _tier_hint_order(self, eligible, purpose, hint, capability, call):
+        """Tier members first (then priority), each group sorted by `hint`
+        when one is set. Returns `(ordered, primary_reason)`."""
         tier_name = (getattr(settings, "AI_PURPOSE_TIERS", None) or {}).get(purpose, "")
         primary_reason = "priority"
         in_tier_count = 0
+        ordered = list(eligible)
         if tier_name:
             from ai_core.models import ModelTier
 
             tier_provider_ids = set(
                 ModelTier.objects.filter(tier=tier_name).values_list("provider_id", flat=True)
             )
-            in_tier = [p for p in eligible if p.id in tier_provider_ids]
+            in_tier = [p for p in ordered if p.id in tier_provider_ids]
             if in_tier:
-                eligible = in_tier + [p for p in eligible if p.id not in tier_provider_ids]
+                ordered = in_tier + [p for p in ordered if p.id not in tier_provider_ids]
                 primary_reason = f"tier:{tier_name}"
                 in_tier_count = len(in_tier)
-
         if hint:
             # Inside the tier-first ordering: each group sorted on its own.
-            eligible = self._hint_order(
-                eligible[:in_tier_count], hint, capability, call
-            ) + self._hint_order(eligible[in_tier_count:], hint, capability, call)
+            ordered = self._hint_order(
+                ordered[:in_tier_count], hint, capability, call
+            ) + self._hint_order(ordered[in_tier_count:], hint, capability, call)
             primary_reason = f"hint:{hint}"
-
-        selected = eligible[:2]
-        for position, provider in enumerate(selected):
-            if len(selected) == 1:
-                provider._routing_reason = "only_provider"
-            elif position == 0:
-                provider._routing_reason = primary_reason
-            else:
-                provider._routing_reason = f"fallback:{position}"
-        return self._apply_l2(selected, personal_data, skipped)
-
-    @staticmethod
-    def _apply_l2(selected, personal_data, skipped):
-        """L2 on a selected candidate list (personal-data calls only)."""
-        if not personal_data:
-            return selected
-        kept, dropped = routing.drop_cloud_after_local(selected)
-        if skipped is not None:
-            for provider in dropped:
-                skipped.append({"provider": provider.name, "skipped": "cloud_after_local"})
-        return kept
+        return ordered, primary_reason
 
     @staticmethod
     def _chain_order(eligible, chain, preferred, preferred_reason):
@@ -1470,7 +1537,9 @@ class InferenceGateway:
         eligible set was empty: `routing_reason="local_only_required"` for a
         local-only call (L3), else `"personal_data_required"` with
         `personal_data`."""
-        if local_only:
+        if getattr(call, "all_cooling", False):
+            reason = "all_cooling"
+        elif local_only:
             reason = "local_only_required"
         else:
             reason = "personal_data_required" if personal_data else ""

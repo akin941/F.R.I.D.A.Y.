@@ -440,7 +440,7 @@ def test_reservation_unavailable_still_serves_an_unmetered_candidate(user, works
     }
 
 
-def test_unbudgeted_purpose_falls_back_to_reserving_on_default(user, workspace):
+def test_unbudgeted_purpose_falls_back_to_reserving_on_default(user, workspace, caplog):
     """No budget covers `chat`: an unavailable alias does not skip the
     metered attempt; it is reserved and closed on `default` instead."""
     priced()
@@ -459,6 +459,9 @@ def test_unbudgeted_purpose_falls_back_to_reserving_on_default(user, workspace):
     assert (row.success, row.is_final, row.error_type) == (True, True, "")
     assert row.context_report["reservation_db"] == "default"
     assert row.context_report["reserved_estimate_usd"] == "0.002010"
+    warnings = [r.getMessage() for r in caplog.records if "reserved on default" in r.getMessage()]
+    assert len(warnings) == 1
+    assert "unbudgeted purpose chat" in warnings[0]
 
 
 def test_unbudgeted_fallback_failing_too_skips_the_attempt(user, workspace):

@@ -335,15 +335,31 @@ D5/D6/D10 state them, with these notes:
   does a row serve" view ignore cooldowns. Without Redis the cache is
   LocMem and cooldowns are per process; preflight `routing_chains:cache`
   WARNs.
-- **L2** applies to personal-data calls (audio included) on the final
-  candidate list, after the chain/route/tier/hint ordering and the cut:
-  when the first candidate is effectively local, later cloud candidates are
-  dropped and listed as `skipped:cloud_after_local`. Without a chain the
-  cut is still primary + one, so the declared change is exactly "the local
-  → cloud case loses its cloud fallback" (no third row is promoted in its
-  place). A cloud primary is followed as before (L1 only). Pinned tests:
-  `ai_core/tests/test_routing_chains.py` `test_pinned_a_…`, `…_b_…`,
-  `…_c_…` and the `tr` → `openrouter-tts` case.
+- **L2** applies to personal-data calls (audio included) and is decided on
+  the full chain/route/tier/hint order **before** cooldowns and before the
+  primary + one cut (revised after the branch-2 review): when that order's
+  first row — the would-be primary — is effectively local, every cloud row
+  is dropped (`skipped:cloud_after_local`). So a local primary that is
+  cooling down never promotes a cloud row into its place (the call falls to
+  a later local row, or fails closed with `routing_reason="all_cooling"`),
+  and in a no-chain order local → cloud → local the second local row
+  becomes the fallback instead of being lost to the cut. A cloud primary is
+  followed as before (L1 only). The declared change is therefore "a
+  personal call whose order starts local never reaches a cloud row". Pinned
+  tests: `ai_core/tests/test_routing_chains.py` `test_pinned_a_…`,
+  `…_b_…`, `…_c_…`, the `tr` → `openrouter-tts` case and the cooling-primary
+  cases (chain and hint).
+- **Every candidate cooling.** A non-personal, non-local-only call fails
+  open: the cooling rows are tried anyway, reason `all_cooling` (better a
+  call to a provider that may have recovered than none). A personal or
+  local-only call fails closed (one `no_provider` row, reason
+  `all_cooling`), after L1–L3 have already removed every row it may not use.
+- **Entry budget check.** "Could this call cost anything?" (`priced`, and
+  the audio estimate) is now asked of the candidates the call's own
+  selection would try — chain, L1–L3, cooldowns, the cut — not of every
+  eligible row; the `no_ceiling` filter is left out of that probe so a
+  priced row it skips still makes a spent window refuse (as in 1b). The
+  probe writes nothing to the attempts summary and makes no adapter call.
 - **L3.** `complete/embed(..., local_only=True)` and
   `AI_LOCAL_ONLY_PURPOSES` (comma list, default empty; also applies to
   STT/TTS purposes) keep only effectively local rows before every ordering,
@@ -359,7 +375,8 @@ D5/D6/D10 state them, with these notes:
   first's — compression is sized for the first; with no data nothing is
   claimed), `routing_chains:<purpose>:hint` WARN, `routing_chains:locality:
   <row>` FAIL (declared local, host not loopback), `routing_chains:cooldown`
-  WARN (providers cooling now), `routing_chains:cache` WARN (LocMem).
+  WARN (providers cooling now), `routing_chains:cache` WARN (LocMem, only
+  when a chain or hint is configured: cooldowns steer nothing else).
 
 
 ## Branch 1b review follow-ups (landed with branch 2)
@@ -387,6 +404,19 @@ The approved 1b review's minor findings, fixed in their own commit:
   budget relies on it). The alias is still tried first, and a **budgeted**
   purpose still fails closed (`skipped:reservation` /
   `budget_unavailable`, then `reservation_unavailable`).
+  **Accepted gap, stated plainly:** if the caller rolls back after the
+  provider call was really made (and billed), that attempt's `ModelUsage`
+  row is lost with the rollback — a spend-**reporting** gap (the HUD, the
+  receipts and a later budget's view of history miss that call), never a
+  budget bypass: no active budget covers the purpose, so no cap relied on
+  the row. It is accepted because the alternative was worse (the attempt
+  skipped outright — the call failing for every caller that creates its
+  workspace in the same transaction) and because the alias is tried first,
+  so the gap needs both an unavailable alias and a caller rollback. Each
+  use of this path logs one content-free warning (`ai_core: metered attempt
+  for unbudgeted purpose <purpose> reserved on default …`: the purpose
+  label only, no content, no key) so the owner can see how often it
+  happens; covering the purpose with a budget removes the path entirely.
 - **`prod.py` refuses `AI_RESERVATION_DB_ALIAS` empty or `default`**
   (`ImproperlyConfigured` at import): the test-settings override must never
   reach production.

@@ -642,3 +642,102 @@ def test_has_eligible_provider_applies_l3(settings):
     assert gw().has_eligible_provider(purpose="chat", local_only=True) is False
     settings.AI_LOCAL_ONLY_PURPOSES = frozenset({"chat"})
     assert gw().has_eligible_provider(purpose="chat") is False
+
+
+# --- review fixes: L2 decided before cooldowns and the cut --------------------
+
+
+def _cool(provider):
+    cache.set(f"ai_core:provider_cooldown:{provider.pk}", 1, timeout=60)
+
+
+def test_a_cooling_local_chain_primary_never_promotes_a_cloud_row(
+    user, workspace, settings, counting
+):
+    local = row("local-llm", priority=1, local=True, allowed=True)
+    row("cloud-allowed", priority=2, allowed=True)
+    settings.AI_ROUTING_CHAINS = {"chat": ["local-llm", "cloud-allowed"]}
+    _cool(local)
+    with pytest.raises(NoProviderAvailable):
+        complete(user, workspace, personal_data=True)
+    assert counting.calls == []
+    usage = ModelUsage.objects.get()
+    assert (usage.error_type, usage.routing_reason) == ("no_provider", "all_cooling")
+    attempts = usage.context_report["attempts"]
+    assert {"provider": "cloud-allowed", "skipped": "cloud_after_local"} in attempts
+    assert {"provider": "local-llm", "skipped": "cooldown"} in attempts
+
+
+def test_a_cooling_local_hint_primary_never_promotes_a_cloud_row(
+    user, workspace, settings, counting
+):
+    row("cloud-allowed", priority=1, allowed=True)
+    local = row("local-llm", priority=2, local=True, allowed=True)
+    settings.AI_ROUTING_HINTS = {"chat": "cost"}  # unmetered (local) first
+    _cool(local)
+    with pytest.raises(NoProviderAvailable):
+        complete(user, workspace, personal_data=True)
+    assert counting.calls == []
+    # Non-personal, the same order: the cloud row serves while local cools.
+    assert complete(user, workspace).usage.provider.name == "cloud-allowed"
+
+
+def test_a_cooling_local_primary_falls_to_a_later_local_row(settings):
+    local = row("local-1", priority=1, local=True, allowed=True)
+    row("cloud", priority=2, allowed=True)
+    row("local-2", priority=3, local=True, allowed=True)
+    settings.AI_ROUTING_CHAINS = {"chat": ["local-1", "cloud", "local-2"]}
+    _cool(local)
+    assert selection(personal_data=True) == [("local-2", "chain:2")]
+
+
+def test_all_cooling_non_personal_fails_open(user, workspace, settings, counting):
+    a = row("a", priority=1)
+    b = row("b", priority=2)
+    settings.AI_ROUTING_CHAINS = {"chat": ["a", "b"]}
+    _cool(a)
+    _cool(b)
+    result = complete(user, workspace)
+    assert counting.calls == ["a"]
+    assert result.usage.routing_reason == "all_cooling"
+
+
+def test_all_cooling_local_only_fails_closed(user, workspace, settings, counting):
+    a = row("a", priority=1, local=True)
+    row("cloud", priority=2)
+    settings.AI_ROUTING_CHAINS = {"chat": ["a", "cloud"]}
+    _cool(a)
+    with pytest.raises(NoProviderAvailable):
+        complete(user, workspace, local_only=True)
+    assert counting.calls == []
+    assert ModelUsage.objects.get().routing_reason == "all_cooling"
+
+
+def test_l2_runs_before_the_primary_plus_one_cut():
+    row("local-1", priority=1, local=True, allowed=True)
+    row("cloud", priority=2, allowed=True)
+    row("local-2", priority=3, local=True, allowed=True)
+    assert selection(personal_data=True) == [("local-1", "priority"), ("local-2", "fallback:1")]
+    # Non-personal: unchanged primary + one.
+    assert selection(personal_data=False) == [("local-1", "priority"), ("cloud", "fallback:1")]
+
+
+def test_entry_budget_check_sees_only_the_chain_candidates(user, workspace, settings, counting):
+    row(
+        "cloud-priced",
+        priority=1,
+        input_price_per_mtok=Decimal("1"),
+        output_price_per_mtok=Decimal("2"),
+        max_output_tokens=1000,
+    )
+    row("local", priority=2, local=True)
+    AIBudget.objects.create(name="chatcap", purposes=["chat"], monthly_limit_usd=Decimal("0.01"))
+    ModelUsage.objects.create(purpose="chat", estimated_cost=Decimal("1"), success=True)
+    # Without a chain the priced cloud row is a candidate: the spent window
+    # refuses at entry.
+    with pytest.raises(BudgetExceeded):
+        complete(user, workspace)
+    # With an all-local chain nothing could cost anything: served.
+    settings.AI_ROUTING_CHAINS = {"chat": ["local"]}
+    assert complete(user, workspace).usage.provider.name == "local"
+    assert counting.calls == ["local"]

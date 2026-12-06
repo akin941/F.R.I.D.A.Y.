@@ -88,8 +88,9 @@ def test_context_window_mismatch_warns(settings):
     assert "small" in result.detail
 
 
-def test_cooling_providers_and_locmem_warn():
+def test_cooling_providers_and_locmem_warn(settings):
     a = make("a")
+    settings.AI_ROUTING_CHAINS = {"chat": ["a"]}
     cache.set(f"ai_core:provider_cooldown:{a.pk}", 1, timeout=60)
     by_name = rows(preflight.check_routing())
     assert by_name["routing_chains:cooldown"].status == WARN
@@ -109,12 +110,16 @@ def test_cache_is_per_process_reads_the_backend(monkeypatch):
     assert routing.cache_is_per_process() is False
 
 
-def test_nothing_configured_with_a_shared_cache_passes(monkeypatch):
-    from ai_core import routing
-
-    monkeypatch.setattr(routing, "cache_is_per_process", lambda: False)
+def test_nothing_configured_passes_even_on_locmem():
+    # The test settings use LocMem; with no chain or hint the cooldown steers
+    # nothing, so there is no cache WARN.
     results = preflight.check_routing()
     assert [(r.name, r.status) for r in results] == [("routing_chains", PASS)]
+
+
+def test_a_hint_alone_brings_the_locmem_warn(settings):
+    settings.AI_ROUTING_HINTS = {"chat": "cost"}
+    assert rows(preflight.check_routing())["routing_chains:cache"].status == WARN
 
 
 def test_a_hint_on_a_chained_purpose_warns(settings):
