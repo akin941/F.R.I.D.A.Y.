@@ -103,6 +103,19 @@ services:
       VOICE_TTS_VOICE: "${VOICE_TTS_VOICE:-tr_TR-dfki-medium}"
       AI_BUDGET_AUDIO_MONTHLY_USD: "${AI_BUDGET_AUDIO_MONTHLY_USD:-20}"
       AI_BUDGET_AUDIO_SESSION_USD: "${AI_BUDGET_AUDIO_SESSION_USD:-1}"
+      # Images (Phase 19 D7): a local OpenAI-compatible image server runs
+      # natively on the host (an owner step); IMAGE_LOCAL_API_KEY is a
+      # placeholder opt-in like VOICE_API_KEY. `openrouter-image` is seeded
+      # disabled. See docs/runbooks/providers-media-images.md.
+      IMAGE_LOCAL_API_KEY: "${IMAGE_LOCAL_API_KEY:-}"
+      IMAGE_LOCAL_BASE_URL: "${IMAGE_LOCAL_BASE_URL:-http://host.docker.internal:8090/v1}"
+      IMAGE_LOCAL_MODEL_ID: "${IMAGE_LOCAL_MODEL_ID:-}"
+      OPENROUTER_IMAGE_MODEL_ID: "${OPENROUTER_IMAGE_MODEL_ID:-}"
+      AI_BUDGET_IMAGE_MONTHLY_USD: "${AI_BUDGET_IMAGE_MONTHLY_USD:-3}"
+      AI_BUDGET_IMAGE_DAILY_USD: "${AI_BUDGET_IMAGE_DAILY_USD:-0.5}"
+      IMAGE_RETENTION_DAYS: "${IMAGE_RETENTION_DAYS:-90}"
+      IMAGE_STORAGE_MAX_MB: "${IMAGE_STORAGE_MAX_MB:-512}"
+      IMAGE_MAX_PER_DAY: "${IMAGE_MAX_PER_DAY:-20}"
       # Obsidian vault export (MVP 5 §3): the STRING value is shared by both
       # containers (web validates it, tier 1, with zero filesystem access at
       # request time) but only `worker` actually has anything bind-mounted

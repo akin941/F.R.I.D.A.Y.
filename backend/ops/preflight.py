@@ -185,6 +185,15 @@ only, never a value. `check_providers` pins a pooled row's call to slot 0.
 `--pool-calls` adds the owner-gated `pool_call:<row>:<slot>` rows (one
 pinned call per set slot; `check_pool_calls`).
 
+Phase 19 branch 4 (ADR-023 D7) adds `check_image` (read-only, no model
+call): `image_rows` (usable local/cloud image rows; none is an owner-step
+WARN), `image_budget`, `image_beat` (job recovery and retention scheduled)
+and `image_storage` (the fullest personal workspace against
+`IMAGE_STORAGE_MAX_MB`). `check_providers` round-trips a LOCAL image row
+(one small checked image) and never calls a cloud image row (WARN owner
+step); `--image-calls` adds the owner-gated `image_call:<row>` rows
+(`check_image_calls`).
+
 Rules this module keeps:
 
 - Provider calls go through the single door (ADR-003): one minimal
@@ -519,6 +528,13 @@ def _provider_skip_reason(provider):
 
 
 AUDIO_CAPABILITIES = ("stt", "tts")
+# Phase 19 D7: an image row's pinned call generates one small image. A CLOUD
+# image row is called only by the owner's `--image-calls` (it is billed per
+# image); `check_providers` never calls it.
+IMAGE_CAPABILITY = "image"
+PREFLIGHT_IMAGE_PROMPT = "A plain blue square."
+PREFLIGHT_IMAGE_SIZE = "512x512"
+IMAGE_CALLS_OWNER_STEP = "owner step: cloud image call needs --image-calls"
 # Phase 19 (ADR-023 implementation policy): the detail of a cloud row whose
 # pinned call was not opted into by the owner. Never a failure for any
 # go/no-go; cloud evidence comes from `make preflight-owner`.
@@ -567,7 +583,10 @@ def cloud_call_rows():
     return [
         provider
         for provider in ModelProvider.objects.order_by("capability", "priority", "name")
-        if not _provider_call_skip(provider) and effective_locality(provider) == CLOUD
+        if not _provider_call_skip(provider)
+        and effective_locality(provider) == CLOUD
+        # Phase 19 D7: cloud image rows are the separate `--image-calls`.
+        and provider.capability != IMAGE_CAPABILITY
     ]
 
 
@@ -610,6 +629,10 @@ def check_providers(*, model_calls=True, allow_cloud_calls=True):
         if not model_calls:
             results.append(CheckResult(name, WARN, "skipped (--no-model-calls)"))
             continue
+        if provider.capability == IMAGE_CAPABILITY and effective_locality(provider) == CLOUD:
+            # Phase 19 D7: never here, whatever `allow_cloud_calls` says.
+            results.append(CheckResult(name, WARN, IMAGE_CALLS_OWNER_STEP))
+            continue
         if effective_locality(provider) == CLOUD and not _cloud_call_allowed(
             provider, allow_cloud_calls
         ):
@@ -630,6 +653,8 @@ def _pinned_provider_call(gateway, provider, name, pin=None):
     extra = dict(pin or {})
     if provider.capability in AUDIO_CAPABILITIES:
         return _check_speech_provider(gateway, provider, name=name, extra=extra)
+    if provider.capability == IMAGE_CAPABILITY:
+        return _check_image_provider(gateway, provider, name=name, extra=extra)
     try:
         if provider.capability == ModelProvider.Capability.EMBEDDING:
             gateway.embed(
@@ -646,6 +671,29 @@ def _pinned_provider_call(gateway, provider, name, pin=None):
     except Exception as exc:
         return CheckResult(name, FAIL, f"model {provider.model_id}: {_error_label(exc)}")
     return CheckResult(name, PASS, f"model {provider.model_id} answered")
+
+
+def _check_image_provider(gateway, provider, *, name, extra):
+    """Phase 19 D7: one small pinned image (`PREFLIGHT_IMAGE_SIZE`); the
+    gateway checks its signature and dimensions. Details name the type and
+    size only -- never bytes."""
+    try:
+        result = gateway.generate_image(
+            PREFLIGHT_PURPOSE,
+            PREFLIGHT_IMAGE_PROMPT,
+            params={"size": PREFLIGHT_IMAGE_SIZE},
+            only_provider=provider.name,
+            **extra,
+        )
+    except Exception as exc:
+        return CheckResult(name, FAIL, f"model {provider.model_id}: {_error_label(exc)}")
+    _, info = result.images[0]
+    return CheckResult(
+        name,
+        PASS,
+        f"model {provider.model_id} returned a checked {info.content_type} "
+        f"{info.width}x{info.height}",
+    )
 
 
 def check_mcp_pins():
@@ -5915,6 +5963,129 @@ def check_cost_probe(*, allowed):
     )
 
 
+IMAGE_BEAT_TASKS = (
+    ("media.tasks.recover_image_jobs", 60),
+    ("media.tasks.retention", None),
+)
+IMAGE_STORAGE_WARN_PERCENT = 80
+
+
+def check_image():
+    """Phase 19 D7/D10 (`image`), read-only -- no model call: the image rows
+    (`image_rows`), the `image` budget (`image_budget`), the job recovery and
+    retention beats (`image_beat`) and the fullest personal workspace's
+    storage against `IMAGE_STORAGE_MAX_MB` (`image_storage`). The local round
+    trip is `provider:image-local` in `check_providers`; a cloud image row is
+    the owner's `--image-calls`."""
+    return [
+        _guarded("image_rows", _check_image_rows),
+        _guarded("image_budget", _check_image_budget),
+        _guarded("image_beat", _check_image_beat),
+        _guarded("image_storage", _check_image_storage),
+    ]
+
+
+def _check_image_rows():
+    from ai_core.models import ModelProvider
+    from ai_core.routing import LOCAL, effective_locality
+
+    rows = list(ModelProvider.objects.filter(capability=IMAGE_CAPABILITY).order_by("priority"))
+    usable = [row for row in rows if not _provider_skip_reason(row)]
+    if not usable:
+        return CheckResult(
+            "image_rows",
+            WARN,
+            "no usable image row (owner step: run a local image server and set "
+            "IMAGE_LOCAL_API_KEY, docs/runbooks/providers-media-images.md)",
+        )
+    local = [row.name for row in usable if effective_locality(row) == LOCAL]
+    cloud = [row.name for row in usable if effective_locality(row) != LOCAL]
+    detail = f"local: {', '.join(local) or 'none'}; cloud: {', '.join(cloud) or 'none'}"
+    if not local:
+        return CheckResult("image_rows", WARN, f"{detail} (local-only cards cannot run)")
+    return CheckResult("image_rows", PASS, detail)
+
+
+def _check_image_budget():
+    from ai_core.models import AIBudget
+
+    budget = AIBudget.objects.filter(name="image").first()
+    if budget is None:
+        return CheckResult("image_budget", FAIL, "no `image` AIBudget row (run migrate)")
+    if not budget.is_active:
+        return CheckResult("image_budget", WARN, "the `image` budget is inactive")
+    if "image.generate" not in (budget.purposes or []):
+        return CheckResult("image_budget", FAIL, "the `image` budget does not cover image.generate")
+    return CheckResult(
+        "image_budget",
+        PASS,
+        f"monthly {budget.monthly_limit_usd} USD, daily {budget.daily_limit_usd} USD",
+    )
+
+
+def _check_image_beat():
+    problems = _worker_beat_problems(IMAGE_BEAT_TASKS)
+    if problems:
+        return CheckResult("image_beat", FAIL, "; ".join(problems))
+    return CheckResult("image_beat", PASS, "image job recovery and retention are scheduled")
+
+
+def _check_image_storage():
+    from media import services
+    from workspaces.models import Workspace
+
+    cap = services.storage_max_bytes()
+    used = max(
+        (
+            services.storage_used(workspace)
+            for workspace in Workspace.objects.filter(type=Workspace.Type.PERSONAL)
+        ),
+        default=0,
+    )
+    percent = (used * 100) // cap if cap else 100
+    detail = f"{used // (1024 * 1024)} of {cap // (1024 * 1024)} MB used ({percent}%)"
+    if used >= cap:
+        return CheckResult(
+            "image_storage", WARN, f"{detail}: new image cards are refused (storage_full)"
+        )
+    if percent >= IMAGE_STORAGE_WARN_PERCENT:
+        return CheckResult("image_storage", WARN, detail)
+    return CheckResult("image_storage", PASS, detail)
+
+
+def image_call_rows():
+    """The cloud image rows the owner's `--image-calls` would call: active,
+    keyed, effectively cloud image rows."""
+    from ai_core.models import ModelProvider
+    from ai_core.routing import CLOUD, effective_locality
+
+    return [
+        provider
+        for provider in ModelProvider.objects.filter(capability=IMAGE_CAPABILITY).order_by(
+            "priority", "name"
+        )
+        if not _provider_skip_reason(provider) and effective_locality(provider) == CLOUD
+    ]
+
+
+def check_image_calls(*, allowed):
+    """`image_call:<row>` (D7/D10, owner step `--image-calls`): ONE small
+    pinned image per active, keyed cloud image row -- billed per image, so it
+    runs only when the owner opted in (`allowed`, decided in
+    `Command.handle`: `FRIDAY_OWNER_PROBE=1` + TTY + `yes`); otherwise each
+    row is `WARN owner step` and nothing is called. No default for
+    `allowed`: a direct caller must say so."""
+    rows = image_call_rows()
+    if not rows:
+        return [CheckResult("image_calls", WARN, "no active, keyed cloud image row")]
+    if not allowed:
+        return [CheckResult(f"image_call:{row.name}", WARN, OWNER_STEP_SKIPPED) for row in rows]
+    gateway = gateway_factory()
+    return [
+        _check_image_provider(gateway, row, name=f"image_call:{row.name}", extra={}) for row in rows
+    ]
+
+
 CHECKS = (
     ("web", check_web),
     ("bff", check_bff),
@@ -5926,6 +6097,7 @@ CHECKS = (
     ("ai_spend", check_ai_spend),
     ("routing", check_routing),
     ("pools", check_provider_pools),
+    ("image", check_image),
     ("mcp_pins", check_mcp_pins),
     ("frontend_build", check_frontend_build),
     ("browser_secrets", check_browser_secrets),

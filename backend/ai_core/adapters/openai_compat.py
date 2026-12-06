@@ -2,6 +2,8 @@
 local speech server -- speaches or the `deploy/voice/` sidecar, Phase 6 D4).
 """
 
+import base64
+import binascii
 import json
 from decimal import Decimal, InvalidOperation
 
@@ -15,8 +17,10 @@ from ai_core.adapters.base import (
     AdapterResult,
     BaseAdapter,
     EmbedAdapterResult,
+    ImageAdapterResult,
     SynthesizeAdapterResult,
     TranscribeAdapterResult,
+    parse_retry_after,
     retry_after_of,
 )
 from ai_core.audio import (
@@ -337,6 +341,137 @@ class OpenAICompatibleAdapter(BaseAdapter):
             input_tokens=self.estimate_tokens(text),
             usage_estimated=True,
             generation_id=str(raw.headers.get("x-generation-id") or "")[:100],
+        )
+
+    # --- images (Phase 19 D7, ADR-023) ---
+
+    def _image_url(self):
+        paths = getattr(settings, "IMAGE_ENDPOINT_PATHS", None) or {}
+        path = str(paths.get(self.provider.name) or "images/generations").strip("/")
+        return f"{(self.provider.base_url or '').rstrip('/')}/{path}"
+
+    def generate_image(self, prompt, *, params=None, purpose=""):
+        """`POST {base_url}/images/generations` (the OpenAI images shape; a
+        local image server) or, for a row named in `IMAGE_ENDPOINT_PATHS`,
+        that path (OpenRouter documents `POST /api/v1/images` with the same
+        request and response shape). Request: `model`, `prompt`, `n`, `size`
+        and `response_format="b64_json"` -- the image comes back inline;
+        a response carrying only a `url` is refused (Friday never fetches
+        a provider-chosen URL). The response is parsed tolerantly from the
+        documented shape (fixtures `ai_core/tests/fixtures/
+        openai_images_generation.json` and `openrouter_images.json`, doc URLs
+        and dates in their headers): unknown fields ignored, `usage.cost`
+        (OpenRouter, USD) is the reported cost when present and numeric, a
+        `gen-` response `id` the generation id. The bytes are NOT trusted
+        here: the gateway checks every image (`ai_core.images.inspect`). No
+        prompt text ever reaches an error message."""
+        params = params or {}
+        body = {
+            "model": self.provider.model_id,
+            "prompt": prompt,
+            "n": int(params.get("n") or 1),
+            "response_format": "b64_json",
+        }
+        if params.get("size"):
+            body["size"] = str(params["size"])
+        api_key = self._api_key()
+        read_timeout = max(
+            float(self.read_timeout or 0), float(getattr(settings, "IMAGE_TIMEOUT_READ", 180))
+        )
+        try:
+            with httpx.Client(
+                transport=self.http_transport,
+                timeout=httpx.Timeout(read_timeout, connect=self.connect_timeout),
+            ) as client:
+                response = client.post(
+                    self._image_url(),
+                    json=body,
+                    headers={"Authorization": f"Bearer {api_key}"},
+                )
+        except httpx.HTTPError as exc:
+            raise AdapterError(
+                "timeout", retryable=True, safe_message="connection/timeout error"
+            ) from exc
+        status_code = response.status_code
+        if status_code in (401, 403):
+            raise AdapterError("auth_error", retryable=False, safe_message="authentication failed")
+        if status_code == 429:
+            raise AdapterError(
+                "rate_limit",
+                retryable=True,
+                safe_message="rate limited",
+                retry_after=parse_retry_after(response.headers),
+            )
+        if status_code >= 400:
+            raise AdapterError(
+                "provider_error",
+                retryable=status_code >= 500,
+                safe_message=f"provider returned status {status_code}",
+            )
+        return self._image_result(response)
+
+    def _image_result(self, response):
+        limit = int(getattr(settings, "IMAGE_MAX_BYTES", 8 * 1024 * 1024))
+        if len(response.content) > limit * 2 + 65536:
+            raise AdapterError(
+                "invalid_output", retryable=False, safe_message="image response too large"
+            )
+        try:
+            payload = response.json()
+        except (ValueError, UnicodeDecodeError) as exc:
+            raise AdapterError(
+                "provider_error", retryable=False, safe_message="image response not JSON"
+            ) from exc
+        data = payload.get("data") if isinstance(payload, dict) else None
+        if not isinstance(data, list) or not data:
+            raise AdapterError(
+                "provider_error", retryable=False, safe_message="image response has no data"
+            )
+        images = []
+        content_type = ""
+        for item in data:
+            encoded = item.get("b64_json") if isinstance(item, dict) else None
+            if not isinstance(encoded, str) or not encoded:
+                raise AdapterError(
+                    "invalid_output", retryable=False, safe_message="no inline image in response"
+                )
+            if len(encoded) > (limit * 4) // 3 + 8:
+                raise AdapterError(
+                    "invalid_output", retryable=False, safe_message="image too large"
+                )
+            try:
+                images.append(base64.b64decode(encoded, validate=True))
+            except (binascii.Error, ValueError) as exc:
+                raise AdapterError(
+                    "invalid_output", retryable=False, safe_message="image is not base64"
+                ) from exc
+            media_type = item.get("media_type")
+            if not content_type and isinstance(media_type, str):
+                content_type = media_type[:40]
+        usage = payload.get("usage") if isinstance(payload.get("usage"), dict) else {}
+        response_id = payload.get("id")
+        generation_id = ""
+        if isinstance(response_id, str) and response_id.startswith(_GENERATION_ID_PREFIX):
+            generation_id = response_id[:100]
+        input_tokens = _int_or_none(usage.get("prompt_tokens"))
+        if input_tokens is None:
+            input_tokens = _int_or_none(usage.get("input_tokens"))
+        output_tokens = _int_or_none(usage.get("completion_tokens"))
+        if output_tokens is None:
+            output_tokens = _int_or_none(usage.get("output_tokens"))
+        return ImageAdapterResult(
+            images=images,
+            content_type=content_type,
+            input_tokens=input_tokens or 0,
+            output_tokens=output_tokens or 0,
+            # Numbers only: never a prompt or a provider string.
+            raw_usage={
+                k: v
+                for k, v in usage.items()
+                if isinstance(v, int | float) and not isinstance(v, bool)
+            },
+            reported_cost=_decimal_or_none(usage.get("cost")),
+            generation_id=generation_id,
         )
 
     def generation_cost(self, generation_id):

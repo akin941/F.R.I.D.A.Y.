@@ -743,6 +743,8 @@ export interface ApiPurgeTrashDisplaySummary {
   kind: "purge_trash";
   task_count: number;
   document_count: number;
+  // Phase 19 D7: generated images in the purge (absent on older rows).
+  image_count?: number;
   // First few titles of the named rows (truncated server-side).
   titles: string[];
 }
@@ -808,6 +810,7 @@ export type ApiDisplaySummary =
   | ApiBrowserActDisplaySummary
   | ApiCodeRunDisplaySummary
   | ApiTaskCreateDisplaySummary
+  | ApiImageGenerateDisplaySummary
   | null;
 
 // Phase 17 D9: `mcp` -- a local coding agent proposed the card over
@@ -846,6 +849,7 @@ export interface ApiApprovalRequest {
     | ApiBrowserActExecution
     | ApiCodeRunExecution
     | ApiTaskCreateExecution
+    | ApiImageGenerateExecution
     | ApiNodeActionApprovalExecution
     | null;
   // Optional: absent on responses from a backend predating this field.
@@ -1345,6 +1349,96 @@ export interface ApiCodeRunExecution {
   duration_ms: number | null;
   started_at: string | null;
   finished_at: string | null;
+}
+
+// --- Generated images (Phase 19 D7) ---
+
+// The month's `image` budget and the workspace's image storage.
+export interface ApiImageBudget {
+  monthly_limit_usd: string | null;
+  daily_limit_usd: string | null;
+  spent_month_usd: string;
+  left_month_usd: string | null;
+}
+
+export interface ApiImageStorage {
+  used_bytes: number;
+  max_bytes: number;
+}
+
+export type ImageProviderClass = "local" | "any";
+
+// media.image_generate.describe_request: the exact prompt (owner text,
+// plain text only), the size, the provider class and the ceiling-based
+// estimate of the dearest eligible candidate.
+export interface ApiImageGenerateDisplaySummary {
+  kind: "image_generate";
+  tool: "image_generate";
+  tool_description: string;
+  prompt: string;
+  prompt_chars: number;
+  size: string;
+  provider_class: ImageProviderClass;
+  provider_class_label: string;
+  candidates: string[];
+  estimated_cost_usd: string;
+  budget: ApiImageBudget;
+  storage: ApiImageStorage;
+}
+
+// media.image_generate.describe_execution: the job's outcome and, once it
+// succeeded, the stored image (shown to the owner only, via the BFF).
+export interface ApiImageGenerateExecution {
+  status: ConnectorWriteStatus;
+  outcome: string;
+  error_type: string;
+  image_id: string | null;
+  width?: number | null;
+  height?: number | null;
+  content_type?: string | null;
+  provider?: string | null;
+  cost?: string | null;
+}
+
+// `GET /api/v1/media/images`.
+export interface ApiGeneratedImage {
+  id: string;
+  created_at: string;
+  width: number;
+  height: number;
+  size: number;
+  content_type: "image/png" | "image/jpeg" | "image/webp";
+  provider: string;
+  cost: string;
+  kept: boolean;
+  deleted_at: string | null;
+  /** When it moves to the trash on its own; null when kept or trashed. */
+  expires_at: string | null;
+  /** When the trash purges it; trashed images only. */
+  purge_at: string | null;
+  /** The owner's own text: plain text only. */
+  prompt: string;
+  approval_request_id: string | null;
+}
+
+export interface ApiGeneratedImageList {
+  images: ApiGeneratedImage[];
+  storage: ApiImageStorage;
+  retention_days: number;
+  trash_retention_days: number;
+}
+
+// `GET /api/v1/media/options`.
+export interface ApiImageOptions {
+  sizes: string[];
+  default_size: string;
+  provider_classes: ImageProviderClass[];
+  local_available: boolean;
+  max_prompt_chars: number;
+  budget: ApiImageBudget;
+  storage: ApiImageStorage;
+  images_today: number;
+  max_per_day: number;
 }
 
 // --- Deploys (Phase 5 branch 6) ---

@@ -19,6 +19,8 @@ Amended 2026-12-06 by branch 2: decision 5 and the chain/hint/cooldown
 half of decision 6 landed (see "As landed — branch 2").
 Amended 2026-12-06 by branch 3: the key-pool half of decision 6 landed
 (see "As landed — branch 3").
+Amended 2026-12-06 by branch 4: the image half of decision 7 landed (see
+"As landed — branch 4").
 
 **Implements the ADR-003 amendment of 2026-11-20** ("each attempt is its
 own `ModelUsage` row") and corrects the gateway's former "exactly one row
@@ -474,6 +476,139 @@ notes:
   429 shapes (RFC 9110 `Retry-After`; Anthropic, OpenAI-compatible and
   OpenRouter rate-limit docs cited in its header), not captured live; the
   owner's `--pool-calls` is the live confirmation.
+
+## Branch 3 review follow-ups (landed with branch 4)
+The approved key-pool review's minor findings, fixed in their own commit:
+
+- **Name rule uses `fullmatch`.** `re.match` with `$` accepted a name
+  ending in a newline (`"OPENAI_API_KEY\n"`); `ai_core.pools.name_error`
+  now uses `NAME_PATTERN.fullmatch`, so such a name is malformed (refused by
+  the command and preflight, never read at call time).
+- **Denied prefixes gain `CODEX_` and `HARNESS_`** (the harness's own
+  credentials, e.g. `CODEX_API_KEY`, `HARNESS_*`: keys of an external CLI,
+  never of a provider row). `VOICE_` is deliberately **not** denied:
+  `VOICE_API_KEY` is itself the local speech rows' slot-0 name (a
+  placeholder), so `VOICE_API_KEY_2` stays a valid pool name.
+- **A 429 or auth error mid-stream cools the slot.** After the first chunk
+  the error is still terminal for that stream (no mid-stream retry, the
+  final row carries it), but on a pooled row it now cools the served slot
+  (`Retry-After` / 1 h, as in the attempt loop), so the next call starts on
+  another key. A row without a pool, a pinned slot and non-rotating errors
+  cool nothing.
+
+## As landed — branch 4 (`feat/p19-image-generate`)
+The image half of decision 7, as the brief's D7/D10 state it, with these
+notes:
+
+- **Gateway.** `ModelProvider.Capability.IMAGE`, `price_per_image` and
+  `ceiling_price_per_image` (part of `is_priced` / metered); migration
+  `ai_core/0023_image_capability_and_budget` (the brief's `0020` was taken by
+  1a) also creates the `image` AIBudget (`image.generate`, 3 USD/month, 0.5
+  USD/day; created once, owner edits win; a test keeps it equal to
+  `seed_ai_defaults`). `BaseAdapter.generate_image` →
+  `ImageAdapterResult`; `InferenceGateway.generate_image(purpose, prompt, *,
+  params, actor, workspace, personal_data, local_only, budget_session,
+  only_provider, only_key_slot, on_usage)` runs the same attempt loop as
+  `embed()` -- one row per attempt, one final row, L1-L3, chains, hints,
+  cooldowns, key pools, and a reservation per METERED attempt at
+  max(`price_per_image`, `ceiling_price_per_image`) x n. A metered image row
+  with neither is `no_ceiling`-skipped while a budget covers the purpose.
+  `n = 1` and `size` in `IMAGE_SIZES` are enforced (`ValueError` otherwise).
+  Rows carry the size, the count and the prompt's LENGTH, never its text.
+  `image.generate` joins `AI_UNTIERED_PURPOSES`,
+  `COMPRESSION_NOT_APPLICABLE`, `metering.purpose_capability` and the
+  purpose-coverage scan (`generate_image` in `GATEWAY_CALLS`).
+- **Deviation: no entry estimate for images.** Like chat, the entry check
+  only refuses a window that is already spent; the per-attempt reservation
+  is the binding check. (An entry estimate of the dearest candidate -- the
+  audio rule -- would refuse a call whose cloud row does not fit before its
+  free local row could serve it; with the reservation, the cloud row is
+  skipped `budget:image` and the local row serves.)
+- **Output checks** (`ai_core.images`, stdlib only, used by the gateway and
+  again by `media` before storing and before serving): PNG (signature, IHDR
+  first, every chunk's length and CRC walked to an IEND ending at the last
+  byte), JPEG (FFD8, a SOFn before the first SOS, FFD9 last), WebP (RIFF size
+  = len - 8, `WEBP`, a VP8/VP8L/VP8X first chunk; an animated VP8X refused);
+  ≤ `IMAGE_MAX_BYTES`, each side 256-2048, actual dimensions recorded.
+  A served attempt whose output fails is the call's **final** row with
+  `error_type="invalid_output"` and its cost kept (the provider was paid);
+  `GatewayError("invalid_output")` is raised and nothing falls back (the
+  output, not the provider's availability, failed).
+- **Adapters.** The fake returns a deterministic solid-colour PNG at the
+  requested size. The OpenAI-compatible adapter posts `{model, prompt, n,
+  size, response_format: "b64_json"}` to `{base_url}/images/generations`
+  (the OpenAI shape a local server answers), or to the path
+  `IMAGE_ENDPOINT_PATHS` names for a row. **Deviation (documented shape):**
+  OpenRouter documents image generation at `POST /api/v1/images` (same
+  request/response shape, `usage.cost` in USD), not `/images/generations`;
+  `openrouter-image` uses that path. A URL-only answer is refused (Friday
+  never fetches a provider-chosen URL). Fixtures:
+  `ai_core/tests/fixtures/openai_images_generation.json` and
+  `openrouter_images.json` (doc URLs, read 2026-12-06), parsed tolerantly.
+- **Rows** (`seed_ai_defaults`, created once): `fake-image-local`,
+  `image-local` (only with `IMAGE_LOCAL_API_KEY`, the `VOICE_API_KEY`
+  pattern; loopback host, local, personal-allowed, cost 0) and
+  `openrouter-image` (disabled, cloud, not personal-allowed, placeholder
+  ceiling 0.20 USD/image from `metering.PLACEHOLDER_PRICES`).
+- **The `media` kernel app.** `ImageJob` (one per approved card; run once,
+  a lost worker → `unknown_outcome`/`worker_lost`) and `GeneratedImage`
+  (Postgres `BinaryField`, `content_type`, actual `width`/`height`, `size`,
+  `sha256`, provider, cost, `kept`, `deleted_at`; live/all managers; every
+  non-serving queryset `.defer("image")`, pinned by a query-capture test).
+  Import contracts: `media` may import core, workspaces, audit, ai_core and
+  `tools.registry` only (every other `tools` module named as forbidden);
+  only `tools.purge` (the `image_ids` key) and `ops` import it; it joined
+  every kernel-wide list. `accounts` is not forbidden (the brief does not
+  list it; `media` does not import it).
+- **The tool `image_generate`** (the `code_run` pattern): `request_origins`
+  `{human, flow}`, `request_channels` `{web, system}`, owner-only
+  `authorize_decision`, personal workspace only, `deny_if_unattended` for the
+  run (a flow only proposes). Refused before a card: invalid or invisible
+  characters in the prompt (the `code_run` rule), another workspace kind or
+  person, no eligible row for the class (`no_provider`), storage at the cap
+  (`storage_full`), `IMAGE_MAX_PER_DAY` images today (`daily_limit`; checked
+  again when the job runs, like the storage cap). The card's summary
+  (candidates, estimate, budget left, storage) is computed live from the
+  snapshot. **Deviation (narrower):** `media` cannot see a conversation's
+  personal-data flag (it may not import `assistant`), so the chat router's
+  draft serializer offers only `prompt` and `size` -- a chat card is always
+  `local` (`personal_data=True`, `local_only=True`); `any` is chosen only on
+  the `/media` form (a person on the web, no source conversation) or as a
+  flow literal. No draft check is registered (`tools.home_ports` is outside
+  the allowed imports; the serializer and `precheck_request` refuse).
+- **Execution.** `media.tasks.run_image_job` → `image_generate.run`:
+  `generate_image("image.generate", prompt, personal_data=local,
+  local_only=local)`; `BudgetExceeded` → `budget_exceeded`,
+  `NoProviderAvailable` → `no_provider`, `invalid_output`, other gateway
+  errors → `provider_error`; nothing is stored on failure. Results reach the
+  owner on the card (`describe_execution`: status, outcome, image id, size,
+  provider, cost) and `/media` only.
+- **Serving.** `GET /api/v1/media/images/<id>` (owner, web, personal
+  workspace; trashed images too, so the trash view can show them): bytes
+  re-checked, `Content-Type` from the signature, `nosniff`,
+  `Content-Security-Policy: default-src 'none'; sandbox`, `inline`,
+  `private, no-store`; through the BFF, which checks the signature against
+  the declared type and the 8 MB cap again.
+- **ADR-009.** Trash/restore/keep over the web (owner); `purge_trash` gains
+  `image_ids` (count `image_count`, rows shown by sha256); the daily
+  `media.tasks.retention` beat moves un-kept images past
+  `IMAGE_RETENTION_DAYS` to the trash (`media.image_expired`) and purges
+  trashed ones past `TRASH_RETENTION_DAYS`. A restored image already past
+  its retention window is marked `kept`, so the next sweep does not move it
+  straight back. Audit: `media.image_requested/generated/failed/trashed/
+  restored/purged/expired` with ids, size, sha256, provider, cost and closed
+  codes -- never the prompt or the bytes.
+- **Preflight** `check_image`: `image_rows`, `image_budget`, `image_beat`,
+  `image_storage`; `check_providers` round-trips a local image row and never
+  calls a cloud one (`WARN owner step: cloud image call needs
+  --image-calls`); `--image-calls` adds `image_call:<row>` under the same
+  `FRIDAY_OWNER_PROBE=1` + TTY + `yes` gate.
+- **Repo hygiene.** The root `.gitignore` ignored every `media/` directory
+  (a Django upload-dir habit); it now ignores `/media/` at the root only, so
+  `backend/media/` and the frontend's `/media` are source.
+- **Runbook** `docs/runbooks/providers-media-images.md`: candidate local
+  servers with their licences and model licences, the enabling steps and
+  the owner's record tables (nothing installed or downloaded by the agent).
 
 ## Branch 1b review follow-ups (landed with branch 2)
 The approved 1b review's minor findings, fixed in their own commit:

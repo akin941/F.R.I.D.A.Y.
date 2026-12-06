@@ -1144,6 +1144,7 @@ class Command(BaseCommand):
         self._log("fake-embedding-local provider", created)
 
         self._seed_speech_providers()
+        self._seed_image_providers()
 
         if os.environ.get("ANTHROPIC_API_KEY"):
             _, created = ModelProvider.objects.get_or_create(
@@ -1741,6 +1742,79 @@ class Command(BaseCommand):
             },
         )
         self._log("intents budget", created)
+
+        # Phase 19 D7: the image generation cap (also migration 0023).
+        _, created = AIBudget.objects.get_or_create(
+            name="image",
+            defaults={
+                "purposes": ["image.generate"],
+                "monthly_limit_usd": _usd_or_none(settings.AI_BUDGET_IMAGE_MONTHLY_USD),
+                "daily_limit_usd": _usd_or_none(settings.AI_BUDGET_IMAGE_DAILY_USD),
+            },
+        )
+        self._log("image budget", created)
+
+    def _seed_image_providers(self):
+        """Phase 19 D7 (ADR-023): image rows and the `image` budget.
+
+        - `fake-image-local`: the deterministic fake (a tiny PNG), only
+          selectable behind `AI_FAKE_PROVIDER`, personal-data-allowed.
+        - `image-local`: an OpenAI-compatible `/v1/images/generations`
+          server on loopback, seeded only when `IMAGE_LOCAL_API_KEY` (a
+          non-secret placeholder, the `VOICE_API_KEY` pattern) is set --
+          local, personal-data-allowed, cost 0. Choosing and installing the
+          server is an owner step (docs/runbooks/providers-media-images.md).
+        - `openrouter-image`: seeded DISABLED and NOT personal-data-allowed
+          (cloud) with a placeholder per-image ceiling; the owner enables it
+          in the admin and confirms it live with `preflight --image-calls`.
+
+        Flags and prices are set on creation only (`get_or_create`)."""
+        _, created = ModelProvider.objects.get_or_create(
+            name="fake-image-local",
+            defaults={
+                "provider_type": ModelProvider.ProviderType.FAKE,
+                "capability": ModelProvider.Capability.IMAGE,
+                "model_id": "fake-image-1",
+                "priority": 0,
+                "is_active": True,
+                "personal_data_allowed": True,
+            },
+        )
+        self._log("fake-image-local provider", created)
+        if os.environ.get("IMAGE_LOCAL_API_KEY"):
+            _, created = ModelProvider.objects.get_or_create(
+                name="image-local",
+                defaults={
+                    "provider_type": ModelProvider.ProviderType.OPENAI_COMPATIBLE,
+                    "capability": ModelProvider.Capability.IMAGE,
+                    "model_id": os.environ.get("IMAGE_LOCAL_MODEL_ID") or "local-image",
+                    "base_url": os.environ.get("IMAGE_LOCAL_BASE_URL")
+                    or "http://host.docker.internal:8090/v1",
+                    "api_key_env_var": "IMAGE_LOCAL_API_KEY",
+                    "priority": 5,
+                    # Local, free, private: the owner's own hardware.
+                    "personal_data_allowed": True,
+                },
+            )
+            self._log("image-local provider", created)
+        _, created = ModelProvider.objects.get_or_create(
+            name="openrouter-image",
+            defaults={
+                "provider_type": ModelProvider.ProviderType.OPENAI_COMPATIBLE,
+                "capability": ModelProvider.Capability.IMAGE,
+                # The documentation's own example model; the owner picks and
+                # verifies one before enabling the row.
+                "model_id": os.environ.get("OPENROUTER_IMAGE_MODEL_ID")
+                or "bytedance-seed/seedream-4.5",
+                "base_url": OPENROUTER_BASE_URL,
+                "api_key_env_var": OPENROUTER_KEY_ENV,
+                "priority": 50,
+                "is_active": False,
+                "personal_data_allowed": False,
+                **metering.PLACEHOLDER_PRICES["openrouter-image"],
+            },
+        )
+        self._log("openrouter-image provider (disabled)", created)
 
     def _seed_default_tiers(self):
         """D11 default `ModelTier` rows for the chat providers this command

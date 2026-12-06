@@ -57,7 +57,7 @@ MCP **client** side (connectors) is unchanged.
 | `propose_approval(tool, args)` | propose | firm | creates a pending card for a tool on `MCP_PROPOSABLE_TOOLS` |
 
 - **`MCP_PROPOSABLE_TOOLS` = `{"task_create"}`** (a code constant). Never
-  `browser_act`, `code_run`, `channel_send`, deploys or purges. A tool is
+  `browser_act`, `code_run`, `image_generate`, `channel_send`, deploys or purges. A tool is
   proposable over MCP only if it is on this list **and** names `mcp` in its
   own `ToolSpec.request_origins` and `request_channels`
   (`approvals.services.create_request` enforces the second half for every

@@ -48,9 +48,13 @@ logger = logging.getLogger(__name__)
 
 MAX_POOL_SLOTS = 8
 NAME_PATTERN = re.compile(r"^[A-Z][A-Z0-9_]{0,90}_(API_KEY|KEY)(_[0-9]{1,2})?$")
-# The brief's denylist (D6) plus three install secrets that also match the
-# suffix rule (`NODE_SIGNING_KEY`, `MINIO_*_KEY`, every `FRIDAY_*` name --
-# `FRIDAY_CREDENTIAL_KEY` included).
+# The brief's denylist (D6) plus install secrets that also match the suffix
+# rule (`NODE_SIGNING_KEY`, `MINIO_*_KEY`, every `FRIDAY_*` name --
+# `FRIDAY_CREDENTIAL_KEY` included) and (branch 3 review) the harness's own
+# credentials (`CODEX_API_KEY`, `HARNESS_*`): keys that belong to an
+# external CLI, never to a provider row. `VOICE_` is deliberately NOT denied:
+# `VOICE_API_KEY` is itself a provider row's slot-0 name (the local speech
+# server's placeholder), so its pool names (`VOICE_API_KEY_2`) stay valid.
 DENIED_PREFIXES = (
     "DJANGO_",
     "DATABASE_",
@@ -66,6 +70,8 @@ DENIED_PREFIXES = (
     "FRIDAY_",
     "NODE_SIGNING_",
     "MINIO_",
+    "CODEX_",
+    "HARNESS_",
 )
 
 DEFAULT_RATE_LIMIT_SECONDS = 60
@@ -84,7 +90,10 @@ def name_error(name):
     """Why `name` may not be a pool slot's env var name ("" = it may)."""
     if not isinstance(name, str) or not name:
         return "empty name"
-    if not NAME_PATTERN.match(name):
+    # fullmatch, not match: `$` also matches before a trailing newline, so
+    # `match` would accept "OPENAI_API_KEY\n" (an env var that can never be
+    # the one named).
+    if not NAME_PATTERN.fullmatch(name):
         return "must match [A-Z][A-Z0-9_]*_(API_KEY|KEY)(_<n>)?"
     for prefix in DENIED_PREFIXES:
         if name.startswith(prefix):

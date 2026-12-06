@@ -1,6 +1,6 @@
 """Purpose coverage (Phase 5 D11): every `purpose=` a production module
 passes to the gateway -- `complete()`, `embed()`, `transcribe()`,
-`synthesize()` or `record_external_usage()` -- must be tier-mapped in
+`synthesize()`, `generate_image()` or `record_external_usage()` -- must be tier-mapped in
 `settings.AI_PURPOSE_TIERS` or listed in `settings.AI_UNTIERED_PURPOSES`,
 so a new purpose can never silently fall outside the tier map.
 
@@ -16,7 +16,15 @@ from django.conf import settings
 from ai_core.models import ModelTier
 
 BACKEND = Path(__file__).resolve().parents[2]
-GATEWAY_CALLS = {"complete", "embed", "transcribe", "synthesize", "record_external_usage"}
+# Phase 19 D7: `generate_image` joins the scanned entry points.
+GATEWAY_CALLS = {
+    "complete",
+    "embed",
+    "transcribe",
+    "synthesize",
+    "generate_image",
+    "record_external_usage",
+}
 _SKIP_DIRS = {".venv", "tests", "migrations", "node_modules", "__pycache__"}
 # The gateway and adapters forward their caller's `purpose` parameter. The
 # eval runner (Phase 8B D11) answers under `memory.eval_answer` or, in a
@@ -111,6 +119,7 @@ def test_scan_finds_the_known_call_sites():
         "harness.review_summary",
         "harness.review",  # record_external_usage
         "knowledge.embedding",  # embed
+        "image.generate",  # generate_image (a module constant)
     ):
         assert purpose in found, purpose
 

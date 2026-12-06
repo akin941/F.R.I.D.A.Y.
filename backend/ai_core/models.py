@@ -41,6 +41,7 @@ class ModelProvider(TimestampedModel):
         EMBEDDING = "embedding"
         STT = "stt"  # speech-to-text (MVP 12)
         TTS = "tts"  # text-to-speech (MVP 12)
+        IMAGE = "image"  # image generation (Phase 19 D7)
 
     name = models.CharField(max_length=100, unique=True)
     provider_type = models.CharField(max_length=30, choices=ProviderType.choices)
@@ -117,6 +118,25 @@ class ModelProvider(TimestampedModel):
         null=True, blank=True, help_text=MAX_OUTPUT_HELP
     )
 
+    # Phase 19 D7 (ADR-023): image rows are priced per generated image; the
+    # ceiling is the worst case a budget reservation prices (estimate =
+    # max(price, ceiling) x n). A metered image row with neither never
+    # serves a budgeted purpose (`image.generate` is covered by the `image`
+    # budget).
+    price_per_image = models.DecimalField(
+        max_digits=10, decimal_places=4, default=0, help_text=PRICE_HELP
+    )
+    ceiling_price_per_image = models.DecimalField(
+        max_digits=10,
+        decimal_places=4,
+        null=True,
+        blank=True,
+        help_text=(
+            "Worst-case USD per generated image used for budget reservations "
+            "(estimate = max(price, ceiling)); verify against the provider's current price list."
+        ),
+    )
+
     class Meta:
         ordering = ["priority", "name"]
 
@@ -130,6 +150,7 @@ class ModelProvider(TimestampedModel):
                 self.output_price_per_mtok,
                 self.price_per_audio_second,
                 self.price_per_mchar,
+                self.price_per_image,
             )
         )
 

@@ -10,10 +10,12 @@ from ai_core.adapters.base import (
     AdapterResult,
     BaseAdapter,
     EmbedAdapterResult,
+    ImageAdapterResult,
     SynthesizeAdapterResult,
     TranscribeAdapterResult,
 )
 from ai_core.audio import silent_wav, wav_seconds_or_zero
+from ai_core.images import make_png
 
 FAKE_RESPONSE = "Merhaba, ben Friday. MVP 1 gateway üzerinden çalışıyorum."
 
@@ -450,5 +452,21 @@ class FakeAdapter(BaseAdapter):
             content_type=FAKE_AUDIO_CONTENT_TYPE,
             audio_seconds=FAKE_AUDIO_SECONDS,
             input_tokens=self.estimate_tokens(text),
+            raw_usage={"fake": True},
+        )
+
+    def generate_image(self, prompt, *, params=None, purpose=""):
+        """Phase 19 D7: a tiny deterministic PNG -- one solid colour derived
+        from the prompt's sha256, at the requested size (`params["size"]`,
+        `WxH`; 512x512 when absent or unreadable). No network, no model."""
+        width, height = 512, 512
+        size = str((params or {}).get("size") or "")
+        left, _, right = size.partition("x")
+        if left.isdigit() and right.isdigit():
+            width, height = int(left), int(right)
+        colour = hashlib.sha256((prompt or "").encode("utf-8")).digest()[:3]
+        return ImageAdapterResult(
+            images=[make_png(width, height, tuple(colour))],
+            content_type="image/png",
             raw_usage={"fake": True},
         )
