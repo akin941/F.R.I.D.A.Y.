@@ -169,6 +169,13 @@ WARN "correction"). `--cost-probe` adds the owner-gated `cost_probe` row.
 `ops.preflight` reads `ModelUsage` here: `ai_in_flight` counts in-flight
 attempt rows; `ai_budget_overrun` sums every row (spend: all attempts).
 
+Phase 19 branch 2 (ADR-023 D5/D6/D10) adds `check_routing` (read-only, no
+model call): `routing_chains` -- chains/hints valid and naming existing
+rows of the purpose's capability (FAIL), a row declared local whose host
+fails the loopback rule (FAIL), a smaller later context window, a hint on a
+chained purpose, providers cooling down and a LocMem cache (per-process
+cooldowns) (WARN).
+
 Rules this module keeps:
 
 - Provider calls go through the single door (ADR-003): one minimal
@@ -5303,6 +5310,11 @@ def check_agent_tools():
 # --- Phase 19 branch 1b: pricing, budgets, reservations (D3/D4/D10) --------
 
 FILL_CEILINGS_HINT = "run `manage.py seed_ai_defaults --fill-ceilings` or accept the reroute"
+# A priced/ceilinged row whose only gap is its output cap: the owner sets it.
+CAP_HINT = (
+    "set max_output_tokens on this row in the admin (verify against the model's limit) "
+    "or accept the reroute"
+)
 # Pinned owner probes (`ops.preflight`) and external-CLI rows are not
 # routed purposes a budget should cover.
 _AI_BUDGETS_EXEMPT = {PREFLIGHT_PURPOSE}
@@ -5341,11 +5353,14 @@ def _check_provider_pricing():
         name = f"provider_pricing:{provider.name}"
         reason = metering.unbudgetable_reason(provider, capability=provider.capability)
         if reason:
-            what = (
-                "no price and no ceiling"
-                if not metering.has_price_or_ceiling(provider)
-                else "unknown output cap (set max_output_tokens)"
-            )
+            if metering.has_price_or_ceiling(provider):
+                # `--fill-ceilings` never touches a row that already has a
+                # price or ceiling, so it cannot fix this one.
+                what = "unknown output cap (max_output_tokens is empty)"
+                hint = CAP_HINT
+            else:
+                what = "no price and no ceiling"
+                hint = FILL_CEILINGS_HINT
             served = pricing_report.purposes_served(provider, budgeted)
             if served:
                 results.append(
@@ -5353,7 +5368,7 @@ def _check_provider_pricing():
                         name,
                         FAIL,
                         f"{what}; budgeted purposes it serves (skipped for them): "
-                        f"{', '.join(served)} -- {FILL_CEILINGS_HINT}",
+                        f"{', '.join(served)} -- {hint}",
                     )
                 )
             else:
@@ -5588,6 +5603,121 @@ def check_ai_spend():
     ]
 
 
+# --- Phase 19 branch 2: routing chains, hints, locality, cooldowns (D5/D6) --
+
+
+def _check_routing_chains():
+    """`routing_chains` (D5/D6/D10), read-only (no model call, nothing
+    written). FAIL: a chain/hint that does not validate (structure, an
+    unknown row, a row of another capability) and a row declared `local`
+    whose `base_url` host fails the loopback rule (it is treated as cloud
+    at every call). WARN: a later chain entry with a smaller known context
+    window than the first (`AI_MODEL_CONTEXT_WINDOWS`; compression is sized
+    for the first), a hint on a chained purpose (ignored), the cache
+    backend being LocMem (cooldowns per process) and providers cooling down
+    right now. The LocMem WARN appears only when a chain or hint is
+    configured (cooldowns steer nothing else). Details carry purposes and
+    row names only."""
+    from ai_core import metering, routing
+    from ai_core.models import ModelProvider
+
+    chains = getattr(settings, "AI_ROUTING_CHAINS", {}) or {}
+    hints = getattr(settings, "AI_ROUTING_HINTS", {}) or {}
+    results = []
+    for error in routing.validate_config(chains, hints):
+        results.append(CheckResult("routing_chains:config", FAIL, error))
+    rows = {p.name: p for p in ModelProvider.objects.all()}
+    windows = getattr(settings, "AI_MODEL_CONTEXT_WINDOWS", {}) or {}
+    for purpose in sorted(chains if isinstance(chains, dict) else {}):
+        names = routing.chain_for(purpose)
+        capability = metering.purpose_capability(purpose)
+        name = f"routing_chains:{purpose}"
+        problems = []
+        for entry in names:
+            provider = rows.get(entry)
+            if provider is None:
+                problems.append(f"{entry}: no such provider row")
+            elif capability is None or provider.capability != capability:
+                problems.append(f"{entry}: capability {provider.capability}, not {capability}")
+        if problems:
+            results.append(CheckResult(name, FAIL, "; ".join(problems)))
+            continue
+        inactive = [entry for entry in names if _provider_skip_reason(rows[entry])]
+        known = [windows.get(rows[entry].model_id) for entry in names]
+        if known and isinstance(known[0], int):
+            smaller = [
+                entry
+                for entry, size in zip(names[1:], known[1:], strict=True)
+                if isinstance(size, int) and size < known[0]
+            ]
+            if smaller:
+                results.append(
+                    CheckResult(
+                        f"{name}:context",
+                        WARN,
+                        f"smaller context window than {names[0]} (compression is sized "
+                        f"for the first entry): {', '.join(smaller)}",
+                    )
+                )
+        detail = " -> ".join(names)
+        if inactive:
+            detail += f" (not callable now: {', '.join(inactive)})"
+        results.append(CheckResult(name, PASS, detail))
+    if isinstance(hints, dict):
+        for purpose in sorted(hints):
+            if isinstance(chains, dict) and purpose in chains:
+                results.append(
+                    CheckResult(
+                        f"routing_chains:{purpose}:hint",
+                        WARN,
+                        "hint ignored: the purpose has a chain",
+                    )
+                )
+    for provider in sorted(rows.values(), key=lambda p: p.name):
+        if (
+            provider.locality == ModelProvider.Locality.LOCAL
+            and provider.provider_type != ModelProvider.ProviderType.FAKE
+            and routing.effective_locality(provider) != routing.LOCAL
+        ):
+            results.append(
+                CheckResult(
+                    f"routing_chains:locality:{provider.name}",
+                    FAIL,
+                    "declared local but its base_url host is not loopback: treated as cloud",
+                )
+            )
+    cooling = routing.cooling_ids(p.pk for p in rows.values())
+    if cooling:
+        names = sorted(p.name for p in rows.values() if p.pk in cooling)
+        results.append(
+            CheckResult("routing_chains:cooldown", WARN, f"cooling down: {', '.join(names)}")
+        )
+    configured = bool(chains) or bool(hints)
+    if configured and routing.cache_is_per_process():
+        # Cooldowns only steer chained/hinted purposes.
+        results.append(
+            CheckResult(
+                "routing_chains:cache",
+                WARN,
+                "cache is LocMem (no Redis): provider cooldowns are per process",
+            )
+        )
+    if not results:
+        results.append(
+            CheckResult(
+                "routing_chains",
+                PASS,
+                f"no chains; hints: {', '.join(sorted(hints)) or 'none'}",
+            )
+        )
+    return results
+
+
+def check_routing():
+    """Phase 19 branch 2 (D5/D6/D10): `routing_chains`. Read-only."""
+    return _guarded_rows("routing_chains", _check_routing_chains)
+
+
 COST_PROBE_PROVIDER = "openrouter"
 
 
@@ -5630,6 +5760,7 @@ CHECKS = (
     ("celery", check_celery),
     ("providers", check_providers),
     ("ai_spend", check_ai_spend),
+    ("routing", check_routing),
     ("mcp_pins", check_mcp_pins),
     ("frontend_build", check_frontend_build),
     ("browser_secrets", check_browser_secrets),

@@ -603,6 +603,35 @@ AI_IN_FLIGHT_ALERT_MINUTES = env.int("AI_IN_FLIGHT_ALERT_MINUTES", default=60)
 # from -- the branch-1b merge date, set at the Phase 19 closeout. Empty =
 # not counting yet (the row WARNs).
 AI_BUDGET_OVERRUN_SINCE = env("AI_BUDGET_OVERRUN_SINCE", default="")
+# Phase 19 branch 2 (ADR-023 D5/D6): per-purpose routing. Owner-edited env
+# only (a UI/DB editor is deferred); validated at startup by
+# `AiCoreConfig.ready()` (structure) and by preflight `routing_chains`
+# (every name an existing row of the purpose's capability).
+# - AI_ROUTING_CHAINS_JSON: {"purpose": ["provider-name", ...]} -- an ordered
+#   fallback chain of at most AI_ROUTING_MAX_CHAIN rows, walked in order and
+#   filtered by eligibility (active, keyed, personal-data / local-only rules,
+#   ceiling for budgeted purposes, not cooling down). A purpose with no
+#   chain keeps today's selection (primary + one fallback).
+# - AI_ROUTING_HINTS_JSON: {"purpose": "cost" | "latency" | "quality"} --
+#   orders the candidates of a purpose WITHOUT a chain, inside the tier-first
+#   ordering; never adds a provider eligibility removed.
+# - AI_PROVIDER_FAILURE_THRESHOLD consecutive retryable failures cool a
+#   provider down for AI_PROVIDER_COOLDOWN_SECONDS (a cache key, no DB
+#   write) -- applied to purposes with a chain or hint. Without Redis the
+#   cache is LocMem and cooldowns are per process (preflight WARNs).
+# - AI_LOCAL_ONLY_PURPOSES: comma list of purposes that may reach only
+#   (effectively) local rows, primary included, failing closed (L3).
+# - AI_MODEL_CONTEXT_WINDOWS_JSON: {"model_id": tokens}, optional; preflight
+#   WARNs when a later chain entry's known window is smaller than the first's.
+AI_ROUTING_MAX_CHAIN = 4
+AI_ROUTING_CHAINS = env.json("AI_ROUTING_CHAINS_JSON", default={})
+AI_ROUTING_HINTS = env.json("AI_ROUTING_HINTS_JSON", default={})
+AI_PROVIDER_FAILURE_THRESHOLD = env.int("AI_PROVIDER_FAILURE_THRESHOLD", default=3)
+AI_PROVIDER_COOLDOWN_SECONDS = env.int("AI_PROVIDER_COOLDOWN_SECONDS", default=60)
+AI_LOCAL_ONLY_PURPOSES = frozenset(
+    purpose.strip() for purpose in env.list("AI_LOCAL_ONLY_PURPOSES", default=[]) if purpose.strip()
+)
+AI_MODEL_CONTEXT_WINDOWS = env.json("AI_MODEL_CONTEXT_WINDOWS_JSON", default={})
 # Tier routing map (phase 0 skeleton, MASTER_PLAN §J; full map Phase 5 D11,
 # docs/cost/token-optimization.md layer 4): purpose -> tier name
 # ("cheap"/"mid"/"strong", ai_core.ModelTier). A purpose's tier only

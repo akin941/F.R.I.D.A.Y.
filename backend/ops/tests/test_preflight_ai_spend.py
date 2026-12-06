@@ -67,6 +67,24 @@ def test_unknown_output_cap_is_reported_too():
     result = rows_by_name(preflight._check_provider_pricing())["provider_pricing:capless"]
     assert result.status == FAIL
     assert "max_output_tokens" in result.detail
+    # `--fill-ceilings` never touches a row with a price or ceiling, so the
+    # hint points at the admin instead.
+    assert "in the admin" in result.detail
+    assert "--fill-ceilings" not in result.detail
+
+
+def test_priced_row_with_null_output_cap_points_at_the_admin():
+    cloud(
+        "priced-capless",
+        input_price_per_mtok=Decimal("1"),
+        output_price_per_mtok=Decimal("2"),
+    )
+    AIBudget.objects.create(name="chatcap", purposes=["chat"], monthly_limit_usd=Decimal("5"))
+    detail = rows_by_name(preflight._check_provider_pricing())[
+        "provider_pricing:priced-capless"
+    ].detail
+    assert detail.startswith("unknown output cap (max_output_tokens is empty)")
+    assert preflight.CAP_HINT in detail
 
 
 def test_unpriced_row_reached_only_by_unbudgeted_purposes_warns():

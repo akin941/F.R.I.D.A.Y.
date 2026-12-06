@@ -213,6 +213,7 @@ def test_a_caller_holding_for_update_times_the_reserve_step_out(user, workspace)
     `FOR UPDATE` on it makes the alias wait -- `lock_timeout` 2 s turns that
     into a `budget_unavailable` skip, never a hang. No provider call."""
     priced("solo")
+    cap("1")  # budgeted: an unbudgeted purpose falls back to `default`
     adapter = mock.Mock()
     started = time.monotonic()
     with adapters({"solo": adapter}), transaction.atomic():
@@ -230,6 +231,7 @@ def test_a_caller_holding_for_update_times_the_reserve_step_out(user, workspace)
 
 def test_the_alias_down_fails_closed_with_no_provider_call(user, workspace):
     priced("solo")
+    cap("1")  # budgeted: an unbudgeted purpose falls back to `default`
     adapter = mock.Mock()
     alias = connections[ALIAS]
     alias.close()
@@ -248,6 +250,57 @@ def test_the_alias_down_fails_closed_with_no_provider_call(user, workspace):
     row = ModelUsage.objects.get()
     assert (row.error_type, row.is_final) == ("reservation_unavailable", True)
     assert row.context_report["attempts"] == [{"provider": "solo", "skipped": "reservation"}]
+
+
+def test_unbudgeted_purpose_with_the_alias_down_is_reserved_on_default(user, workspace):
+    """No budget covers the purpose: there is no cap to protect, so an
+    unavailable alias does not skip the attempt -- its row is written on
+    `default` (marked `reservation_db`) and closed there."""
+    priced("solo")
+    adapter = mock.Mock()
+    adapter.complete.return_value = ok("served")
+    alias = connections[ALIAS]
+    alias.close()
+    saved = dict(alias.settings_dict)
+    alias.settings_dict["PORT"] = "1"
+    alias.settings_dict["HOST"] = "127.0.0.1"
+    try:
+        with adapters({"solo": adapter}):
+            result = InferenceGateway().complete(PURPOSE, MESSAGES, actor=user, workspace=workspace)
+    finally:
+        alias.close()
+        alias.settings_dict.clear()
+        alias.settings_dict.update(saved)
+    assert result.text == "served"
+    row = ModelUsage.objects.get()
+    assert (row.error_type, row.is_final, row.success) == ("", True, True)
+    assert row.context_report["reservation_db"] == "default"
+    assert row.context_report["reserved_estimate_usd"] == "0.002010"
+
+
+def test_unbudgeted_attempt_on_an_uncommitted_workspace_is_not_skipped():
+    """The caller's open atomic block created the workspace (and user) the
+    attempt row points at: the alias's connection cannot see them, so its
+    insert fails -- for an unbudgeted purpose the attempt is reserved on
+    `default` instead of being skipped, and it shares the caller's fate."""
+    priced("solo")
+    adapter = mock.Mock()
+    adapter.complete.return_value = ok("served")
+
+    class Rollback(Exception):
+        pass
+
+    with adapters({"solo": adapter}), pytest.raises(Rollback):
+        with transaction.atomic():
+            fresh = register_user(email="fresh@test.dev", password="Str0ngDevPass!42", name="F")
+            space = fresh.owned_workspaces.first()
+            result = InferenceGateway().complete(PURPOSE, MESSAGES, actor=fresh, workspace=space)
+            assert result.text == "served"
+            assert result.usage.context_report["reservation_db"] == "default"
+            assert ModelUsage.objects.get().workspace_id == space.pk
+            raise Rollback
+    adapter.complete.assert_called_once()
+    assert not ModelUsage.objects.using(ALIAS).filter(error_type="in_flight").exists()
 
 
 def test_the_alias_is_closed_at_request_end():

@@ -3,8 +3,9 @@
 Shared by `seed_ai_defaults --fill-ceilings` (the upgrade table it prints)
 and preflight `provider_pricing` / `ai_budgets`. "Serves" means: the row
 is among the candidates the gateway's own selection
-(`InferenceGateway._select_providers`, primary + fallback, tiers included,
-personal-data filter off, no ceiling filter) returns for that purpose's
+(`InferenceGateway._select_providers`, primary + fallback -- or the whole
+chain of a chained purpose -- tiers and hints included, personal-data
+filter off, no ceiling filter, cooldowns ignored) returns for that purpose's
 capability right now. Reads only; no model call.
 """
 
@@ -32,7 +33,10 @@ def purposes_served(provider, purposes):
         if metering.purpose_capability(purpose) != provider.capability:
             continue
         selected = gateway._select_providers(
-            capability=provider.capability, purpose=purpose, personal_data=False
+            capability=provider.capability,
+            purpose=purpose,
+            personal_data=False,
+            apply_cooldown=False,
         )
         if any(candidate.pk == provider.pk for candidate in selected):
             served.append(purpose)

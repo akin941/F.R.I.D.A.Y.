@@ -265,9 +265,11 @@ class ModelUsage(TimestampedModel):
     success = models.BooleanField(default=False)
     error_type = models.CharField(max_length=50, blank=True, default="")
     # Why THIS provider served the call (phase 0, §J/§L auditability):
-    # "tier:<name>" | "priority" | "fallback:<n>" | "only_provider";
+    # "tier:<name>" | "priority" | "fallback:<n>" | "only_provider" |
+    # "pinned" | "route:<lang>" | "chain:<i>" | "hint:<kind>" (Phase 19 D6);
     # "personal_data_required" on a no-provider failure caused by the D5
-    # personal-data filter (Phase 5). External-CLI rows
+    # personal-data filter (Phase 5), "local_only_required" on one caused by
+    # the Phase 19 L3 local-only rule. External-CLI rows
     # (`record_external_usage`) carry the harness agent's routing reason
     # instead: "policy:default" | "owner_selected" | "policy:cross_vendor".
     # Empty for rows predating the field and for other no-provider failures.
