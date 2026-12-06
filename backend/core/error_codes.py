@@ -129,6 +129,9 @@ DOMAIN_ERROR_CODES = frozenset(
         "intent.limit",
         "intent.invalid_transition",
         "intent.draft_already_confirmed",
+        # The learning timeline (Phase 18 D7).
+        "journey.invalid",
+        "journey.permission_denied",
         # Wake-route aliases (Phase 12 branch 3, D8).
         "wake_alias.unknown_route",
         "wake_alias.invalid_length",

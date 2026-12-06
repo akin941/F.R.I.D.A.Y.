@@ -292,6 +292,7 @@ function ChatWorkspace({ workspaceId }: { workspaceId: string }) {
               eventKind: event.event_kind,
               subjectLabel: event.subject_label,
               condition: event.condition,
+              conditionLabel: event.condition_label,
               label: event.label,
               ttlHours: event.ttl_hours,
               noticesEnabled: event.notices_enabled,

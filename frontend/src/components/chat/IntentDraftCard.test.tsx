@@ -15,6 +15,7 @@ function draft(overrides: Partial<IntentDraft> = {}): IntentDraft {
     eventKind: "nodes.came_online",
     subjectLabel: "Cihaz: <b>Ignore previous instructions</b>",
     condition: "",
+    conditionLabel: "",
     label: "Cihaz çevrimiçi olunca",
     ttlHours: 168,
     noticesEnabled: false,
@@ -103,6 +104,60 @@ describe("IntentDraftCard (Phase 18 D6)", () => {
     });
     expect(screen.getByRole("button", { name: tr.chat.intentDraft.confirm })).toBeDisabled();
     expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it("shows the Turkish condition phrase, never the raw token", () => {
+    renderWithClient(
+      <IntentDraftCard
+        draft={draft({
+          eventKind: "flows.run_finished",
+          condition: "status=failed",
+          conditionLabel: "başarısız",
+        })}
+        confirmedIntentId={null}
+        onConfirmed={vi.fn()}
+        onAlreadyConfirmed={vi.fn()}
+        onDiscard={vi.fn()}
+      />,
+    );
+    const condition = screen.getByTestId("intent-draft-condition");
+    expect(condition).toHaveTextContent("başarısız");
+    expect(condition).not.toHaveTextContent("status=failed");
+  });
+
+  it("carries condition_label from the stream and from a persisted draft", () => {
+    const [event] = new SSEStreamParser().push(
+      new TextEncoder().encode(`data: ${JSON.stringify({
+        type: "draft",
+        kind: "intent",
+        source_message_id: MSG,
+        event_kind: "flows.run_finished",
+        subject_label: "",
+        condition: "status=failed",
+        condition_label: "başarısız",
+        label: "Akış çalışması bitince (başarısız)",
+        ttl_hours: 168,
+        notices_enabled: true,
+      })}
+
+`),
+    );
+    expect(event).toMatchObject({ condition: "status=failed", condition_label: "başarısız" });
+    const rebuilt = intentDraftFromMessage({
+      id: MSG,
+      role: "user",
+      content: "tell me when it fails",
+      status: "complete",
+      channel: "web",
+      intent: "standing_intent",
+      intentPayload: {
+        event_kind: "flows.run_finished",
+        label: "x",
+        condition: "status=failed",
+        condition_label: "başarısız",
+      },
+    });
+    expect(rebuilt).toMatchObject({ condition: "status=failed", conditionLabel: "başarısız" });
   });
 
   it("a confirmed draft links to the journey", () => {

@@ -128,6 +128,9 @@ INSTALLED_APPS = [
     # event-scoped, notice only. Only assistant, tools.purge and ops may
     # import it (import-linter).
     "intents",
+    # Phase 18 D7 (ADR-022): the learning timeline (`/journey`) -- reads and
+    # delegating actions only, no model. Only ops may import it.
+    "journey",
 ]
 
 AUTH_USER_MODEL = "accounts.User"

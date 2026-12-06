@@ -180,6 +180,9 @@ def resolve(answer, table):
         "subject": subject,
         "subject_label": subject_label,
         "condition": condition,
+        # Phase 18 review minor: the card shows the Turkish phrase, never
+        # the raw `status=failed` token.
+        "condition_label": intent_services.condition_phrase(condition),
         "ttl_hours": ttl_hours,
         "label": intent_services.default_label(answer["event_kind"], condition),
     }

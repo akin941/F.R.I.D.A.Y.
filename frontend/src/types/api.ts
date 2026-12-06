@@ -570,6 +570,8 @@ export type ChatStreamEvent =
       event_kind: string;
       subject_label: string;
       condition: string;
+      /** The Turkish phrase of `condition` ("" for none). */
+      condition_label: string;
       label: string;
       ttl_hours: number;
       notices_enabled: boolean | null;

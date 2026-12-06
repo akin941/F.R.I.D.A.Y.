@@ -92,6 +92,8 @@ function parseFrame(frame: string): ChatStreamEvent | { type: "protocol_error" }
           event_kind: payload.event_kind,
           subject_label: payload.subject_label,
           condition: payload.condition,
+          condition_label:
+            typeof payload.condition_label === "string" ? payload.condition_label : "",
           label: payload.label,
           ttl_hours: payload.ttl_hours,
           notices_enabled:

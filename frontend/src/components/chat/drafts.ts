@@ -22,6 +22,8 @@ export interface IntentDraft {
   /** Data only: may be a device's self-chosen name. Rendered as plain text. */
   subjectLabel: string;
   condition: string;
+  /** The Turkish phrase of `condition` (from the backend), "" for none. */
+  conditionLabel: string;
   label: string;
   ttlHours: number;
   /** Whether the heartbeat delivers the notice now (live drafts only). */
@@ -86,6 +88,8 @@ export function intentDraftFromMessage(message: ChatMessageView): IntentDraft | 
     eventKind,
     subjectLabel: typeof payload.subject_label === "string" ? payload.subject_label : "",
     condition: typeof payload.condition === "string" ? payload.condition : "",
+    conditionLabel:
+      typeof payload.condition_label === "string" ? payload.condition_label : "",
     label,
     ttlHours: typeof ttl === "number" ? ttl : 168,
     noticesEnabled: null,

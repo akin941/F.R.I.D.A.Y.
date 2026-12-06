@@ -38,6 +38,7 @@ export const queryKeys = {
   trashFlows: (workspaceId: string) => [workspaceId, "trash", "flows"] as const,
   trashCredentials: (workspaceId: string) => [workspaceId, "trash", "credentials"] as const,
   trashFeeds: (workspaceId: string) => [workspaceId, "trash", "feeds"] as const,
+  trashIntents: (workspaceId: string) => [workspaceId, "trash", "intents"] as const,
   trashBrowserHosts: (workspaceId: string) => [workspaceId, "trash", "browser-hosts"] as const,
   conversations: (workspaceId: string) => [workspaceId, "conversations"] as const,
   messages: (workspaceId: string, conversationId: string) =>

@@ -13,6 +13,7 @@ import {
   Mic,
   Plug,
   Rocket,
+  Route,
   ScrollText,
   ShieldCheck,
   Sunrise,
@@ -66,6 +67,8 @@ export const NAV_GROUPS: NavGroup[] = [
       { href: "/memory", label: items.memory, icon: Brain },
       { href: "/memory/learning", label: items.learning, icon: Sunrise },
       { href: "/memory/graph", label: items.graph, icon: Network },
+      // Phase 18 D7: everything learned on one timeline.
+      { href: "/journey", label: items.journey, icon: Route },
       { href: "/knowledge", label: items.knowledge, icon: BookOpen },
       { href: "/tasks", label: items.tasks, icon: ListTodo },
       { href: "/today", label: items.today, icon: CalendarCheck },
