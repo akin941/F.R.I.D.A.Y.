@@ -160,11 +160,8 @@ describe("JourneyView (Phase 18 D7)", () => {
     const fetchMock = stub({
       "GET /api/journey": () => json({ items: ITEMS, next: null }),
       "GET /api/journey?kind=intent": () => json({ items: [ITEMS[3]], next: null }),
+      // Debounced: only the settled text is sent (any partial one would throw).
       "GET /api/journey?kind=intent&q=rapor": () => json({ items: [ITEMS[3]], next: null }),
-      "GET /api/journey?kind=intent&q=rapo": () => json({ items: [], next: null }),
-      "GET /api/journey?kind=intent&q=rap": () => json({ items: [], next: null }),
-      "GET /api/journey?kind=intent&q=ra": () => json({ items: [], next: null }),
-      "GET /api/journey?kind=intent&q=r": () => json({ items: [], next: null }),
     });
     renderWithClient(<JourneyView />);
     await screen.findByTestId(`journey-skill-${SKILL_VERSION}`);
@@ -173,9 +170,14 @@ describe("JourneyView (Phase 18 D7)", () => {
     expect(chip).toHaveAttribute("aria-pressed", "true");
     await waitFor(() => expect(screen.queryByTestId(`journey-skill-${SKILL_VERSION}`)).toBeNull());
     await userEvent.type(screen.getByRole("searchbox", { name: copy.search }), "rapor");
+    await waitFor(() =>
+      expect(fetchMock.mock.calls.map(([url]) => url)).toContain(
+        "/api/journey?kind=intent&q=rapor",
+      ),
+    );
     await screen.findByTestId(`journey-intent-${INTENT}`);
-    const urls = fetchMock.mock.calls.map(([url]) => url);
-    expect(urls).toContain("/api/journey?kind=intent&q=rapor");
+    const searches = fetchMock.mock.calls.filter(([url]) => String(url).includes("q="));
+    expect(searches).toHaveLength(1);
   });
 
   it("loads older pages with the cursor", async () => {

@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import Link from "next/link";
 import { useInfiniteQuery, useQueryClient } from "@tanstack/react-query";
 import { BellOff, Route } from "lucide-react";
@@ -26,6 +26,8 @@ import { cn } from "@/lib/utils";
 const copy = tr.journey;
 
 export const JOURNEY_QUERY_KEY = ["journey"] as const;
+/** The title search waits this long after the last keystroke. */
+export const SEARCH_DEBOUNCE_MS = 300;
 
 /**
  * `/journey` (Phase 18 D7, ADR-022): everything Friday learned on one
@@ -45,7 +47,12 @@ export function JourneyView() {
   const [kind, setKind] = useState<JourneyKind | null>(null);
   const [search, setSearch] = useState("");
   const [noDelivery, setNoDelivery] = useState(false);
-  const q = search.trim();
+  const [q, setQ] = useState("");
+
+  useEffect(() => {
+    const timer = setTimeout(() => setQ(search.trim()), SEARCH_DEBOUNCE_MS);
+    return () => clearTimeout(timer);
+  }, [search]);
 
   const journey = useInfiniteQuery({
     queryKey: [...JOURNEY_QUERY_KEY, kind ?? "all", q],

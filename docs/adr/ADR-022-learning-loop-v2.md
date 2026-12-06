@@ -349,7 +349,8 @@ which makes a content check before any insert a precondition.
    **Review minors (landed with branch 6, `feat/p18-journey`):** a fire the
    daily cap drops is logged (`intents.handlers`, WARNING
    `intents.fire_dropped_by_daily_cap` with the workspace id, the kind, the
-   dropped count and the cap -- never a label or a subject). The firing path
+   dropped count and the cap -- never a label or a subject; at most once per
+   workspace, kind and UTC day through a cache `add`, fail-open). The firing path
    stays one statement; only when it fired nothing does one more indexed
    `count()` of the same match tell a cap drop from "nothing matched" (the
    correlated cap count is evaluated against the statement's snapshot, so a

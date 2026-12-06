@@ -20,13 +20,16 @@ count only -- never a label or a subject): when the statement fired
 nothing, one more indexed `count()` of the same match tells a cap drop
 from "nothing matched" (the correlated count is evaluated against the
 statement's snapshot, so a drop is all-or-nothing). The firing path itself
-stays one statement.
+stays one statement. The warning is throttled to one per workspace, kind
+and UTC day (a cache `add`, fail-open), so a reconnect storm past the cap
+logs once.
 """
 
 import logging
 from datetime import timedelta
 
 from django.conf import settings
+from django.core.cache import cache
 from django.db.models import Count, IntegerField, Q, Subquery, Value
 from django.db.models.functions import Coalesce
 from django.utils import timezone
@@ -34,6 +37,7 @@ from django.utils import timezone
 from intents.models import StandingIntent
 
 logger = logging.getLogger(__name__)
+_DROP_LOG_TTL_SECONDS = 24 * 60 * 60
 
 
 def _conditions(event):
@@ -73,7 +77,7 @@ def fire_matching(event, *, now=None) -> int:
     )
     if fired == 0:
         dropped = matching.count()
-        if dropped:
+        if dropped and _first_drop_today(event, now):
             logger.warning(
                 "intents.fire_dropped_by_daily_cap workspace=%s kind=%s dropped=%d cap=%d",
                 event.workspace_id,
@@ -82,6 +86,16 @@ def fire_matching(event, *, now=None) -> int:
                 cap,
             )
     return fired
+
+
+def _first_drop_today(event, now) -> bool:
+    """Throttle: one cap-drop warning per (workspace, kind, UTC day). A cache
+    failure fails open (the warning is logged)."""
+    key = f"intents:cap_drop:{event.workspace_id}:{event.kind}:{now.date().isoformat()}"
+    try:
+        return bool(cache.add(key, 1, timeout=_DROP_LOG_TTL_SECONDS))
+    except Exception:  # noqa: BLE001 -- any cache backend error: log anyway
+        return True
 
 
 def on_event(event) -> None:

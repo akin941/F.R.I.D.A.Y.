@@ -114,3 +114,31 @@ def test_unknown_kind_and_cursor_are_refused(owner, items, web_client):
     bad_cursor = client.get(f"{BASE}?before=yesterday")
     assert bad_cursor.status_code == 400 and bad_cursor.data["reason"] == "cursor_invalid"
     assert client.get(f"{BASE}/task/{items['memory'].pk}").status_code == 404
+
+
+@pytest.mark.parametrize(
+    "stamp",
+    [
+        "2026-02-30T10:00:00+00:00",  # well-formed, impossible day
+        "2026-13-45T25:61:00+00:00",  # well-formed, impossible everything
+        "0001-01-01T00:00:00+23:59",  # underflows at the UTC conversion
+        "9999-12-31T23:59:59-23:59",  # overflows at the UTC conversion
+        "2026-12-05T10:00:00",  # naive
+    ],
+)
+def test_an_impossible_cursor_is_a_400_never_a_500(owner, items, web_client, stamp):
+    from urllib.parse import quote
+
+    cursor = quote(f"{stamp}|memory|{items['memory'].pk}")
+    response = web_client(owner).get(f"{BASE}?before={cursor}")
+    assert response.status_code == 400, response.content
+    assert response.data["code"] == "journey.invalid"
+    assert response.data["reason"] == "cursor_invalid"
+
+
+def test_a_cursor_with_an_offset_is_normalised(owner, items, web_client):
+    from urllib.parse import quote
+
+    cursor = quote(f"2999-01-01T03:00:00+03:00|memory|{items['memory'].pk}")
+    response = web_client(owner).get(f"{BASE}?before={cursor}")
+    assert response.status_code == 200 and len(response.data["items"]) == 5

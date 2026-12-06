@@ -209,6 +209,15 @@ def test_a_handler_failure_never_breaks_the_emitter(
     assert StandingIntent.objects.get().status == "active"
 
 
+@pytest.fixture(autouse=True)
+def _clear_cache():
+    from django.core.cache import cache
+
+    cache.clear()
+    yield
+    cache.clear()
+
+
 def test_a_cap_drop_is_logged_with_counts_only(owner, workspace, settings, caplog):
     settings.INTENTS_MAX_FIRED_PER_DAY = 1
     create(workspace, owner, label="Gizli etiket")
@@ -227,6 +236,41 @@ def test_a_cap_drop_is_logged_with_counts_only(owner, workspace, settings, caplo
     assert "fire_dropped_by_daily_cap" in message
     assert f"workspace={workspace.pk}" in message and "dropped=1" in message
     assert "etiket" not in message
+
+
+def test_a_storm_past_the_cap_logs_once_per_day(owner, workspace, settings, caplog):
+    settings.INTENTS_MAX_FIRED_PER_DAY = 1
+    create(workspace, owner)
+    event = events.build_event(
+        "tasks.completed", workspace_id=workspace.pk, subject=str(uuid.uuid4()), attrs={}
+    )
+    assert handlers.fire_matching(event) == 1
+    create(workspace, owner)
+    with caplog.at_level("WARNING", logger="intents.handlers"):
+        for _ in range(20):
+            assert handlers.fire_matching(event) == 0
+    records = [r for r in caplog.records if r.name == "intents.handlers"]
+    assert len(records) == 1
+    assert "fire_dropped_by_daily_cap" in records[0].getMessage()
+
+
+def test_a_cache_failure_fails_open(owner, workspace, settings, caplog, monkeypatch):
+    settings.INTENTS_MAX_FIRED_PER_DAY = 1
+    create(workspace, owner)
+    event = events.build_event(
+        "tasks.completed", workspace_id=workspace.pk, subject=str(uuid.uuid4()), attrs={}
+    )
+    assert handlers.fire_matching(event) == 1
+    create(workspace, owner)
+
+    def broken(*args, **kwargs):
+        raise ConnectionError("cache down")
+
+    monkeypatch.setattr(handlers.cache, "add", broken)
+    with caplog.at_level("WARNING", logger="intents.handlers"):
+        assert handlers.fire_matching(event) == 0
+        assert handlers.fire_matching(event) == 0
+    assert len([r for r in caplog.records if r.name == "intents.handlers"]) == 2
 
 
 def test_nothing_matching_logs_nothing(owner, workspace, caplog):

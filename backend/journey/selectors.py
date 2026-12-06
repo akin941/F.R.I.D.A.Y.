@@ -29,7 +29,7 @@ nothing.
 
 import uuid
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import UTC, datetime
 
 from django.db.models import Case, F, Q, Value, When
 from django.db.models.functions import Coalesce
@@ -69,9 +69,16 @@ def parse_cursor(raw):
     parts = str(raw).split("|")
     if len(parts) != 3:
         raise CursorInvalid("cursor")
-    at = parse_datetime(parts[0])
-    if at is None or at.tzinfo is None or parts[1] not in KINDS:
-        raise CursorInvalid("cursor")
+    try:
+        # A well-formed but impossible value (Feb 30, hour 25) raises
+        # ValueError; an extreme offset can overflow at the UTC conversion
+        # the filter needs. Both are a malformed cursor, never a 500.
+        at = parse_datetime(parts[0])
+        if at is None or at.tzinfo is None or parts[1] not in KINDS:
+            raise CursorInvalid("cursor")
+        at = at.astimezone(UTC)
+    except (ValueError, OverflowError) as exc:
+        raise CursorInvalid("cursor") from exc
     try:
         item_id = str(uuid.UUID(parts[2]))
     except ValueError as exc:
