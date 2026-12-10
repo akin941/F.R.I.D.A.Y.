@@ -533,11 +533,21 @@ ASK_WHICH_CONTACT = (
 
 def normalize_name(value):
     """Casefolded, NFKC, control/format characters dropped, whitespace
-    collapsed -- for comparing a contact's display with the owner's words."""
+    collapsed -- for comparing a contact's display with the owner's words.
+    Strict: keeps the dotted/dotless i distinctions (`fold_name` drops them)."""
     cleaned = trail.clean_display(unicodedata.normalize("NFKC", value or ""))
     if cleaned.endswith("…"):
         cleaned = cleaned[:-1]
     return " ".join(cleaned.casefold().split())
+
+
+def fold_name(value):
+    """`normalize_name` folded for Turkish i: casefolding "İ" yields "i" +
+    U+0307 and "I" yields "i" (Turkish reads it as "ı"), so every i --
+    dotted, dotless, either case -- folds to a plain "i" on both sides of a
+    comparison ("İrem" == "irem" == "IREM", "IŞIK" == "ışık"). Two contacts
+    this folds together are told apart by `normalize_name` (`draft_check`)."""
+    return normalize_name(value).replace("i\u0307", "i").replace("ı", "i")
 
 
 def _name_spans(name, said):
@@ -547,35 +557,61 @@ def _name_spans(name, said):
     return [match.span() for match in re.finditer(pattern, said)]
 
 
+def _named(name, said, other_names):
+    """`name` appears in `said` somewhere no longer name in `other_names`
+    covers ("Ali" inside "Ali Veli" does not count)."""
+    longer = set()
+    for other_name in other_names:
+        if len(other_name) > len(name):
+            longer.update(_name_spans(other_name, said))
+    return any(
+        not any(start >= o_start and end <= o_end for o_start, o_end in longer)
+        for start, end in _name_spans(name, said)
+    )
+
+
 def draft_check(*, workspace, actor, arguments, source_text):
     """`tools.home_ports` draft check: the drafted peer must be one the
     owner **named** in their own message -- its display appears in
-    `source_text` (normalised, case-insensitive, as whole words). When a
-    longer sendable contact's name covers every place the drafted one
-    matched ("Ali" inside "Ali Veli"), the longer contact is the one the
-    owner meant, so the shorter one refuses. A peer the model picked
+    `source_text` (normalised, Turkish-i folded, case-insensitive, as whole
+    words). Only a sendable peer (`for_actor`, the owner's, unrevoked, on an
+    enabled account) is ever accepted. When a longer name of **any** of the
+    owner's contacts -- revoked or disabled included, which only ever
+    refuses, never picks -- covers every place the drafted one matched
+    ("Ali" inside "Ali Veli"), the longer contact is the one the owner
+    meant, so the shorter one refuses rather than silently standing in for
+    a different person. When the i-fold makes another sendable contact's
+    name equal to the drafted one's while their strict spellings differ
+    ("İrem" / "Irem"), the owner's strict spelling must name the drafted
+    one; otherwise it is ambiguous and refuses. A peer the model picked
     otherwise (e.g. from a hostile display name in the vocabulary) refuses
     with an ask-which-contact text, no card."""
-    peers = list(_sendable_peers(workspace, actor))
+    sendable = list(_sendable_peers(workspace, actor))
     wanted = _uuid_or_none((arguments or {}).get("peer"))
-    peer = next((row for row in peers if row.pk == wanted), None)
+    peer = next((row for row in sendable if row.pk == wanted), None)
     if peer is None:
         return ASK_WHICH_CONTACT
-    name = normalize_name(peer.display)
-    if len(name) < 2:
+    folded = fold_name(peer.display)
+    if len(folded) < 2:
         return ASK_WHICH_CONTACT
-    said = " ".join(normalize_name(source_text).split())
-    spans = _name_spans(name, said)
-    longer = set()
-    for other in peers:
-        other_name = normalize_name(other.display)
-        if len(other_name) > len(name):
-            longer.update(_name_spans(other_name, said))
-    # Prefer the longest-matching contact: a match of the drafted name that
-    # sits inside a longer contact's match does not count.
-    if not any(
-        not any(start >= o_start and end <= o_end for o_start, o_end in longer)
-        for start, end in spans
+    covering = list(
+        ChannelPeer.objects.for_actor(actor, workspace=workspace)
+        .filter(user=actor)
+        .exclude(pk=peer.pk)
+        .values_list("display", flat=True)
+    )
+    if not _named(folded, fold_name(source_text), [fold_name(d) for d in covering]):
+        return ASK_WHICH_CONTACT
+    strict = normalize_name(peer.display)
+    twins = [
+        other
+        for other in sendable
+        if other.pk != peer.pk
+        and fold_name(other.display) == folded
+        and normalize_name(other.display) != strict
+    ]
+    if twins and not _named(
+        strict, normalize_name(source_text), [normalize_name(d) for d in covering]
     ):
         return ASK_WHICH_CONTACT
     return None
