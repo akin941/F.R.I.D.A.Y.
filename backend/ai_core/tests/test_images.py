@@ -105,13 +105,25 @@ def _t(info):
     return (info.content_type, info.width, info.height)
 
 
-def _jpeg(width=512, height=512, *, eoi=True, sof=True):
+def _jpeg(width=512, height=512, *, eoi=True, sof=True, scan_data=b"\x12\x34\x56"):
     data = b"\xff\xd8" + b"\xff\xe0" + struct.pack(">H", 16) + b"JFIF\x00" + b"\x00" * 9
     if sof:
         data += b"\xff\xc0" + struct.pack(">HBHHB", 11, 8, height, width, 1) + b"\x01\x11\x00"
     data += b"\xff\xda" + struct.pack(">H", 8) + b"\x01\x01\x00\x00\x3f\x00"
-    data += b"\x12\x34\x56"
+    data += scan_data
     return data + (b"\xff\xd9" if eoi else b"")
+
+
+def _png_chunk(kind, body):
+    return struct.pack(">I", len(body)) + kind + body + struct.pack(">I", zlib.crc32(kind + body))
+
+
+def _png_without_idat(*, empty_idat=False):
+    header = struct.pack(">IIBBBBB", 512, 512, 8, 2, 0, 0, 0)
+    data = b"\x89PNG\r\n\x1a\n" + _png_chunk(b"IHDR", header)
+    if empty_idat:
+        data += _png_chunk(b"IDAT", b"")
+    return data + _png_chunk(b"IEND", b"")
 
 
 def _webp_vp8x(width=512, height=512, *, flags=0, size_delta=0):
@@ -158,6 +170,12 @@ def test_png_jpeg_webp_accepted_with_actual_dimensions():
         (images.make_png(512, 512) + b"<script>", images.MALFORMED),
         # JPEG without the FFD9 end marker.
         (_jpeg(eoi=False), images.TRUNCATED),
+        # PNG with no IDAT chunk at all (header and end only: no pixels).
+        (_png_without_idat(), images.TRUNCATED),
+        # PNG whose only IDAT chunk is empty.
+        (_png_without_idat(empty_idat=True), images.TRUNCATED),
+        # JPEG whose scan header runs straight into EOI: no scan data.
+        (_jpeg(scan_data=b""), images.TRUNCATED),
         # JPEG whose scan starts before any frame header.
         (_jpeg(sof=False), images.MALFORMED),
         # WebP whose RIFF size does not match the byte count.
@@ -264,17 +282,6 @@ def test_openrouter_uses_its_documented_path_and_reports_cost(monkeypatch):
         (httpx.Response(400, json={}), "provider_error", False),
         (httpx.Response(200, text="not json"), "provider_error", False),
         (httpx.Response(200, json={"data": []}), "provider_error", False),
-        # A url-only answer is refused: Friday never fetches a provider URL.
-        (
-            httpx.Response(200, json={"data": [{"url": "https://x.test/i.png"}]}),
-            "invalid_output",
-            False,
-        ),
-        (
-            httpx.Response(200, json={"data": [{"b64_json": "@@not-base64@@"}]}),
-            "invalid_output",
-            False,
-        ),
     ],
 )
 def test_adapter_error_mapping(monkeypatch, response, error_type, retryable):
@@ -286,6 +293,87 @@ def test_adapter_error_mapping(monkeypatch, response, error_type, retryable):
     if error_type == "rate_limit":
         assert exc.value.retry_after == 7
     assert "p" not in str(exc.value).split()  # never the prompt
+
+
+@pytest.mark.parametrize(
+    "item, refusal",
+    [
+        # A url-only answer: Friday never fetches a provider URL.
+        ({"url": "https://x.test/i.png"}, "url_only"),
+        ({"b64_json": "@@not-base64@@"}, "not_base64"),
+    ],
+)
+def test_a_billed_answer_the_adapter_refuses_keeps_the_reported_cost(monkeypatch, item, refusal):
+    """Review follow-up: the provider answered 200 (and billed), so the
+    refusal is a result with the reported cost and generation id, not an
+    exception the gateway would treat as a provider failure."""
+    row = image_row("openrouter-image", locality="cloud")
+    body = {"id": "gen-billed-1", "data": [item], "usage": {"cost": 0.04, "prompt_tokens": 3}}
+    _transport(monkeypatch, httpx.Response(200, json=body), [])
+    result = OpenAICompatibleAdapter(row).generate_image("p", params={"size": "512x512"})
+    assert result.images == [] and result.refusal == refusal
+    assert result.reported_cost == Decimal("0.04")
+    assert result.generation_id == "gen-billed-1"
+    assert result.input_tokens == 3
+
+
+def test_an_oversized_inline_image_is_a_refusal_with_its_cost(monkeypatch, settings):
+    settings.IMAGE_MAX_BYTES = 300
+    row = image_row("openrouter-image", locality="cloud")
+    body = {"data": [{"b64_json": base64.b64encode(b"x" * 600).decode()}], "usage": {"cost": 0.02}}
+    _transport(monkeypatch, httpx.Response(200, json=body), [])
+    result = OpenAICompatibleAdapter(row).generate_image("p", params={"size": "512x512"})
+    assert (result.images, result.refusal) == ([], images.TOO_LARGE)
+    assert result.reported_cost == Decimal("0.02")
+
+
+def test_the_response_is_streamed_and_reading_stops_at_the_cap(monkeypatch, settings):
+    """Review follow-up: the 8 MB cap applies while the body streams --
+    reading stops at the cap instead of buffering the whole response."""
+    settings.IMAGE_MAX_BYTES = 1024
+    row = image_row("image-local")
+    pulled = []
+
+    def body():
+        for _ in range(100):
+            pulled.append(1)
+            yield b"x" * 16384
+
+    _transport(monkeypatch, httpx.Response(200, content=body()), [])
+    result = OpenAICompatibleAdapter(row).generate_image("p", params={"size": "512x512"})
+    assert (result.images, result.refusal) == ([], images.TOO_LARGE)
+    assert result.reported_cost is None
+    # The cap is 4/3 x 1024 + framing (64 KiB): five 16 KiB chunks pass it.
+    assert len(pulled) == 5
+
+
+def test_a_declared_length_over_the_cap_is_refused_before_reading(monkeypatch, settings):
+    settings.IMAGE_MAX_BYTES = 1024
+    row = image_row("image-local")
+    pulled = []
+
+    def body():
+        pulled.append(1)
+        yield b"{}"
+
+    response = httpx.Response(200, headers={"content-length": str(10**9)}, content=body())
+    _transport(monkeypatch, response, [])
+    result = OpenAICompatibleAdapter(row).generate_image("p", params={"size": "512x512"})
+    assert result.refusal == images.TOO_LARGE
+    assert pulled == []
+
+
+def test_a_streamed_response_within_the_cap_is_parsed(monkeypatch):
+    row = image_row("image-local")
+    raw = json.dumps(fixture("openai_images_generation.json")).encode()
+
+    def body():
+        for start in range(0, len(raw), 1000):
+            yield raw[start : start + 1000]
+
+    _transport(monkeypatch, httpx.Response(200, content=body()), [])
+    result = OpenAICompatibleAdapter(row).generate_image("p", params={"size": "512x512"})
+    assert result.images == [PNG_512] and result.refusal == ""
 
 
 def test_adapter_error_never_carries_the_prompt_or_key(monkeypatch):
@@ -339,6 +427,63 @@ def test_invalid_output_is_a_final_failed_row_with_its_cost_and_no_fallback():
     assert row.estimated_cost == Decimal("0.030000")  # the provider was paid
     assert row.context_report["invalid_output"] == images.UNKNOWN_TYPE
     adapter_b.generate_image.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    "item, refusal",
+    [({"url": "https://x.test/i.png"}, "url_only"), ({"b64_json": "@@"}, "not_base64")],
+)
+def test_a_billed_refusal_is_terminal_and_keeps_the_reported_cost(monkeypatch, item, refusal):
+    """Review follow-up: a URL-only or undecodable 200 is the call's final
+    `invalid_output` row with the provider's reported cost, and nothing
+    falls back -- the gateway's "bad output keeps cost" rule."""
+    cloud = image_row(
+        "openrouter-image", locality="cloud", priority=1, ceiling_price_per_image="0.2"
+    )
+    image_row("image-local", priority=2)
+    body = {"data": [item], "usage": {"cost": 0.04}}
+    _transport(monkeypatch, httpx.Response(200, json=body), [])
+    local = stub()
+    real = OpenAICompatibleAdapter(cloud)
+    with (
+        adapters({"openrouter-image": real, "image-local": local}),
+        pytest.raises(GatewayError) as exc,
+    ):
+        generate()
+    assert exc.value.error_type == "invalid_output"
+    row = ModelUsage.objects.get()
+    assert row.provider == cloud and row.is_final and not row.success
+    assert row.error_type == "invalid_output"
+    assert row.estimated_cost == Decimal("0.040000")  # the provider was paid
+    assert row.context_report["invalid_output"] == refusal
+    assert row.context_report["cost_source"] == "provider"
+    assert row.context_report["reserved_estimate_usd"] == "0.200000"
+    local.generate_image.assert_not_called()
+
+
+def test_an_oversized_billed_answer_keeps_the_configured_cost(monkeypatch, settings):
+    settings.IMAGE_MAX_BYTES = 1024
+    cloud = image_row(
+        "openrouter-image",
+        locality="cloud",
+        priority=1,
+        price_per_image=Decimal("0.05"),
+        ceiling_price_per_image=Decimal("0.2"),
+    )
+    image_row("image-local", priority=2)
+    _transport(monkeypatch, httpx.Response(200, content=b"x" * 200_000), [])
+    local = stub()
+    with (
+        adapters({"openrouter-image": OpenAICompatibleAdapter(cloud), "image-local": local}),
+        pytest.raises(GatewayError),
+    ):
+        generate()
+    row = ModelUsage.objects.get()
+    assert row.error_type == "invalid_output"
+    assert row.context_report["invalid_output"] == images.TOO_LARGE
+    assert row.estimated_cost == Decimal("0.050000")
+    assert row.context_report["cost_source"] == "configured_price"
+    local.generate_image.assert_not_called()
 
 
 def test_retryable_failure_then_fallback_writes_one_row_per_attempt(settings):

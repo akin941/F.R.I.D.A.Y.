@@ -22,9 +22,9 @@ Phase 6 closeout (brief A7) adds the voice checks: one STT call on a
 fixture WAV and one TTS call on a fixed sentence per speech provider row
 (pinned, purpose `ops.preflight`, like the chat/embedding rows), the
 speech rows / TTS routes / audio budget configuration (`voice_providers`,
-`voice_routes`, `voice_budget`), and `voice_mute` -- a `?mute=1` voice tab
-is silent, proven by a real browser run of `e2e/voice-mute.e2e.ts`
-(`PREFLIGHT_VOICE_MUTE_CMD`).
+`voice_routes`, `voice_catalogue` (Phase 19 D8), `voice_budget`), and
+`voice_mute` -- a `?mute=1` voice tab is silent, proven by a real browser
+run of `e2e/voice-mute.e2e.ts` (`PREFLIGHT_VOICE_MUTE_CMD`).
 
 Phase 8A closeout adds the learning checks (`check_learning`, read-only, no
 model call): `learning_sources` (the four ingestion sources seeded, which
@@ -963,6 +963,57 @@ def _check_voice_routes(tts_rows):
     return CheckResult("voice_routes", PASS, ", ".join(ok))
 
 
+def _check_voice_catalogue(tts_rows):
+    """Phase 19 D8 (ADR-023): the voice catalogue. Every
+    `VOICE_TTS_EXTRA_VOICES` entry is well formed, has its seeded row and
+    that row is eligible; every saved `VoicePreference` names an eligible
+    TTS row that speaks its language (and a voice id on that row's closed
+    list). A broken one is a `warn`: the gateway falls back to the route
+    (a preference never widens the set), the owner sees which choice is not
+    honoured. `VoicePreference` is resolved by name through the app
+    registry: `voice` is a leaf `ops` may not import (ADR-002)."""
+    from django.apps import apps
+
+    from ai_core.voices import parse_extra_voices
+
+    entries, rejected = parse_extra_voices(getattr(settings, "VOICE_TTS_EXTRA_VOICES", "") or "")
+    routes = getattr(settings, "VOICE_TTS_ROUTES", None) or {}
+    known_languages = set(routes) | {getattr(settings, "VOICE_STT_LANGUAGE", "") or ""}
+    problems, ok = [], []
+    if rejected:
+        problems.append("malformed VOICE_TTS_EXTRA_VOICES: " + ", ".join(rejected))
+    for voice in entries:
+        row = tts_rows.get(voice.row_name)
+        if row is None:
+            problems.append(f"{voice.row_name}: no row (VOICE_API_KEY + seed_ai_defaults)")
+        elif _speech_row_skip(row):
+            problems.append(f"{voice.row_name}: not eligible ({_speech_row_skip(row)})")
+        elif voice.language not in known_languages:
+            problems.append(f"{voice.row_name}: language {voice.language} has no route")
+        else:
+            ok.append(f"{voice.language}: {voice.row_name}")
+    openrouter_voices = list(getattr(settings, "OPENROUTER_TTS_VOICES", None) or ())
+    preference_model = apps.get_model("voice", "VoicePreference")
+    for preference in preference_model.objects.order_by("language", "provider"):
+        row = tts_rows.get(preference.provider)
+        label = f"preference {preference.language} -> {preference.provider}"
+        if row is None:
+            problems.append(f"{label}: no TTS row")
+        elif _speech_row_skip(row):
+            problems.append(f"{label}: not eligible ({_speech_row_skip(row)})")
+        elif row.tts_language and row.tts_language != preference.language:
+            problems.append(f"{label}: row speaks {row.tts_language}")
+        elif preference.voice and (
+            preference.provider != "openrouter-tts" or preference.voice not in openrouter_voices
+        ):
+            problems.append(f"{label}: voice {preference.voice} not offered")
+        else:
+            ok.append(label)
+    if problems:
+        return CheckResult("voice_catalogue", WARN, "; ".join(problems) + " (route fallback)")
+    return CheckResult("voice_catalogue", PASS, ", ".join(ok) or "no extra voices or preferences")
+
+
 def _describe_budget(budget):
     parts = [
         f"{window} {limit.normalize():f} USD"
@@ -1037,6 +1088,9 @@ def check_voice_config():
       TTS row; a missing (e.g. no `VOICE_API_KEY`, so no local rows, or a
       typo) or ineligible routed row is a `warn` -- the gateway falls back
       to priority order (A2), the owner sees which route is not honoured.
+    - `voice_catalogue` (Phase 19 D8): every extra voice row and every
+      owner voice preference names an eligible TTS row; a broken one is a
+      `warn` (the route serves).
     - `voice_budget`: an active `AIBudget` covers every audio purpose
       (`fail` otherwise -- A3); a cover without a monthly cap is a `warn`.
     - `voice_eval_budget` (branch 3a): an active budget covers the eval
@@ -1053,6 +1107,7 @@ def check_voice_config():
     return [
         _check_voice_providers(rows),
         _check_voice_routes({p.name: p for p in rows["tts"]}),
+        _check_voice_catalogue({p.name: p for p in rows["tts"]}),
         _check_voice_budget(),
         _check_voice_eval_budget(),
     ]

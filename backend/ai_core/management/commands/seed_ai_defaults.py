@@ -19,7 +19,7 @@ from django.conf import settings
 from django.core.management.base import BaseCommand, CommandError
 from django.db import transaction
 
-from ai_core import metering, pricing_report
+from ai_core import metering, pricing_report, voices
 from ai_core.models import AIBudget, ModelProvider, ModelTier, PromptTemplate, PromptVersion
 from ai_core.routing import CLOUD, LOCAL, effective_locality
 
@@ -1144,6 +1144,7 @@ class Command(BaseCommand):
         self._log("fake-embedding-local provider", created)
 
         self._seed_speech_providers()
+        self._seed_extra_voices()
         self._seed_image_providers()
 
         if os.environ.get("ANTHROPIC_API_KEY"):
@@ -1502,6 +1503,13 @@ class Command(BaseCommand):
                         "priority": 6 if name == "voice-tts-local-en" else 5,
                         # Local, free, private (D5): the owner's own hardware.
                         "personal_data_allowed": True,
+                        # Phase 19 D8: the voice catalogue's language (from
+                        # the model id; "" for the STT row).
+                        "tts_language": (
+                            voices.tts_language_of(os.environ.get(model_env) or default_model)
+                            if capability == ModelProvider.Capability.TTS
+                            else ""
+                        ),
                     },
                 )
                 self._log(f"{name} provider", created)
@@ -1753,6 +1761,41 @@ class Command(BaseCommand):
             },
         )
         self._log("image budget", created)
+
+    def _seed_extra_voices(self):
+        """Phase 19 D8 (ADR-023): one TTS row per `VOICE_TTS_EXTRA_VOICES`
+        entry (`<lang>:<model id>`), because speaches picks the voice by
+        model id. Each is `voice-tts-<slug>` on the `VOICE_BASE_URL` server:
+        local (the seed's locality rule), personal-data-allowed, cost 0,
+        priority 7 and up (behind the routed voices), keyed by the
+        `VOICE_API_KEY` placeholder and, like the base local speech rows,
+        seeded only while it is set. Created once (`get_or_create`): an existing row --
+        the owner's edits -- is never touched. Nothing is downloaded: pulling
+        the voice into speaches is the owner's step (voice-setup runbook,
+        section 2a)."""
+        if not os.environ.get("VOICE_API_KEY"):
+            # Like the base local speech rows: no local speech server
+            # configured, no voice rows.
+            return
+        entries, _rejected = voices.parse_extra_voices(
+            getattr(settings, "VOICE_TTS_EXTRA_VOICES", "") or ""
+        )
+        base_url = os.environ.get("VOICE_BASE_URL") or "http://host.docker.internal:8000/v1"
+        for index, voice in enumerate(entries):
+            _, created = ModelProvider.objects.get_or_create(
+                name=voice.row_name,
+                defaults={
+                    "provider_type": ModelProvider.ProviderType.OPENAI_COMPATIBLE,
+                    "capability": ModelProvider.Capability.TTS,
+                    "model_id": voice.model_id,
+                    "base_url": base_url,
+                    "api_key_env_var": "VOICE_API_KEY",
+                    "priority": 7 + index,
+                    "personal_data_allowed": True,
+                    "tts_language": voice.language,
+                },
+            )
+            self._log(f"{voice.row_name} provider (extra voice)", created)
 
     def _seed_image_providers(self):
         """Phase 19 D7 (ADR-023): image rows and the `image` budget.

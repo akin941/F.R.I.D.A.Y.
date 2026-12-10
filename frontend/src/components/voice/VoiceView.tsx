@@ -553,6 +553,10 @@ export function VoiceView({
         <Link href="/settings/wake-routes" className="underline underline-offset-2">
           Sesli komutlar
         </Link>
+        {" · "}
+        <Link href="/settings/voice" className="underline underline-offset-2">
+          Konuşma sesi
+        </Link>
       </p>
 
       <label className="flex items-center gap-2 text-xs text-muted-foreground">

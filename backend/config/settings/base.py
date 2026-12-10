@@ -338,6 +338,10 @@ REST_FRAMEWORK = {
         "voice_tts": env("VOICE_TTS_RATE", default="120/min"),
         # Phase 6 branch 3: the "bu ne kadar tuttu?" receipt read.
         "voice_receipt": env("VOICE_RECEIPT_RATE", default="30/min"),
+        # Phase 19 D8: the owner's voice settings -- the preview (one TTS
+        # call per click, a short fixed sentence) and the catalogue/choice.
+        "voice_preview": env("VOICE_PREVIEW_RATE", default="10/min"),
+        "voice_settings": env("VOICE_SETTINGS_RATE", default="60/min"),
         # Phase 6 branch 5: HUD event-stream (re)connects; one stream lives
         # at most HUD_STREAM_MAX_SECONDS, so ~1/min per open HUD tab.
         "hud_events": env("HUD_EVENTS_RATE", default="20/min"),
@@ -932,6 +936,26 @@ VOICE_TTS_PROVIDER_PARAMS = {
         "voice": env("OPENROUTER_TTS_VOICE", default="alloy"),
         "response_format": "pcm",
     },
+}
+# Phase 19 D8 (ADR-023): extra local voices. A comma list of
+# `<lang>:<model id>` (e.g. `tr:speaches-ai/piper-tr_TR-fahrettin-medium`);
+# `seed_ai_defaults` creates one TTS row per entry (`voice-tts-<slug>`: local,
+# personal-data-allowed, cost 0, priority 7+, on the VOICE_BASE_URL server,
+# keyed by the VOICE_API_KEY placeholder), because speaches picks the voice by
+# model id. Pulling the voice into speaches is an owner step
+# (docs/runbooks/voice-setup.md section 2a); Friday downloads nothing.
+VOICE_TTS_EXTRA_VOICES = env("VOICE_TTS_EXTRA_VOICES", default="")
+# The closed list of voice ids the owner may pick for `openrouter-tts`
+# (usable only while that row is active and personal-data-allowed, the d2
+# step). Default: the current OPENROUTER_TTS_VOICE only.
+OPENROUTER_TTS_VOICES = [
+    v.strip() for v in env("OPENROUTER_TTS_VOICES", default="").split(",") if v.strip()
+] or [VOICE_TTS_PROVIDER_PARAMS["openrouter-tts"]["voice"]]
+# The fixed sentence the voice preview speaks, per language (never owner
+# text: the preview is a short, known call).
+VOICE_PREVIEW_TEXTS = {
+    "tr": "Merhaba, ben Friday. Bu sesle konuşmamı ister misin?",
+    "en": "Hello, I am Friday. Would you like me to speak with this voice?",
 }
 # A5: `voice.VoiceTurnTrace` rows (stage timings only) are pruned daily
 # after this many days (config/celery.py).

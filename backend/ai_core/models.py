@@ -98,6 +98,18 @@ class ModelProvider(TimestampedModel):
     # `ai_core.routing.effective_locality()`, which re-checks the host: a row
     # declared local whose host fails the loopback rule counts as cloud.
     locality = models.CharField(max_length=10, choices=Locality.choices, default=Locality.CLOUD)
+    # Phase 19 D8 (ADR-023): the language a TTS row speaks (`tr`, `en`, ...;
+    # speaches picks the Piper voice from the model id, so a local voice is
+    # a row). Empty = multilingual or unknown: the voice catalogue offers
+    # the row for every language. Backfilled from the model id (0024);
+    # set by `seed_ai_defaults` on the voice rows it creates; owner-editable.
+    tts_language = models.CharField(
+        max_length=8,
+        blank=True,
+        default="",
+        help_text="TTS rows only: the language this voice speaks (e.g. tr, en); "
+        "empty = any language.",
+    )
     # Phase 19 D3/D4 (ADR-023): worst-case prices for budget reservations.
     # A row is METERED when it is (effectively) cloud or priced; a metered
     # chat/embedding row needs a non-zero price or a ceiling, or it is

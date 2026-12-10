@@ -61,3 +61,23 @@ class ReceiptQuerySerializer(serializers.Serializer):
 
     conversation = serializers.UUIDField()
     trace = serializers.UUIDField(required=False)
+
+
+class VoicePreferenceSerializer(serializers.Serializer):
+    """`PUT /api/v1/voice/preferences` (JSON): one language's choice. An
+    empty `provider` clears it (back to the route). Row and voice id are
+    checked against the live catalogue by `voice.preferences`."""
+
+    language = serializers.CharField(max_length=8)
+    provider = serializers.CharField(max_length=100, required=False, allow_blank=True, default="")
+    voice = serializers.CharField(max_length=64, required=False, allow_blank=True, default="")
+
+
+class VoicePreviewSerializer(serializers.Serializer):
+    """`POST /api/v1/voice/voices/preview` (JSON): which language (the
+    sentence is fixed per language, never client text) and, optionally,
+    which catalogue row / voice id to hear."""
+
+    language = serializers.CharField(max_length=8)
+    provider = serializers.CharField(max_length=100, required=False, allow_blank=True, default="")
+    voice = serializers.CharField(max_length=64, required=False, allow_blank=True, default="")

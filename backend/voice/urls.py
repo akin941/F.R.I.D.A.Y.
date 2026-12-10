@@ -10,6 +10,9 @@ from voice.views import (
     SpeechCreateView,
     TranscriptionCreateView,
     UsageReceiptView,
+    VoiceCatalogueView,
+    VoicePreferenceView,
+    VoicePreviewView,
 )
 
 
@@ -51,6 +54,14 @@ def build_urlpatterns(
         ),
         path("voice/speech", SpeechCreateView.as_view(**auth), name="voice-speech-create"),
         path("voice/receipt", UsageReceiptView.as_view(**auth), name="voice-usage-receipt"),
+        # Phase 19 D8: the owner's voice settings. DEFAULT authentication
+        # (the web session) on purpose, not `auth`: a PAT or the node voice
+        # token is refused by authentication itself (401), so `node_voice`
+        # still reaches exactly the Phase 11 D4 views (preflight
+        # `voice_live_channel`).
+        path("voice/voices", VoiceCatalogueView.as_view(), name="voice-catalogue"),
+        path("voice/voices/preview", VoicePreviewView.as_view(), name="voice-preview"),
+        path("voice/preferences", VoicePreferenceView.as_view(), name="voice-preferences"),
         path(
             "voice/live/sessions",
             LiveSessionCreateView.as_view(**guarded_sessions),

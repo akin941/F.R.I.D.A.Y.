@@ -21,6 +21,8 @@ Amended 2026-12-06 by branch 3: the key-pool half of decision 6 landed
 (see "As landed — branch 3").
 Amended 2026-12-06 by branch 4: the image half of decision 7 landed (see
 "As landed — branch 4").
+Amended 2026-12-10 by branch 5: the voice half of decision 7 landed (see
+"As landed — branch 5").
 
 **Implements the ADR-003 amendment of 2026-11-20** ("each attempt is its
 own `ModelUsage` row") and corrects the gateway's former "exactly one row
@@ -609,6 +611,114 @@ notes:
 - **Runbook** `docs/runbooks/providers-media-images.md`: candidate local
   servers with their licences and model licences, the enabling steps and
   the owner's record tables (nothing installed or downloaded by the agent).
+
+## As landed — branch 5 (`feat/p19-tts-voices`)
+The voice half of decision 7, as the brief's D8/D10 state it, with these
+notes:
+
+- **Catalogue rows.** `ModelProvider.tts_language` (migration
+  `ai_core/0024_provider_tts_language`; backfilled from the model id's Piper
+  locale -- `…piper-tr_TR-…` → `tr` -- by a frozen copy of
+  `ai_core.voices.tts_language_of`, pinned by a test; "" = any language,
+  e.g. the fake and cloud rows). `VOICE_TTS_EXTRA_VOICES` (`<lang>:<model
+  id>`, comma list) makes `seed_ai_defaults` create one `voice-tts-<slug>`
+  row per entry on the `VOICE_BASE_URL` server: local (the seed's locality
+  rule), personal-data-allowed, cost 0, priority 7+, created once.
+  **Deviation (narrower):** like the base local speech rows, extra voice
+  rows are seeded only while `VOICE_API_KEY` is set (without it they would
+  be keyless and never selected). Malformed entries, duplicates and the base
+  rows' names are dropped (preflight names them). `OPENROUTER_TTS_VOICES`
+  is the closed voice-id list for `openrouter-tts` (default: the current
+  `OPENROUTER_TTS_VOICE`); every other row speaks its one voice (voice id
+  ""). Nothing is downloaded; runbook `voice-setup.md` §2a holds the owner's
+  pull step and a licence table.
+- **Gateway.** `synthesize(..., preference={"provider", "voice"})`: the
+  order is preference, route, then the rest -- only rows already eligible
+  (L1, L3, the chain, `no_ceiling`) can move to the front, so a preference
+  never widens the set; an ineligible one falls to the route. Reason
+  `preference:<lang>`; `context_report["tts_preference"]` names the row.
+  The preferred voice id goes to the preferred row only. L2 applies to the
+  resulting order: a local preferred voice is never followed by a cloud
+  row; a cloud preference (only possible after the owner's d2 toggle) is
+  followed as before. No preference = byte-identical selection to the route
+  (pinned). `InferenceGateway.eligible_providers(purpose, capability)` lists
+  every row a call could use (L1/L3/chain/`no_ceiling`, no cut, cooldowns
+  ignored) -- what the catalogue offers.
+- **`voice.VoicePreference`** (workspace, language → provider row NAME +
+  optional voice id; unique per workspace and language; no free text). Read
+  by `voice.services.synthesize_sentence` from the conversation's own
+  workspace only -- web and live node voice alike -- so a company
+  conversation never uses the personal choice. A voice id no longer on the
+  row's list is dropped at the call.
+- **API** (`voice.views`), all owner + **web session only**, personal
+  workspace only (`?workspace=` through `for_actor()`; a company workspace
+  403 `personal_only`, another person's 404):
+  `GET /api/v1/voice/voices` (per language: eligible rows that speak it with
+  label, locality, metered flag, `price_per_mchar`, voice ids, routed flag,
+  and the current preference with an `eligible` flag);
+  `PUT /api/v1/voice/preferences` `{language, provider, voice}` (empty
+  `provider` clears; 400 `not_eligible` / `unknown_voice` /
+  `unknown_language`); `POST /api/v1/voice/voices/preview` `{language,
+  provider?, voice?}` → `audio/wav` of `VOICE_PREVIEW_TEXTS[language]`
+  (never client text), one `voice.tts` call pinned to the row
+  (`only_provider`), budgeted (budget session `voice-preview:<workspace>`)
+  and throttled (`voice_preview` 10/min; `voice_settings` 60/min for the
+  other two). **Deviation (authentication):** the three routes use the
+  default (web session) authentication rather than the voice routes'
+  injected PAT/node-voice authenticators, so a PAT or the node voice token
+  is refused by authentication (401) and `node_voice` still reaches exactly
+  the Phase 11 D4 views (preflight `voice_live_channel` unchanged); every
+  other principal is a 403 (`IsWebChannel` + `IsOwner`, then
+  `require_owner_web` in the service).
+- **Audit.** One named event, `voice.preference_changed` (language, row
+  name, voice id, the previous row and voice id; never audio or text),
+  written by `voice.preferences` only when the choice changes (a no-op
+  writes nothing). The voice import contract's comment records it; `audit`
+  was never on that contract's forbidden list (`lint-imports` green, no
+  exemption). Utterances stay unaudited (pinned by a test).
+- **Preflight** `voice_catalogue` (in `check_voice_config`, read-only):
+  WARN for a malformed `VOICE_TTS_EXTRA_VOICES` entry, an entry without its
+  row or with an ineligible row or a language without a route, and a
+  preference naming a missing/ineligible row, a row speaking another
+  language or a voice id off its list -- the route serves meanwhile. `ops`
+  reads `VoicePreference` through the app registry (`voice` stays a leaf).
+- **UI** `/settings/voice` (`VoiceSettings`): per language a select of the
+  offered rows (plus "route default"), a preview button and a stale-choice
+  notice; linked from `/voice`.
+
+## Branch 4 review follow-ups (landed with branch 5)
+The approved image review's minor findings, fixed in their own commit:
+
+- **A billed answer the adapter refuses keeps its cost and is terminal.**
+  The OpenAI-compatible adapter used to RAISE `invalid_output` for a 200
+  carrying only a `url`, invalid base64 or an image over the cap -- an
+  `AdapterError`, so the attempt row was written at cost 0 and the call fell
+  back to the next row, unlike the gateway's own rule for a served image that
+  fails `ai_core.images` (final row, cost kept, no fallback). Now the adapter
+  reads the cost, generation id and tokens first and returns
+  `ImageAdapterResult(images=[], refusal=<url_only | not_base64 | too_large>)`;
+  the gateway treats a refusal exactly like a failed check: the call's final
+  `invalid_output` row (`context_report["invalid_output"]` = the code) with
+  the reported cost (`cost_source="provider"`), else the configured
+  `price_per_image` (`configured_price`), and `GatewayError("invalid_output")`
+  with no fallback. Non-JSON and empty-`data` answers stay `provider_error`.
+- **The image response is streamed with a running byte count.** The body is
+  read with `httpx`'s streaming API; reading stops as soon as it passes the
+  cap (4/3 x `IMAGE_MAX_BYTES` + 64 KiB of JSON framing), and a declared
+  `Content-Length` over the cap is refused before any byte is read -- an
+  oversized response is never buffered whole. Such an answer is a
+  `too_large` refusal (billed: configured cost, no fallback).
+- **PNG needs image data, JPEG needs scan data.** `ai_core.images` refuses a
+  PNG with no non-empty `IDAT` chunk before `IEND`, and a JPEG whose scan
+  header runs straight into `FFD9` (no entropy-coded data), both
+  `truncated`.
+- **A smuggled `provider_class` in a chat draft stays local.** An end-to-end
+  test drives `assistant.services.draft_tool_payload` with a router answer
+  carrying `provider_class: "any"` while an eligible cloud image row is first
+  by priority: the draft serializer drops it, the card is `local`, the job
+  runs `local_only` + personal and the cloud row is never called. (The test
+  lives in `media/tests/`; the media contract gains the test-only ignore
+  `media.tests.test_draft_local_only -> assistant.**`.)
 
 ## Branch 1b review follow-ups (landed with branch 2)
 The approved 1b review's minor findings, fixed in their own commit:

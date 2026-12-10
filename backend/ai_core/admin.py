@@ -79,6 +79,8 @@ class ModelProviderAdmin(admin.ModelAdmin):
         # Phase 19 D7: per-image price and ceiling (image rows).
         "price_per_image",
         "ceiling_price_per_image",
+        # Phase 19 D8: the language a TTS row speaks (voice catalogue).
+        "tts_language",
     ]
     list_filter = [
         "provider_type",
