@@ -645,6 +645,96 @@ def test_the_longest_matching_contact_wins(owner, workspace, make_account, adapt
     }
 
 
+def _drafts(owner, workspace, said, peer):
+    return _web_draft(owner, workspace, said, peer) == {
+        "arguments": {"peer": str(peer.pk), "text": "merhaba"}
+    }
+
+
+def test_fold_name_folds_every_turkish_i_on_both_sides():
+    assert "İ".casefold() == "i\u0307"  # why the fold exists
+    for variant in ("İrem", "irem", "IREM", "İREM", "Irem", "ırem", "I\u0307rem"):
+        assert channel_send.fold_name(variant) == "irem"
+    assert channel_send.fold_name("IŞIK") == channel_send.fold_name("ışık") == "işik"
+    # The strict form keeps the distinctions the fold drops.
+    assert channel_send.normalize_name("İrem") != channel_send.normalize_name("Irem")
+
+
+@pytest.mark.parametrize("said", ["irem'e yaz", "İrem'e yaz", "IREM'E YAZ", "İREM'e yaz"])
+def test_a_dotted_capital_i_name_matches_every_spelling(owner, workspace, make_account, said):
+    irem = pair(make_account(), owner, external_id="irem-1", display="İrem")
+    assert _drafts(owner, workspace, said, irem)
+
+
+@pytest.mark.parametrize("said", ["ışık'a yaz", "Işık'a yaz", "IŞIK'A YAZ", "işık'a yaz"])
+def test_a_dotless_i_name_matches_every_spelling(owner, workspace, make_account, said):
+    isik = pair(make_account(), owner, external_id="isik-1", display="IŞIK")
+    assert _drafts(owner, workspace, said, isik)
+
+
+def test_contacts_the_i_fold_merges_are_told_apart_or_refused(owner, workspace, make_account):
+    dotted = pair(make_account(), owner, external_id="irem-1", display="İrem")
+    plain = pair(make_account(kind="discord"), owner, external_id="irem-2", display="Irem")
+    # The owner's strict spelling names exactly one of them.
+    assert _drafts(owner, workspace, "İrem'e yaz", dotted)
+    assert _web_draft(owner, workspace, "İrem'e yaz", plain) == channel_send.ASK_WHICH_CONTACT
+    assert _drafts(owner, workspace, "Irem'e yaz", plain)
+    assert _web_draft(owner, workspace, "Irem'e yaz", dotted) == channel_send.ASK_WHICH_CONTACT
+    # A spelling only the fold matches is ambiguous: neither one, never first-wins.
+    for picked in (dotted, plain):
+        assert _web_draft(owner, workspace, "ırem'e yaz", picked) == channel_send.ASK_WHICH_CONTACT
+
+
+def test_a_revoked_longer_contact_never_blocks_the_active_shorter_one(
+    owner, workspace, make_account
+):
+    ali = pair(make_account(), owner, external_id="ali-1", display="Ali")
+    ali_veli = pair(make_account(kind="slack"), owner, external_id="av-1", display="Ali Veli")
+    ali_veli.revoked_at = timezone.now()
+    ali_veli.save()
+    assert _drafts(owner, workspace, "Ali'ye yaz: selam", ali)
+    # Never the revoked one -- and naming it never falls back to plain "Ali".
+    for picked in (ali_veli, ali):
+        reply = _web_draft(owner, workspace, "Ali Veli'ye yaz: selam", picked)
+        assert reply == channel_send.ASK_WHICH_CONTACT
+    assert not ApprovalRequest.objects.exists()
+
+
+def test_a_revoked_exact_match_never_falls_back_to_a_longer_active_name(
+    owner, workspace, make_account
+):
+    ali = pair(make_account(), owner, external_id="ali-1", display="Ali")
+    ali_veli = pair(make_account(kind="slack"), owner, external_id="av-1", display="Ali Veli")
+    ali.revoked_at = timezone.now()
+    ali.save()
+    for picked in (ali, ali_veli):
+        reply = _web_draft(owner, workspace, "Ali'ye yaz: selam", picked)
+        assert reply == channel_send.ASK_WHICH_CONTACT
+    assert _drafts(owner, workspace, "Ali Veli'ye yaz: selam", ali_veli)
+
+
+def test_a_disabled_accounts_contact_is_never_picked_by_name(owner, workspace, make_account):
+    ali = pair(make_account(), owner, external_id="ali-1", display="Ali")
+    ali.account.enabled = False
+    ali.account.save()
+    assert _web_draft(owner, workspace, "Ali'ye yaz", ali) == channel_send.ASK_WHICH_CONTACT
+
+
+def test_another_workspaces_contact_never_covers_or_matches(
+    owner, workspace, make_account, stranger, stranger_workspace
+):
+    ali = pair(make_account(), owner, external_id="ali-1", display="Ali")
+    other = ChannelAccount.objects.create(
+        workspace=stranger_workspace, kind="slack", enabled=True, pairing_mode="silent"
+    )
+    foreign = pair(other, stranger, external_id="av-1", display="Ali Veli")
+    # The other workspace's "Ali Veli" neither shadows "Ali" nor is pickable.
+    assert _drafts(owner, workspace, "Ali Veli'ye yaz", ali)
+    assert _web_draft(owner, workspace, "Ali Veli'ye yaz", foreign) == (
+        channel_send.ASK_WHICH_CONTACT
+    )
+
+
 def test_the_vocabulary_strips_control_characters(owner, workspace, peer):
     from channels.models import ChannelPeer
 
