@@ -95,3 +95,32 @@ def test_an_extra_voice_in_a_language_without_a_route_warns(seeded):
     result = _catalogue()
     assert result.status == WARN
     assert "voice-tts-en-gb-alan-low: language en has no route" in result.detail
+
+
+def test_a_preference_for_a_language_without_a_route_warns(seeded):
+    """A saved choice whose language left `VOICE_TTS_ROUTES` (and is not the
+    STT language) is never asked for by a voice turn: the owner is told."""
+    _prefer("en", "fake-tts-local")
+    seeded.VOICE_TTS_ROUTES = {"tr": {"provider": "voice-tts-local"}}
+    result = _catalogue()
+    assert result.status == WARN
+    assert "preference en -> fake-tts-local: language en has no route" in result.detail
+    assert not ModelUsage.objects.exists()
+
+
+def test_the_closed_voice_list_comes_from_ai_core(seeded, monkeypatch):
+    """`openrouter-tts`'s closed list is read through `ai_core.voices`, the
+    same helper `voice` uses: an id on it passes, one off it warns. The row
+    is made eligible with a placeholder key value (no call is made)."""
+    row = ModelProvider.objects.get(name="openrouter-tts")
+    row.is_active, row.personal_data_allowed = True, True
+    row.save(update_fields=["is_active", "personal_data_allowed"])
+    monkeypatch.setenv(row.api_key_env_var, "placeholder-not-a-key")
+    seeded.OPENROUTER_TTS_VOICES = ["alloy", "nova"]
+    _prefer("tr", "openrouter-tts", voice="nova")
+    _prefer("en", "openrouter-tts", voice="echo")
+    result = _catalogue()
+    assert result.status == WARN
+    assert "preference en -> openrouter-tts: voice echo not offered" in result.detail
+    assert "preference tr -> openrouter-tts" not in result.detail.split("(route fallback)")[0]
+    assert not ModelUsage.objects.exists()

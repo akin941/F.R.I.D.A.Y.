@@ -1,7 +1,8 @@
 """The voice catalogue and the owner's voice choice (Phase 19 D8, ADR-023).
 
-- `languages()`: the languages a voice can be chosen for -- the TTS route
-  languages plus the STT language (the set `/voice/speech` accepts).
+- `languages()` (from `ai_core.voices`, shared with preflight): the
+  languages a voice can be chosen for -- the TTS route languages plus the
+  STT language (the set `/voice/speech` accepts).
 - `catalogue(workspace)`: per language, the TTS rows the gateway could use
   for `voice.tts` right now (`InferenceGateway.eligible_providers`: L1 --
   audio is always personal data --, L3, the chain), filtered to the rows
@@ -38,7 +39,7 @@ from ai_core.audio import InvalidAudio, normalize_tts_wav
 from ai_core.exceptions import GatewayError
 from ai_core.gateway import InferenceGateway
 from ai_core.models import ModelProvider
-from ai_core.voices import label_for
+from ai_core.voices import label_for, languages, voice_ids_for
 from audit.services import record_audit
 from core.owner_web import require_owner_web
 from voice.models import VoicePreference
@@ -47,7 +48,6 @@ from voice.services import (
     TextToSpeechFailed,
     map_gateway_error,
     preference_for,
-    voice_ids_for,
 )
 
 AUDIT_PREFERENCE_CHANGED = "voice.preference_changed"
@@ -61,13 +61,6 @@ class PreferenceRefused(Exception):
     def __init__(self, reason, message):
         self.reason = reason
         super().__init__(message)
-
-
-def languages():
-    known = set(getattr(settings, "VOICE_TTS_ROUTES", None) or {})
-    if settings.VOICE_STT_LANGUAGE:
-        known.add(settings.VOICE_STT_LANGUAGE)
-    return sorted(known)
 
 
 def _eligible_rows():
@@ -208,9 +201,14 @@ def preview(*, actor, workspace, channel, language, provider="", voice=""):
     texts = getattr(settings, "VOICE_PREVIEW_TEXTS", None) or {}
     if language not in languages() or not texts.get(language):
         raise PreferenceRefused("unknown_language", "Unsupported language.")
+    provider = str(provider or "")
+    voice = str(voice or "")
     if provider:
         _check_choice(language, provider, voice)
         preference = {"provider": provider, "voice": voice}
+    elif voice:
+        # The `set_preference` rule: a voice id is only ever one row's.
+        raise PreferenceRefused("unknown_voice", "A voice id needs a provider row.")
     else:
         preference = preference_for(workspace, language)
     try:

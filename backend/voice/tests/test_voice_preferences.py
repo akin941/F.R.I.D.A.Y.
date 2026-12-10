@@ -513,6 +513,15 @@ def test_the_preview_refuses_a_row_outside_the_catalogue(owner, rows, web_client
     assert not ModelUsage.objects.exists()
 
 
+def test_the_preview_refuses_a_voice_without_a_provider(owner, rows, web_client):
+    """The `set_preference` rule: a voice id is one row's, so a bare
+    `voice` is `unknown_voice` -- refused before any gateway call."""
+    response = web_client(owner).post(PREVIEW, {"language": "tr", "voice": "alloy"}, format="json")
+    assert response.status_code == 400
+    assert response.json()["reason"] == "unknown_voice"
+    assert not ModelUsage.objects.exists()
+
+
 def test_the_preview_is_budgeted(owner, rows, web_client):
     AIBudget.objects.create(
         name="audio", purposes=["voice.tts"], monthly_limit_usd="0.000000", is_active=True
@@ -539,3 +548,14 @@ def test_default_voice_settings_rates():
     rates = django_settings.REST_FRAMEWORK["DEFAULT_THROTTLE_RATES"]
     assert rates["voice_preview"] == "10/min"
     assert rates["voice_settings"] == "60/min"
+
+
+def test_voice_uses_the_ai_core_catalogue_helpers():
+    """One copy of each rule: `voice` re-uses `ai_core.voices`, which `ops`
+    preflight imports too (`ops` may not import `voice`)."""
+    from ai_core import voices
+    from voice import preferences, services
+
+    assert preferences.languages is voices.languages
+    assert preferences.voice_ids_for is voices.voice_ids_for
+    assert services.voice_ids_for is voices.voice_ids_for

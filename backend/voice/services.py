@@ -34,6 +34,7 @@ from ai_core.exceptions import BudgetExceeded, GatewayError, NoProviderAvailable
 from ai_core.gateway import InferenceGateway
 from ai_core.models import ModelUsage
 from ai_core.routing import CLOUD, LOCAL, effective_locality
+from ai_core.voices import voice_ids_for
 from assistant.models import Message
 from core.tracing import TRACE_REPORT_KEY, trace_report
 from voice.models import (
@@ -56,10 +57,8 @@ _WAV_HEADER_ALLOWANCE = 1024
 # Multipart framing (boundaries, part headers, the `conversation` field) on
 # top of the file itself, for the pre-parse Content-Length check.
 _MULTIPART_ALLOWANCE = 8 * 1024
-# Phase 19 D8: the seeded cloud TTS row whose voice ids are a closed settings
-# list (`OPENROUTER_TTS_VOICES`); every other row speaks one voice (speaches
-# picks the Piper voice by model id), so its only voice id is "" (its own).
-OPENROUTER_TTS_ROW = "openrouter-tts"
+# Phase 19 D8: `OPENROUTER_TTS_ROW` and `voice_ids_for` (the closed voice-id
+# list of a TTS row) live in `ai_core.voices`, shared with `ops` preflight.
 
 
 class VoiceServiceError(Exception):
@@ -176,14 +175,6 @@ def transcribe_utterance(*, conversation, actor, audio, trace_id="", source=SOUR
         "audio_seconds": round(info.seconds, 3),
         "language": result.language or "",
     }
-
-
-def voice_ids_for(provider_name):
-    """Phase 19 D8: the closed voice-id list of a TTS row ([] = the row's
-    one voice, "")."""
-    if provider_name == OPENROUTER_TTS_ROW:
-        return list(getattr(settings, "OPENROUTER_TTS_VOICES", None) or ())
-    return []
 
 
 def preference_for(workspace, language):
