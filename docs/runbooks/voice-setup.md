@@ -91,6 +91,44 @@ Then reseed (idempotent): `make up` runs `seed_ai_defaults`, or
 `voice-tts-local-en` (`personal_data_allowed=True`, cost 0). Existing rows are never overwritten:
 to change a model id later, edit the row in the admin.
 
+### 2a. Extra voices and the owner's voice choice (Phase 19 D8, ADR-023)
+
+speaches picks the Piper voice by **model id**, so every extra local voice is
+its own `ModelProvider` row. Friday downloads nothing: pulling a voice into
+speaches is the owner's step.
+
+1. Pick a voice from the speaches/Piper voice list and **read its model
+   card's licence** (Piper voices carry per-voice licences; some are
+   non-commercial). Record it below.
+2. Pull it into speaches (host, not Docker) through its model API, as in
+   section 1:
+   `curl -s -X POST -H "Authorization: Bearer voice-local" "http://127.0.0.1:8000/v1/models/speaches-ai/piper-tr_TR-fahrettin-medium"`.
+3. `.env`: `VOICE_TTS_EXTRA_VOICES=tr:speaches-ai/piper-tr_TR-fahrettin-medium`
+   (comma list of `<lang>:<model id>`; `VOICE_API_KEY` must be set), then
+   reseed. Each entry becomes `voice-tts-<slug>` (here
+   `voice-tts-tr-tr-fahrettin-medium`): local, personal-data-allowed, cost 0,
+   priority 7+, `tts_language` from the entry. Created once; edit it in the
+   admin afterwards.
+4. Choose it on **`/settings/voice`** (owner, web session only): per
+   language, the rows the gateway could use right now, a preview button (a
+   fixed sentence, a normal `voice.tts` call against the `audio` budget) and
+   the choice. Every change writes one `voice.preference_changed` audit row.
+   A spoken request, a channel, a PAT or a tool can never change it.
+5. `manage.py preflight --no-model-calls`: `voice_catalogue` warns about a
+   malformed entry, a missing/ineligible row or a preference that names a
+   row that can no longer serve its language.
+
+Rules: a preference can only pick among eligible rows (it never widens the
+set); an ineligible preference falls back to the route; a **local**
+preferred voice never falls back to a cloud row (L2). Unset = the route.
+Cloud voice ids for `openrouter-tts` are the closed list
+`OPENROUTER_TTS_VOICES` (default: `OPENROUTER_TTS_VOICE`), offered only
+while that row is active and personal-data-allowed (the d2 step below).
+
+| Voice (model id) | Language | Licence (model card) | Pulled on | Notes |
+|---|---|---|---|---|
+| | | | | |
+
 ### Language routing (A2)
 
 `settings.VOICE_TTS_ROUTES` maps a language to a provider row and voice

@@ -36,7 +36,14 @@ from ai_core.models import ModelUsage
 from ai_core.routing import CLOUD, LOCAL, effective_locality
 from assistant.models import Message
 from core.tracing import TRACE_REPORT_KEY, trace_report
-from voice.models import CLIENT_STAGES, MAX_STAGE_MS, SOURCE_WEB, SOURCES, VoiceTurnTrace
+from voice.models import (
+    CLIENT_STAGES,
+    MAX_STAGE_MS,
+    SOURCE_WEB,
+    SOURCES,
+    VoicePreference,
+    VoiceTurnTrace,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -49,6 +56,10 @@ _WAV_HEADER_ALLOWANCE = 1024
 # Multipart framing (boundaries, part headers, the `conversation` field) on
 # top of the file itself, for the pre-parse Content-Length check.
 _MULTIPART_ALLOWANCE = 8 * 1024
+# Phase 19 D8: the seeded cloud TTS row whose voice ids are a closed settings
+# list (`OPENROUTER_TTS_VOICES`); every other row speaks one voice (speaches
+# picks the Piper voice by model id), so its only voice id is "" (its own).
+OPENROUTER_TTS_ROW = "openrouter-tts"
 
 
 class VoiceServiceError(Exception):
@@ -121,7 +132,7 @@ def _report(trace_id):
     return {"input_mode": Message.InputMode.VOICE, **trace_report(trace_id)}
 
 
-def _map_gateway_error(exc, failure_cls):
+def map_gateway_error(exc, failure_cls):
     if isinstance(exc, BudgetExceeded):
         return VoiceBudgetExceeded()
     if isinstance(exc, NoProviderAvailable):
@@ -151,7 +162,7 @@ def transcribe_utterance(*, conversation, actor, audio, trace_id="", source=SOUR
             budget_session=budget_session_for(conversation),
         )
     except GatewayError as exc:
-        raise _map_gateway_error(exc, SpeechToTextFailed) from exc
+        raise map_gateway_error(exc, SpeechToTextFailed) from exc
     if trace_id:
         record_trace(
             conversation=conversation,
@@ -167,13 +178,39 @@ def transcribe_utterance(*, conversation, actor, audio, trace_id="", source=SOUR
     }
 
 
+def voice_ids_for(provider_name):
+    """Phase 19 D8: the closed voice-id list of a TTS row ([] = the row's
+    one voice, "")."""
+    if provider_name == OPENROUTER_TTS_ROW:
+        return list(getattr(settings, "OPENROUTER_TTS_VOICES", None) or ())
+    return []
+
+
+def preference_for(workspace, language):
+    """Phase 19 D8: the gateway `preference` for this workspace and
+    language (`{"provider", "voice"}`), or None. Read from the
+    conversation's own workspace only -- a preference never crosses a
+    workspace. A voice id no longer on the row's closed list is dropped
+    (the row's default voice). Eligibility is the gateway's call."""
+    if workspace is None or not language:
+        return None
+    row = VoicePreference.objects.filter(workspace=workspace, language=language).first()
+    if row is None:
+        return None
+    voice = row.voice if row.voice in voice_ids_for(row.provider) else ""
+    return {"provider": row.provider, "voice": voice}
+
+
 def synthesize_sentence(
     *, conversation, actor, text, language="", trace_id="", timings=None, source=SOURCE_WEB
 ):
     """D1/D7/A2: one reply sentence -> checked WAV bytes. `language` picks
     the TTS route (provider chosen by the gateway among allowed rows, never
-    by the client). `timings` are the client's stage timings for the trace
-    (A5), reported with the turn's last speech request."""
+    by the client). Phase 19 D8: the workspace's voice preference for that
+    language, if any, is passed as the gateway's `preference` (web and live
+    node voice alike); unset = the route, as before. `timings` are the
+    client's stage timings for the trace (A5), reported with the turn's
+    last speech request."""
     language = language or settings.VOICE_STT_LANGUAGE
     try:
         result = InferenceGateway().synthesize(
@@ -184,9 +221,10 @@ def synthesize_sentence(
             workspace=conversation.workspace,
             context_report=_report(trace_id),
             budget_session=budget_session_for(conversation),
+            preference=preference_for(conversation.workspace, language),
         )
     except GatewayError as exc:
-        raise _map_gateway_error(exc, TextToSpeechFailed) from exc
+        raise map_gateway_error(exc, TextToSpeechFailed) from exc
     try:
         wav, _info = normalize_tts_wav(result.audio, max_seconds=settings.VOICE_TTS_MAX_SECONDS)
     except InvalidAudio as exc:

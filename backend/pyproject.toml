@@ -720,10 +720,13 @@ ignore_imports = [
 # `Message.InputMode` only). It must not reach any app that decides,
 # executes or stores anything else -- a spoken utterance never approves,
 # confirms or runs anything (D8, ADR-015). `audit` is deliberately not in
-# this list (brief D11): D2 records no audit row per utterance, so voice
-# does not import it today, and adding one later needs a named event.
+# this list (brief D11): D2 records no audit row per utterance. Phase 19 D8
+# added the one named event, `voice.preference_changed` (language, row
+# name, voice id; no audio, no text), written by `voice.preferences` when
+# the owner changes a voice over the web -- the only audit write in
+# `voice`; utterances stay unaudited (a test pins both).
 [[tool.importlinter.contracts]]
-name = "voice may import only core, workspaces, ai_core, assistant (ADR-011, D11)"
+name = "voice may import only core, workspaces, ai_core, assistant, audit (ADR-011, D11; Phase 19 D8)"
 type = "forbidden"
 source_modules = ["voice"]
 forbidden_modules = ["config", "accounts", "approvals", "tasks", "tools", "agents", "skills", "memory", "knowledge", "integrations", "harness", "connectors", "deploys", "ops", "proactive"]

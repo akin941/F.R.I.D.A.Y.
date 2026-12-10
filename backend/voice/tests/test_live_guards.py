@@ -10,7 +10,8 @@
 - the storm guard sits on the transcription route only; neither guard is
   on speech or the receipt;
 - `voice` itself imports neither `accounts` nor `audit` (the guards come in
-  through `build_urlpatterns`).
+  through `build_urlpatterns`) -- except Phase 19 D8's one named audit
+  event, written by `voice.preferences` only.
 """
 
 import ast
@@ -150,14 +151,20 @@ def test_the_guards_sit_on_exactly_the_routes_the_brief_names():
         "voice/speech": {"trigger": False, "storm": False},
         "voice/receipt": {"trigger": False, "storm": False},
         "voice/live/sessions": {"trigger": True, "storm": False},
+        # Phase 19 D8: the owner's voice settings (web only, no guard).
+        "voice/voices": {"trigger": False, "storm": False},
+        "voice/voices/preview": {"trigger": False, "storm": False},
+        "voice/preferences": {"trigger": False, "storm": False},
     }
 
 
 def test_voice_imports_neither_accounts_nor_audit():
     root = Path(__file__).resolve().parents[1]
+    audit_writer = root / "preferences.py"
     for path in root.rglob("*.py"):
         if "tests" in path.parts:
             continue
+        forbidden = ("accounts",) if path == audit_writer else ("accounts", "audit")
         tree = ast.parse(path.read_text(encoding="utf-8"))
         for node in ast.walk(tree):
             names = []
@@ -166,4 +173,4 @@ def test_voice_imports_neither_accounts_nor_audit():
             elif isinstance(node, ast.ImportFrom) and node.module:
                 names = [node.module]
             for name in names:
-                assert name.split(".")[0] not in ("accounts", "audit"), (path, name)
+                assert name.split(".")[0] not in forbidden, (path, name)

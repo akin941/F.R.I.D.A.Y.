@@ -611,6 +611,7 @@ class InferenceGateway:
         budget_session="",
         only_provider=None,
         only_key_slot=None,
+        preference=None,
     ):
         """Text-to-speech (MVP 12, Phase 6 D4/D5/A2). Same contract as
         `transcribe()`, personal data included. `params["language"]` selects
@@ -620,7 +621,20 @@ class InferenceGateway:
         provider defaults (`settings.VOICE_TTS_PROVIDER_PARAMS`). No
         streaming variant. `only_provider` pins the call to one eligible row
         (no route, no fallback); the route's voice still applies when the
-        pinned row is the routed one."""
+        pinned row is the routed one.
+
+        `preference` (Phase 19 D8): the owner's voice choice for this
+        language, `{"provider": <row name>, "voice": <voice id or "">}`,
+        read by the caller from its own store (`voice.VoicePreference`).
+        It is tried BEFORE the route (the order is preference, route, then
+        the rest), and like the route it can only pick among eligible rows
+        -- a preference never widens the set (L1-L3, the chain and
+        `no_ceiling` apply first); an ineligible preference simply falls to
+        the route (reason `preference:<lang>` when it serves). L2 applies to
+        the resulting order as to any personal call: a local preferred voice
+        is never followed by a cloud row. Its voice id is sent only to the
+        preferred row (a voice id belongs to one provider). No preference =
+        exactly today's route selection."""
         deny_purpose_if_unattended(purpose)
         params = dict(params or {})
         started = time.monotonic()
@@ -631,12 +645,25 @@ class InferenceGateway:
         route = (getattr(settings, "VOICE_TTS_ROUTES", None) or {}).get(language) or {}
         if route.get("provider"):
             base_report["tts_route"] = route["provider"]
+        preference = {
+            "provider": str((preference or {}).get("provider") or "")[:100],
+            "voice": str((preference or {}).get("voice") or "")[:64],
+        }
+        preferred = []
+        if preference["provider"]:
+            base_report["tts_preference"] = preference["provider"]
+            reason = f"preference:{language}" if language else "preference"
+            preferred.append((preference["provider"], reason[:50]))
+        if route.get("provider"):
+            preferred.append((route["provider"], f"route:{language}"[:50] if language else ""))
 
         result, usage = self._run_audio(
             purpose=purpose,
             capability=ModelProvider.Capability.TTS,
             adapter_call=lambda adapter: adapter.synthesize(
-                text, params=self._tts_params(adapter.provider, params, route), purpose=purpose
+                text,
+                params=self._tts_params(adapter.provider, params, route, preference),
+                purpose=purpose,
             ),
             units=len(text or ""),
             actor=actor,
@@ -646,8 +673,7 @@ class InferenceGateway:
             started=started,
             on_usage=on_usage,
             budget_session=budget_session,
-            preferred=route.get("provider") or "",
-            preferred_reason=f"route:{language}"[:50] if language else "",
+            preferred=preferred,
             only_provider=only_provider,
             only_key_slot=only_key_slot,
         )
@@ -812,12 +838,14 @@ class InferenceGateway:
         return cost, ("configured_price" if cost > 0 or metering.is_metered(provider) else "free")
 
     @staticmethod
-    def _tts_params(provider, params, route):
+    def _tts_params(provider, params, route, preference=None):
         """Effective TTS params for one provider: the global default voice
         < the caller's params < the provider's own defaults
         (`VOICE_TTS_PROVIDER_PARAMS[name]`) < the language route, when this
-        provider is the routed one. A voice id belongs to one provider, so a
-        fallback provider never receives the route's voice."""
+        provider is the routed one < the owner's preferred voice id (Phase
+        19 D8), when this provider is the preferred one. A voice id belongs
+        to one provider, so a fallback provider never receives the route's
+        or the preference's voice."""
         effective = {
             "voice": getattr(settings, "VOICE_TTS_VOICE", ""),
             "response_format": "wav",
@@ -829,6 +857,9 @@ class InferenceGateway:
         effective.update({k: v for k, v in provider_defaults.items() if v})
         if route.get("provider") == provider.name:
             effective.update({k: route[k] for k in _TTS_PARAM_KEYS if route.get(k)})
+        preference = preference or {}
+        if preference.get("provider") == provider.name and preference.get("voice"):
+            effective["voice"] = preference["voice"]
         return effective
 
     def _run_audio(
@@ -1004,6 +1035,47 @@ class InferenceGateway:
                 call=probe,
             )
         )
+
+    def eligible_providers(
+        self,
+        *,
+        purpose,
+        capability=ModelProvider.Capability.CHAT,
+        personal_data=False,
+        local_only=False,
+    ):
+        """Phase 19 D8: every row a call with these arguments could use --
+        not just the primary + fallback cut: L1 (audio is always personal
+        data), L3 (`local_only` or `AI_LOCAL_ONLY_PURPOSES`), the D3
+        `no_ceiling` rule for a budgeted purpose and, for a chained purpose,
+        the chain's rows only. By priority; each row carries
+        `_effective_locality`. Cooldowns are ignored (a cooling row is still
+        a choice). No model call, no `ModelUsage` row. The voice catalogue
+        offers exactly these rows, so an owner's choice is always one the
+        gateway could admit (it still re-checks at the call)."""
+        probe = _Call(
+            purpose=purpose,
+            actor=None,
+            workspace=None,
+            prompt_version=None,
+            started=0,
+            base_report={},
+            on_usage=None,
+        )
+        self._prepare_metering(probe, capability=capability, params={}, session="")
+        rows = self._eligible_providers(
+            capability=capability,
+            personal_data=personal_data or capability in _AUDIO_CAPABILITIES,
+        )
+        if local_only or routing.local_only_purpose(purpose):
+            rows = [p for p in rows if p._effective_locality == LOCAL]
+        skip = self._skip_rule(probe)
+        if skip is not None:
+            rows = [p for p in rows if not skip(p)]
+        chain = routing.chain_for(purpose)
+        if chain:
+            rows = [p for p in rows if p.name in set(chain)]
+        return rows
 
     @staticmethod
     def _key_slot_pin(only_provider, only_key_slot):
@@ -1355,7 +1427,11 @@ class InferenceGateway:
         e.g. "route:tr"); an ineligible routed provider -- inactive,
         keyless or not personal-data-allowed -- is simply skipped, so a
         route can never widen the eligible set. With a chain the route moves
-        to the front of the chain's eligible rows only.
+        to the front of the chain's eligible rows only. Phase 19 D8:
+        `preferred` may also be an ordered list of `(name, reason)` pairs
+        (the owner's voice preference, then the route); the eligible ones
+        move to the front in that order, the first one's reason is the
+        primary's.
 
         `only_provider` (Phase 5 closeout): selection is pinned to that one
         eligible row, with no fallback (reason "pinned"); L1 and L3 still
@@ -1401,10 +1477,11 @@ class InferenceGateway:
         if chain:
             ordered = self._chain_order(eligible, chain, preferred, preferred_reason)
         else:
-            routed = [p for p in eligible if preferred and p.name == preferred]
-            if routed:
-                ordered = routed + [p for p in eligible if p.name != preferred]
-                primary_reason = preferred_reason or "route"
+            picked = self._preferred_rows(eligible, preferred, preferred_reason)
+            if picked:
+                front = {p.name for p, _ in picked}
+                ordered = [p for p, _ in picked] + [p for p in eligible if p.name not in front]
+                primary_reason = picked[0][1] or "route"
                 routed_first = True
             else:
                 ordered, primary_reason = self._tier_hint_order(
@@ -1486,7 +1563,27 @@ class InferenceGateway:
         return ordered, primary_reason
 
     @staticmethod
-    def _chain_order(eligible, chain, preferred, preferred_reason):
+    def _preferred_rows(rows, preferred, preferred_reason=""):
+        """`[(row, reason), ...]`: the preferred rows present in `rows`, in
+        preference order, each once. `preferred` is one name (with
+        `preferred_reason`) or, Phase 19 D8, an ordered list of `(name,
+        reason)` pairs -- the owner's voice preference, then the language
+        route. A name absent from `rows` (ineligible) is skipped, so a
+        preference or route can never widen the set."""
+        if isinstance(preferred, str):
+            pairs = [(preferred, preferred_reason)]
+        else:
+            pairs = list(preferred or ())
+        by_name = {p.name: p for p in rows}
+        picked, seen = [], set()
+        for name, reason in pairs:
+            if name and name in by_name and name not in seen:
+                seen.add(name)
+                picked.append((by_name[name], reason))
+        return picked
+
+    @classmethod
+    def _chain_order(cls, eligible, chain, preferred, preferred_reason):
         by_name = {p.name: p for p in eligible}
         selected = []
         for index, name in enumerate(chain):
@@ -1494,11 +1591,11 @@ class InferenceGateway:
             if provider is not None:
                 provider._routing_reason = f"chain:{index}"
                 selected.append(provider)
-        if preferred:
-            routed = [p for p in selected if p.name == preferred]
-            if routed:
-                routed[0]._routing_reason = preferred_reason or "route"
-                selected = routed + [p for p in selected if p.name != preferred]
+        picked = cls._preferred_rows(selected, preferred, preferred_reason)
+        if picked:
+            picked[0][0]._routing_reason = picked[0][1] or "route"
+            front = {p.name for p, _ in picked}
+            selected = [p for p, _ in picked] + [p for p in selected if p.name not in front]
         return selected
 
     def _hint_order(self, providers, hint, capability, call):
