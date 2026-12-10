@@ -14,6 +14,31 @@ one, is a host process on loopback like the speech server
 providers stay opt-in by an env key **and** an owner step, exactly as
 today. ADR-023 (Proposed) lands with branch 1a.
 
+Status (2026-12-10): **Complete.** All seven branches are merged (or, for
+the closeout, proposed for merge) on `integ/phase-13` after independent
+review: 1a `feat/p19-attempt-rows` (merge `1601b417`: one `ModelUsage` row
+per attempt with `call_id`/`is_final`, locality with the selection-time
+loopback re-check, the no-live-calls guard and owner-opt-in preflight),
+1b `feat/p19-budget-reservations` (`e7f619bc`: metered rows, ceilings,
+effective output caps, reservations on the `ai_reservations` alias,
+`--fill-ceilings`, `--cost-probe`, `provider_pricing`/`ai_budgets`/
+`ai_in_flight`/`ai_budget_overrun`), 2 `feat/p19-routing-chains`
+(`0e1e29e9`: chains, hints, cooldowns, L2/L3), 3 `feat/p19-key-pools`
+(`5fa8794a`: env-only pools, 429 rotation without sleep), 4
+`feat/p19-image-generate` (`f2c3ba34`: the `media` app, gated
+`image_generate`, `/media`, ADR-009 trash and retention), 5
+`feat/p19-tts-voices` (`9910bd14`: extra voices, `VoicePreference`,
+preview, `/settings/voice`) and 6 `chore/p19-closeout` (the cross-app e2e
+`ops/tests/test_providers_media_e2e.py` over the real OpenAI-compatible
+adapter and an `httpx.MockTransport`; `AI_BUDGET_OVERRUN_SINCE` documented
+as the owner's deploy date, a future date WARNs; the branch-5 review minors
+— shared `ai_core.voices.languages`/`voice_ids_for`, the preview's
+`unknown_voice` rule, `voice_catalogue` on a route-less preference;
+runbook `docs/runbooks/providers-media.md`, into which the branch-4 image
+page is folded). Deferred: unchanged (see Deferred below). The go/no-go
+month, every price/ceiling, pool key, cloud row, live probe and local
+server or model remain the owner's steps.
+
 **Implementation policy (this phase).** Implementing agents make **no real
 network call with the owner's keys** and **download or run no server
 binary or model**. Provider request/response shapes come from the
