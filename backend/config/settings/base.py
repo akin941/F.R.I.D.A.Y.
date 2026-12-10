@@ -607,8 +607,10 @@ AI_RETRY_BACKOFF_SECONDS = env.float("AI_RETRY_BACKOFF_SECONDS", default=0.5)
 AI_STALE_ATTEMPT_MINUTES = env.int("AI_STALE_ATTEMPT_MINUTES", default=20)
 AI_IN_FLIGHT_ALERT_MINUTES = env.int("AI_IN_FLIGHT_ALERT_MINUTES", default=60)
 # Phase 19 D10: the date (YYYY-MM-DD) preflight `ai_budget_overrun` counts
-# from -- the branch-1b merge date, set at the Phase 19 closeout. Empty =
-# not counting yet (the row WARNs).
+# from. An OWNER step (docs/runbooks/providers-media.md): the day Phase 19
+# (branch 1b, budget reservations, merged 2026-12-06) was deployed on this
+# install -- never earlier, windows before it predate reservations. Empty =
+# not counting yet (the row WARNs); a future date WARNs until it arrives.
 AI_BUDGET_OVERRUN_SINCE = env("AI_BUDGET_OVERRUN_SINCE", default="")
 # Phase 19 branch 2 (ADR-023 D5/D6): per-purpose routing. Owner-edited env
 # only (a UI/DB editor is deferred); validated at startup by

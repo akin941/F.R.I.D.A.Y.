@@ -5699,8 +5699,9 @@ def _overrun_rows(start):
 
 def _check_ai_budget_overrun():
     """`ai_budget_overrun` (D10, the go/no-go): counted from
-    `AI_BUDGET_OVERRUN_SINCE` (the 1b merge date, set at the closeout);
-    WARN while unset. FAIL "reservation" / WARN "correction" per
+    `AI_BUDGET_OVERRUN_SINCE` (the day the owner deployed branch 1b on this
+    install, an owner step in docs/runbooks/providers-media.md); WARN while
+    unset or still in the future. FAIL "reservation" / WARN "correction" per
     `grade_budget_overrun`; also FAIL on a stale `in_flight` row."""
     from datetime import date, datetime
 
@@ -5711,13 +5712,21 @@ def _check_ai_budget_overrun():
     raw = str(getattr(settings, "AI_BUDGET_OVERRUN_SINCE", "") or "").strip()
     if not raw:
         return CheckResult(
-            "ai_budget_overrun", WARN, "AI_BUDGET_OVERRUN_SINCE not set (set at the closeout)"
+            "ai_budget_overrun",
+            WARN,
+            "AI_BUDGET_OVERRUN_SINCE not set (owner step: docs/runbooks/providers-media.md)",
         )
     try:
         since = date.fromisoformat(raw)
     except ValueError:
         return CheckResult("ai_budget_overrun", FAIL, "AI_BUDGET_OVERRUN_SINCE is not YYYY-MM-DD")
     today = timezone.localdate()
+    if since > today:
+        return CheckResult(
+            "ai_budget_overrun",
+            WARN,
+            f"AI_BUDGET_OVERRUN_SINCE is {since.isoformat()}: counting has not started",
+        )
     start_day = max(_previous_month_start(today), since)
     start = timezone.make_aware(datetime.combine(start_day, datetime.min.time()))
     fails, warns = grade_budget_overrun(
