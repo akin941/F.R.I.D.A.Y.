@@ -160,9 +160,25 @@ def test_a_stale_in_flight_row_fails(settings):
 
 def test_overrun_warns_until_the_since_date_is_set(settings):
     settings.AI_BUDGET_OVERRUN_SINCE = ""
-    assert preflight._check_ai_budget_overrun().status == WARN
+    result = preflight._check_ai_budget_overrun()
+    assert result.status == WARN
+    assert "docs/runbooks/providers-media.md" in result.detail
     settings.AI_BUDGET_OVERRUN_SINCE = "not-a-date"
     assert preflight._check_ai_budget_overrun().status == FAIL
+
+
+def test_overrun_warns_while_the_since_date_is_in_the_future(settings):
+    """A date the owner set ahead (e.g. the first of next month) counts
+    nothing yet: a WARN naming it, never a PASS for an unstarted month."""
+    tomorrow = timezone.localdate() + timedelta(days=1)
+    settings.AI_BUDGET_OVERRUN_SINCE = tomorrow.isoformat()
+    result = preflight._check_ai_budget_overrun()
+    assert result.status == WARN
+    assert result.detail == (
+        f"AI_BUDGET_OVERRUN_SINCE is {tomorrow.isoformat()}: counting has not started"
+    )
+    settings.AI_BUDGET_OVERRUN_SINCE = timezone.localdate().isoformat()
+    assert preflight._check_ai_budget_overrun().status == PASS
 
 
 def _overrun_setup(settings):

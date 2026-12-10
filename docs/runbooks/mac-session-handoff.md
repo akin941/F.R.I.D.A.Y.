@@ -544,8 +544,10 @@ calls reroute to local rows, or fail closed). Do this **before** pulling
 - [ ] After deploying: `make preflight` — `provider_pricing` lists any row
       still unpriced with the purposes it is skipped for (FAIL) and every
       row still at a seeded placeholder (WARN "verify"); `ai_in_flight`
-      must PASS; `ai_budget_overrun` WARNs until `AI_BUDGET_OVERRUN_SINCE`
-      is set at the Phase 19 closeout. To confirm OpenRouter reports its
+      must PASS; `ai_budget_overrun` WARNs until you set
+      `AI_BUDGET_OVERRUN_SINCE` to the day you deployed 1b
+      (`docs/runbooks/providers-media.md` § 11, which gathers every Phase 19
+      owner step). To confirm OpenRouter reports its
       chat cost: `make preflight-owner PREFLIGHT_ARGS=--cost-probe` (one
       tiny billed call, prints only whether a cost field came back) and
       record the `cost_probe` line here: ______

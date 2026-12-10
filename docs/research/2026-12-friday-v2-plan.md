@@ -483,3 +483,30 @@ on the audit view.
   Postgres storage, ADR-009 trash/retention), owner-chosen TTS voices;
   ADR-023 (Proposed) lands with branch 1a; revised after an independent
   review (REVISE: 7 major, 9 minor). Next: `feat/p19-attempt-rows`.
+- 2026-12-10: **Phase 19 (Providers and media) complete** on
+  `integ/phase-13` (ADR-023, Proposed until the owner's review): 1a
+  `feat/p19-attempt-rows` (merge `1601b417`: one `ModelUsage` row per
+  provider attempt under a `call_id` -- the ADR-003 2026-11-20 amendment,
+  now implemented -- locality with a loopback re-check, the test-suite
+  network guard and owner-opt-in cloud preflight), 1b
+  `feat/p19-budget-reservations` (`e7f619bc`: metered rows, ceilings,
+  effective output caps, worst-case reservations on their own connection so
+  no window ends over its limit, `--fill-ceilings`, `--cost-probe`), 2
+  `feat/p19-routing-chains` (`0e1e29e9`: per-purpose chains,
+  cost/latency/quality hints, cooldowns, L2 never local -> cloud for
+  personal calls, L3 local-only purposes), 3 `feat/p19-key-pools`
+  (`5fa8794a`: env-only key pools rotating on 429 without the backoff
+  sleep), 4 `feat/p19-image-generate` (`f2c3ba34`: the `media` app, the
+  gated `image_generate` tool, `/media`, Postgres storage with ADR-009
+  trash/retention, the `image` budget), 5 `feat/p19-tts-voices`
+  (`9910bd14`: extra local voices, the owner's web-only voice choice and
+  preview); closeout `chore/p19-closeout` (providers-and-media e2e over the
+  real OpenAI-compatible adapter and an `httpx.MockTransport`,
+  `AI_BUDGET_OVERRUN_SINCE` as the owner's deploy date, the branch-5
+  review minors, runbook `docs/runbooks/providers-media.md`). Deferred:
+  provider keys in the vault, chains/hints in a UI, mid-stream fallback,
+  image editing/vision/`n > 1`, images to channels, company-workspace image
+  cards, video/music, streaming TTS. The monthly `ai_budget_overrun`
+  go/no-go, prices/ceilings, pool keys, cloud rows, live probes and local
+  servers/models are the owner's steps. Phase 19 is the last phase of this
+  plan.

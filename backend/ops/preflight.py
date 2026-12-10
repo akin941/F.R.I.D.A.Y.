@@ -968,17 +968,17 @@ def _check_voice_catalogue(tts_rows):
     `VOICE_TTS_EXTRA_VOICES` entry is well formed, has its seeded row and
     that row is eligible; every saved `VoicePreference` names an eligible
     TTS row that speaks its language (and a voice id on that row's closed
-    list). A broken one is a `warn`: the gateway falls back to the route
+    list) for a language that still has a route (`ai_core.voices.languages`).
+    A broken one is a `warn`: the gateway falls back to the route
     (a preference never widens the set), the owner sees which choice is not
     honoured. `VoicePreference` is resolved by name through the app
     registry: `voice` is a leaf `ops` may not import (ADR-002)."""
     from django.apps import apps
 
-    from ai_core.voices import parse_extra_voices
+    from ai_core.voices import languages, parse_extra_voices, voice_ids_for
 
     entries, rejected = parse_extra_voices(getattr(settings, "VOICE_TTS_EXTRA_VOICES", "") or "")
-    routes = getattr(settings, "VOICE_TTS_ROUTES", None) or {}
-    known_languages = set(routes) | {getattr(settings, "VOICE_STT_LANGUAGE", "") or ""}
+    known_languages = set(languages())
     problems, ok = [], []
     if rejected:
         problems.append("malformed VOICE_TTS_EXTRA_VOICES: " + ", ".join(rejected))
@@ -992,20 +992,20 @@ def _check_voice_catalogue(tts_rows):
             problems.append(f"{voice.row_name}: language {voice.language} has no route")
         else:
             ok.append(f"{voice.language}: {voice.row_name}")
-    openrouter_voices = list(getattr(settings, "OPENROUTER_TTS_VOICES", None) or ())
     preference_model = apps.get_model("voice", "VoicePreference")
     for preference in preference_model.objects.order_by("language", "provider"):
         row = tts_rows.get(preference.provider)
         label = f"preference {preference.language} -> {preference.provider}"
-        if row is None:
+        if preference.language not in known_languages:
+            # A route removed since the choice: no voice turn asks for it.
+            problems.append(f"{label}: language {preference.language} has no route")
+        elif row is None:
             problems.append(f"{label}: no TTS row")
         elif _speech_row_skip(row):
             problems.append(f"{label}: not eligible ({_speech_row_skip(row)})")
         elif row.tts_language and row.tts_language != preference.language:
             problems.append(f"{label}: row speaks {row.tts_language}")
-        elif preference.voice and (
-            preference.provider != "openrouter-tts" or preference.voice not in openrouter_voices
-        ):
+        elif preference.voice and preference.voice not in voice_ids_for(preference.provider):
             problems.append(f"{label}: voice {preference.voice} not offered")
         else:
             ok.append(label)
@@ -5699,8 +5699,9 @@ def _overrun_rows(start):
 
 def _check_ai_budget_overrun():
     """`ai_budget_overrun` (D10, the go/no-go): counted from
-    `AI_BUDGET_OVERRUN_SINCE` (the 1b merge date, set at the closeout);
-    WARN while unset. FAIL "reservation" / WARN "correction" per
+    `AI_BUDGET_OVERRUN_SINCE` (the day the owner deployed branch 1b on this
+    install, an owner step in docs/runbooks/providers-media.md); WARN while
+    unset or still in the future. FAIL "reservation" / WARN "correction" per
     `grade_budget_overrun`; also FAIL on a stale `in_flight` row."""
     from datetime import date, datetime
 
@@ -5711,13 +5712,21 @@ def _check_ai_budget_overrun():
     raw = str(getattr(settings, "AI_BUDGET_OVERRUN_SINCE", "") or "").strip()
     if not raw:
         return CheckResult(
-            "ai_budget_overrun", WARN, "AI_BUDGET_OVERRUN_SINCE not set (set at the closeout)"
+            "ai_budget_overrun",
+            WARN,
+            "AI_BUDGET_OVERRUN_SINCE not set (owner step: docs/runbooks/providers-media.md)",
         )
     try:
         since = date.fromisoformat(raw)
     except ValueError:
         return CheckResult("ai_budget_overrun", FAIL, "AI_BUDGET_OVERRUN_SINCE is not YYYY-MM-DD")
     today = timezone.localdate()
+    if since > today:
+        return CheckResult(
+            "ai_budget_overrun",
+            WARN,
+            f"AI_BUDGET_OVERRUN_SINCE is {since.isoformat()}: counting has not started",
+        )
     start_day = max(_previous_month_start(today), since)
     start = timezone.make_aware(datetime.combine(start_day, datetime.min.time()))
     fails, warns = grade_budget_overrun(

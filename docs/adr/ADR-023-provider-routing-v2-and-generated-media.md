@@ -23,6 +23,11 @@ Amended 2026-12-06 by branch 4: the image half of decision 7 landed (see
 "As landed — branch 4").
 Amended 2026-12-10 by branch 5: the voice half of decision 7 landed (see
 "As landed — branch 5").
+Amended 2026-12-10 by the closeout (`chore/p19-closeout`): every decision
+has landed; the e2e, the owner runbook (`docs/runbooks/providers-media.md`)
+and the branch-5 review follow-ups are recorded in "Closeout". Still
+**Proposed**: becomes Accepted on the owner's review (the go/no-go month in
+the runbook is the owner's).
 
 **Implements the ADR-003 amendment of 2026-11-20** ("each attempt is its
 own `ModelUsage` row") and corrects the gateway's former "exactly one row
@@ -777,3 +782,30 @@ The approved 1b review's minor findings, fixed in their own commit:
 - **`--fill-ceilings` writes its audit row only when it filled at least one
   row**; a run that changes nothing prints "nothing filled" and records
   nothing.
+
+## Closeout (`chore/p19-closeout`)
+- **E2e** `backend/ops/tests/test_providers_media_e2e.py`: the real
+  OpenAI-compatible adapter over an `httpx.MockTransport` (no network,
+  placeholder keys) for chain fallback with per-attempt rows and cooldown,
+  429 pool rotation without the backoff sleep, L2 (a personal call never
+  falls from a local to a cloud row, with or without a chain), an exhausted
+  budget falling through a chain to the unmetered local entry; the image
+  card lifecycle over the web (approve → stored → trash → restore →
+  `purge_trash`), and a picked voice used by the next voice turn.
+- **`AI_BUDGET_OVERRUN_SINCE`** is the owner's: the day branch 1b was
+  deployed on the install (never earlier — windows before it predate
+  reservations). Documented in both `.env.example` files and the runbook;
+  preflight `ai_budget_overrun` names the runbook while it is unset and
+  WARNs while the date is in the future (previously a future date passed an
+  unstarted month).
+- **Branch 5 review follow-ups.** `languages()` and `voice_ids_for()` (with
+  `OPENROUTER_TTS_ROW`) moved to `ai_core.voices`; `voice.preferences`,
+  `voice.services` and `ops` preflight share them (`ops` still never
+  imports `voice`). `preview()` refuses a `voice` without a `provider` with
+  `unknown_voice`, as `set_preference` does. `voice_catalogue` WARNs on a
+  saved preference whose language no longer has a route.
+- **Runbook** `docs/runbooks/providers-media.md` gathers every owner step
+  (before deploying 1b, prices/ceilings/output caps, chains, pools, probes,
+  images, voices, budgets, retention, `max_connections`, preflight rows,
+  the monthly go/no-go table, the drill, residual risks);
+  `providers-media-images.md` now points to its § 6.

@@ -150,6 +150,25 @@ def test_language_and_label_of_a_model_id():
     assert voices.row_name_for("a/B_C.D") == "voice-tts-b-c-d"
 
 
+def test_languages_are_the_routes_plus_the_stt_language(settings):
+    settings.VOICE_TTS_ROUTES = {"tr": {"provider": "voice-tts-local"}, "en": {}}
+    settings.VOICE_STT_LANGUAGE = "de"
+    assert voices.languages() == ["de", "en", "tr"]
+    settings.VOICE_STT_LANGUAGE = ""
+    settings.VOICE_TTS_ROUTES = {}
+    assert voices.languages() == []
+
+
+def test_voice_ids_are_a_closed_list_only_for_openrouter_tts(settings):
+    settings.OPENROUTER_TTS_VOICES = ["alloy", "nova"]
+    assert voices.OPENROUTER_TTS_ROW == "openrouter-tts"
+    assert voices.voice_ids_for("openrouter-tts") == ["alloy", "nova"]
+    assert voices.voice_ids_for("voice-tts-local") == []
+    assert voices.voice_ids_for("") == []
+    settings.OPENROUTER_TTS_VOICES = []
+    assert voices.voice_ids_for("openrouter-tts") == []
+
+
 def test_the_backfill_rule_is_a_frozen_copy_of_tts_language_of():
     migration = importlib.import_module("ai_core.migrations.0024_provider_tts_language")
     for model_id in (
