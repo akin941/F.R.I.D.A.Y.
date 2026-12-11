@@ -1,7 +1,7 @@
 from celery import shared_task
 from django.conf import settings
 
-from flows import engine, services
+from flows import engine, services, triggers
 from flows.models import FlowRun
 
 
@@ -46,14 +46,19 @@ def resume_run(request_id: str, decision: str) -> None:
 @shared_task(name="flows.tasks.tick")
 def tick() -> int:
     """Every minute (beat): reap stuck runs, resume runs whose card was
-    decided, then start due scheduled flows."""
+    decided, start due scheduled flows, then drain the event-trigger queue
+    (Phase 20 D3) -- outside any unattended context, so a run never starts
+    a run itself."""
     services.reap_stuck_runs()
-    return services.run_due_schedules()
+    started = services.run_due_schedules()
+    return started + triggers.drain()
 
 
 @shared_task(name="flows.tasks.prune")
 def prune() -> int:
-    """Daily (beat): drop old finished runs and purge flows trashed more
-    than TRASH_RETENTION_DAYS ago (ADR-009)."""
+    """Daily (beat): drop old finished runs, processed trigger-queue rows
+    older than 7 days, and purge flows trashed more than
+    TRASH_RETENTION_DAYS ago (ADR-009)."""
     services.purge_expired_trashed_flows()
+    triggers.prune()
     return services.prune_runs()

@@ -4844,10 +4844,79 @@ def _check_flows_recent_runs(now):
     )
 
 
+FLOWS_QUEUE_BEHIND_SECONDS = 5 * 60
+
+
+def _check_flows_triggers(approved, now):
+    """Phase 20 D3 (ADR-024 decision 2): every approved event trigger still
+    names a registered kind and, when it has a subject, one that still
+    validates in its workspace (`fail`: it can never fire, or fires on
+    something gone); pending queue rows older than 5 min mean the tick is
+    behind (`warn`); the last day's drops by reason (`warn`). Counts,
+    reasons and flow id prefixes only."""
+    from datetime import timedelta
+
+    from django.db.models import Count
+
+    from audit.models import AuditLog
+    from core import events
+    from flows import triggers
+    from flows.models import FlowTriggerQueue
+
+    broken = []
+    watching = 0
+    for flow, version in approved:
+        trigger = version.definition.get("trigger") or {}
+        if trigger.get("kind") != triggers.EVENT:
+            continue
+        watching += 1
+        kind = trigger.get("event")
+        subject = trigger.get("subject") or ""
+        if kind not in triggers.TRIGGER_EVENT_KINDS or events.get_kind(kind) is None:
+            broken.append(f"{_flow_label(flow)} (unknown_event)")
+        elif subject and not events.validate_subject(
+            kind, flow.workspace, flow.workspace.owner, subject
+        ):
+            broken.append(f"{_flow_label(flow)} (subject_invalid)")
+    if broken:
+        return CheckResult(
+            "flows_triggers",
+            FAIL,
+            "event trigger(s) that can no longer fire (approve a new version): "
+            + ", ".join(broken),
+        )
+    notes = []
+    behind = FlowTriggerQueue.objects.filter(
+        status=FlowTriggerQueue.Status.PENDING,
+        created_at__lt=now - timedelta(seconds=FLOWS_QUEUE_BEHIND_SECONDS),
+    ).count()
+    if behind:
+        notes.append(f"tick behind: {behind} queue row(s) pending > 5 min (is beat running?)")
+    drops = dict(
+        AuditLog.objects.filter(
+            action="flow.trigger_dropped", created_at__gte=now - timedelta(hours=24)
+        )
+        .values_list("metadata__reason")
+        .annotate(n=Count("id"))
+        .order_by()
+    )
+    if drops:
+        notes.append(
+            "dropped in 24h: "
+            + ", ".join(f"{reason or 'unknown'}={n}" for reason, n in sorted(drops.items()))
+        )
+    if notes:
+        return CheckResult("flows_triggers", WARN, "; ".join(notes))
+    return CheckResult(
+        "flows_triggers", PASS, f"{watching} event-triggered flow(s); queue drained, no drops"
+    )
+
+
 def check_flows():
     """Phase 14 (ADR-019), read-only (no model call, no run started, nothing
     written): `flows_ai`, `flows_beat`, `flows_credential_key`,
-    `flows_schedules`, `flows_allowlists` and `flows_recent_runs`. Details
+    `flows_schedules`, `flows_allowlists`, `flows_triggers` (Phase 20) and
+    `flows_recent_runs`. Details
     carry purposes, closed codes, counts and flow id prefixes -- never a
     flow name, definition, input or output."""
     from django.utils import timezone
@@ -4867,11 +4936,13 @@ def check_flows():
         rows += [
             CheckResult("flows_schedules", FAIL, crashed),
             CheckResult("flows_allowlists", FAIL, crashed),
+            CheckResult("flows_triggers", FAIL, crashed),
         ]
     else:
         rows += [
             _guarded("flows_schedules", lambda: _check_flows_schedules(approved, now)),
             _guarded("flows_allowlists", lambda: _check_flows_allowlists(approved)),
+            _guarded("flows_triggers", lambda: _check_flows_triggers(approved, now)),
         ]
     rows.append(_guarded("flows_recent_runs", lambda: _check_flows_recent_runs(now)))
     return rows

@@ -93,6 +93,7 @@ class FlowRunSerializer(serializers.ModelSerializer):
             "flow",
             "version",
             "trigger_kind",
+            "trigger_depth",
             "status",
             "error_code",
             "created_at",

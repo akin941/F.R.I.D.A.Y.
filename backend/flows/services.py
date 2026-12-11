@@ -15,9 +15,8 @@ from audit.models import AuditLog
 from audit.services import record_audit
 from core.owner_web import OwnerWebRequired, require_owner_web
 from core.unattended import deny_if_unattended
-from flows import schema
+from flows import schema, triggers
 from flows.engine import _scrubbed, proposable_gated_tools, readable_tools
-from flows.event_kinds import emit_run_finished
 from flows.models import Flow, FlowRun, FlowVersion
 from workspaces.models import Workspace
 
@@ -130,18 +129,21 @@ def update_flow(flow, *, actor, channel, fields):
     if "description" in fields:
         flow.description = _clean_text(fields["description"], limit=500, field="description") or ""
         changed.append("description")
+    toggled = False
     if "enabled" in fields:
         if not isinstance(fields["enabled"], bool):
             raise FlowsError("enabled must be true or false.")
-        if fields["enabled"] and not flow.enabled:
-            # Re-enabling starts from the next future occurrence: no stale
-            # run fires for the time it was off.
-            flow.next_run_at = _next_scheduled(flow, timezone.now())
-            changed.append("next_run_at")
+        toggled = fields["enabled"] != flow.enabled
         flow.enabled = fields["enabled"]
         changed.append("enabled")
     if changed:
-        flow.save(update_fields=[*changed, "updated_at"])
+        with transaction.atomic():
+            flow.save(update_fields=[*changed, "updated_at"])
+            if toggled:
+                # Phase 20 D3: the match columns follow `enabled`.
+                # Re-enabling a schedule starts from the next future
+                # occurrence: no stale run fires for the time it was off.
+                triggers.sync_trigger(flow)
         _audit(
             "flow.updated",
             actor=actor,
@@ -161,6 +163,9 @@ def _create_version(flow, *, actor, definition):
         )
     except schema.DefinitionError as exc:
         raise FlowsError("Invalid flow definition.", problems=exc.problems) from None
+    event_problems = triggers.event_trigger_problems(normalized, flow=flow, actor=actor)
+    if event_problems:
+        raise FlowsError("Invalid flow definition.", problems=event_problems)
     locked = Flow.objects.select_for_update().filter(pk=flow.pk).first()
     if locked is None:
         raise FlowsError("This flow is in the trash.", code="conflict")
@@ -189,14 +194,20 @@ def create_version(flow, *, actor, channel, definition):
         return _create_version(flow, actor=actor, definition=definition)
 
 
-def preview_version(version):
-    """What the owner sees before approving (ADR-019 decisions 1-3)."""
+def preview_version(version, *, actor=None):
+    """What the owner sees before approving (ADR-019 decisions 1-3). With
+    the owner as `actor`, an event trigger is re-checked too (its subject
+    still exists, not the flow itself, the loop shape -- Phase 20 D3)."""
     from flows import approval
 
     allowlist = approval.effect_allowlist(version.definition)
     problems = approval.pinning_problems(version.definition) + approval.unavailable_tools(
         version.definition, readable_tools(version.flow.workspace)
     )
+    if actor is not None:
+        problems += triggers.event_trigger_problems(
+            version.definition, flow=version.flow, actor=actor
+        )
     return {
         "sha256": version.sha256,
         "allowlist": allowlist,
@@ -220,7 +231,7 @@ def approve_version(version, *, actor, channel, sha256, allowlist_hash):
             raise FlowsError("Only a draft can be approved.")
         if schema.definition_sha256(version.definition) != version.sha256:
             raise FlowsError("The version does not match its hash.", code="invalid")
-        preview = preview_version(version)
+        preview = preview_version(version, actor=actor)
         if preview["problems"]:
             raise FlowsError(
                 "This version cannot be approved.",
@@ -242,11 +253,7 @@ def approve_version(version, *, actor, channel, sha256, allowlist_hash):
         )
         if not approved:
             raise FlowsError("Only a draft can be approved.")
-        from flows.schedule import next_occurrence
-
-        Flow.objects.filter(pk=flow.pk).update(
-            next_run_at=next_occurrence(version.definition["trigger"], now)
-        )
+        triggers.sync_trigger(flow, now)
         _audit(
             "flow.version_approved",
             actor=actor,
@@ -264,15 +271,16 @@ def retire_version(version, *, actor, channel):
     with transaction.atomic():
         # The same lock as approval, so a retire cannot interleave with it.
         Flow.objects.select_for_update().filter(pk=version.flow_id).first()
+        was = FlowVersion.objects.filter(pk=version.pk).values_list("status", flat=True).first()
         updated = FlowVersion.objects.filter(
             pk=version.pk,
             status__in=[FlowVersion.Status.DRAFT, FlowVersion.Status.APPROVED],
         ).update(status=FlowVersion.Status.RETIRED)
-        if (
-            updated
-            and not version.flow.versions.filter(status=FlowVersion.Status.APPROVED).exists()
-        ):
-            Flow.objects.filter(pk=version.flow_id).update(next_run_at=None)
+        if updated and was == FlowVersion.Status.APPROVED:
+            # Phase 20 D3: a retired approved version's trigger stops
+            # matching at once (its columns are cleared). Retiring a draft
+            # leaves the approved version's cursor alone.
+            triggers.sync_trigger(version.flow)
     if not updated:
         raise FlowsError("This version is already retired.")
     _audit(
@@ -321,7 +329,7 @@ def _reap_stuck(workspace):
                 status=FlowRun.Status.FAILED, error_code="timeout", finished_at=timezone.now()
             )
             if reaped:
-                _emit_finished(run_id, FlowRun.Status.FAILED)
+                triggers.run_terminal(run_id, FlowRun.Status.FAILED)
         if reaped:
             record_finished(FlowRun.objects.get(pk=run_id))
     _resume_decided(workspace)
@@ -398,24 +406,32 @@ def request_run(flow, *, actor, channel, run_input=None):
     return run
 
 
-def start_unattended_run(flow, *, trigger_kind, run_input=None):
+def start_unattended_run(flow, *, trigger_kind, run_input=None, trigger_depth=0):
     """Queue an unattended run of the flow's approved version (ADR-019).
     Called by triggers (branch 3), never by a view: there is no owner in
     the loop, so the version must be approved; the run task re-verifies it
     and opens the allowlisted context itself. A flow run cannot start
-    another run ("cron cannot create cron")."""
+    another run ("cron cannot create cron"): an event-triggered run is
+    started by the tick's queue drain, outside any unattended context, with
+    the row's `trigger_depth` (Phase 20 D3)."""
     deny_if_unattended("flow_run_start")
     if trigger_kind in FlowRun.ATTENDED_TRIGGERS:
         raise FlowsError("An attended trigger needs the owner.")
     if trigger_kind not in FlowRun.TriggerKind.values:
         raise FlowsError("Unknown trigger.")
     if not flow.enabled:
-        raise FlowsError("This flow is disabled.")
+        raise FlowsError("This flow is disabled.", code="flow_disabled")
     version = flow.versions.filter(status=FlowVersion.Status.APPROVED).order_by("-number").first()
     if version is None:
-        raise FlowsError("This flow has no approved version.")
+        raise FlowsError("This flow has no approved version.", code="not_approved")
     if version.definition.get("trigger", {}).get("kind") != trigger_kind:
-        raise FlowsError("The approved version has another trigger.")
+        raise FlowsError("The approved version has another trigger.", code="trigger_changed")
+    if (
+        not isinstance(trigger_depth, int)
+        or isinstance(trigger_depth, bool)
+        or not 0 <= trigger_depth <= settings.FLOWS_EVENT_MAX_DEPTH
+    ):
+        raise FlowsError("The trigger chain is too deep.", code="depth")
     run_input = _scrubbed(run_input if isinstance(run_input, dict) else {})
     owner = flow.workspace.owner
     _reap_stuck(flow.workspace)
@@ -435,6 +451,7 @@ def start_unattended_run(flow, *, trigger_kind, run_input=None):
             trigger_kind=trigger_kind,
             requested_by=owner,
             input=run_input,
+            trigger_depth=trigger_depth,
         )
         record_audit(
             action="flow.run_requested",
@@ -442,7 +459,7 @@ def start_unattended_run(flow, *, trigger_kind, run_input=None):
             actor_type=AuditLog.ActorType.SYSTEM,
             workspace=flow.workspace,
             resource=run,
-            metadata={"version": version.number, "trigger": trigger_kind},
+            metadata={"version": version.number, "trigger": trigger_kind, "depth": trigger_depth},
         )
         transaction.on_commit(lambda: _dispatch(run.pk))
     return run
@@ -459,7 +476,7 @@ def _dispatch(run_id):
                 status=FlowRun.Status.FAILED, error_code="internal", finished_at=timezone.now()
             )
             if failed:
-                _emit_finished(run_id, FlowRun.Status.FAILED)
+                triggers.run_terminal(run_id, FlowRun.Status.FAILED)
         if failed:
             record_finished(FlowRun.objects.get(pk=run_id))
 
@@ -473,7 +490,7 @@ def cancel_run(run, *, actor, channel):
             status__in=[FlowRun.Status.QUEUED, FlowRun.Status.RUNNING, FlowRun.Status.WAITING],
         ).update(status=FlowRun.Status.CANCELLED, waiting_request_id=None)
         if updated:
-            _emit_finished(run.pk, FlowRun.Status.CANCELLED)
+            triggers.run_terminal(run.pk, FlowRun.Status.CANCELLED)
     if not updated:
         raise FlowsError("This run has already finished.")
     if waiting_on is not None:
@@ -491,14 +508,6 @@ def cancel_run(run, *, actor, channel):
     return run
 
 
-def _emit_finished(run_id, status):
-    """Phase 18 D5: `flows.run_finished`, called inside the transaction of
-    the write that just made the run terminal (and only when it did)."""
-    row = FlowRun.objects.filter(pk=run_id).values("workspace_id", "flow_id").first()
-    if row is not None:
-        emit_run_finished(workspace_id=row["workspace_id"], flow_id=row["flow_id"], status=status)
-
-
 def record_finished(run):
     record_audit(
         action="flow.run_finished",
@@ -514,13 +523,6 @@ def record_finished(run):
             "retries": run.steps.filter(attempt__gt=1).count(),
         },
     )
-
-
-def _next_scheduled(flow, now):
-    from flows.schedule import next_occurrence
-
-    version = flow.versions.filter(status=FlowVersion.Status.APPROVED).order_by("-number").first()
-    return next_occurrence(version.definition.get("trigger", {}), now) if version else None
 
 
 def set_webhook_secret(flow, *, actor, channel):
@@ -560,9 +562,10 @@ def run_due_schedules(now=None):
 
     now = now or timezone.now()
     started = 0
-    due = Flow.objects.filter(enabled=True, next_run_at__lte=now).values_list("pk", "next_run_at")[
-        :200
-    ]
+    # Phase 20 D3: only schedule rows (`trigger_kind`, set by `sync_trigger`).
+    due = Flow.objects.filter(
+        trigger_kind="schedule", enabled=True, next_run_at__lte=now
+    ).values_list("pk", "next_run_at")[:200]
     for flow_id, due_at in due:
         flow = Flow.objects.select_related("workspace__owner").get(pk=flow_id)
         version = (
@@ -570,7 +573,9 @@ def run_due_schedules(now=None):
         )
         trigger = version.definition.get("trigger", {}) if version else {}
         following = next_occurrence(trigger, now) if trigger.get("kind") == "schedule" else None
-        claimed = Flow.objects.filter(pk=flow_id, next_run_at=due_at).update(next_run_at=following)
+        claimed = Flow.objects.filter(
+            pk=flow_id, trigger_kind="schedule", next_run_at=due_at
+        ).update(next_run_at=following)
         if not claimed or following is None:
             continue
         if now - due_at > SCHEDULE_GRACE:
@@ -610,8 +615,8 @@ def trash_flow(flow, *, actor, channel):
             raise FlowsError("This flow is already in the trash.", code="conflict")
         locked.deleted_at = timezone.now()
         locked.enabled = False
-        locked.next_run_at = None
-        locked.save(update_fields=["deleted_at", "enabled", "next_run_at", "updated_at"])
+        locked.save(update_fields=["deleted_at", "enabled", "updated_at"])
+        triggers.sync_trigger(locked)
     live = FlowRun.objects.filter(
         flow=locked,
         status__in=[FlowRun.Status.QUEUED, FlowRun.Status.RUNNING, FlowRun.Status.WAITING],
@@ -635,8 +640,11 @@ def restore_flow(flow_id, *, actor, channel):
     with transaction.atomic():
         # Back turned off, whatever a stale write set meanwhile.
         updated = Flow.all_objects.filter(pk=flow.pk, deleted_at__isnull=False).update(
-            deleted_at=None, enabled=False, next_run_at=None, updated_at=timezone.now()
+            deleted_at=None, enabled=False, updated_at=timezone.now()
         )
+        if updated:
+            # Off, so its trigger columns stay cleared until re-enabled.
+            triggers.sync_trigger(flow)
     if not updated:
         raise FlowsError("This flow is not in the trash.", code="conflict")
     flow.refresh_from_db()

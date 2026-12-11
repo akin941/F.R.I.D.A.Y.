@@ -17,3 +17,9 @@ class FlowsConfig(AppConfig):
         from flows.event_kinds import register as register_event_kinds
 
         register_event_kinds()
+
+        # Phase 20 D3: event triggers -- the emit-context provider (the
+        # executing run's depth) and the queue subscriber.
+        from flows.triggers import register as register_triggers
+
+        register_triggers()

@@ -3,6 +3,7 @@ from django.urls import path
 from flows.views import (
     FlowDetailView,
     FlowDraftView,
+    FlowEventKindsView,
     FlowListView,
     FlowRestoreView,
     FlowRunCancelView,
@@ -21,6 +22,7 @@ urlpatterns = [
     path("flows", FlowListView.as_view(), name="flows"),
     path("flows/draft", FlowDraftView.as_view(), name="flow-draft"),
     path("flows/trash", FlowTrashListView.as_view(), name="flow-trash"),
+    path("flows/event-kinds", FlowEventKindsView.as_view(), name="flow-event-kinds"),
     path("flows/<uuid:flow_id>/restore", FlowRestoreView.as_view(), name="flow-restore"),
     path("flows/runs/<uuid:run_id>", FlowRunDetailView.as_view(), name="flow-run-detail"),
     path("flows/hooks/<uuid:flow_id>", FlowWebhookView.as_view(), name="flow-webhook"),

@@ -9,8 +9,10 @@ run's input, step outputs or messages. The subject candidates are the
 workspace's live flows the actor may see, labelled with the flow's own
 (owner-authored) name.
 
-Flow event *triggers* on `core.events` stay deferred (ADR-019's
-event-depth rules are not written yet; brief D5).
+Flow event triggers (Phase 20 D3, ADR-024 decision 2) are in
+`flows.triggers`: this kind is enqueued in-process by the terminal write
+(`triggers.run_terminal`, which also emits it), never through the
+`core.events` subscriber.
 """
 
 import uuid
