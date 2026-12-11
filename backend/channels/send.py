@@ -52,7 +52,12 @@ from rest_framework import serializers
 
 from channels import trail
 from channels.adapters import SendFailed, get_adapter
-from channels.email_config import NEW_SUBJECT_DEFAULT, NEW_SUBJECT_MAX_CHARS, clean_new_subject
+from channels.email_config import (
+    ENCODED_WORD_MARKER,
+    NEW_SUBJECT_DEFAULT,
+    NEW_SUBJECT_MAX_CHARS,
+    clean_new_subject,
+)
 from channels.models import ChannelAccount, ChannelPeer, ChannelSend
 from core.channels import CHANNEL_EMAIL
 from core.unattended import deny_if_unattended
@@ -90,6 +95,7 @@ WORKER_LOST = "worker_lost"
 UNKNOWN = "unknown"
 SEND_FAILED = "send_failed"
 SUBJECT_NOT_SUPPORTED = "subject_not_supported"
+SUBJECT_ENCODED_WORD = "subject_encoded_word"
 
 # Kinds `channel_send` never delivers (refused with a closed
 # `unsupported_kind` at request and again at execution). Empty since Phase
@@ -161,10 +167,15 @@ def _clean_arguments(payload):
 def _bind_subject(arguments, kind):
     """The subject belongs to email only: an email peer's arguments always
     carry one (default `SUBJECT_DEFAULT`), every other kind's never do -- a
-    non-empty subject there is refused `subject_not_supported`."""
+    non-empty subject there is refused `subject_not_supported`. A subject
+    holding an RFC 2047 encoded-word marker (`=?`) is refused
+    `subject_encoded_word`: the recipient's client would decode it into a
+    subject other than the one the owner approved."""
     arguments = dict(arguments)
     subject = arguments.pop("subject", "")
     if kind == CHANNEL_EMAIL:
+        if ENCODED_WORD_MARKER in subject:
+            raise ToolValidationError(f"The subject cannot be used ({SUBJECT_ENCODED_WORD}).")
         arguments["subject"] = subject or SUBJECT_DEFAULT
     elif subject:
         raise ToolValidationError(
@@ -182,6 +193,7 @@ def _subject_refusal(arguments, kind):
         not isinstance(subject, str)
         or not 0 < len(subject) <= SUBJECT_MAX_CHARS
         or clean_new_subject(subject) != subject
+        or ENCODED_WORD_MARKER in subject
     ):
         return SNAPSHOT_CHANGED
     return None

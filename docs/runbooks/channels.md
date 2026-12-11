@@ -406,7 +406,7 @@ A reply to a contact's own message goes out directly. Anything Friday
 - **Refusals (closed codes on the card):** `peer_unavailable` (unknown,
   revoked or no longer eligible), `account_disabled`, `unsupported_kind`
   (no kind today), `subject_not_supported` (a subject for a non-email
-  contact), `rate_limited` (more than `CHANNEL_SEND_PER_PEER_PER_DAY`,
+  contact), `subject_encoded_word` (an email subject containing `=?`), `rate_limited` (more than `CHANNEL_SEND_PER_PEER_PER_DAY`,
   default 20, per contact per 24 h, or for email more than
   `CHANNEL_EMAIL_SEND_PER_ACCOUNT_PER_DAY`, default 10, per email account
   per 24 h), `snapshot_changed`, `no_adapter`. A contact revoked or an account turned

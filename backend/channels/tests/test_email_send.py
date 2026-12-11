@@ -12,6 +12,7 @@ import dataclasses
 import json
 import threading
 import time
+import unicodedata
 from email import message_from_bytes, policy
 
 import pytest
@@ -155,6 +156,76 @@ def test_clean_new_subject():
     assert clean_new_subject("a\r\nb\tc d​e") == "abcde"
     assert clean_new_subject("  many   spaces  ") == "many spaces"
     assert clean_new_subject(None) == ""
+
+
+ADVERSARIAL_SUBJECTS = [
+    "e​́",  # a removed format char between a base and its mark
+    "e\x07́x",  # a removed control char in the same place
+    "A‍̊​́",  # several marks split by removed chars
+    "́​e",  # a leading mark
+    "e ́",  # a mark after a kept space
+    "ᄀ​ᅡ",  # Hangul jamo composing only after the removal
+    "  a ̈ \t​ b\r\ņc  ",
+    "﻿ÅÅ",  # BOM, A + ring, the Angstrom sign
+]
+
+
+@pytest.mark.parametrize("value", ADVERSARIAL_SUBJECTS)
+def test_clean_new_subject_is_idempotent(value):
+    cleaned = clean_new_subject(value)
+    assert clean_new_subject(cleaned) == cleaned
+    assert unicodedata.is_normalized("NFC", cleaned)
+
+
+def test_a_subject_composing_only_after_cleaning_is_sent_not_snapshot_changed(
+    owner, workspace, mail_peer, smtp, committed
+):
+    """Review minor 1: NFC ran before the removal, so `e U+200B U+0301`
+    was stored decomposed and the re-check at execution failed it."""
+    card = _card(workspace, owner, mail_peer.pk, subject="Caf" + "e​́")
+    assert card.payload["arguments"]["subject"] == "Café"
+    send = _approve(card, owner, committed)
+    assert (send.status, send.error_code) == (Status.SUCCEEDED, "")
+    assert smtp.sent[0][0]["Subject"] == "Café"
+
+
+@pytest.mark.parametrize("subject", ["=?utf-8?b?SGFja2Vk?=", "Hi =?UTF-8?Q?x?= there", "a=​?b"])
+def test_an_encoded_word_subject_is_refused(owner, workspace, mail_peer, subject):
+    """Review minor 2: a literal RFC 2047 encoded-word would be decoded by
+    the recipient's client into a subject other than the approved one."""
+    with pytest.raises(InvalidTransition, match="subject_encoded_word"):
+        _card(workspace, owner, mail_peer.pk, subject=subject)
+    assert not ApprovalRequest.objects.exists()
+
+
+def test_a_forged_encoded_word_snapshot_is_never_sent(owner, workspace, mail_peer, smtp, committed):
+    arguments = _arguments(mail_peer.pk, subject="=?utf-8?b?SGFja2Vk?=")
+    card = ApprovalRequest.objects.create(
+        workspace=workspace,
+        tool_name="channel_send",
+        requested_by=owner,
+        payload={
+            "tool": "channel_send",
+            "arguments": arguments,
+            "arguments_sha256": channel_send.arguments_sha256(arguments),
+            "peer_id": str(mail_peer.pk),
+            "account_id": str(mail_peer.account_id),
+            "kind": "email",
+        },
+    )
+    send = _approve(card, owner, committed)
+    assert (send.status, send.error_code) == (Status.FAILED, "snapshot_changed")
+    assert smtp.sent == []
+
+
+def test_send_new_neutralises_an_encoded_word_itself(email_account, smtp):
+    EmailAdapter(smtp_factory=smtp.factory).send_new(
+        email_account, PEER, "x", subject="=?utf-8?b?SGFja2Vk?="
+    )
+    ((message, _f, _t),) = smtp.sent
+    raw = message.as_bytes(policy=policy.SMTP)
+    parsed = message_from_bytes(raw, policy=policy.default)
+    assert "=?" not in parsed["Subject"] and b"=?utf-8?b?SGFja2Vk" not in raw
 
 
 @pytest.mark.parametrize("kind", ["telegram", "discord", "slack", "signal"])

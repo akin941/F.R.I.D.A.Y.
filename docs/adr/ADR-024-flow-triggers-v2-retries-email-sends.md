@@ -149,9 +149,13 @@ one threat model: **untrusted data may steer *when* an approved flow runs and
    peers join the router's vocabulary and `DESCRIPTION` names e-mail.
    `SendArgs.subject` is optional and normalised by
    `channels.email_config.clean_new_subject` (pure, so `channels.send`
-   gains no import of the adapter or the vault; NFC; every control, format,
-   line- and paragraph-separator character removed; whitespace collapsed);
-   longer than 120 characters after that is refused, never cut. An email
+   gains no import of the adapter or the vault; every control, format,
+   line- and paragraph-separator character removed, then NFC, whitespace
+   collapsed, repeated until stable so it is idempotent);
+   longer than 120 characters after that is refused, never cut. A subject
+   holding an RFC 2047 encoded-word marker (`=?`) is refused
+   `subject_encoded_word` (a client would show a decoded subject other than
+   the approved one); `send_new` also neutralises one (`= ?`). An email
    card's arguments always carry a subject (default `Friday`), so it is in
    the arguments' sha256, the snapshot and a "Konu" row of the decision
    dialog (the address never is); any other kind with a non-empty subject

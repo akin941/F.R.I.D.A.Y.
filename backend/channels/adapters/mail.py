@@ -70,6 +70,7 @@ from channels.adapters.base import ChannelAdapter, ChannelError, SendFailed
 from channels.adapters.network import network_blocked
 from channels.adapters.vault import vault_secret
 from channels.email_config import (
+    ENCODED_WORD_MARKER,
     NEW_SUBJECT_DEFAULT,
     NEW_SUBJECT_MAX_CHARS,
     SECURITY_SSL,
@@ -624,7 +625,10 @@ class EmailAdapter(ChannelAdapter):
         (RFC 3834: not a reply), no In-Reply-To/References, no Cc/Bcc/
         Reply-To, text/plain only. Called once; never retried."""
         settings_, to = self._recipient(account, external_id)
-        subject = clean_new_subject(subject)[:NEW_SUBJECT_MAX_CHARS] or NEW_SUBJECT_DEFAULT
+        # The card refuses an encoded-word marker; defence in depth here:
+        # "= ?" is never decoded by a mail client.
+        subject = clean_new_subject(subject).replace(ENCODED_WORD_MARKER, "= ?")
+        subject = subject[:NEW_SUBJECT_MAX_CHARS] or NEW_SUBJECT_DEFAULT
         message = self._headers(settings_, to, subject=subject, auto_submitted="auto-generated")
         message.set_content(text or EMPTY_REPLY)
         self._deliver(settings_, self._password(account), message, to)
