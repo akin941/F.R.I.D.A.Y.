@@ -357,14 +357,20 @@ its own `ModelUsage` row. `flow.run_finished` in the audit log carries
 
 ## 6. Known limits (v1)
 
-Updated by the Phase 20 closeout (`chore/p20-closeout`); every Phase 20
-owner step, setting, preflight row and the go/no-go table are in
-`docs/runbooks/flows-channels-v2-1.md`.
+Updated by the Phase 20 closeout (`chore/p20-closeout`) and the Phase 21
+closeout (`chore/p21-closeout`); every Phase 20 owner step, setting,
+preflight row and the go/no-go table are in
+`docs/runbooks/flows-channels-v2-1.md`, Phase 21's (the PAT, the sidecar
+rebuild, the pin check and its version-3 follow-up, subflows) in
+`docs/runbooks/flows-subflows-github.md`.
 
 - Unattended runs read only connectors opted into the `flow` channel
   (Phase 15 opted them in one by one; `/connectors` shows which); a
   `mail_read` and every write stay out of unattended runs.
-- Subflows landed in Phase 21 (§2e); step retries (§5),
+- Subflows landed in Phase 21 (§2e): one child at a time, never inside a
+  `foreach`, a literal callee, depth 3 shared with event links, and every
+  approved change below a caller drifts it until re-approved bottom-up.
+  Step retries (§5),
   internal-event triggers (§2b), error flows and the notices bridge (§2c)
   and poll triggers (§2d) landed in Phase 20. A poll run carries all of a
   poll's new items (never one run per item).
@@ -384,8 +390,17 @@ owner step, setting, preflight row and the go/no-go table are in
   `flow.poll` audit row; the latest *new* failure code of the day). An item
   the read keeps returning stays in the seen set however many new items
   pass it (its digest moves to the newest end on every poll).
-- Missed polls and schedules are never caught up. GitHub and calendar reads
-  are not pollable.
+- Missed polls and schedules are never caught up. GitHub issues and pull
+  requests are pollable since Phase 21 (new items only — never an edit,
+  label, comment or close; titles and metadata, never a body; until the
+  owner's version-3 pin commit both tools stay disabled). Calendar reads
+  and GitHub CI runs are still not pollable.
+- A worker that dies between a run's terminal write and its
+  `flow.run_finished` audit row leaves the row missing; since the Phase 21
+  closeout the tick records it (`"backfilled": true`) for runs that ended
+  `succeeded` / `failed` 5 minutes to 1 day ago, at most 200 per tick. A
+  run the stuck-run reaper ended `timeout` keeps that result even if its
+  worker finishes later.
 - Notices need the heartbeat on `/today` and never carry a notify text.
 - Deleting a flow (**Sil** on its page) moves it to the trash (ADR-009): it
   stops at once (off, no next run, live runs cancelled, a waiting card

@@ -563,3 +563,24 @@ on the audit view.
   warning in one query. ADR-025 (Proposed) amends ADR-019, ADR-024 and
   ADR-010. Next: `feat/p21-subflow-steps` and `feat/p21-github-polls` in
   parallel.
+- 2026-12-11: **Phase 21 (Subflows and GitHub poll sources) complete** on
+  `integ/phase-13` (ADR-025, Proposed until the owner's review): brief
+  `docs/p21-brief` (merge `3ef0b928`), `feat/p21-subflow-steps`
+  (`2d7baf10`: callee trigger and `subflow` step, child runs of pinned
+  callees in their own unattended context, transitive drift, depth 3
+  shared with event links, shared budgets, the root's error flow with
+  `subflow_error_code`, preflight `flows_subflows`),
+  `feat/p21-github-polls` (`7ca25d59`: `github_issues` /
+  `github_pull_requests` as pollable reads with reconstructed pins, the
+  reducer and error classifier, `poll_rate_limited`, preflight
+  `connectors_github_polls`, `--github-probe`), `feat/p21-subflow-ui`
+  (`ec10b44a`: picker, called-by, nested review, run links); closeout
+  `chore/p21-closeout` (the e2e `ops/tests/test_subflows_github_e2e.py`
+  with fakes only, the review minors -- the `flow.run_finished` backfill,
+  the park time, the reaper's result standing -- runbook
+  `docs/runbooks/flows-subflows-github.md` and the flows "Known limits").
+  Deferred: parallel/looped/dynamic subflows, GitHub update triggers,
+  bodies, comments, notifications, CI polls and webhooks. The PAT's
+  `issues: read`, the sidecar rebuild, the first pin check and its
+  expected version-3 schema commit, the probe and the two-week go/no-go
+  are the owner's steps.

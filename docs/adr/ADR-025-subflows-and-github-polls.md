@@ -12,6 +12,13 @@ decisions 2 (one depth for event and subflow links) and 7 (subflows are no
 longer deferred), and **ADR-010** decision 4 (a Friday-owned reduction and
 error classification of an MCP read). Builds on ADR-001, ADR-003, ADR-004,
 ADR-009, ADR-016 and ADR-021.
+Amended 2026-12-11 by the closeout (`chore/p21-closeout`): decisions 1–5
+have landed (branches merged at `2d7baf10`, `7ca25d59`, `ec10b44a`); the
+e2e, the owner runbook (`docs/runbooks/flows-subflows-github.md`) and the
+review follow-ups are recorded in "Closeout". Still **Proposed**: becomes
+Accepted on the owner's review (the two-week go/no-go in the runbook, and
+the expected version-3 commit recording the live GitHub schemas, are the
+owner's).
 
 ## Context
 ADR-019 decision 6 sketched subflows in one sentence — "a `subflow` pins its
@@ -264,3 +271,41 @@ it carries, never which effects any run has.**
   the call-graph `loop_shape` and the parent-chain `self_card`, while the
   ADR-024 card-sweep loop between independent flows is unchanged (and a
   callee may now sit on either side of it, under the same caps).
+
+## Closeout (`chore/p21-closeout`)
+- **E2e** `backend/ops/tests/test_subflows_github_e2e.py`, fakes only (the
+  real GitHub connector against the in-process fake `github-mcp-server`,
+  the real gateway to the fake provider, the fake SMTP server; the
+  `connect` guard and the proactive Celery publish guard on, zero
+  unattended denials): a scheduled root -> callee -> grandchild returning
+  the output, sharing one executed-step budget, refusing a fourth link at
+  save and a depth-4 call at run time; a `github_issues` poll baseline,
+  then one run on a new issue whose callee reads through a grandchild,
+  summarises with an `llm` step that sees the fenced title and never the
+  body, and stalls the parent on its own `channel_send` card -- approved
+  on the web, one mail, the parent resumed (one `flows.notified` key); a
+  second issue whose grandchild read fails, firing the root's error flow
+  once with `subflow_error_code`; a rate-limit text deferring the poll an
+  hour; a changed grandchild blocking the root until re-approved
+  bottom-up.
+- **Review follow-ups.** (a) A worker that dies between a run's terminal
+  UPDATE and `record_finished` left no `flow.run_finished` row, and a
+  redelivery no-ops: `flows.services.backfill_finished_audits`, run by the
+  tick, records it (metadata `backfilled: true`) for `succeeded` /
+  `failed` runs that finished between 5 minutes and 1 day ago, at most 200
+  per tick, already-recorded runs excluded in SQL and each run locked and
+  re-checked (idempotent); `cancelled` runs are left alone (an owner
+  cancel records `flow.run_cancelled`). (b) Both parks (a card, a child)
+  stamp `segment_started_at` in the parking UPDATE, so
+  `flows.subflows.wait_started` is the park time and the child-missing
+  grace and the lost-resume checks measure from the park; no migration.
+  (c) The engine's terminal UPDATE finishes only a run the call still
+  owns (`running`, or `waiting` after its own park): a stuck-run reaper's
+  `timeout` written first stands and `flow.run_finished` is recorded once.
+- **Runbook** `docs/runbooks/flows-subflows-github.md` gathers every owner
+  step (the PAT's `issues: read`, the sidecar rebuild, the first pin check
+  and the expected version-3 schema commit, the probe, building subflows
+  bottom-up and GitHub poll flows), the settings, the limits, the
+  preflight rows, the error codes, the two-week go/no-go table and the
+  residual risks; `docs/runbooks/flows.md` §6 "Known limits" is updated in
+  place.
