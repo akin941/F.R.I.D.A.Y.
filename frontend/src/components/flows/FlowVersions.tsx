@@ -10,10 +10,13 @@ import {
   EFFECT_LABELS,
   VERSION_STATUS_LABELS,
   approveVersion,
+  codeLabel,
   describeTrigger,
   retireVersion,
   reviewVersion,
+  type AllowlistEntry,
   type FlowTrigger,
+  type SubflowReviewNode,
   type FlowVersion,
   type VersionReview,
 } from "@/lib/api/flows";
@@ -159,6 +162,59 @@ function VersionRow({
   );
 }
 
+function AllowlistItems({ entries, label }: { entries: AllowlistEntry[]; label: string }) {
+  return (
+    <ul className="flex flex-col gap-1" aria-label={label}>
+      {entries.map((entry) => (
+        <li key={`${entry.effect}:${entry.subject}`} className="flex flex-wrap gap-2">
+          <span>{EFFECT_LABELS[entry.effect] ?? entry.effect}</span>
+          <code className="font-mono text-xs">{entry.subject}</code>
+        </li>
+      ))}
+    </ul>
+  );
+}
+
+/** The review's folded call tree (Phase 21 D4): per callee its approved
+ * version and stored allowlist, then its own callees, indented. */
+function SubflowTree({ nodes }: { nodes: SubflowReviewNode[] }) {
+  return (
+    <ul className="flex flex-col gap-2" aria-label="Alt akışlar">
+      {nodes.map((node, index) => {
+        const name = node.name || "Bilinmeyen akış";
+        return (
+          <li
+            key={`${node.flow_id}:${index}`}
+            className="flex flex-col gap-1 border-l-2 pl-3"
+            data-testid={`flow-review-subflow-${node.flow_id}`}
+          >
+            <span className="flex flex-wrap items-center gap-2">
+              <span>{EFFECT_LABELS.subflow}:</span>
+              <span className="font-medium">{name}</span>
+              {node.version !== null ? (
+                <span className="text-xs text-muted-foreground">v{node.version}</span>
+              ) : (
+                <span className="text-xs text-warning">{codeLabel("subflow_not_callable")}</span>
+              )}
+            </span>
+            {node.version !== null ? (
+              node.allowlist.filter((entry) => entry.effect !== "subflow").length === 0 ? (
+                <p className="text-xs text-muted-foreground">Kendisi hiçbir araç, model ya da bildirim kullanmıyor.</p>
+              ) : (
+                <AllowlistItems
+                  entries={node.allowlist.filter((entry) => entry.effect !== "subflow")}
+                  label={`${name} izin listesi`}
+                />
+              )
+            ) : null}
+            {node.nested.length > 0 ? <SubflowTree nodes={node.nested} /> : null}
+          </li>
+        );
+      })}
+    </ul>
+  );
+}
+
 function ReviewPanel({
   review,
   disabled,
@@ -171,21 +227,27 @@ function ReviewPanel({
   onCancel: () => void;
 }) {
   const { allowlist, problems, approvable, sha256 } = review.review;
+  const subflows = review.review.subflows ?? [];
   return (
     <div className="flex flex-col gap-2 rounded-md bg-muted/50 p-3" data-testid="flow-review">
       <p className="font-medium">Bu sürüm onaylanırsa sen yokken şunları yapabilir:</p>
       {allowlist.length === 0 ? (
         <p className="text-muted-foreground">Hiçbir araç, model ya da bildirim kullanmıyor.</p>
       ) : (
-        <ul className="flex flex-col gap-1" aria-label="İzin listesi">
-          {allowlist.map((entry) => (
-            <li key={`${entry.effect}:${entry.subject}`} className="flex flex-wrap gap-2">
-              <span>{EFFECT_LABELS[entry.effect] ?? entry.effect}</span>
-              <code className="font-mono text-xs">{entry.subject}</code>
-            </li>
-          ))}
-        </ul>
+        <AllowlistItems entries={allowlist} label="İzin listesi" />
       )}
+      {subflows.length > 0 ? (
+        <section aria-labelledby={`flow-review-subflows-${sha256.slice(0, 8)}`} className="flex flex-col gap-1">
+          <p id={`flow-review-subflows-${sha256.slice(0, 8)}`} className="font-medium">
+            Çağırdığı alt akışlar şunları yapabilir:
+          </p>
+          <SubflowTree nodes={subflows} />
+          <p className="text-xs text-muted-foreground">
+            Bu onay alt akışlarda hiçbir şeyi onaylamaz: her biri kendi onaylı sürümüyle çalışır,
+            onay adımları kendi kartını açar. Bir alt akış değişirse bu sürüm yeniden onay ister.
+          </p>
+        </section>
+      ) : null}
       <p className="text-xs text-muted-foreground">
         Yazma işlemleri yine her seferinde onay kartı açar. Listede olmayan her işlem engellenir ve
         denetim kaydına yazılır.

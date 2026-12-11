@@ -20,7 +20,7 @@ import {
 
 export type VersionStatus = "draft" | "approved" | "retired";
 export type RunStatus = "queued" | "running" | "waiting" | "succeeded" | "failed" | "cancelled";
-export type TriggerKind = "manual" | "schedule" | "webhook" | "event" | "error" | "poll";
+export type TriggerKind = "manual" | "schedule" | "webhook" | "event" | "error" | "poll" | "subflow";
 export type StepStatus = "succeeded" | "failed" | "skipped";
 
 /** A version's trigger (Phase 20 D3 adds `event`: a registered
@@ -38,6 +38,10 @@ export interface FlowTrigger {
   /** Phase 20 D5 `poll`: a pollable read and its literal arguments. */
   tool?: string;
   args?: Record<string, unknown>;
+  /** Phase 21 D2 `subflow`: a callable flow's declared input names and the
+   * top-level step whose output it returns ("" = none). */
+  inputs?: string[];
+  output?: string;
 }
 
 /** One watchable event kind for the editor (`GET /api/flows/event-kinds`). */
@@ -82,6 +86,38 @@ export interface FlowSummary {
   /** Phase 20 closeout: for a poll flow that never baselined, the closed
    * code of its last failed poll ("" otherwise; always "" in lists). */
   poll_failure?: string;
+  /** Phase 21 D6 (detail only; `[]` / "" in lists): the flows whose
+   * approved version calls this one, and a closed warning about this
+   * flow's own subflow steps (`subflow_drift`, `subflow_unavailable`,
+   * `subflow_not_callable`; "" when none). */
+  called_by?: FlowRef[];
+  subflow_warning?: string;
+}
+
+export interface FlowRef {
+  id: string;
+  name: string;
+}
+
+/** A flow a `subflow` step may call (`GET /api/flows/subflow-targets`):
+ * live, on, and approved with the `subflow` trigger. */
+export interface SubflowTarget {
+  id: string;
+  name: string;
+  version: number;
+  inputs: string[];
+  output: string;
+}
+
+/** One callee in a version review's folded call tree (Phase 21 D4): its
+ * approved version's stored allowlist and its own callees. `version` is
+ * null (and `name` "") when the callee is not callable. */
+export interface SubflowReviewNode {
+  flow_id: string;
+  name: string;
+  version: number | null;
+  allowlist: AllowlistEntry[];
+  nested: SubflowReviewNode[];
 }
 
 export interface PollState {
@@ -120,6 +156,8 @@ export interface VersionReview extends FlowVersion {
     allowlist_hash: string;
     problems: Problem[];
     approvable: boolean;
+    /** Phase 21 D4: what each called flow may do, nested by depth. */
+    subflows?: SubflowReviewNode[];
   };
 }
 
@@ -137,6 +175,25 @@ export interface FlowRun {
   finished_at: string | null;
   messages: string[];
   step_count: number;
+  /** Phase 21 D6: a subflow child's caller run id (null otherwise). */
+  parent_run?: string | null;
+}
+
+/** The caller of a subflow child run, in the run's own workspace. */
+export interface ParentRunRef {
+  id: string;
+  flow: string;
+  flow_name: string;
+  step_id: string;
+}
+
+/** A child run started by one of this run's `subflow` steps. */
+export interface SubflowRunRef {
+  id: string;
+  flow: string;
+  flow_name: string;
+  status: RunStatus;
+  step_id: string;
 }
 
 export interface FlowStepRun {
@@ -153,9 +210,12 @@ export interface FlowStepRun {
   duration_ms: number | null;
 }
 
-export interface FlowRunDetail extends FlowRun {
+export interface FlowRunDetail extends Omit<FlowRun, "parent_run"> {
   input: Record<string, unknown>;
   steps: FlowStepRun[];
+  /** Phase 21 D6: the caller run and the child runs (detail only). */
+  parent_run?: ParentRunRef | null;
+  subflow_runs?: SubflowRunRef[];
 }
 
 export interface WebhookSecret {
@@ -191,6 +251,7 @@ export const TRIGGER_LABELS: Record<TriggerKind, string> = {
   event: "Olay",
   error: "Hata akışı",
   poll: "Yoklama",
+  subflow: "Alt akış",
 };
 
 export const EFFECT_LABELS: Record<string, string> = {
@@ -198,6 +259,7 @@ export const EFFECT_LABELS: Record<string, string> = {
   approval_request: "Onay kartı açar",
   gateway: "Yapay zekâ çağrısı",
   flow_notify: "Bildirim",
+  subflow: "Alt akış çağırır",
 };
 
 /** Turkish text for the backend's stable flow error and problem codes. */
@@ -263,6 +325,22 @@ export const CODE_LABELS: Record<string, string> = {
   poll_busy: "Önceki yoklama sürüyordu",
   poll_truncated: "Sonuç çok uzundu; sınırı düşür",
   poll_shape: "Sonucun biçimi beklenen gibi değil",
+  subflow_failed: "Alt akış başarısız oldu",
+  subflow_cancelled: "Alt akış iptal edildi ya da onay kartı reddedildi",
+  subflow_unavailable: "Çağrılan alt akış kapalı ya da çöp kutusunda",
+  subflow_throttled: "Alt akış günlük çalışma sınırına takıldı",
+  subflow_cycle: "Alt akışlar birbirini döngüsel olarak çağıramaz",
+  subflow_too_deep: "Alt akış zinciri çok derin (en fazla 3 seviye)",
+  subflow_drift:
+    "Çağrılan bir alt akış onaydan sonra değişti; gözetimsiz çalışmaz, alttan başlayarak yeniden onayla",
+  subflow_invalid: "Alt akış bu çalışma alanındaki başka bir akış olmalı",
+  subflow_in_loop: "Alt akış adımı döngü içinde olamaz",
+  subflow_not_callable: "Çağrılan akışın alt akış tetikleyicili onaylı bir sürümü yok",
+  subflow_input_mismatch: "Girdi adları alt akışın beklediği girdilerle aynı olmalı",
+  subflow_output_invalid: "Çıktı, onay adımı olmayan bir üst düzey adım olmalı",
+  subflow_missing: "Alt akış çalışması bulunamadı",
+  too_many_subflows: "Bir akışta çok fazla alt akış adımı var (en fazla 5)",
+  bad_inputs: "Girdi adları geçersiz ya da tekrarlı (en fazla 10)",
 };
 
 export function codeLabel(code: string): string {
@@ -286,6 +364,12 @@ export function describeTrigger(trigger: FlowTrigger | null | undefined): string
   if (!trigger || trigger.kind === "manual") return "Elle";
   if (trigger.kind === "webhook") return "Webhook";
   if (trigger.kind === "error") return "Hata akışı (başka bir akış başarısız olunca)";
+  if (trigger.kind === "subflow") {
+    const inputs = trigger.inputs ?? [];
+    return inputs.length > 0
+      ? `Alt akış (başka bir akış çağırınca; girdiler: ${inputs.join(", ")})`
+      : "Alt akış (başka bir akış çağırınca)";
+  }
   if (trigger.kind === "poll") {
     return `Yoklama: ${trigger.tool ?? "?"}, her ${trigger.every_minutes ?? "?"} dakikada`;
   }
@@ -362,6 +446,11 @@ export function fetchTrashedFlows(workspaceId: string): Promise<{ flows: FlowSum
 
 export function fetchEventKinds(workspaceId: string): Promise<{ kinds: EventKindOption[] }> {
   return apiGetJson(`/api/flows/event-kinds?${ws(workspaceId)}`);
+}
+
+/** Phase 21 D6: the flows a `subflow` step may call (the editor's picker). */
+export function fetchSubflowTargets(workspaceId: string): Promise<{ targets: SubflowTarget[] }> {
+  return apiGetJson(`/api/flows/subflow-targets?${ws(workspaceId)}`);
 }
 
 export function restoreFlow(flowId: string): Promise<FlowSummary> {

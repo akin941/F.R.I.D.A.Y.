@@ -17,6 +17,8 @@ import { parseDefinition } from "@/components/flows/FlowsView";
 import { ErrorFlowPanel } from "@/components/flows/ErrorFlowPanel";
 import { PollPanel } from "@/components/flows/PollPanel";
 import { ProblemList } from "@/components/flows/ProblemList";
+import { SubflowPanel } from "@/components/flows/SubflowPanel";
+import { SubflowPicker } from "@/components/flows/SubflowPicker";
 import { WebhookPanel } from "@/components/flows/WebhookPanel";
 import { errorMessage } from "@/lib/api-client";
 import {
@@ -240,6 +242,7 @@ export function FlowDetailView({ flowId }: { flowId: string }) {
             ) : null}
           </p>
           <PollPanel flow={flow} onChanged={changed} />
+          <SubflowPanel flow={flow} />
           <ErrorFlowPanel flow={flow} onChanged={changed} />
           <details>
             <summary className="cursor-pointer text-muted-foreground">Webhook</summary>
@@ -301,6 +304,14 @@ export function FlowDetailView({ flowId }: { flowId: string }) {
                 >
                   <span className="flex flex-wrap items-center gap-2">
                     <StatusPill domain="flowRun" status={run.status} label={RUN_STATUS_LABELS[run.status]} />
+                    {run.parent_run ? (
+                      <span
+                        className="rounded border px-1.5 py-0.5 text-xs text-muted-foreground"
+                        data-testid="flow-run-child-badge"
+                      >
+                        Alt çalıştırma
+                      </span>
+                    ) : null}
                     <span className="text-xs text-muted-foreground">
                       v{run.version} · {TRIGGER_LABELS[run.trigger_kind]}
                       {run.error_code ? ` · ${codeLabel(run.error_code)}` : ""}
@@ -357,6 +368,23 @@ export function FlowDetailView({ flowId }: { flowId: string }) {
               </Button>
             </div>
           </form>
+          <div className="mt-4 border-t pt-4">
+            <SubflowPicker
+              flowId={flow.id}
+              workspaceId={flow.workspace}
+              editorText={editorText}
+              disabled={busy}
+              onInsert={(text, target) => {
+                setDraft(text);
+                setError(null);
+                setNotice(`"${target.name}" çağıran adım taslağa eklendi; girdileri doldurup kaydet.`);
+              }}
+              onError={(message) => {
+                setNotice(null);
+                setError(message);
+              }}
+            />
+          </div>
         </CardContent>
       </Card>
     </div>
