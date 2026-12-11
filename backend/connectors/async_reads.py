@@ -47,6 +47,7 @@ from connectors.models import ConnectorAsyncRead, ConnectorBinding
 from connectors.reads import (
     arguments_digest,
     checked_arguments,
+    classified_error,
     compose_result_text,
     read_timeout,
 )
@@ -286,7 +287,13 @@ def execute_claimed_read(row):
         status = Status.TIMED_OUT if exc.code == "timeout" else Status.FAILED
         return _finish(row, status=status, error_code=exc.code, started=started)
     if result.is_error:
-        return _finish(row, status=Status.FAILED, error_code="tool_error", started=started)
+        # Phase 21 D7: a read's `classify_error` (rate_limited | tool_error).
+        return _finish(
+            row,
+            status=Status.FAILED,
+            error_code=classified_error(policy, result),
+            started=started,
+        )
     if policy.accepts_context and policy.remember is not None and result.structured is not None:
         # Phase 17 D4: the turn's conversation id, kept at start, scopes
         # what the result makes fetchable later (the hook swallows its own

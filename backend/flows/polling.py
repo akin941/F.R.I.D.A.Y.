@@ -11,6 +11,13 @@ only -- `flows` never imports `connectors`), never by the owner.
   `next_run_at` to `now + every_minutes` first (doubling after
   `FLOWS_POLL_FAILURE_BACKOFF` consecutive failures, up to 24 h; never
   catching up) and dispatches `flows.tasks.poll_flow(flow_id)` (ids only).
+  Phase 21 D7: after a `poll_rate_limited` outcome the claim only moves
+  `next_run_at` to `last_polled_at + FLOWS_POLL_RATE_LIMIT_BACKOFF_MINUTES`
+  while that is ahead (a deferred outcome, never a failure).
+- **Created time (Phase 21 D7).** For a read whose `PollItems` names a
+  `created_field`, an unseen item created before the baseline (minus
+  `FLOWS_POLL_CREATED_SKEW_S`) or without a usable creation time is marked
+  seen without firing (a windowed list that slides never fires old items).
 - **Poll.** `poll(flow_id)` re-reads the approved version and re-verifies
   it (`engine.verified_allowlist`, shared with every run), then reads once
   inside its own unattended context `flowpoll:<flow id>` whose allowed
@@ -44,7 +51,7 @@ only -- `flows` never imports `connectors`), never by the owner.
 import hashlib
 import json
 import logging
-from datetime import timedelta
+from datetime import datetime, timedelta
 
 from django.conf import settings
 from django.core.cache import cache
@@ -92,7 +99,12 @@ FAILURE_OUTCOMES = frozenset(
 # Neither: the flow is off or changed, or the run start was refused (the
 # items come again next poll).
 NEUTRAL_OUTCOMES = frozenset({POLL_BUSY, "throttled", "flow_disabled", "trigger_changed"})
-OUTCOMES = SUCCESS_OUTCOMES | FAILURE_OUTCOMES | NEUTRAL_OUTCOMES
+# Phase 21 D7 (ADR-025 decision 4): the provider asked us to wait. Not a
+# failure (no failure count, no doubling, no reset): the next claim defers
+# the poll to `last_polled_at + FLOWS_POLL_RATE_LIMIT_BACKOFF_MINUTES`.
+POLL_RATE_LIMITED = "poll_rate_limited"
+DEFERRED_OUTCOMES = frozenset({POLL_RATE_LIMITED})
+OUTCOMES = SUCCESS_OUTCOMES | FAILURE_OUTCOMES | NEUTRAL_OUTCOMES | DEFERRED_OUTCOMES
 _START_CODES = frozenset({"flow_disabled", "not_approved", "trigger_changed"})
 # The same transient read codes the engine retries (`engine.RETRYABLE_READ_CODES`).
 _TRANSIENT_READ_CODES = frozenset({"timeout", "transport_error", "proxy_unavailable"})
@@ -176,12 +188,27 @@ def next_poll(trigger: dict, now, failures: int = 0):
     return now + poll_interval(trigger, failures)
 
 
+def rate_limit_until(last_outcome, last_polled_at):
+    """When a rate-limited poll may read again (`last_polled_at +
+    FLOWS_POLL_RATE_LIMIT_BACKOFF_MINUTES`), or None when the last outcome
+    is not `poll_rate_limited`."""
+    if last_outcome != POLL_RATE_LIMITED or last_polled_at is None:
+        return None
+    return last_polled_at + timedelta(minutes=settings.FLOWS_POLL_RATE_LIMIT_BACKOFF_MINUTES)
+
+
 def run_due_polls(now=None) -> int:
     """From the tick, outside any unattended context: claim every enabled
     poll flow whose `next_run_at` is due by advancing it first (a crash
     skips one poll, never repeats it; missed polls are not caught up), then
     dispatch one `poll_flow` task each. Never claims a schedule row.
-    Returns how many polls were dispatched."""
+
+    Phase 21 D7: when the last poll ended `poll_rate_limited` and
+    `until = last_polled_at + FLOWS_POLL_RATE_LIMIT_BACKOFF_MINUTES` is
+    still ahead, the claim only moves `next_run_at` to `until` and
+    dispatches nothing (re-claimed once, at `until`; never every tick, never
+    twice). A stale rate limit polls as usual. Returns how many polls were
+    dispatched."""
     from flows.tasks import poll_flow
     from flows.triggers import approved_trigger
 
@@ -192,15 +219,16 @@ def run_due_polls(now=None) -> int:
     )[:200]
     for flow_id, due_at in due:
         trigger = approved_trigger(Flow(pk=flow_id)) or {}
-        failures = (
-            FlowPollState.objects.filter(flow_id=flow_id).values_list("failures", flat=True).first()
-            or 0
-        )
-        following = next_poll(trigger, now, failures)
+        failures, last_outcome, last_polled_at = FlowPollState.objects.filter(
+            flow_id=flow_id
+        ).values_list("failures", "last_outcome", "last_polled_at").first() or (0, "", None)
+        until = rate_limit_until(last_outcome, last_polled_at)
+        deferred = until is not None and until > now
+        following = until if deferred else next_poll(trigger, now, failures or 0)
         claimed = Flow.objects.filter(pk=flow_id, trigger_kind=POLL, next_run_at=due_at).update(
             next_run_at=following
         )
-        if not claimed or following is None:
+        if not claimed or following is None or deferred:
             continue
         try:
             poll_flow.delay(str(flow_id))
@@ -283,8 +311,12 @@ def _read(flow, spec, args):
                     context=context,
                 )
             except registry.ReadToolError as exc:
-                if getattr(exc, "code", None) in _TRANSIENT_READ_CODES:
+                code = getattr(exc, "code", None)
+                if code in _TRANSIENT_READ_CODES:
                     return None, "read_unavailable"
+                if code == "rate_limited":
+                    # Phase 21 D7: deferred, not a failure.
+                    return None, POLL_RATE_LIMITED
                 return None, "read_refused"
             except UnattendedDenied:
                 return None, "unattended_denied"
@@ -298,12 +330,15 @@ def _read(flow, spec, args):
 
 def extract_items(result, poll_items):
     """`([(key, item), ...], None)` in result order, or `(None, code)`.
-    No reduced structure (the read was cut) is `poll_truncated`; a missing
+    A read that was cut is `poll_truncated`; no reduced structure for any
+    other reason (Phase 21 D7: formerly also `poll_truncated`), a missing
     list, a non-object item or an item without the key field is
     `poll_shape`. An item whose key is empty (e.g. a feed entry whose link
     was unsafe and dropped) cannot be identified and is skipped."""
-    if result is None or result.truncated or result.structured is None:
+    if result is not None and result.truncated:
         return None, "poll_truncated"
+    if result is None or result.structured is None:
+        return None, "poll_shape"
     node = result.structured
     for part in poll_items.list_path.split("."):
         node = node.get(part) if isinstance(node, dict) else None
@@ -326,18 +361,57 @@ def _size(value) -> int:
     return len(json.dumps(value, ensure_ascii=False, default=str).encode())
 
 
-def _new_items(state, source, keyed):
+def _created(value):
+    """An aware datetime from an ISO-8601 string, else None."""
+    if not isinstance(value, str) or not value:
+        return None
+    try:
+        parsed = datetime.fromisoformat(value)
+    except ValueError:
+        return None
+    return parsed if parsed.tzinfo is not None else None
+
+
+def _skip_reason(state, poll_items, item):
+    """Phase 21 D7 (ADR-025 decision 5), only for a read whose `PollItems`
+    names a `created_field`: `"undated"` for an empty or unparseable
+    creation time (fail closed), `"old"` for an item created before the
+    baseline minus `FLOWS_POLL_CREATED_SKEW_S` (it slid into the window; it
+    is not new), else None (it may fire)."""
+    field = getattr(poll_items, "created_field", "") if poll_items is not None else ""
+    if not field:
+        return None
+    created = _created(item.get(field))
+    if created is None:
+        return "undated"
+    baseline = state.baselined_at
+    skew = timedelta(seconds=settings.FLOWS_POLL_CREATED_SKEW_S)
+    if baseline is not None and created < baseline - skew:
+        return "old"
+    return None
+
+
+def _new_items(state, source, keyed, poll_items=None):
     """The unseen items in result order: at most `FLOWS_POLL_MAX_ITEMS`,
     scrubbed, and within `FLOWS_POLL_INPUT_MAX_BYTES` (the first item is
     always taken -- it is bounded by the read's own result cap -- so a poll
-    always makes progress). Returns `(items, digests)`."""
+    always makes progress). Returns `(items, digests, skipped, undated)`:
+    `skipped` are the digests of unseen items the `created_field` guard
+    marks seen without firing, `undated` how many of them had no usable
+    creation time."""
     from flows.engine import _scrubbed
 
     seen = set(state.seen or [])
-    items, digests = [], []
+    items, digests, skipped = [], [], []
+    undated = 0
     for key, item in keyed:
         digest = item_digest(source, key)
-        if digest in seen or digest in digests:
+        if digest in seen or digest in digests or digest in skipped:
+            continue
+        reason = _skip_reason(state, poll_items, item)
+        if reason is not None:
+            skipped.append(digest)
+            undated += reason == "undated"
             continue
         if len(items) >= settings.FLOWS_POLL_MAX_ITEMS:
             break
@@ -346,7 +420,7 @@ def _new_items(state, source, keyed):
             break
         items.append(clean)
         digests.append(digest)
-    return items, digests
+    return items, digests, skipped, undated
 
 
 def _capped(digests):
@@ -389,11 +463,15 @@ def _first(key, ttl) -> bool:
         return False
 
 
-def _finish(flow, state, now, outcome, *, tool="", run=None, items=0):
+def _finish(flow, state, now, outcome, *, tool="", run=None, items=0, skipped_undated=0):
     """Record the outcome on the state (when there is one) and audit
-    `flow.poll` only when a run started or the outcome changed. Without a
-    state (a failed first poll) the change is tracked by a cache key, once
-    per flow, outcome and day."""
+    `flow.poll` only when a run started, the outcome changed or (Phase 21
+    D7) undated items were skipped -- `skipped_undated` (a count, never an
+    item) is in the metadata only when non-zero, so earlier rows keep their
+    shape. Without a state (a failed first poll) the change is tracked by
+    a cache key, once per flow, outcome and day. A deferred outcome
+    (`poll_rate_limited`) neither counts as a failure nor resets the
+    count."""
     if state is not None:
         changed = state.last_outcome != outcome
         state.last_polled_at = now
@@ -406,10 +484,12 @@ def _finish(flow, state, now, outcome, *, tool="", run=None, items=0):
     else:
         day = now.strftime("%Y%m%d")
         changed = _first(f"flows:poll:{flow.pk}:{outcome}:{day}", _NO_STATE_AUDIT_TTL)
-    if run is not None or changed:
+    if run is not None or changed or skipped_undated:
         metadata = {"outcome": outcome, "tool": tool, "items": items}
         if run is not None:
             metadata["run"] = str(run.pk)
+        if skipped_undated:
+            metadata["skipped_undated"] = int(skipped_undated)
         record_audit(
             action="flow.poll",
             actor=None,
@@ -459,14 +539,14 @@ def _poll_locked(flow, state, now):
     if state is None or state.source_sha256 != source:
         state = _baseline(flow, state, source, keyed, now)
         return _finish(flow, state, now, BASELINE, tool=tool)
-    items, digests = _new_items(state, source, keyed)
+    items, digests, skipped, undated = _new_items(state, source, keyed, spec.poll_items)
     present = [item_digest(source, key) for key, _ in keyed]
     if not items:
-        refreshed = _refreshed(state.seen, present)
+        refreshed = _refreshed(state.seen, present, skipped)
         if refreshed != state.seen:
             state.seen = refreshed
             state.save(update_fields=["seen", "updated_at"])
-        return _finish(flow, state, now, NO_NEW, tool=tool)
+        return _finish(flow, state, now, NO_NEW, tool=tool, skipped_undated=undated)
     # The context is closed: the run starts outside it (a poll never starts
     # a run from inside an unattended context), in this transaction.
     try:
@@ -480,9 +560,18 @@ def _poll_locked(flow, state, now):
     except services.FlowsError as exc:
         code = exc.code if exc.code in _START_CODES else "not_approved"
         return _finish(flow, state, now, code, tool=tool)
-    state.seen = _refreshed(state.seen, present, digests)
+    state.seen = _refreshed(state.seen, present, [*skipped, *digests])
     state.save(update_fields=["seen", "updated_at"])
-    return _finish(flow, state, now, STARTED, tool=tool, run=run, items=len(items))
+    return _finish(
+        flow,
+        state,
+        now,
+        STARTED,
+        tool=tool,
+        run=run,
+        items=len(items),
+        skipped_undated=undated,
+    )
 
 
 def poll(flow_id, now=None) -> str:

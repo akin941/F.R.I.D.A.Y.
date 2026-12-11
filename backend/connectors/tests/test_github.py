@@ -28,7 +28,14 @@ from tools.registry import ReadToolError, get_tool, list_read_tools
 pytestmark = pytest.mark.django_db
 
 HEAD = "harness/p3-1234"
-READS = {"github_pr_status", "github_ci_status", "github_branch_head"}
+READS = {
+    "github_pr_status",
+    "github_ci_status",
+    "github_branch_head",
+    # Phase 21 D7 (manifest version 2).
+    "github_issues",
+    "github_pull_requests",
+}
 
 
 @pytest.fixture

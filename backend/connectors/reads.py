@@ -132,6 +132,35 @@ def parse_json_result(result):
     return None
 
 
+ERROR_CODES = frozenset({"rate_limited", "tool_error"})
+
+
+def classified_error(policy, result):
+    """The closed code of an `isError` result (Phase 21 D7): the policy's
+    `classify_error` answer when it is `rate_limited` or `tool_error`,
+    else `tool_error`. The server's error text is only inspected in memory
+    by the classifier -- never stored, logged or returned."""
+    if policy.classify_error is None:
+        return "tool_error"
+    try:
+        code = policy.classify_error(result)
+    except Exception:  # noqa: BLE001 -- a classifier failure fails safe
+        return "tool_error"
+    return code if code in ERROR_CODES else "tool_error"
+
+
+def reduced_result(policy, result):
+    """`result` with its server text replaced by the policy's reduced
+    structure (Phase 21 D7, ADR-025 decision 4): `texts=()`,
+    `structured=reduce(result)` (`None` for an unknown shape). A reducer
+    exception is `ReadToolError("tool_error")`."""
+    try:
+        structured = policy.reduce(result)
+    except Exception:  # noqa: BLE001 -- the reducer's own failure is a closed code
+        raise ReadToolError("tool_error") from None
+    return dataclasses.replace(result, texts=(), structured=structured)
+
+
 def policy_read_channels(manifest, policy) -> frozenset:
     """The channels one read may run over: the manifest's, plus `flow` for
     a read opted in with `flow_read` (Phase 15 D1)."""
@@ -242,7 +271,9 @@ def perform_read(manifest, policy, *, workspace, actor, args, channel, as_data=F
                 record_listing(binding, manifest, exc.listing, only_tool=policy.name)
             raise ReadToolError(exc.code) from None
         if result.is_error:
-            raise ReadToolError("tool_error")
+            raise ReadToolError(classified_error(policy, result))
+        if policy.reduce is not None and not as_data:
+            result = reduced_result(policy, result)
         if policy.annotate is not None and result.structured is not None:
             # Friday's own per-workspace annotation (Phase 13 D11), on the
             # already-reduced result; never a wider scope.
