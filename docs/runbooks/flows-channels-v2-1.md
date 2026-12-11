@@ -146,7 +146,7 @@ that watches `approvals.decided` `decision=expired`.
    2 minutes plus the turn). `channels_poll` stays PASS while a quiet IDLE
    session keeps stamping `last_ok_at`.
 
-## 3. Settings (all in both `.env.example` files, safe defaults)
+## 3. Settings (all in the root `.env.example`, safe defaults)
 
 | Setting | Default | What it bounds |
 |---|---|---|
