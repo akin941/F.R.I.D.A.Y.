@@ -23,6 +23,14 @@ import { cn } from "@/lib/utils";
 const LIVE = new Set(["queued", "running", "waiting"]);
 const POLL_MS = 2500;
 
+/** A failed `subflow` step's carried code: the deepest child's failure
+ * (`steps.<id>.output.subflow_error_code`), "" otherwise. */
+function subflowErrorCode(output: unknown): string {
+  if (typeof output !== "object" || output === null) return "";
+  const code = (output as { subflow_error_code?: unknown }).subflow_error_code;
+  return typeof code === "string" ? code : "";
+}
+
 /**
  * `/flows/runs/<id>`: one run -- status, the messages its notify steps
  * produced, and each step's record (output shown as stored: scrubbed and
@@ -63,6 +71,9 @@ export function FlowRunDetailPage({ runId }: { runId: string }) {
       </div>
     );
   }
+
+  const children = run.subflow_runs ?? [];
+  const waitingChild = children.find((child) => LIVE.has(child.status)) ?? null;
 
   async function cancel() {
     setBusy(true);
@@ -112,7 +123,32 @@ export function FlowRunDetailPage({ runId }: { runId: string }) {
           <AlertDescription>{codeLabel(run.error_code)}</AlertDescription>
         </Alert>
       ) : null}
-      {run.status === "waiting" ? (
+      {run.parent_run ? (
+        <p className="text-sm" data-testid="flow-run-parent">
+          {"Üst çalıştırma: "}
+          <Link href={`/flows/runs/${run.parent_run.id}`} className="underline underline-offset-2">
+            {run.parent_run.flow_name}
+          </Link>
+          {run.parent_run.step_id ? (
+            <span className="text-muted-foreground">
+              {" · adım "}
+              <code className="font-mono text-xs">{run.parent_run.step_id}</code>
+            </span>
+          ) : null}
+        </p>
+      ) : null}
+      {run.status === "waiting" && waitingChild ? (
+        <Alert>
+          <AlertDescription>
+            Bu çalışma{" "}
+            <Link href={`/flows/runs/${waitingChild.id}`} className="underline underline-offset-2">
+              {waitingChild.flow_name}
+            </Link>{" "}
+            alt akışının bitmesini bekliyor.
+          </AlertDescription>
+        </Alert>
+      ) : null}
+      {run.status === "waiting" && !waitingChild ? (
         <Alert>
           <AlertDescription>
             Bu çalışma bir onay kartını bekliyor.{" "}
@@ -172,6 +208,11 @@ export function FlowRunDetailPage({ runId }: { runId: string }) {
                   </span>
                 </div>
                 {step.error_code ? <p className="mt-1 text-xs text-danger">{codeLabel(step.error_code)}</p> : null}
+                {subflowErrorCode(step.output) ? (
+                  <p className="mt-1 text-xs text-danger" data-testid="flow-step-subflow-error">
+                    {`Alt akıştaki hata: ${codeLabel(subflowErrorCode(step.output))}`}
+                  </p>
+                ) : null}
                 {step.output !== null && step.output !== undefined ? (
                   <details className="mt-1">
                     <summary className="cursor-pointer text-xs text-muted-foreground">
@@ -187,6 +228,30 @@ export function FlowRunDetailPage({ runId }: { runId: string }) {
           </ol>
         )}
       </section>
+
+      {children.length > 0 ? (
+        <section aria-labelledby="flow-run-children" className="flex flex-col gap-2">
+          <h2 id="flow-run-children" className="text-sm font-medium text-muted-foreground">
+            Alt akış çalışmaları
+          </h2>
+          <ul className="flex flex-col gap-1.5" aria-label="Alt akış çalışmaları">
+            {children.map((child) => (
+              <li key={child.id}>
+                <Link
+                  href={`/flows/runs/${child.id}`}
+                  className="flex flex-wrap items-center justify-between gap-2 rounded-md border px-3 py-2 text-sm hover:bg-muted"
+                >
+                  <span className="flex flex-wrap items-center gap-2">
+                    <span>{child.flow_name}</span>
+                    {child.step_id ? <code className="font-mono text-xs text-muted-foreground">{child.step_id}</code> : null}
+                  </span>
+                  <StatusPill domain="flowRun" status={child.status} label={RUN_STATUS_LABELS[child.status] ?? child.status} />
+                </Link>
+              </li>
+            ))}
+          </ul>
+        </section>
+      ) : null}
 
       {Object.keys(run.input ?? {}).length > 0 ? (
         <details>

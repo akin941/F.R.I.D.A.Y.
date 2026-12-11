@@ -209,20 +209,27 @@ class FlowEventKindsView(APIView):
 class FlowSubflowTargetsView(APIView):
     """`GET /api/v1/flows/subflow-targets?workspace=` (Phase 21 D6): what a
     `subflow` step may call -- the workspace's live, enabled flows whose
-    approved version has the `subflow` trigger (the indexed
-    `trigger_kind` column), with their declared inputs and output."""
+    approved version has the `subflow` trigger, with their declared inputs
+    and output. Filtered on the approved version's own trigger, not on
+    `Flow.trigger_kind` (which can follow a newer draft), so a callable
+    flow with a differently-triggered draft is still listed."""
 
     permission_classes = _PERMISSIONS
 
     def get(self, request):
-        from django.db.models import Prefetch
+        from django.db.models import Exists, OuterRef, Prefetch
 
         workspace = _workspace(request)
         if workspace is None:
             return _not_found()
+        approved_subflow = FlowVersion.objects.filter(
+            flow=OuterRef("pk"),
+            status=FlowVersion.Status.APPROVED,
+            definition__trigger__kind="subflow",
+        )
         flows = (
             Flow.objects.for_actor(request.user, workspace=workspace)
-            .filter(trigger_kind="subflow", enabled=True)
+            .filter(Exists(approved_subflow), enabled=True)
             .prefetch_related(
                 Prefetch(
                     "versions",

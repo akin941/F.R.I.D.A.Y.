@@ -102,6 +102,26 @@ describe("flows BFF routes", () => {
     expect(fetchMock.mock.calls[0]![0].endsWith(`/flows/event-kinds?workspace=${WS}`)).toBe(true);
   });
 
+  it("GET subflow-targets: session required, workspace a UUID, forwarded only there", async () => {
+    const { GET } = (await import("@/app/api/flows/subflow-targets/route")) as { GET: Handler };
+    cookiesMock.mockResolvedValue(cookieStore());
+    let fetchMock = stubBackend();
+    expect((await GET(get(`/api/flows/subflow-targets?workspace=${WS}`), p({}))).status).toBe(401);
+    cookiesMock.mockResolvedValue(cookieStore("token"));
+    expect((await GET(get("/api/flows/subflow-targets"), p({}))).status).toBe(400);
+    expect((await GET(get("/api/flows/subflow-targets?workspace=x"), p({}))).status).toBe(400);
+    expect(fetchMock).not.toHaveBeenCalled();
+    fetchMock = stubBackend(200, { targets: [] });
+    const response = await GET(get(`/api/flows/subflow-targets?workspace=${WS}&flow=${ID}`), p({}));
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual({ targets: [] });
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    const [url, init] = fetchMock.mock.calls[0]!;
+    expect(url.endsWith(`/api/v1/flows/subflow-targets?workspace=${WS}`)).toBe(true);
+    expect(init?.method ?? "GET").toBe("GET");
+    expect((init?.headers as Record<string, string>).Authorization).toBe("Bearer token");
+  });
+
   it.each(gets)("%s GET: non-UUID ids 404, then forwarded", async (mod, path, params, backend) => {
     const { GET } = (await import(mod)) as { GET: Handler };
     cookiesMock.mockResolvedValue(cookieStore("token"));

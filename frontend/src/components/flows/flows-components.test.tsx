@@ -6,7 +6,7 @@ import { FlowRunDetailPage } from "@/components/flows/FlowRunDetail";
 import { FlowsView } from "@/components/flows/FlowsView";
 import { HudFlowsPanel, showFlowsPanel } from "@/components/hud/HudFlowsPanel";
 import { EMPTY_FLOWS, applyHudFrame, parseHudFrame } from "@/lib/hud/events";
-import { codeLabel, describeTrigger } from "@/lib/api/flows";
+import { EFFECT_LABELS, TRIGGER_LABELS, codeLabel, describeTrigger } from "@/lib/api/flows";
 
 const push = vi.fn();
 vi.mock("next/navigation", () => ({ useRouter: () => ({ push }) }));
@@ -89,6 +89,33 @@ describe("describeTrigger", () => {
     expect(describeTrigger({ kind: "poll", tool: "hn_search", every_minutes: 30 })).toBe(
       "Yoklama: hn_search, her 30 dakikada",
     );
+    expect(describeTrigger({ kind: "subflow" })).toBe("Alt akış (başka bir akış çağırınca)");
+    expect(describeTrigger({ kind: "subflow", inputs: ["who", "lang"], output: "t" })).toBe(
+      "Alt akış (başka bir akış çağırınca; girdiler: who, lang)",
+    );
+  });
+
+  it("names every subflow code and effect in Turkish", () => {
+    for (const code of [
+      "subflow_failed",
+      "subflow_cancelled",
+      "subflow_unavailable",
+      "subflow_throttled",
+      "subflow_cycle",
+      "subflow_too_deep",
+      "subflow_drift",
+      "subflow_invalid",
+      "subflow_in_loop",
+      "subflow_not_callable",
+      "subflow_input_mismatch",
+      "subflow_output_invalid",
+      "subflow_missing",
+      "too_many_subflows",
+    ]) {
+      expect(codeLabel(code)).not.toBe(code);
+    }
+    expect(EFFECT_LABELS.subflow).toBe("Alt akış çağırır");
+    expect(TRIGGER_LABELS.subflow).toBe("Alt akış");
   });
 });
 
@@ -182,6 +209,7 @@ describe("FlowDetailView", () => {
       "GET /api/flows/f1": json(flow()),
       "GET /api/flows/f1/versions": json({ versions: [version(2, "draft"), version(1, "approved")] }),
       "GET /api/flows/f1/runs": json({ runs: [] }),
+      "GET /api/flows/subflow-targets?workspace=w1": json({ targets: [] }),
       ...extra,
     };
   }
@@ -422,6 +450,221 @@ describe("FlowDetailView", () => {
     await screen.findByText(/Akış kapatıldı/);
     expect(calls.find((c) => c.method === "PATCH")!.body).toEqual({ enabled: false });
   });
+
+  it("the subflow picker lists only subflow-targets and inserts a step with every input", async () => {
+    const calls = stub(
+      routes({
+        "GET /api/flows/subflow-targets?workspace=w1": json({
+          targets: [
+            { id: "f1", name: "Kendisi", version: 1, inputs: [], output: "" },
+            { id: "t1", name: "Selamla", version: 3, inputs: ["who", "lang"], output: "t" },
+            { id: "t2", name: "Özetle", version: 1, inputs: [], output: "" },
+          ],
+        }),
+        "POST /api/flows/f1/versions": json(version(3, "draft"), 201),
+      }),
+    );
+    render(<FlowDetailView flowId="f1" />);
+    const select = await screen.findByRole("combobox", { name: "Alt akış ekle" });
+    await waitFor(() => expect(select).not.toBeDisabled());
+    // Only the server's targets, never the flow itself.
+    expect(within(select).getAllByRole("option").map((o) => o.textContent)).toEqual([
+      "Bir akış seç",
+      "Selamla (v3) · girdiler: who, lang",
+      "Özetle (v1)",
+    ]);
+    expect(calls.filter((c) => c.url.startsWith("/api/flows/subflow-targets"))).toHaveLength(1);
+    const add = screen.getByRole("button", { name: "Adımı ekle" });
+    expect(add).toBeDisabled();
+    // Keyboard: the native select follows the save button in tab order and
+    // the insert button is reached with Tab and pressed with Enter.
+    screen.getByRole("button", { name: "Taslak olarak kaydet" }).focus();
+    await userEvent.tab();
+    expect(select).toHaveFocus();
+    await userEvent.selectOptions(select, "t1");
+    await userEvent.tab();
+    expect(add).toHaveFocus();
+    await userEvent.keyboard("{Enter}");
+    await screen.findByText(/"Selamla" çağıran adım taslağa eklendi/);
+    const editor = screen.getByLabelText("Tanım") as HTMLTextAreaElement;
+    const definition = JSON.parse(editor.value) as { steps: unknown[] };
+    expect(definition.steps.at(-1)).toEqual({
+      id: "call",
+      kind: "subflow",
+      flow: "t1",
+      input: { who: "", lang: "" },
+    });
+    // A second call gets a fresh id; the draft is saved only on submit.
+    await userEvent.selectOptions(select, "t2");
+    await userEvent.click(add);
+    const again = JSON.parse((screen.getByLabelText("Tanım") as HTMLTextAreaElement).value) as {
+      steps: { id: string }[];
+    };
+    expect(again.steps.map((s) => s.id)).toEqual(["call", "call_2"]);
+    expect(calls.filter((c) => c.method === "POST")).toHaveLength(0);
+    await userEvent.click(screen.getByRole("button", { name: "Taslak olarak kaydet" }));
+    await screen.findByText(/Yeni taslak kaydedildi/);
+    const post = calls.find((c) => c.method === "POST")!;
+    expect((post.body as { definition: { steps: unknown[] } }).definition.steps).toHaveLength(2);
+  });
+
+  it("the picker refuses to insert into a definition that is not JSON", async () => {
+    stub(
+      routes({
+        "GET /api/flows/subflow-targets?workspace=w1": json({
+          targets: [{ id: "t1", name: "Selamla", version: 1, inputs: [], output: "" }],
+        }),
+      }),
+    );
+    render(<FlowDetailView flowId="f1" />);
+    const select = await screen.findByLabelText("Alt akış ekle");
+    await waitFor(() => expect(select).not.toBeDisabled());
+    const editor = screen.getByLabelText("Tanım");
+    await userEvent.clear(editor);
+    await userEvent.type(editor, "nope");
+    await userEvent.selectOptions(select, "t1");
+    await userEvent.click(screen.getByRole("button", { name: "Adımı ekle" }));
+    expect(await screen.findByText("Tanım geçerli bir JSON değil.")).toBeInTheDocument();
+    expect((editor as HTMLTextAreaElement).value).toBe("nope");
+  });
+
+  it.each([
+    ["subflow_drift", /onaydan sonra değişti/],
+    ["subflow_unavailable", /alt akış kapalı/],
+    ["subflow_not_callable", /alt akış tetikleyicili onaylı bir sürümü yok/],
+  ])("shows the callers and the %s warning", async (code, text) => {
+    stub(
+      routes({
+        "GET /api/flows/f1": json(
+          flow({ called_by: [{ id: "f7", name: "Sabah zinciri" }], subflow_warning: code }),
+        ),
+      }),
+    );
+    render(<FlowDetailView flowId="f1" />);
+    const panel = await screen.findByTestId("flow-subflows");
+    const callers = within(panel).getByRole("list", { name: "Çağıranlar" });
+    expect(within(callers).getByRole("link", { name: "Sabah zinciri" })).toHaveAttribute("href", "/flows/f7");
+    expect(within(panel).getByTestId("flow-subflow-warning")).toHaveTextContent(text);
+  });
+
+  it("shows nothing about subflows for a flow without callers or a warning", async () => {
+    stub(routes({ "GET /api/flows/f1": json(flow({ called_by: [], subflow_warning: "" })) }));
+    render(<FlowDetailView flowId="f1" />);
+    await screen.findByTestId("flow-detail");
+    expect(screen.queryByTestId("flow-subflows")).not.toBeInTheDocument();
+  });
+
+  it("reviews a two-level subflow tree and approves with the shown hashes", async () => {
+    const calls = stub(
+      routes({
+        "GET /api/flows/f1/versions/v2/review": json({
+          ...version(2, "draft"),
+          review: {
+            sha256: "2".repeat(64),
+            allowlist: [{ effect: "subflow", subject: "c1" }],
+            allowlist_hash: "h".repeat(64),
+            problems: [],
+            approvable: true,
+            subflows: [
+              {
+                flow_id: "c1",
+                name: "Orta",
+                version: 4,
+                allowlist: [
+                  { effect: "read_tool", subject: "calendar_today" },
+                  { effect: "subflow", subject: "c2" },
+                ],
+                nested: [
+                  {
+                    flow_id: "c2",
+                    name: "Yaprak",
+                    version: 2,
+                    allowlist: [{ effect: "approval_request", subject: "fake_send" }],
+                    nested: [],
+                  },
+                ],
+              },
+            ],
+          },
+        }),
+        "POST /api/flows/f1/versions/v2/approve": json(version(2, "approved")),
+      }),
+    );
+    render(<FlowDetailView flowId="f1" />);
+    const draft = await screen.findByTestId("flow-version-2");
+    await userEvent.click(within(draft).getByRole("button", { name: "İncele ve onayla" }));
+    const review = await screen.findByTestId("flow-review");
+    const middle = within(review).getByTestId("flow-review-subflow-c1");
+    expect(within(middle).getByText("Orta")).toBeInTheDocument();
+    expect(within(middle).getByText("v4")).toBeInTheDocument();
+    const middleList = within(middle).getByRole("list", { name: "Orta izin listesi" });
+    expect(within(middleList).getByText("calendar_today")).toBeInTheDocument();
+    const leaf = within(middle).getByTestId("flow-review-subflow-c2");
+    expect(within(leaf).getByText("Yaprak")).toBeInTheDocument();
+    const leafList = within(leaf).getByRole("list", { name: "Yaprak izin listesi" });
+    expect(within(leafList).getByText("Onay kartı açar")).toBeInTheDocument();
+    expect(within(leafList).getByText("fake_send")).toBeInTheDocument();
+    await userEvent.click(within(review).getByRole("button", { name: "Onayla" }));
+    await screen.findByText(/v2 onaylandı/);
+    const approve = calls.find((c) => c.url.endsWith("/approve"))!;
+    expect(approve.body).toEqual({ sha256: "2".repeat(64), allowlist_hash: "h".repeat(64) });
+  });
+
+  it("marks a callee that is not callable in the review", async () => {
+    stub(
+      routes({
+        "GET /api/flows/f1/versions/v2/review": json({
+          ...version(2, "draft"),
+          review: {
+            sha256: "2".repeat(64),
+            allowlist: [{ effect: "subflow", subject: "c9" }],
+            allowlist_hash: "h".repeat(64),
+            problems: [{ path: "steps[0].flow", code: "subflow_not_callable" }],
+            approvable: false,
+            subflows: [{ flow_id: "c9", name: "", version: null, allowlist: [], nested: [] }],
+          },
+        }),
+      }),
+    );
+    render(<FlowDetailView flowId="f1" />);
+    const draft = await screen.findByTestId("flow-version-2");
+    await userEvent.click(within(draft).getByRole("button", { name: "İncele ve onayla" }));
+    const review = await screen.findByTestId("flow-review");
+    const node = within(review).getByTestId("flow-review-subflow-c9");
+    expect(within(node).getByText("Bilinmeyen akış")).toBeInTheDocument();
+    expect(within(node).getByText(/alt akış tetikleyicili onaylı bir sürümü yok/)).toBeInTheDocument();
+    expect(within(review).getByRole("button", { name: "Onayla" })).toBeDisabled();
+  });
+
+  it("badges a child run in the run list", async () => {
+    const base = {
+      flow: "f1",
+      version: 1,
+      error_code: "",
+      created_at: "2026-12-01T07:00:00Z",
+      started_at: null,
+      finished_at: null,
+      messages: [],
+      step_count: 1,
+      trigger_depth: 1,
+    };
+    stub(
+      routes({
+        "GET /api/flows/f1/runs": json({
+          runs: [
+            { ...base, id: "r1", trigger_kind: "subflow", status: "succeeded", parent_run: "p1" },
+            { ...base, id: "r2", trigger_kind: "manual", status: "succeeded", parent_run: null },
+          ],
+        }),
+      }),
+    );
+    render(<FlowDetailView flowId="f1" />);
+    const list = await screen.findByRole("list", { name: "Çalışmalar" });
+    const items = within(list).getAllByRole("listitem");
+    expect(within(items[0]!).getByTestId("flow-run-child-badge")).toHaveTextContent("Alt çalıştırma");
+    expect(within(items[0]!).getByText(/Alt akış/)).toBeInTheDocument();
+    expect(within(items[1]!).queryByTestId("flow-run-child-badge")).not.toBeInTheDocument();
+  });
 });
 
 describe("FlowRunDetailPage", () => {
@@ -506,6 +749,87 @@ describe("FlowRunDetailPage triggers", () => {
     await screen.findByTestId("flow-run-detail");
     expect(screen.getByText(/Hata akışı · zincir derinliği 2/)).toBeInTheDocument();
     expect(screen.getAllByTestId("flow-step-attempt").map((e) => e.textContent)).toEqual(["2. deneme"]);
+  });
+});
+
+describe("FlowRunDetailPage subflows", () => {
+  const base = {
+    version: 1,
+    error_code: "",
+    created_at: "2026-12-01T07:00:00Z",
+    started_at: null,
+    finished_at: null,
+    messages: [],
+    step_count: 1,
+    input: {},
+  };
+
+  it("links a child run to its parent run", async () => {
+    stub({
+      "GET /api/flows/runs/c1": json({
+        ...base,
+        id: "c1",
+        flow: "k1",
+        trigger_kind: "subflow",
+        trigger_depth: 1,
+        status: "succeeded",
+        steps: [],
+        parent_run: { id: "p1", flow: "f1", flow_name: "Sabah zinciri", step_id: "call" },
+        subflow_runs: [],
+      }),
+    });
+    render(<FlowRunDetailPage runId="c1" />);
+    await screen.findByTestId("flow-run-detail");
+    expect(screen.getByText(/Alt akış · zincir derinliği 1/)).toBeInTheDocument();
+    const parent = screen.getByTestId("flow-run-parent");
+    expect(parent).toHaveTextContent("Üst çalıştırma: Sabah zinciri · adım call");
+    expect(within(parent).getByRole("link", { name: "Sabah zinciri" })).toHaveAttribute(
+      "href",
+      "/flows/runs/p1",
+    );
+  });
+
+  it("lists a parent's child runs, says what it waits on and the carried code", async () => {
+    stub({
+      "GET /api/flows/runs/p1": json({
+        ...base,
+        id: "p1",
+        flow: "f1",
+        trigger_kind: "schedule",
+        status: "waiting",
+        steps: [
+          {
+            step_id: "call",
+            path: "call",
+            kind: "subflow",
+            position: 0,
+            status: "failed",
+            output: { run_id: "c0", status: "failed", error_code: "subflow_failed", subflow_error_code: "read_refused" },
+            output_truncated: false,
+            error_code: "subflow_failed",
+            duration_ms: 12,
+          },
+        ],
+        parent_run: null,
+        subflow_runs: [
+          { id: "c0", flow: "k0", flow_name: "Eski", status: "failed", step_id: "call" },
+          { id: "c1", flow: "k1", flow_name: "Selamla", status: "running", step_id: "call_2" },
+        ],
+      }),
+    });
+    render(<FlowRunDetailPage runId="p1" />);
+    await screen.findByTestId("flow-run-detail");
+    expect(screen.queryByTestId("flow-run-parent")).not.toBeInTheDocument();
+    const children = screen.getByRole("list", { name: "Alt akış çalışmaları" });
+    const links = within(children).getAllByRole("link");
+    expect(links.map((link) => link.getAttribute("href"))).toEqual(["/flows/runs/c0", "/flows/runs/c1"]);
+    expect(within(links[1]!).getByText("Çalışıyor")).toBeInTheDocument();
+    expect(screen.getByText(/alt akışının bitmesini bekliyor/)).toBeInTheDocument();
+    expect(screen.queryByRole("link", { name: "Onaylar" })).not.toBeInTheDocument();
+    expect(screen.getByText("Alt akış başarısız oldu")).toBeInTheDocument();
+    expect(screen.getByTestId("flow-step-subflow-error")).toHaveTextContent(
+      "Alt akıştaki hata: Okuma aracı reddedildi",
+    );
   });
 });
 

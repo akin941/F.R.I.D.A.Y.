@@ -794,6 +794,7 @@ def _fail_before_start(run, code):
             # the run -- the event and the in-process trigger rows.
             triggers.run_terminal(run.pk, FlowRun.Status.FAILED)
     run.refresh_from_db()
+    run.finished_now = bool(failed)
     return run
 
 
@@ -859,6 +860,10 @@ def _execute_run(run: FlowRun, *, unattended, allowed_tools=None, resume=None) -
             state__has_key="approval_step",
         ).update(status=FlowRun.Status.RUNNING, waiting_request_id=None, segment_started_at=now)
     run.refresh_from_db()
+    # Whether *this* call wrote the run's terminal `finished_at` (a
+    # conditional UPDATE): the tasks record `flow.run_finished` only then,
+    # so a duplicate delivery or a losing duplicate resume records nothing.
+    run.finished_now = False
     if not claimed:
         return run
     status, error = FlowRun.Status.SUCCEEDED, ""
@@ -918,6 +923,7 @@ def _execute_run(run: FlowRun, *, unattended, allowed_tools=None, resume=None) -
         if isinstance(paused, Paused):
             redispatch_if_decided(run.pk)
         run.refresh_from_db()
+        run.finished_now = False
         return run
     extra = {}
     if run.trigger_kind == FlowRun.TriggerKind.SUBFLOW:
@@ -942,10 +948,13 @@ def _execute_run(run: FlowRun, *, unattended, allowed_tools=None, resume=None) -
             # Phase 18 D5: an owner cancel already emitted for this run
             # (`services.cancel_run`); this write is excluded then.
             triggers.run_terminal(run.pk, status)
-    FlowRun.objects.filter(pk=run.pk, status=FlowRun.Status.CANCELLED, finished_at=None).update(
+    cancelled = FlowRun.objects.filter(
+        pk=run.pk, status=FlowRun.Status.CANCELLED, finished_at=None
+    ).update(
         finished_at=timezone.now(), step_count=engine.state.executed if engine else 0, state={}
     )
     run.refresh_from_db()
+    run.finished_now = bool(finished or cancelled)
     return run
 
 
