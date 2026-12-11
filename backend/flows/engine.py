@@ -609,6 +609,10 @@ class Engine:
         waiting = FlowRun.objects.filter(pk=self.run.pk, status=FlowRun.Status.RUNNING).update(
             status=FlowRun.Status.WAITING,
             waiting_request_id=request.pk,
+            # Phase 21 closeout: a waiting run's `segment_started_at` is its
+            # park time (`flows.subflows.wait_started`); the resume claim
+            # stamps it again for the next segment.
+            segment_started_at=timezone.now(),
             messages=self.state.messages,
             step_count=self.state.executed,
             state={
@@ -931,18 +935,22 @@ def _execute_run(run: FlowRun, *, unattended, allowed_tools=None, resume=None) -
         # same UPDATE as its terminal status, merged into `subflow`.
         extra["subflow"] = _child_terminal_patch(run, status, engine, context)
     with transaction.atomic():
-        finished = (
-            FlowRun.objects.filter(pk=run.pk)
-            .exclude(status=FlowRun.Status.CANCELLED)
-            .update(
-                status=status,
-                error_code=error,
-                finished_at=timezone.now(),
-                messages=engine.state.messages if engine else [],
-                step_count=engine.state.executed if engine else 0,
-                state={},
-                **extra,
-            )
+        # Only a run this call still owns is finished here: `running`, or
+        # `waiting` when a step failed right after its own park (e.g. a
+        # denied publish after `start_child`). A terminal state written
+        # first -- an owner cancel (handled below) or the stuck-run reaper's
+        # `timeout`, already recorded by `services._reap_stuck` -- stands,
+        # so `flow.run_finished` is recorded once.
+        finished = FlowRun.objects.filter(
+            pk=run.pk, status__in=[FlowRun.Status.RUNNING, FlowRun.Status.WAITING]
+        ).update(
+            status=status,
+            error_code=error,
+            finished_at=timezone.now(),
+            messages=engine.state.messages if engine else [],
+            step_count=engine.state.executed if engine else 0,
+            state={},
+            **extra,
         )
         if finished:
             # Phase 18 D5: an owner cancel already emitted for this run

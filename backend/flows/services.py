@@ -10,6 +10,8 @@ from datetime import timedelta
 
 from django.conf import settings
 from django.db import models, transaction
+from django.db.models import Exists, OuterRef
+from django.db.models.functions import Cast
 from django.utils import timezone
 
 from audit.models import AuditLog
@@ -646,13 +648,23 @@ def finished_by_this_call(run) -> bool:
     return bool(getattr(run, "finished_now", False)) and run.status in FlowRun.TERMINAL
 
 
-def record_finished(run):
+RUN_FINISHED_ACTION = "flow.run_finished"
+# The backfill (`backfill_finished_audits`) looks at runs that finished
+# between `FINISHED_AUDIT_WINDOW` and `FINISHED_AUDIT_GRACE` ago, at most
+# `FINISHED_AUDIT_BATCH` per tick.
+FINISHED_AUDIT_GRACE = timedelta(minutes=5)
+FINISHED_AUDIT_WINDOW = timedelta(days=1)
+FINISHED_AUDIT_BATCH = 200
+
+
+def record_finished(run, *, backfilled=False):
     record_audit(
-        action="flow.run_finished",
+        action=RUN_FINISHED_ACTION,
         actor=run.requested_by,
         workspace=run.workspace,
         resource=run,
         metadata={
+            **({"backfilled": True} if backfilled else {}),
             "status": run.status,
             "error_code": run.error_code,
             "executed_steps": run.step_count,
@@ -663,6 +675,62 @@ def record_finished(run):
             **({"parent_run": str(run.parent_run_id)} if run.parent_run_id else {}),
         },
     )
+
+
+def backfill_finished_audits(now=None) -> int:
+    """Every tick (Phase 21 closeout): a worker that died between a run's
+    terminal UPDATE and `record_finished` left no `flow.run_finished` row,
+    and a redelivery of its task no-ops (the claim fails). Record the
+    missing row, marked `backfilled`, for `succeeded` / `failed` runs that
+    finished inside the window but before the grace (so a live worker's own
+    write is never raced). Bounded per tick; idempotent: each run is locked
+    and re-checked before its row is written, so overlapping ticks write it
+    once. `cancelled` runs are left alone: an owner cancel of a queued or
+    waiting run never records `flow.run_finished` (`flow.run_cancelled`
+    is its row). Returns how many rows were written."""
+    now = now or timezone.now()
+    label = FlowRun._meta.label_lower
+    since = now - FINISHED_AUDIT_WINDOW
+    # Rows already recorded are excluded in SQL, so a full batch of recorded
+    # runs never hides an older unrecorded one. The audit row is written
+    # after the terminal UPDATE: bounding its `created_at` by the window
+    # keeps the subquery on the (action, created_at) index.
+    recorded = AuditLog.objects.filter(
+        action=RUN_FINISHED_ACTION,
+        resource_type=label,
+        created_at__gte=since,
+        resource_id=Cast(OuterRef("pk"), models.CharField()),
+    )
+    candidates = [
+        str(pk)
+        for pk in FlowRun.objects.filter(
+            status__in=[FlowRun.Status.SUCCEEDED, FlowRun.Status.FAILED],
+            finished_at__gte=since,
+            finished_at__lt=now - FINISHED_AUDIT_GRACE,
+        )
+        .exclude(Exists(recorded))
+        .order_by("-finished_at")
+        .values_list("pk", flat=True)[:FINISHED_AUDIT_BATCH]
+    ]
+    written = 0
+    for run_id in candidates:
+        with transaction.atomic():
+            run = (
+                FlowRun.objects.select_for_update(of=("self",))
+                .select_related("workspace", "requested_by")
+                .filter(pk=run_id)
+                .first()
+            )
+            if (
+                run is None
+                or AuditLog.objects.filter(
+                    action=RUN_FINISHED_ACTION, resource_type=label, resource_id=run_id
+                ).exists()
+            ):
+                continue
+            record_finished(run, backfilled=True)
+            written += 1
+    return written
 
 
 def set_webhook_secret(flow, *, actor, channel):

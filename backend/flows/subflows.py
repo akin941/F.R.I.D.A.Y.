@@ -271,10 +271,11 @@ def disabled_callees(definition, *, workspace_id, _depth=0) -> list[str]:
 
 
 def wait_started():
-    """When a waiting run's wait began, at the latest: its current segment's
-    start (the park is a queryset `.update()`, which never bumps
-    `updated_at`), falling back to `started_at` / `created_at` for rows
-    from before the column. Used for staleness and oldest-first order."""
+    """When a waiting run's wait began: its park time -- both parks (a card,
+    a child) stamp `segment_started_at` in the parking UPDATE (a queryset
+    `.update()` never bumps `updated_at`) -- falling back to `started_at` /
+    `created_at` for rows parked before the closeout. Used for staleness
+    and oldest-first order."""
     from django.db.models.functions import Coalesce
 
     return Coalesce("segment_started_at", "started_at", "created_at")
@@ -456,6 +457,9 @@ def start_child(parent, step, child_input, *, budget, parent_state):
         parked = FlowRun.objects.filter(pk=parent.pk, status=FlowRun.Status.RUNNING).update(
             status=FlowRun.Status.WAITING,
             waiting_request_id=None,
+            # The park time (`wait_started`): the child-missing grace and
+            # the lost-resume checks measure from here.
+            segment_started_at=timezone.now(),
             messages=parent_state.get("messages") or [],
             step_count=parent_state.get("executed", 0),
             state={**parent_state, "subflow_step": step["id"], "child_run": str(child.pk)},

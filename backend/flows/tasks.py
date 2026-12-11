@@ -62,11 +62,14 @@ def resume_parent(child_id: str, parent_id: str | None = None) -> None:
 
 @shared_task(name="flows.tasks.tick")
 def tick() -> int:
-    """Every minute (beat): reap stuck runs, resume runs whose card was
-    decided, start due scheduled flows, then drain the event-trigger queue
-    (Phase 20 D3) -- outside any unattended context, so a run never starts
-    a run itself."""
+    """Every minute (beat): reap stuck runs, backfill missing
+    `flow.run_finished` rows, resume runs whose card was decided, start due
+    scheduled flows, then drain the event-trigger queue (Phase 20 D3) --
+    outside any unattended context, so a run never starts a run itself."""
     services.reap_stuck_runs()
+    # Phase 21 closeout: a worker that died between a run's terminal UPDATE
+    # and its `flow.run_finished` row left none; record it (bounded).
+    services.backfill_finished_audits()
     # Phase 21 D5: re-publish subflow children whose dispatch was lost (the
     # lost resumes are re-published by the reaper's `_resume_decided`).
     subflows.sweep()

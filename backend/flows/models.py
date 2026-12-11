@@ -198,8 +198,10 @@ class FlowRun(WorkspaceScopedModel, TimestampedModel):
     subflow = models.JSONField(default=dict, blank=True)
     # When the current segment started: set by the first claim and by every
     # resume claim (a card or a returned child), so the stuck-run reaper
-    # measures the segment, not the wait. `started_at` stays the first
-    # start (the trusted `now` template root is built from it).
+    # measures the segment, not the wait. While a run is `waiting` it holds
+    # the park time (both parks stamp it), which the subflow staleness
+    # checks measure from. `started_at` stays the first start (the trusted
+    # `now` template root is built from it).
     segment_started_at = models.DateTimeField(null=True, blank=True)
     # The tick's last re-publish of this run's lost dispatch (a queued
     # child's `execute_run`, a waiting parent's `resume_parent`): claimed
