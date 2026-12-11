@@ -237,6 +237,51 @@ one threat model: **untrusted data may steer *when* an approved flow runs and
    `channels/tests/test_email_send.py` (two-connection races on real
    Postgres for the account cap, a claim meeting a real reply in flight,
    and a chat send that waits).
+
+   *As landed (IMAP IDLE, `feat/p20-imap-idle`, 2026-12-11):* the runner
+   asks `channels.runner.session_mode(adapter, account)` every iteration:
+   an adapter's own `session_mode(account)` hook decides (a hook that
+   raises or answers anything but `stream`/`poll` falls back to the class
+   attributes, which still decide for every other kind). `EmailAdapter`
+   answers `stream` unless the settings are missing, `idle` is `off`, or
+   `email_idle_unsupported_until` / `email_idle_backoff_until` (ISO-8601
+   in `state`) is in the future; a running session whose account turns to
+   `poll` is stopped. `idle` (`auto`/`off`, default `auto`) is in
+   `email_config.SETTINGS_FIELDS` but is not a connection setting
+   (`connection_settings`): changing only `idle` never resets the cursor,
+   and setting it back to `auto` clears both fallback windows; a change of
+   a connection setting clears them with the cursor. `_poll` is now
+   `_open` + `_fetch_new` (unchanged behaviour); `run_session` logs in,
+   selects read-only, sends `CAPABILITY` (no `IDLE` -> 24 h window,
+   outcome `idle_unsupported`, which the runner books as a mode switch
+   through the adapter's `fallback_outcomes`, no backoff and no
+   `last_error`), then loops: fetch (`mark_ok`), `drain_buffered` (any
+   byte -> fetch again first), `FIDLE<n> IDLE`, wait, `DONE`, tagged OK.
+   The drain and the reader are as decided; one addition: the reader's
+   own `recv` (never imaplib's file) runs with the socket briefly
+   non-blocking and treats `SSLWantReadError`/`SSLWantWriteError`/
+   `BlockingIOError` as "nothing yet", because a readable TLS socket can
+   hold only a non-data record (a session ticket, a key update) and a
+   blocking `recv` would then outlive the tick; the socket is blocking
+   with no timeout otherwise during IDLE and gets `IO_TIMEOUT_SECONDS`
+   back for every command. Untagged `* OK`/`* NO`/`* n EXPUNGE`/`* n
+   FETCH` are ignored while idling; `* BYE` -> `server_bye`, a tagged
+   `NO`/`BAD` -> `idle_refused`, a line over 8 KB -> `line_too_long`,
+   anything else -> `unexpected_response`, EOF -> `closed`, no
+   continuation or tagged OK within `IO_TIMEOUT_SECONDS` -> `timeout`. A
+   session that ends with a code before the first `+` continuation
+   counts in `email_idle_failures`; the third sets the 1 h window; the
+   first continuation resets the count. An owner edit of the connection
+   settings ends a session with `reconnect` after its next fetch. The
+   runner's `stop()`/`shutdown()` and the stale-session stop call
+   `StreamSession.request_stop()`, which sets `stop` and
+   `shutdown(SHUT_RDWR)`s the socket the session registered with
+   `attach_socket`; a session ended that way returns `stopped`. Preflight
+   `channels_email_idle` (state only); the `/integrations` email form
+   gains the IDLE select. Tests: `channels/tests/test_email_idle.py` over
+   `channels/tests/imap_server.py` (a loopback IMAP server on 127.0.0.1,
+   TLS with a throwaway P-384 certificate made in the test, and plain
+   TCP).
 7. **Subflows stay deferred.** ADR-019 decision 6's subflow rule (pin by
    sha256, fold the child's allowlist) stands, unimplemented: nested resume
    positions for a child's approval steps are not small.

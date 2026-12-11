@@ -56,6 +56,7 @@ the `channels` service runs, pair your own sender, then run
 | `channels_poll` | every enabled account reported success (`last_ok_at`) within 10 minutes | `<kind>=<last_error>` — a closed code (see each channel's WARN codes and the streaming codes below), or `never`/`stale` |
 | `channels_pairing` | no account locked, no request pending | pairing locked after 5 wrong codes (an hour), or requests waiting on `/integrations` |
 | `channels_email_auth` | no enabled email account accepted mail without `Authentication-Results` | the provider stamped no header on accepted mail: the sender could not be checked (N4) |
+| `channels_email_idle` | each enabled email account is `idle` (IMAP IDLE, Phase 20 D7) or polled: `idle off` (the owner's choice) or `server has no IDLE, polling` (re-tried after 24 h) | `email@…=<last_error>`: three sessions in a row failed before IDLE was confirmed, so the account polls every 2 minutes for up to 1 h (`idle_refused`, `server_bye`, `line_too_long`, `unexpected_response`, `timeout`, `closed`, or a connection code) |
 
 ## Telegram (Phase 16 branch 2, D3)
 
