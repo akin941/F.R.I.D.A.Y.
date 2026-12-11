@@ -18,6 +18,30 @@ branch adds an "As landed" note to the decision it implements. Revised
 2026-12-11 after an independent review (REVISE: 3 major, 8 minor; every
 finding re-checked against the code).
 
+Status (2026-12-11): **Complete.** All seven branches are merged (or, for
+the closeout, proposed for merge) on `integ/phase-13` after independent
+review: 1 `feat/p20-step-retries` (merge `ff354c89`: `retry` on `read`/`llm`
+steps, the kept `read_unavailable` code, one row per attempt), 5
+`feat/p20-email-send` (`d0b9cd8a`: email `channel_send`, the subject, the
+per-account cap under the account lock), 2 `feat/p20-event-triggers`
+(`a79da318`: the `event` trigger, `sync_trigger`, the emit-context hook,
+`FlowTriggerQueue`, depth, the drain, `flows_triggers`), 6
+`feat/p20-imap-idle` (`2b91604f`: `session_mode`, `run_session` over
+`imaplib`'s documented API, the fallbacks, the `idle` setting,
+`channels_email_idle`), 3 `feat/p20-error-flows` (`7a22da39`: the `error`
+trigger, `Flow.error_flow`, the `flows.notified` notices bridge,
+`flows_error_flows`), 4 `feat/p20-poll-triggers` (`adb52877`: `poll_items`
+opt-ins, the `poll` trigger, `FlowPollState`, the `flowpoll:` context, the
+reset endpoint, `flows_polls`) and 7 `chore/p20-closeout` (the e2e
+`ops/tests/test_flows_channels_v21_e2e.py`; the branch-4 review minors --
+seen-set recency, only `55P03` is `poll_busy`, one query for the list's
+poll states, `poll_failure` for a flow that never baselined; runbook
+`docs/runbooks/flows-channels-v2-1.md`; the "Known limits" of
+`docs/runbooks/flows.md` and `docs/runbooks/channels.md`). Deferred:
+unchanged (see Deferred below). The two-week go/no-go, enabling the
+heartbeat, pairing an email contact and every live server check remain the
+owner's steps.
+
 **Implementation policy (this phase, as Phase 19).** Implementing agents make
 **no real network call** — no real IMAP, SMTP or HTTP server, no owner key,
 no owner mailbox. Every adapter and connector is exercised against the

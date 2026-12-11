@@ -2,7 +2,8 @@
 
 Phase 16 is complete (2026-12-05): Telegram, Discord, Slack, Signal and
 email reach Friday, and `channel_send` lets Friday start a message on a
-chat channel behind an approval card. This runbook covers all of it.
+chat channel behind an approval card. Phase 20 (2026-12-11, ADR-024) added
+email `channel_send` and IMAP IDLE. This runbook covers all of it.
 
 > **Phase 19 (ADR-023):** `make preflight` / `manage.py preflight` now
 > calls only local and fake provider rows; every cloud provider row prints
@@ -41,7 +42,7 @@ The rules every channel shares:
 | Discord | `channel_discord/bot_token` (Message Content Intent on) | `channels` gateway session | `silent` | [Discord](#discord--owner-steps) |
 | Slack | `channel_slack/app_token` + `bot_token` (Socket Mode) | `channels` Socket Mode session | `silent` | [Slack](#slack--owner-steps) |
 | Signal | none (Friday's own number, `signal-cli` linked device; `SIGNAL_CLI_IMAGE`, `SIGNAL_CLI_URL`, `SIGNAL_ACCOUNT`) | `signal-cli` sidecar (profile `signal`) + `channels` | `silent` | [Signal](#signal-phase-16-branch-4-d5) |
-| Email | `channel_email/imap_password` + `smtp_password` (app password) | `channels` IMAP poll every 2 min | owner-initiated only | [Email](#email-phase-16-branch-5-d6) |
+| Email | `channel_email/imap_password` + `smtp_password` (app password) | `channels` IMAP IDLE session (`idle: auto`, Phase 20) or poll every 2 min | owner-initiated only | [Email](#email-phase-16-branch-5-d6) |
 
 For every channel: store the secret, create and **enable** the account on
 `/integrations` → channels (choose **personal** deliberately), make sure
@@ -297,9 +298,14 @@ reaches a peer row, an audit row or a log line. Pairing defaults to
 
 ## Email (Phase 16 branch 5, D6)
 
-The `channels` service checks one IMAP folder every **2 minutes** (polling,
-not IDLE: Python 3.12's `imaplib` has no IDLE, and replies by mail are not
-chat-speed) and replies over SMTP. Both connections are TLS only, with
+The `channels` service checks one IMAP folder every **2 minutes** (polling)
+and replies over SMTP. **Phase 20 (ADR-024 decision 6):** when the server
+offers IMAP IDLE (RFC 2177) and the account's **IDLE** select is `auto`
+(the default), the service instead keeps one session to the folder and
+fetches new mail within seconds of the server's `EXISTS` (and at least every
+10 minutes); a server without IDLE, three early session failures (1 h) or
+`idle: off` mean polling as before (preflight `channels_email_idle`; owner
+check in `docs/runbooks/flows-channels-v2-1.md` §2.7). Both connections are TLS only, with
 certificate and host-name checks: IMAP over implicit TLS (`IMAP4_SSL`),
 SMTP over implicit TLS (465) or STARTTLS (587) that must be offered and must
 succeed; there is no plaintext fallback. The folder is opened **read-only**
@@ -327,8 +333,8 @@ What Friday does with a mail:
 - **Replies** go only to the paired address (never `Reply-To`, `From` or
   `Cc` of the mail), with `Auto-Submitted: auto-replied`, `In-Reply-To` and
   `Re: <subject>`; at most **20 per peer per day** (a suppressed one is
-  audited as `channel.reply` outcome `daily_cap`). Friday sends no other
-  mail in this phase.
+  audited as `channel.reply` outcome `daily_cap`). Since Phase 20 the only
+  other mail Friday sends is a `channel_send` card you approved (below).
 - **Old mail is never answered.** The first poll, a new UIDVALIDITY and any
   settings change start at the folder's current end.
 
@@ -428,3 +434,24 @@ A reply to a contact's own message goes out directly. Anything Friday
 - **Recovery scan:** `channels.tasks.sweep_channel_sends` (every minute)
   re-publishes approved sends whose dispatch was lost and moves a send
   stuck `running` for 10 minutes to `unknown_outcome`.
+
+## Known limits
+
+Added by the Phase 20 closeout (`chore/p20-closeout`); the Phase 20 owner
+steps (email sends, the IDLE check) and the go/no-go table are in
+`docs/runbooks/flows-channels-v2-1.md`.
+
+- **No listener.** Every channel dials out; provider webhooks (and so
+  channel events for flows) need a public listener and are not built.
+- **Email:** one folder per account, polled every 2 minutes or watched with
+  IMAP IDLE (one folder; multi-folder IDLE is deferred); a server that never
+  pushes `EXISTS` is caught by the 10-minute safety fetch. Mail Friday
+  starts (`channel_send`) is text only, one recipient (the paired
+  address), at most 10 per email account a day, and is not saved to the
+  Sent folder; HTML mail, attachments and replying to a thread Friday did
+  not receive are not supported. Live checks against your mail server are
+  your step.
+- **Every send is decided once on the web** and never retried; an
+  `unknown_outcome` may have arrived.
+- **Not supported:** group chats, attachments and voice notes on any kind,
+  Matrix/IRC, WhatsApp (out of scope), connector reads over a channel.

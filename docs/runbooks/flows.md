@@ -196,7 +196,10 @@ may watch `approvals.decided` only with `decision=approved` or
   closed outcome and the consecutive failures — never an item. The flow
   page shows the state; **Sıfırla** (`POST /api/v1/flows/<id>/poll/reset`)
   forgets it so the next poll (due at once) baselines again (audited
-  `flow.poll_reset`). A first poll that fails stores nothing.
+  `flow.poll_reset`). A first poll that fails stores nothing; until a
+  baseline succeeds the page shows the last failure's code instead
+  (`poll_failure` on `GET /api/v1/flows/<id>`). A reset pressed while a
+  poll is reading waits for that poll to commit (§6).
 - **Outcomes** (`flow.poll` in the audit log only when a run starts or the
   outcome changes): `baseline`, `no_new`, `started`, `poll_busy` (another
   poll of this flow was still running; it read nothing), `poll_truncated`
@@ -284,13 +287,36 @@ its own `ModelUsage` row. `flow.run_finished` in the audit log carries
 
 ## 6. Known limits (v1)
 
-- No connector is opted into the `flow` channel yet, so unattended runs
-  cannot read real connectors; manual runs can (Phase 15 opts them in one
-  by one).
+Updated by the Phase 20 closeout (`chore/p20-closeout`); every Phase 20
+owner step, setting, preflight row and the go/no-go table are in
+`docs/runbooks/flows-channels-v2-1.md`.
+
+- Unattended runs read only connectors opted into the `flow` channel
+  (Phase 15 opted them in one by one; `/connectors` shows which); a
+  `mail_read` and every write stay out of unattended runs.
 - Subflows are not built (ADR-019 decision 6 deferral); step retries (§5),
   internal-event triggers (§2b), error flows and the notices bridge (§2c)
   and poll triggers (§2d) landed in Phase 20. A poll run carries all of a
   poll's new items (never one run per item).
+- Retries cover reads and `llm` steps only, inside one task (≤ 60 s of
+  waits per run); a write, a card or an `approval` step is never retried.
+- Event rows from other apps are delivered at most once (a crash between a
+  commit and its dispatch loses the event); `flows.run_finished` and error
+  rows exactly once; a queued start waits for the next tick (≤ 1 minute).
+  Channel messages are not flow events.
+- The cross-flow loop through the card sweep (§2b "Residual loop") is
+  bounded by the caps, not refused.
+- A poll holds its database transaction and its locks across the network
+  read (at most `CONNECTOR_READ_TIMEOUT_SECONDS`): **Sıfırla** pressed
+  while a poll is running waits until that poll commits, then forgets what
+  it saw. A poll that fails before its first baseline stores no state; the
+  flow page shows that failure's closed code (`poll_failure`, from the
+  `flow.poll` audit row; the latest *new* failure code of the day). An item
+  the read keeps returning stays in the seen set however many new items
+  pass it (its digest moves to the newest end on every poll).
+- Missed polls and schedules are never caught up. GitHub and calendar reads
+  are not pollable.
+- Notices need the heartbeat on `/today` and never carry a notify text.
 - Deleting a flow (**Sil** on its page) moves it to the trash (ADR-009): it
   stops at once (off, no next run, live runs cancelled, a waiting card
   withdrawn) and disappears from every list, trigger and webhook. **Geri

@@ -9,6 +9,11 @@ decision it implements. Becomes Accepted on the owner's review after the Phase 2
 closeout. **Amends ADR-019** decisions 5 and 6, **ADR-022** decision 4 and
 **ADR-020** decisions 4 and 6. Builds on ADR-001, ADR-003, ADR-004,
 ADR-009, ADR-010, ADR-016 and ADR-021.
+Amended 2026-12-11 by the closeout (`chore/p20-closeout`): every decision
+has landed (decision 7 stays a deferral); the e2e, the owner runbook
+(`docs/runbooks/flows-channels-v2-1.md`) and the branch-4 review follow-ups
+are recorded in "Closeout". Still **Proposed**: becomes Accepted on the
+owner's review (the two-week go/no-go in the runbook is the owner's).
 
 ## Context
 Phases 14–16 deferred the automation pieces n8n users reach for first:
@@ -443,3 +448,43 @@ one threat model: **untrusted data may steer *when* an approved flow runs and
   starts is not saved to the owner's Sent folder (deferred), so the audit
   row and the card are the record; poll digests reveal nothing about items
   but the item count per poll is visible in the audit.
+
+## Closeout (`chore/p20-closeout`)
+- **E2e** `backend/ops/tests/test_flows_channels_v21_e2e.py`, fakes only
+  (the real feeds connector over an `httpx.MockTransport` and a fake
+  resolver, the real gateway to the fake provider, the fake SMTP server,
+  the loopback IMAP server on 127.0.0.1): a transient feed read retried
+  then succeeding (two step rows, two `connector.read` rows, `retries=1`);
+  a poll baseline then one run carrying only the new item, whose `llm`
+  step fails once on a retryable provider error and succeeds (two
+  `ModelUsage` rows), one `flows.notified` key whose label is the flow name
+  only; a chain of four `flows.run_finished` flows stopping at depth 3 with
+  one `flow.trigger_dropped` `reason=depth`; a failed event run firing its
+  error flow (ids and closed codes only) and one heartbeat notice without
+  the notify text; an `approval` step's email `channel_send` card approved
+  on the web and delivered once to the paired address; IMAP IDLE receiving
+  `* 5 EXISTS` and the mail entering the pipeline as a fenced, untrusted
+  turn on the same connection.
+- **Branch 4 review follow-ups.** (a) Every poll moves the digests of the
+  items still in the result to the newest end of `seen` (the no-new and
+  the started path, `polling._refreshed`), so the cap evicts only items
+  that left the read's window and a long-lived item never fires twice.
+  (b) The flow and trash lists `select_related("poll_state")` (one query
+  for every row; the serializer still pins the state to the flow's
+  workspace). (c) `polling._lock` maps only PostgreSQL's
+  `lock_not_available` (SQLSTATE 55P03) to `poll_busy`; any other database
+  error propagates. (d) The poll holds its transaction and locks across the
+  network read, so an owner reset during a poll waits until that poll
+  commits -- documented, not changed (the read is bounded by the
+  connector's read timeout). (e) A poll flow without a state row (never
+  baselined, or reset since) carries `poll_failure` on the flow detail:
+  the closed failure code of its latest `flow.poll` audit row unless a
+  `flow.poll_reset` came after it ("" in lists, so no per-row query); the
+  flow page shows it.
+- **Runbook** `docs/runbooks/flows-channels-v2-1.md` gathers every owner
+  step (the heartbeat, retries, event triggers and the residual loop, error
+  flows, poll sources and intervals, email contacts for sends, the IDLE
+  check), the settings, the limits, the preflight rows added in this
+  phase, the two-week go/no-go table and the residual risks;
+  `docs/runbooks/flows.md` §6 and `docs/runbooks/channels.md` "Known
+  limits" are updated in place.
