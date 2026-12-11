@@ -185,10 +185,14 @@ def test_a_revoked_peer_or_disabled_account_cannot_get_a_card(owner, workspace, 
         _card(workspace, owner, peer.pk)
 
 
-def test_an_email_peer_is_unsupported(owner, workspace, make_account):
-    email_peer = pair(make_account(kind="email"), owner, external_id="a@b.test")
+def test_an_unsupported_kind_is_refused(owner, workspace, make_account, monkeypatch):
+    """The mechanism stays though no kind uses it since Phase 20 D6 (email
+    is supported now: `test_email_send.py`)."""
+    assert channel_send.UNSUPPORTED_KINDS == frozenset()
+    monkeypatch.setattr(channel_send, "UNSUPPORTED_KINDS", frozenset({"discord"}))
+    discord_peer = pair(make_account(kind="discord"), owner, external_id="d-1")
     with pytest.raises(InvalidTransition, match="unsupported_kind"):
-        _card(workspace, owner, email_peer.pk)
+        _card(workspace, owner, discord_peer.pk)
 
 
 def test_an_unknown_peer_is_unavailable(owner, workspace, peer):
@@ -254,9 +258,12 @@ def test_a_peer_revoked_after_approval_before_the_send_is_not_sent(
     assert send.started_at is None and adapters["telegram"].sent == []
 
 
-def test_a_forged_email_card_ends_unsupported_kind(owner, workspace, make_account, committed):
-    email_peer = pair(make_account(kind="email"), owner, external_id="a@b.test")
-    arguments = {"peer": str(email_peer.pk), "text": "hi"}
+def test_a_forged_card_of_an_unsupported_kind_ends_unsupported_kind(
+    owner, workspace, make_account, committed, monkeypatch
+):
+    monkeypatch.setattr(channel_send, "UNSUPPORTED_KINDS", frozenset({"discord"}))
+    discord_peer = pair(make_account(kind="discord"), owner, external_id="d-1")
+    arguments = {"peer": str(discord_peer.pk), "text": "hi"}
     card = ApprovalRequest.objects.create(
         workspace=workspace,
         tool_name="channel_send",
@@ -265,9 +272,9 @@ def test_a_forged_email_card_ends_unsupported_kind(owner, workspace, make_accoun
             "tool": "channel_send",
             "arguments": arguments,
             "arguments_sha256": channel_send.arguments_sha256(arguments),
-            "peer_id": str(email_peer.pk),
-            "account_id": str(email_peer.account_id),
-            "kind": "email",
+            "peer_id": str(discord_peer.pk),
+            "account_id": str(discord_peer.account_id),
+            "kind": "discord",
         },
     )
     send = _approve(card, owner, committed)
@@ -449,9 +456,14 @@ def test_the_draft_vocabulary_lists_sendable_peers_without_external_ids(
     revoked = pair(make_account(kind="slack"), owner, external_id="T1:U1", display="Gone")
     revoked.revoked_at = timezone.now()
     revoked.save()
-    pair(make_account(kind="email"), owner, external_id="a@b.test", display="Mail")
+    # Phase 20 D6: an email contact is sendable too (its masked display,
+    # never the address).
+    mail = pair(make_account(kind="email"), owner, external_id="a@b.test", display="a…@b.test")
     rows = home_ports.draft_vocabulary("channel_send", workspace=workspace, actor=owner)
-    assert rows == [{"peer": str(live.pk), "kind": "telegram", "display": "Ayşe"}]
+    assert rows == [
+        {"peer": str(mail.pk), "kind": "email", "display": "a…@b.test"},
+        {"peer": str(live.pk), "kind": "telegram", "display": "Ayşe"},
+    ]
     assert home_ports.draft_vocabulary("channel_send", workspace=workspace, actor=stranger) == []
 
 

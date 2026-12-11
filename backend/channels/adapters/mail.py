@@ -37,7 +37,12 @@ address only (the envelope recipient is exactly `external_id`; Reply-To,
 From and Cc of the inbound mail are never read), with
 `Auto-Submitted: auto-replied`, `In-Reply-To`/`References` and a sanitised
 `Re:` subject. `send` (a message Friday would start itself) is refused:
-that is D7's gated `channel_send`.
+that is D7's gated `channel_send`, which calls `send_new` instead (Phase 20
+D6, ADR-024 decision 6): a **new** message to the same paired address only,
+`Auto-Submitted: auto-generated`, no `In-Reply-To`, no Cc/Bcc/Reply-To,
+text/plain, the sanitised single-line subject the owner saw on the card.
+Both share the recipient refusal (not a clean single address, or the
+account's own address -> `refused`) and the TLS-only `_deliver`.
 
 No address, subject, body, password or provider text reaches a log line,
 an exception or an audit row here: failures are closed codes. Tests inject
@@ -65,6 +70,9 @@ from channels.adapters.base import ChannelAdapter, ChannelError, SendFailed
 from channels.adapters.network import network_blocked
 from channels.adapters.vault import vault_secret
 from channels.email_config import (
+    ENCODED_WORD_MARKER,
+    NEW_SUBJECT_DEFAULT,
+    NEW_SUBJECT_MAX_CHARS,
     SECURITY_SSL,
     SECURITY_STARTTLS,
     STATE_AUTH_ABSENT,
@@ -72,6 +80,7 @@ from channels.email_config import (
     STATE_UIDVALIDITY,
     account_settings,
     clean_address,
+    clean_new_subject,
     masked,
 )
 from channels.envelope import Envelope
@@ -571,33 +580,65 @@ class EmailAdapter(ChannelAdapter):
     # --- send ---
 
     def send(self, account, external_id, text):
-        # Branch 5 ships replies only; mail Friday starts itself is D7's
-        # gated `channel_send`.
+        # Replies go through `send_reply`; a message Friday starts itself
+        # only through the gated `channel_send`, which calls `send_new`.
         raise SendFailed("reply_only")
 
-    def send_reply(self, account, external_id, text, *, in_reply_to="", subject=""):
+    @staticmethod
+    def _recipient(account, external_id):
+        """The account's settings and the one envelope recipient: the paired
+        address, cleaned, never the account's own (the loop guard)."""
         settings_ = account_settings(account)
         if settings_ is None:
             raise SendFailed("not_configured")
         to = clean_address(external_id)
         if to is None or to == settings_["address"]:
             raise SendFailed("refused")
+        return settings_, to
+
+    @staticmethod
+    def _headers(settings_, to, *, subject, auto_submitted):
         message = EmailMessage(policy=policy.SMTP)
         message["From"] = settings_["address"]
         message["To"] = to
-        message["Subject"] = reply_subject(subject)
-        message["Auto-Submitted"] = "auto-replied"
+        message["Subject"] = subject
+        message["Auto-Submitted"] = auto_submitted
         message["Date"] = formatdate(usegmt=True)
         message["Message-ID"] = make_msgid(domain=settings_["address"].split("@", 1)[1])
+        return message
+
+    def send_reply(self, account, external_id, text, *, in_reply_to="", subject=""):
+        settings_, to = self._recipient(account, external_id)
+        message = self._headers(
+            settings_, to, subject=reply_subject(subject), auto_submitted="auto-replied"
+        )
         if isinstance(in_reply_to, str) and _MESSAGE_ID_RE.match(in_reply_to):
             message["In-Reply-To"] = in_reply_to
             message["References"] = in_reply_to
         message.set_content(text or EMPTY_REPLY)
+        self._deliver(settings_, self._password(account), message, to)
+
+    def send_new(self, account, external_id, text, *, subject=NEW_SUBJECT_DEFAULT):
+        """Phase 20 D6: a **new** message Friday starts itself, only after
+        the owner approved the `channel_send` card on the web. Exactly one
+        recipient (the paired address), `Auto-Submitted: auto-generated`
+        (RFC 3834: not a reply), no In-Reply-To/References, no Cc/Bcc/
+        Reply-To, text/plain only. Called once; never retried."""
+        settings_, to = self._recipient(account, external_id)
+        # The card refuses an encoded-word marker; defence in depth here:
+        # "= ?" is never decoded by a mail client.
+        subject = clean_new_subject(subject).replace(ENCODED_WORD_MARKER, "= ?")
+        subject = subject[:NEW_SUBJECT_MAX_CHARS] or NEW_SUBJECT_DEFAULT
+        message = self._headers(settings_, to, subject=subject, auto_submitted="auto-generated")
+        message.set_content(text or EMPTY_REPLY)
+        self._deliver(settings_, self._password(account), message, to)
+
+    @staticmethod
+    def _password(account):
         try:
-            password = vault_secret(account, "smtp_password")
+            return vault_secret(account, "smtp_password")
         except ChannelError as exc:
             raise SendFailed(exc.code) from None
-        self._deliver(settings_, password, message, to)
 
     def _deliver(self, settings_, password, message, to):
         context = ssl.create_default_context()

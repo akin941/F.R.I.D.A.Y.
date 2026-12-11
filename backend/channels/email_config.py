@@ -6,6 +6,7 @@ the adapter (and with it the credential vault).
 """
 
 import re
+import unicodedata
 
 STATE_SETTINGS = "email"
 STATE_UIDVALIDITY = "email_uidvalidity"
@@ -146,3 +147,38 @@ def masked(address):
     list, without printing it whole."""
     local, _, domain = (address or "").partition("@")
     return f"{local[:1]}…@{domain}" if local and domain else ""
+
+
+# Phase 20 D6 (ADR-024 decision 6): the subject of a message Friday starts
+# itself (`channel_send` to an email peer). Here, not in the adapter, so
+# `channels.send` validates it without importing the credential vault.
+NEW_SUBJECT_MAX_CHARS = 120
+NEW_SUBJECT_DEFAULT = "Friday"
+# The start of an RFC 2047 encoded-word: a mail client would decode
+# `=?utf-8?b?...?=` into text other than what the owner approved.
+ENCODED_WORD_MARKER = "=?"
+
+
+def _clean_subject_once(value):
+    # Every line break is a control (CR, LF, VT, FF, NEL, ...) or a line/
+    # paragraph separator (Zl, Zp): all removed, so no header can be added.
+    kept = "".join(ch for ch in value if not unicodedata.category(ch).startswith(("C", "Zl", "Zp")))
+    # NFC after the removal: a removed character (e.g. U+200B) between a
+    # base and a combining mark must not leave them uncomposed.
+    return " ".join(unicodedata.normalize("NFC", kept).split())
+
+
+def clean_new_subject(value):
+    """Control/format and line-break characters removed, NFC, whitespace
+    collapsed -- repeated until stable, so `clean(clean(x)) == clean(x)`
+    (a stored subject re-checked at execution never drifts). The caller
+    decides what an over-long result means (`channel_send` refuses it;
+    `send_new` bounds it again)."""
+    if not isinstance(value, str):
+        return ""
+    for _ in range(4):
+        cleaned = _clean_subject_once(value)
+        if cleaned == value:
+            break
+        value = cleaned
+    return value

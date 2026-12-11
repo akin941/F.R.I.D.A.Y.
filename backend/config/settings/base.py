@@ -1741,6 +1741,12 @@ CHANNEL_PAIRING_NOTICES_PER_HOUR = env.int("CHANNEL_PAIRING_NOTICES_PER_HOUR", d
 # (counted at request and again at send time; beyond it the card is refused
 # or its execution ends `rate_limited`).
 CHANNEL_SEND_PER_PEER_PER_DAY = env.int("CHANNEL_SEND_PER_PEER_PER_DAY", default=20)
+# Phase 20 D6 (ADR-024 decision 6): approved email `channel_send` messages per
+# email account per 24 hours (mail reputation), on top of the per-peer cap;
+# counted at request and again at send time under a lock on the account row.
+CHANNEL_EMAIL_SEND_PER_ACCOUNT_PER_DAY = env.int(
+    "CHANNEL_EMAIL_SEND_PER_ACCOUNT_PER_DAY", default=10
+)
 
 # Error tracking — active only when a DSN is configured.
 SENTRY_DSN = env("SENTRY_DSN", default="")
