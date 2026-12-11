@@ -14,11 +14,11 @@
   `developer.todoist.com/api/v1` on 2026-12-04.
 
 ## Tools
-| Friday name | Operation | Kind | Pin (sha256) | Scope | Gate / user-invocable | work_log |
-|---|---|---|---|---|---|---|
-| `todoist_tasks` | `tasks` (`GET /api/v1/tasks/filter`) | read, flow read | `7d940921556147cfedfb7893927b33493fda7b18f1c9203596ef840a332b10d1` | serializer (filter query ≤ 300 chars, default `today \| overdue`; limit 1-50) | — | — |
-| `todoist_projects` | `projects` (`GET /api/v1/projects`) | read, flow read | `2648829731bf1772d3bd9ed54d98cd4a82a6f262426d7afb65d55fe70dae5eb0` | no arguments | — | — |
-| `todoist_add_task` | `add_task` (`POST /api/v1/tasks`) | write | `bcd19e2a7ae9f116b9c66dbd932a71ce766e6249e1f6d3f6e0f43b9c15ab26fd` | serializer (content ≤ 500, description ≤ 4000, project id `[A-Za-z0-9]{1,40}`, due string ≤ 100 + language enum, priority 1-4) | `todoist_add_task` / yes, `draft_arguments` | no |
+| Friday name | Operation | Kind | Pin (sha256) | Scope | Gate / user-invocable | work_log | Poll (Phase 20 D5) |
+|---|---|---|---|---|---|---|---|
+| `todoist_tasks` | `tasks` (`GET /api/v1/tasks/filter`) | read, flow read | `7d940921556147cfedfb7893927b33493fda7b18f1c9203596ef840a332b10d1` | serializer (filter query ≤ 300 chars, default `today \| overdue`; limit 1-50) | — | — | `tasks[].id`, ≤ 50 |
+| `todoist_projects` | `projects` (`GET /api/v1/projects`) | read, flow read | `2648829731bf1772d3bd9ed54d98cd4a82a6f262426d7afb65d55fe70dae5eb0` | no arguments | — | — | — |
+| `todoist_add_task` | `add_task` (`POST /api/v1/tasks`) | write | `bcd19e2a7ae9f116b9c66dbd932a71ce766e6249e1f6d3f6e0f43b9c15ab26fd` | serializer (content ≤ 500, description ≤ 4000, project id `[A-Za-z0-9]{1,40}`, due string ≤ 100 + language enum, priority 1-4) | `todoist_add_task` / yes, `draft_arguments` | no | — |
 
 ## Credentials
 - The owner's personal API token (Todoist → Settings → Integrations →

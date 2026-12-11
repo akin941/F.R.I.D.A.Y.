@@ -124,10 +124,18 @@ may watch `approvals.decided` only with `decision=approved` or
   (50) caps, the card TTL (one lap per expiry), `FLOWS_MAX_PENDING_CARDS`
   and your approval of both flows. If you see it, turn either flow off or
   give B a condition other than `decision=expired` (ADR-024, Consequences).
-- Cap drops (`throttled`, `daily_cap`) are audited once per flow and hour
-  (the rest are logged); a fan-out cut is audited `reason=fanout` once per
-  workspace, kind and hour; a row whose start fails unexpectedly is dropped
-  `internal` and the queue moves on.
+- Repeating drops (`throttled`, `daily_cap`, and for error rows
+  `not_error_flow` and `flow_disabled`) are audited once per flow, code and
+  hour (the rest are logged); a fan-out cut is audited `reason=fanout` once
+  per workspace, kind and hour; a row whose start fails unexpectedly is
+  dropped `internal` and the queue moves on.
+- **The workspace's daily run cap.** A queued event or error row whose run
+  would exceed `FLOWS_RUNS_PER_DAY` (200 runs per workspace per day, every
+  trigger together) is dropped `throttled` too — the same code as the
+  per-flow hourly cap. It is not retried: the event is gone. If you see
+  `throttled` drops while a flow is far below 20 runs an hour, the
+  workspace's daily cap is spent (read `flow.run_requested` in the audit
+  log for what used it).
 
 ## 2c. Error flows and notices (Phase 20, ADR-024 decision 4)
 
@@ -139,10 +147,13 @@ may watch `approvals.decided` only with `decision=approved` or
   allowed with a warning; its failures are dropped `not_error_flow` until
   you approve an `error` version.
 - **When it fires.** Only when an **unattended** run (schedule, webhook,
-  event) ends `failed`. Never for a manual run (you are watching), a
+  event, poll) ends `failed`. Never for a manual run (you are watching), a
   cancelled run, or an error run's own failure (no recursion). Error starts
   share the hourly/daily per-flow caps and the queue cap, but not the
   depth cap: a failure at depth 3 still reaches its error flow (depth 4).
+  If you change or clear a flow's error flow while a failure is still
+  queued, the queued start is dropped `trigger_changed` (your newer choice
+  wins).
 - **Input.** `{"failed": {"flow_id", "flow_name", "run_id", "trigger",
   "error_code", "step_id", "finished_at"}}` — never the failed run's step
   outputs, input or messages. Treat it as untrusted like every input.
@@ -152,6 +163,59 @@ may watch `approvals.decided` only with `decision=approved` or
   never contains the message text (it may come from a feed or a webhook):
   open the run to read it. Manual runs make no notice. An error flow with a
   `notify` step is how a failure reaches you.
+
+## 2d. Poll trigger (Phase 20, ADR-024 decision 5)
+
+- **Shape.** `{"kind": "poll", "tool": "<read>", "args": {…}, "every_minutes":
+  5..1440}`. The tool must be a flow read that its connector declares
+  pollable (`not_pollable` otherwise): today `feed_items` (keyed by the
+  item's link), `hn_front_page` / `hn_search` (story id), `todoist_tasks`
+  (task id) and `mail_search` (message id; metadata and snippet only).
+  `calendar_agenda` (no event id in its result) and the GitHub reads (no
+  reduced structure) are not pollable. Every argument is a literal (no
+  `{{ }}` at all: `templates_not_allowed`) that the tool itself accepts
+  (`invalid_arguments`); the tool appears on the approval screen like a
+  `read` step's.
+- **First poll = baseline.** After approval (and after turning the flow
+  back on, or restoring and turning it on) the flow is due at once: the
+  first poll records what is there now and starts **no run** — old items
+  are never "new". A new approved version with other arguments baselines
+  again. Later polls start **at most one run** per poll with only the new
+  items as `input.items` (`input.count`, `input.tool`): at most
+  `FLOWS_POLL_MAX_ITEMS` (20) and `FLOWS_POLL_INPUT_MAX_BYTES` (16 KB)
+  after scrubbing; the rest come with the next poll. If the run cannot
+  start (`throttled` by the daily cap, the flow turned off) nothing is
+  marked seen, so the items come again.
+- **Untrusted.** Items are connector data: they can make a run happen, never
+  choose its effects. Use them in `notify` text (plain) or as an `llm`
+  step's `data` (fenced); they can never fill a read's scope or a card's
+  destination, and a notice never shows them.
+- **What is stored.** `FlowPollState` keeps digests of item keys (at most
+  `FLOWS_POLL_SEEN_MAX`, 1 000; the server refuses to boot if that is below
+  ten times any pollable read's largest list), the last poll time, its
+  closed outcome and the consecutive failures — never an item. The flow
+  page shows the state; **Sıfırla** (`POST /api/v1/flows/<id>/poll/reset`)
+  forgets it so the next poll (due at once) baselines again (audited
+  `flow.poll_reset`). A first poll that fails stores nothing.
+- **Outcomes** (`flow.poll` in the audit log only when a run starts or the
+  outcome changes): `baseline`, `no_new`, `started`, `poll_busy` (another
+  poll of this flow was still running; it read nothing), `poll_truncated`
+  (the result was too long to keep its structure: lower the `limit` /
+  `max_results` argument), `poll_shape` (the result had no list or an item
+  without its key), `read_refused`, `read_unavailable`, `read_failed`,
+  `unattended_denied`, `not_pollable`, `allowlist_drift`, `not_approved`,
+  `throttled`, `flow_disabled`, `trigger_changed`. Each poll's read is also
+  its own `connector.read` row with request id `flowpoll:<flow id>`.
+- **Rate.** At most every 5 minutes, plus the connector's own rate limit and
+  cache. After `FLOWS_POLL_FAILURE_BACKOFF` (10) failed polls in a row the
+  interval doubles each time, up to 24 h, until a poll succeeds; preflight
+  warns from `FLOWS_POLL_FAILURE_WARN` (3).
+- **Isolation.** A poll runs in its own unattended context `flowpoll:<id>`
+  that allows exactly that tool's read — no model call, no card, no other
+  read or write (anything else is denied and recorded, source
+  `flows.poll`). The run it starts is an ordinary unattended run of the
+  approved version (trigger `poll`, depth 0); its failure fires the flow's
+  error flow (§2c).
 
 ## 3. Limits and settings
 
@@ -164,8 +228,10 @@ may watch `approvals.decided` only with `decision=approved` or
 in the admin after the first migration); event triggers (§2b):
 `FLOWS_EVENT_MAX_DEPTH` 3, `FLOWS_EVENT_FANOUT_MAX` 10,
 `FLOWS_EVENT_RUNS_PER_HOUR` 20, `FLOWS_EVENT_RUNS_PER_DAY_PER_FLOW` 50,
-`FLOWS_TRIGGER_QUEUE_MAX` 200, `FLOWS_TRIGGER_DRAIN_PER_TICK` 50. All in
-`.env.example`.
+`FLOWS_TRIGGER_QUEUE_MAX` 200, `FLOWS_TRIGGER_DRAIN_PER_TICK` 50; poll
+triggers (§2d): `FLOWS_POLL_MAX_ITEMS` 20, `FLOWS_POLL_INPUT_MAX_BYTES`
+16384, `FLOWS_POLL_SEEN_MAX` 1000, `FLOWS_POLL_FAILURE_WARN` 3,
+`FLOWS_POLL_FAILURE_BACKOFF` 10. All in `.env.example`.
 
 ## 4. Health — `manage.py preflight`
 
@@ -178,6 +244,7 @@ in the admin after the first migration); event triggers (§2b):
 | `flows_allowlists` | warn: the definition no longer matches its hash, or a tool changed since approval, so unattended runs refuse (`allowlist_drift`) | review and approve a new version |
 | `flows_triggers` | fail: an approved event trigger names a kind that is no longer registered, or a subject that no longer exists; warn: queue rows pending > 5 min (tick behind), or drops in the last 24 h by reason | approve a new version with a live subject; is `beat` running?; read `flow.trigger_dropped` in the audit log |
 | `flows_error_flows` | fail: the `flows.notified` probe is not registered (notices never arrive); warn: a flow's error flow is off, trashed or has no approved `error`-trigger version | approve an `{"kind": "error"}` version of the error flow, turn it on, or pick another |
+| `flows_polls` | fail: an approved poll trigger's tool is no longer pollable, or `FLOWS_POLL_SEEN_MAX` is below ten times a pollable read's largest list; warn: a poll flow not polled within twice its interval (or never baselined), or failing `FLOWS_POLL_FAILURE_WARN` times in a row (with the outcome code) | approve a new version; is `beat` running?; read the flow page's poll state (`poll_truncated`: lower `limit`) |
 | `flows_recent_runs` | warn: failures in the last 24 h by code, or runs queued/running past the timeout | open the run page; the tick fails stuck runs as `timeout` past twice the timeout |
 
 Details carry purposes, closed codes, counts and flow id prefixes — never a
@@ -222,7 +289,8 @@ its own `ModelUsage` row. `flow.run_finished` in the audit log carries
   by one).
 - Subflows are not built (ADR-019 decision 6 deferral); step retries (§5),
   internal-event triggers (§2b), error flows and the notices bridge (§2c)
-  landed in Phase 20.
+  and poll triggers (§2d) landed in Phase 20. A poll run carries all of a
+  poll's new items (never one run per item).
 - Deleting a flow (**Sil** on its page) moves it to the trash (ADR-009): it
   stops at once (off, no next run, live runs cancelled, a waiting card
   withdrawn) and disappears from every list, trigger and webhook. **Geri
