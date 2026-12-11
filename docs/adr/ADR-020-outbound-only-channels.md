@@ -125,7 +125,9 @@ scoping or the personal-data rules.
    backoff. The websocket client is the already-pinned `wsproto`, not a new
    library. **Email** (Phase 16 branch 5) is a pollable kind checked every
    2 minutes (IMAP over TLS, one read-only folder; no IDLE, which Python
-   3.12's `imaplib` lacks); its cursor is `(UIDVALIDITY, last UID)` and a
+   3.12's `imaplib` lacks — *amended by ADR-024 decision 6: an email
+   account now keeps an outbound IMAP IDLE session when the server offers
+   it, polling as here otherwise*); its cursor is `(UIDVALIDITY, last UID)` and a
    first poll or a renumbered folder starts at the folder's end, so old
    mail is never answered. An email turn's user text is a fixed stub and
    the mail's subject and body excerpt reach the model only as a fenced

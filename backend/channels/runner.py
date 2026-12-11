@@ -51,6 +51,16 @@ account whose adapter is `streaming`, the loop keeps **one session thread**
   stopped on the next iteration; `stop()` stops them all and `run()` joins
   them before it returns, so the locks are released.
 
+Per-account mode (Phase 20 D7, ADR-024 decision 6): an adapter may define
+`session_mode(account) -> "stream" | "poll"`; the runner asks it every
+iteration (email: an IMAP IDLE session unless the owner turned IDLE off or
+a fallback window is open). Without the hook the class attributes decide,
+so Telegram, Discord, Slack and Signal are unchanged. A session outcome in
+the adapter's `fallback_outcomes` (email's `idle_unsupported`) is a mode
+switch, not a failure; a session whose account is now polled is stopped.
+`stop()` also shuts down a socket the session attached
+(`StreamSession.attach_socket`), so a blocked read ends at once.
+
 Memory: one thread, one socket and one database connection per streaming
 account inside the single `channels` process (256 MB); no event loop, no
 extra process. Tests pass `spawn=` to run a session inline.
@@ -58,6 +68,7 @@ extra process. Tests pass `spawn=` to run a session inline.
 
 import hashlib
 import logging
+import socket
 import threading
 import time
 from contextlib import contextmanager
@@ -135,10 +146,34 @@ def streaming(kind):
     return adapter
 
 
+MODE_STREAM = "stream"
+MODE_POLL = "poll"
+
+
+def session_mode(adapter, account):
+    """Phase 20 D7: `stream` or `poll` for this account. An adapter with a
+    `session_mode(account)` hook decides per account (email: IDLE when the
+    server offers it, else polled); every other adapter by its class
+    attributes, as before. A hook that fails or answers anything else
+    falls back to the class attributes."""
+    default = MODE_STREAM if getattr(adapter, "streaming", False) else MODE_POLL
+    hook = getattr(adapter, "session_mode", None)
+    if not callable(hook):
+        return default
+    try:
+        mode = hook(account)
+    except Exception as exc:  # noqa: BLE001 -- the loop must survive
+        logger.error("channel mode hook failed: kind=%s error=%s", account.kind, type(exc).__name__)
+        return default
+    return mode if mode in (MODE_STREAM, MODE_POLL) else default
+
+
 class StreamSession:
     """One streaming connection of one account, run by a session thread.
     The adapter reads `stop` and calls `mark_ok()`; the runner reads
-    `done`, `outcome` and `healthy`."""
+    `done`, `outcome` and `healthy`. An adapter whose session blocks on a
+    socket (email IDLE, D7) registers it with `attach_socket`, so
+    `request_stop()` shuts it down and the stop never waits for a tick."""
 
     def __init__(self, account_id, *, monotonic=time.monotonic, on_done=None):
         self.account_id = account_id
@@ -150,6 +185,26 @@ class StreamSession:
         self._monotonic = monotonic
         self._on_done = on_done
         self._last_stamp = None
+        self._socket = None
+        self._socket_lock = threading.Lock()
+
+    def attach_socket(self, sock):
+        """Register (or, with None, forget) the session's socket. A stop
+        requested before it was attached shuts it down at once."""
+        with self._socket_lock:
+            self._socket = sock
+            if sock is not None and self.stop.is_set():
+                _shutdown(sock)
+
+    def request_stop(self):
+        """Set `stop` and shut the attached socket down (`SHUT_RDWR`): a
+        thread blocked reading it wakes at once. Under the lock, so the
+        session's `attach_socket(None)` and close cannot interleave with
+        it (never a shutdown of a closed, possibly reused descriptor)."""
+        with self._socket_lock:
+            self.stop.set()
+            if self._socket is not None:
+                _shutdown(self._socket)
 
     def mark_ok(self):
         self.healthy = True
@@ -166,6 +221,13 @@ class StreamSession:
         self.done.set()
         if self._on_done is not None:
             self._on_done()
+
+
+def _shutdown(sock):
+    try:
+        sock.shutdown(socket.SHUT_RDWR)
+    except OSError:
+        pass  # already closed or never connected
 
 
 def _spawn_thread(target):
@@ -200,6 +262,7 @@ class Runner:
         self._failures = {}  # account id -> consecutive failures
         self._not_before = {}  # account id -> monotonic time
         self._sessions = {}  # account id -> StreamSession
+        self._modes = {}  # account id -> the mode of the last iteration (D7)
         self._stopped = False
 
     def _wait(self, seconds):
@@ -208,8 +271,8 @@ class Runner:
 
     def stop(self):
         self._stopped = True
-        for session in self._sessions.values():
-            session.stop.set()
+        for session in list(self._sessions.values()):
+            session.request_stop()
         self._wake.set()
 
     def shutdown(self, timeout=SESSION_JOIN_SECONDS):
@@ -217,8 +280,8 @@ class Runner:
         all within one shared `timeout` -- inside compose's 10 s stop grace
         however many accounts there are. A thread still running after it
         is a daemon: the process exit closes its socket and connection."""
-        for session in self._sessions.values():
-            session.stop.set()
+        for session in list(self._sessions.values()):
+            session.request_stop()
         deadline = time.monotonic() + timeout
         for session in list(self._sessions.values()):
             if session.thread is not None:
@@ -243,22 +306,36 @@ class Runner:
         live = set()
         now = self._monotonic()
         for account in self._accounts():
-            adapter = pollable(account.kind)
+            poller = pollable(account.kind)
+            adapter = poller or streaming(account.kind)
             if adapter is None:
-                adapter = streaming(account.kind)
-                if adapter is None:
-                    continue
+                continue
+            # D7: per account -- an email account streams (IDLE) or polls.
+            mode = session_mode(adapter, account)
+            if mode == MODE_STREAM and not hasattr(adapter, "run_session"):
+                mode = MODE_POLL
+            previous = self._modes.get(account.pk)
+            self._modes[account.pk] = mode
+            if mode == MODE_STREAM and previous == MODE_POLL and not self._failures.get(account.pk):
+                # Switched to a session (e.g. IDLE turned back on): the
+                # poll interval the last good poll left does not apply; a
+                # failure's backoff still does.
+                self._not_before.pop(account.pk, None)
+            if mode == MODE_STREAM:
                 live.add(account.pk)
                 outcomes[account.pk] = self._supervise(adapter, account)
+                continue
+            if poller is None:
                 continue
             if self._not_before.get(account.pk, 0) > now:
                 outcomes[account.pk] = "backoff"
                 continue
-            outcomes[account.pk] = self._poll(adapter, account)
+            outcomes[account.pk] = self._poll(poller, account)
         for account_id, session in list(self._sessions.items()):
             if account_id not in live:
-                # Disabled, deleted or its adapter gone: end the session.
-                session.stop.set()
+                # Disabled, deleted, its adapter gone or now polled: end
+                # the session.
+                session.request_stop()
                 if session.done.is_set():
                     del self._sessions[account_id]
         return outcomes
@@ -275,7 +352,7 @@ class Runner:
         result = None
         if session is not None:
             del self._sessions[account.pk]
-            result = self._book(account, session)
+            result = self._book(account, session, adapter)
         if self._not_before.get(account.pk, 0) > self._monotonic():
             return result or "backoff"
         session = StreamSession(account.pk, monotonic=self._monotonic, on_done=self._wake.set)
@@ -283,13 +360,19 @@ class Runner:
         session.thread = self._spawn(lambda: self._run_session(adapter, account.pk, session))
         return result or "started"
 
-    def _book(self, account, session):
+    def _book(self, account, session, adapter=None):
         """Record how a finished session ended; returns the outcome when it
         was a failure, None when it restarts at once."""
         outcome = session.outcome or "internal_error"
         if session.healthy:
             self._failures.pop(account.pk, None)
             self._not_before.pop(account.pk, None)
+        if outcome in getattr(adapter, "fallback_outcomes", ()):
+            # D7: the account polls from the next iteration (e.g. the
+            # server has no IDLE) -- a mode switch, not a failure.
+            self._failures.pop(account.pk, None)
+            self._not_before.pop(account.pk, None)
+            return outcome
         # At once only for a provider-asked reconnect of a session that
         # served (READY/hello seen), or a stop the runner itself asked for.
         # A session that never became healthy is a failure, so a disconnect

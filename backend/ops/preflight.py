@@ -5225,6 +5225,55 @@ def _check_channels_email_auth():
     )
 
 
+def _check_channels_email_idle(now=None):
+    """Phase 20 D7: per enabled email account, whether it is in IMAP IDLE
+    or polled and why. The server lacking IDLE is a PASS (it polls every 2
+    minutes); the 1 h fallback after repeated early session failures WARNs
+    with the closed `last_error`. Reads account state only -- no server is
+    contacted."""
+    from django.utils import timezone
+
+    from channels.email_config import (
+        IDLE_OFF,
+        STATE_IDLE_BACKOFF_UNTIL,
+        STATE_IDLE_UNSUPPORTED_UNTIL,
+        account_settings,
+        state_instant,
+    )
+    from channels.models import ChannelAccount
+    from core.channels import CHANNEL_EMAIL
+
+    now = now or timezone.now()
+    accounts = list(
+        ChannelAccount.objects.filter(enabled=True, kind=CHANNEL_EMAIL).order_by("created_at")
+    )
+    if not accounts:
+        return CheckResult("channels_email_idle", PASS, "no email account enabled")
+    modes = []
+    fallback = []
+    for account in accounts:
+        label = _channel_label(account)
+        settings_ = account_settings(account)
+        backoff = state_instant(account, STATE_IDLE_BACKOFF_UNTIL)
+        unsupported = state_instant(account, STATE_IDLE_UNSUPPORTED_UNTIL)
+        if settings_ is None:
+            modes.append(f"{label}=poll (not configured)")
+        elif settings_["idle"] == IDLE_OFF:
+            modes.append(f"{label}=poll (idle off)")
+        elif backoff is not None and backoff > now:
+            fallback.append(f"{label}={account.last_error or 'failed'}")
+        elif unsupported is not None and unsupported > now:
+            modes.append(f"{label}=poll (server has no IDLE, polling)")
+        else:
+            modes.append(f"{label}=idle")
+    if fallback:
+        detail = "IDLE fallback active, polling for up to 1 h: " + ", ".join(fallback)
+        if modes:
+            detail += "; " + ", ".join(modes)
+        return CheckResult("channels_email_idle", WARN, detail)
+    return CheckResult("channels_email_idle", PASS, ", ".join(modes))
+
+
 def check_channels():
     """Phase 16 D8, read-only (database only)."""
     return [
@@ -5232,6 +5281,7 @@ def check_channels():
         _guarded("channels_poll", _check_channels_poll),
         _guarded("channels_pairing", _check_channels_pairing),
         _guarded("channels_email_auth", _check_channels_email_auth),
+        _guarded("channels_email_idle", _check_channels_email_idle),
     ]
 
 

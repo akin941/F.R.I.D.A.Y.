@@ -321,3 +321,43 @@ def test_email_auth_results_absent_warns(owner_ws):
     account.save()
     assert preflight._check_channels_email_auth().status == PASS
     assert "channels_email_auth" in {r.name for r in preflight.check_channels()}
+
+
+def test_email_idle_reports_each_accounts_mode(owner_ws):
+    """Phase 20 D7: `channels_email_idle` reads state only -- IDLE, polled
+    by choice or because the server lacks IDLE (PASS), the early-failure
+    fallback (WARN with the closed code, never an address or a host)."""
+    from channels.models import ChannelAccount
+    from channels.tests.email_fakes import SETTINGS
+
+    _, workspace = owner_ws
+    assert preflight._check_channels_email_idle().status == PASS
+    account = ChannelAccount.objects.create(
+        workspace=workspace,
+        kind="email",
+        enabled=True,
+        pairing_mode="silent",
+        state={"email": dict(SETTINGS)},
+    )
+    row = preflight._check_channels_email_idle()
+    assert row.status == PASS and row.detail.endswith("=idle")
+    later = (timezone.now() + timedelta(hours=2)).isoformat()
+    account.state = {"email": dict(SETTINGS), "email_idle_unsupported_until": later}
+    account.save()
+    row = preflight._check_channels_email_idle()
+    assert row.status == PASS and "server has no IDLE, polling" in row.detail
+    account.state = {"email": {**SETTINGS, "idle": "off"}}
+    account.save()
+    row = preflight._check_channels_email_idle()
+    assert row.status == PASS and "idle off" in row.detail
+    account.state = {"email": dict(SETTINGS), "email_idle_backoff_until": later}
+    account.last_error = "idle_refused"
+    account.save()
+    row = preflight._check_channels_email_idle()
+    assert row.status == WARN and "email@" in row.detail and "=idle_refused" in row.detail
+    assert SETTINGS["address"] not in row.detail and SETTINGS["imap_host"] not in row.detail
+    past = (timezone.now() - timedelta(minutes=1)).isoformat()
+    account.state = {"email": dict(SETTINGS), "email_idle_backoff_until": past}
+    account.save()
+    assert preflight._check_channels_email_idle().status == PASS
+    assert "channels_email_idle" in {r.name for r in preflight.check_channels()}
