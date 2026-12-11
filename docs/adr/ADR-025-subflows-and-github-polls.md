@@ -137,6 +137,42 @@ it carries, never which effects any run has.**
    `issues: read`); Friday gains no secret, no native client and no
    conditional requests (headers are not visible through the server).
 
+   **As landed (decisions 4-5, branch 3 `feat/p21-github-polls`,
+   2026-12-11).** `ToolPolicy.reduce` / `classify_error`
+   (`connectors.manifest`; `validate_manifest` refuses `reduce` off a sync
+   read of an MCP manifest and `classify_error` on a write) are applied in
+   `connectors.reads.perform_read` right after the `isError` check
+   (`classified_error`, also used by the async-read worker; `reduced_result`
+   for every non-`as_data` call: `texts=()`, a reducer exception is
+   `tool_error`). Only `github_issues` and `github_pull_requests` declare
+   them (pinned by a test over every manifest). Their reducers
+   (`connectors.github.reduce_issues` / `reduce_pull_requests`) accept a
+   list or an object holding `issues` / `pull_requests` / `pullRequests` /
+   `items` / `nodes`, and fit 20 items to `CONNECTOR_RESULT_MAX_CHARS` by
+   titles → 60 and dropping labels; two last-resort cuts (titles → 30,
+   branch names dropped) and a cap of 80 characters on a reduced branch
+   name guarantee the fit for any input (not reachable with ordinary
+   titles). `orderBy`/`direction` (issues) and `sort`/`direction` (PRs) are
+   single-choice serializer fields with defaults, so every call carries
+   them; `manifests.github.list_poll_items` gives a list read
+   `poll_items` only when `newest_first_problems` finds the ordering
+   expressible in its pinned schema. `PollItems.created_field`
+   (`tools.registry`) enters `spec_fingerprint(poll=True)` only when set
+   (Phase 20 poll fingerprints pinned unchanged). In `flows.polling`:
+   `rate_limited` → `poll_rate_limited` (`DEFERRED_OUTCOMES`), the claim's
+   `until > now` deferral (`rate_limit_until`), the skew guard
+   (`_skip_reason`: `old` / `undated`; skipped digests are marked seen with
+   the same commit as the poll's other seen update, so a throttled start
+   marks nothing), `skipped_undated` in the `flow.poll` metadata only when
+   non-zero (earlier rows keep their exact shape), and `extract_items`'s
+   `poll_shape` for no structure without a cut. Preflight:
+   `connectors_github_polls` (no enabled binding is a WARN owner step like
+   `unchecked`), the `flows_polls` rate-limit WARN (a deferred flow is not
+   "late" before its next allowed poll), and the owner-gated
+   `--github-probe` row `github_probe` (joins the existing
+   `FRIDAY_OWNER_PROBE` prompt; not a model call, so it also runs with
+   `--no-model-calls`). No migration.
+
 ## Consequences
 - New `flows` fields (`FlowRun.parent_run`, `FlowRun.subflow`), trigger kind
   `subflow`, step kind `subflow`, module `flows.subflows`, endpoint

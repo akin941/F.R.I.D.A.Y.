@@ -170,9 +170,13 @@ may watch `approvals.decided` only with `decision=approved` or
   5..1440}`. The tool must be a flow read that its connector declares
   pollable (`not_pollable` otherwise): today `feed_items` (keyed by the
   item's link), `hn_front_page` / `hn_search` (story id), `todoist_tasks`
-  (task id) and `mail_search` (message id; metadata and snippet only).
-  `calendar_agenda` (no event id in its result) and the GitHub reads (no
-  reduced structure) are not pollable. Every argument is a literal (no
+  (task id) and `mail_search` (message id; metadata and snippet only);
+  since Phase 21 also `github_issues` / `github_pull_requests` (issue/PR
+  number; Friday-reduced titles and metadata, never a body — an item fires
+  when it first appears in the newest-`perPage` window, an older item that
+  slides in or one with no usable creation time is marked seen without
+  firing; `docs/mcp/github.md`). `calendar_agenda` (no event id in its
+  result) and the other GitHub reads are not pollable. Every argument is a literal (no
   `{{ }}` at all: `templates_not_allowed`) that the tool itself accepts
   (`invalid_arguments`); the tool appears on the approval screen like a
   `read` step's.
@@ -200,19 +204,29 @@ may watch `approvals.decided` only with `decision=approved` or
   baseline succeeds the page shows the last failure's code instead
   (`poll_failure` on `GET /api/v1/flows/<id>`). A reset pressed while a
   poll is reading waits for that poll to commit (§6).
-- **Outcomes** (`flow.poll` in the audit log only when a run starts or the
-  outcome changes): `baseline`, `no_new`, `started`, `poll_busy` (another
+- **Outcomes** (`flow.poll` in the audit log only when a run starts, the
+  outcome changes or — Phase 21 — undated items were skipped, counted as
+  `skipped_undated`): `baseline`, `no_new`, `started`, `poll_busy` (another
   poll of this flow was still running; it read nothing), `poll_truncated`
-  (the result was too long to keep its structure: lower the `limit` /
-  `max_results` argument), `poll_shape` (the result had no list or an item
-  without its key), `read_refused`, `read_unavailable`, `read_failed`,
+  (the result was cut because it was too long: lower the `limit` /
+  `max_results` argument), `poll_shape` (the result had no structure at all
+  — since Phase 21, formerly reported as `poll_truncated` — no list, or an
+  item without its key), `poll_rate_limited` (Phase 21: the provider asked
+  to wait — not a failure, see Rate), `read_refused`, `read_unavailable`, `read_failed`,
   `unattended_denied`, `not_pollable`, `allowlist_drift`, `not_approved`,
   `throttled`, `flow_disabled`, `trigger_changed`. Each poll's read is also
   its own `connector.read` row with request id `flowpoll:<flow id>`.
 - **Rate.** At most every 5 minutes, plus the connector's own rate limit and
   cache. After `FLOWS_POLL_FAILURE_BACKOFF` (10) failed polls in a row the
   interval doubles each time, up to 24 h, until a poll succeeds; preflight
-  warns from `FLOWS_POLL_FAILURE_WARN` (3).
+  warns from `FLOWS_POLL_FAILURE_WARN` (3). Since Phase 21 a read the
+  provider rate-limited (GitHub's rate-limit text, an HTTP connector's 429)
+  ends `poll_rate_limited`: it neither counts as a failure nor resets the
+  count, and the next poll waits until `last_polled_at +
+  FLOWS_POLL_RATE_LIMIT_BACKOFF_MINUTES` (60) — claimed once then, never
+  every tick; preflight `flows_polls` warns with the next allowed time. A
+  `read` step that meets a rate limit still ends `read_refused` and is
+  never retried.
 - **Isolation.** A poll runs in its own unattended context `flowpoll:<id>`
   that allows exactly that tool's read — no model call, no card, no other
   read or write (anything else is denied and recorded, source

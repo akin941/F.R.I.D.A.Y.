@@ -30,7 +30,9 @@ catalogue), each connector's twin in
 | `ntfy_publish` | gated write (personal) | one push notification to an ntfy.sh topic, after the owner approves the card |
 | `todoist_tasks`, `todoist_projects` / `todoist_add_task` | reads / gated write (personal, vault token) | the owner's Todoist tasks and projects; add one task after approval |
 | `notion_page`, `notion_page_text` / `notion_create_page` | reads / gated write (personal, vault secret) | pages shared with the owner's Notion integration; create a child page after approval |
+| `github_issues`, `github_pull_requests` (Phase 21) | reads (firm; `personal` for a `sensitive` repo), **pollable** | the newest issues / pull requests of a registered repository, reduced by Friday to number, title, state, author, labels, timestamps, comments (PRs: draft, base, head) — never a body or URL; poll trigger `{"kind": "poll", "tool": "github_issues", "args": {"owner": "…", "repo": "…", "perPage": 20}, "every_minutes": 5}` (`docs/mcp/github.md`) |
 | flow reads | approved flow versions | the reads above plus GitHub reads, `calendar_agenda`, `mail_search`, `ha_states` — unattended, every argument written literally in the flow |
+| poll sources | approved poll triggers | `feed_items`, `hn_front_page`, `hn_search`, `todoist_tasks`, `mail_search` (Phase 20) and `github_issues`, `github_pull_requests` (Phase 21) |
 | `connectors.tasks.purge_expired_trashed_credentials_task`, `..._feeds_task` | worker beat, daily | delete credentials/feeds trashed `TRASH_RETENTION_DAYS` ago |
 
 All catalogue connectors bind to the **personal** workspace only (v1).
