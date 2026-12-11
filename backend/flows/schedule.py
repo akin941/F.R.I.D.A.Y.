@@ -38,6 +38,12 @@ def trigger_problems(trigger: dict) -> list[tuple[str, str]]:
         if set(trigger) - {"kind"}:
             return [("trigger", "unknown_keys")]
         return []
+    if kind == "event":
+        # Phase 20 D3: the shape, the registered kind and its closed
+        # conditions; the workspace checks run in `services`.
+        from flows.triggers import event_shape_problems
+
+        return event_shape_problems(trigger)
     if kind != "schedule":
         return [("trigger.kind", "unknown_trigger")]
     keys = set(trigger) - {"kind"}

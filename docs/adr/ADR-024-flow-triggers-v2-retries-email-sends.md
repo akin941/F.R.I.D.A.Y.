@@ -77,6 +77,40 @@ one threat model: **untrusted data may steer *when* an approved flow runs and
    dropped at drain, and event runs are capped per flow per hour and per
    day. Event input is ids and closed tokens only and counts as derived
    data for pinning.
+
+   *As landed (`feat/p20-event-triggers`):* the trigger is
+   `{"kind": "event", "event", "subject", "condition"}`; the watchable kinds
+   are `tasks.completed`, `approvals.decided`,
+   `harness.implementation_finished`, `nodes.came_online` and
+   `flows.run_finished` (`flows.triggers.TRIGGER_EVENT_KINDS`). Shape,
+   registered kind and closed condition are checked by the schema
+   (`unknown_event`, `bad_condition`, `unknown_keys`); the subject
+   (`subject_invalid`, through the owning app's `for_actor()` callback),
+   `self_trigger` and `loop_shape` by `triggers.event_trigger_problems` at
+   `create_version` and again at approval (`preview_version(actor=...)`).
+   `Flow` gains `trigger_kind`, `trigger_event`, `trigger_subject`,
+   `trigger_condition` (indexes `(trigger_kind, enabled, next_run_at)` and
+   `(workspace, trigger_event)`; a data migration fills them), written only
+   by `triggers.sync_trigger` from the approve, retire, enable/disable,
+   trash and restore paths; the schedule claim advances `next_run_at` of
+   `trigger_kind="schedule"` rows only (a structural test pins the writers).
+   `FlowRun.trigger_depth` comes from the queue row and `flow.run_requested`
+   carries `depth`. `FlowStepRun.request_id` (indexed) is written by the
+   approval step -- also for a card withdrawn because the run was cancelled
+   while making it -- and the drain's `self_card` drop is
+   `FlowStepRun.objects.filter(request_id=..., run__flow_id=...).exists()`.
+   The drain (in `flows.tasks.tick`, after the schedules) drops with
+   `flow_disabled`, `not_approved`, `trigger_changed`, `self_card`,
+   `throttled` (hourly per flow, or the workspace's daily run cap) and
+   `daily_cap`; every drop is audited `flow.trigger_dropped` (flow, kind,
+   reason, depth). Settings `FLOWS_EVENT_MAX_DEPTH` 3,
+   `FLOWS_EVENT_FANOUT_MAX` 10, `FLOWS_EVENT_RUNS_PER_HOUR` 20,
+   `FLOWS_EVENT_RUNS_PER_DAY_PER_FLOW` 50, `FLOWS_TRIGGER_QUEUE_MAX` 200 (an
+   over-cap insert is skipped, `queue_full`, audited once per workspace per
+   day), `FLOWS_TRIGGER_DRAIN_PER_TICK` 50. `GET /api/v1/flows/event-kinds`
+   (owner, web) lists kinds, conditions, subjects and the loop-shape
+   conditions for the editor; preflight row `flows_triggers`. Error rows
+   are branch 3's.
 3. **The flows subscriber may insert (amends ADR-022 decision 4).** The
    flows trigger subscriber is the one `core.events` handler allowed, in its
    isolated, time-bounded dispatch, **one indexed SELECT** of matching flows
@@ -92,6 +126,29 @@ one threat model: **untrusted data may steer *when* an approved flow runs and
    terminal write itself (same transaction): **exactly once**, with an exact
    depth. The queue is workspace-scoped (`for_actor()`), and the tick claims
    rows with `skip_locked`, so a row starts at most one run.
+
+   *As landed (`feat/p20-event-triggers`):* `core.events` gains
+   `register_emit_context(provider)` and `Event.context` (a read-only
+   mapping, default empty); `emit` calls `capture_context()` at emit time
+   (keys are tokens, values `[a-z0-9_]{1,32}`, a duplicate key or a
+   non-mapping raises `EventInvalid` at the emit site); the module still
+   imports only the standard library and `django.db.transaction`. `flows`
+   registers `triggers.emit_context` (`{"flows_depth": "<n>"}` while
+   `triggers.current_run_depth` is set -- by `engine._execute` around the
+   whole execution of every run) and subscribes `triggers.on_event` to the
+   four non-flows kinds. `on_event` is one SELECT (matching on workspace,
+   kind, subject `""` or equal, condition in SQL; the workspace's pending
+   count as a subquery; `FLOWS_EVENT_FANOUT_MAX` rows) and one
+   `bulk_create(ignore_conflicts=True)` (`source_key` `event:<Event.id>`),
+   pinned by `django_assert_num_queries(2)`; a depth drop adds one
+   throttled audit row. The five terminal sites call
+   `triggers.run_terminal(run_id, status)`, which emits
+   `flows.run_finished` and calls `enqueue_for_terminal` (`run:<run id>`,
+   source flow excluded, depth = source + 1) in the same transaction. The
+   drain claims one row per transaction with `select_for_update(
+   skip_locked=True)` and calls `start_unattended_run(..., trigger_depth=)`
+   in it (outside any context). Processed rows are pruned after 7 days by
+   `flows.tasks.prune`.
 4. **Error flows (concretes ADR-019 decision 6).** The owner names, over
    the web, an error flow in the same workspace; it runs only from an
    approved version whose trigger is `error`, through the same queue, when

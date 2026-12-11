@@ -459,3 +459,75 @@ def test_validate_subject_requires_a_literal_true():
         assert events.validate_subject(KIND, None, None, "s1") is False
     finally:
         events.unregister_kind(KIND)
+
+
+# --- emit context (Phase 20 D3, ADR-024 decision 3) ------------------------
+
+
+@pytest.fixture
+def provider():
+    state = {"value": None}
+
+    def provide():
+        return {} if state["value"] is None else {"evtest_depth": state["value"]}
+
+    provide.state = state
+    events.register_emit_context(provide)
+    events.register_emit_context(provide)  # idempotent
+    yield provide
+    events.unregister_emit_context(provide)
+
+
+@pytest.mark.django_db
+def test_the_emit_context_is_captured_at_emit_not_at_dispatch(
+    kind, recorder, provider, django_capture_on_commit_callbacks
+):
+    events.subscribe(KIND, recorder)
+    with django_capture_on_commit_callbacks(execute=True):
+        with transaction.atomic():
+            provider.state["value"] = "2"
+            emitted = events.emit(KIND, workspace_id=WS_A, subject="s1", attrs={"status": "ok"})
+            provider.state["value"] = None  # changed before the commit
+    assert recorder.seen == [emitted]
+    assert dict(emitted.context) == {"evtest_depth": "2"}
+    with pytest.raises(TypeError):
+        emitted.context["evtest_depth"] = "0"
+    plain = events.emit(KIND, workspace_id=WS_A, subject="s1", attrs={"status": "ok"})
+    assert dict(plain.context) == {}
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        ["not", "a", "mapping"],
+        {"Bad-Key": "1"},
+        {"evtest_depth": "has space"},
+        {"evtest_depth": 2},
+        {"evtest_depth": "x" * 33},
+    ],
+)
+def test_a_provider_outside_the_contract_raises_at_the_emit_site(kind, value):
+    def bad():
+        return value
+
+    events.register_emit_context(bad)
+    try:
+        with pytest.raises(EventInvalid):
+            events.emit(KIND, workspace_id=WS_A, subject="s1", attrs={"status": "ok"})
+    finally:
+        events.unregister_emit_context(bad)
+
+
+def test_two_providers_cannot_claim_one_key(kind, provider):
+    def twin():
+        return {"evtest_depth": "1"}
+
+    provider.state["value"] = "1"
+    events.register_emit_context(twin)
+    try:
+        with pytest.raises(EventInvalid):
+            events.capture_context()
+    finally:
+        events.unregister_emit_context(twin)
+    with pytest.raises(EventInvalid):
+        events.register_emit_context("not callable")

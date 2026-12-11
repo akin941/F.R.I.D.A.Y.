@@ -1794,6 +1794,16 @@ FLOWS_WEBHOOK_PER_MINUTE = env.int("FLOWS_WEBHOOK_PER_MINUTE", default=30)
 # only) -- the longest single backoff and the total backoff of one run.
 FLOWS_RETRY_MAX_DELAY_S = env.int("FLOWS_RETRY_MAX_DELAY_S", default=30)
 FLOWS_RETRY_MAX_TOTAL_S = env.int("FLOWS_RETRY_MAX_TOTAL_S", default=60)
+# Phase 20 D3 (ADR-024 decisions 2-3): event triggers -- the deepest chain
+# of event-started runs, the flows one event may enqueue, event runs per
+# flow per hour and per day, pending queue rows per workspace and rows the
+# tick drains per minute.
+FLOWS_EVENT_MAX_DEPTH = env.int("FLOWS_EVENT_MAX_DEPTH", default=3)
+FLOWS_EVENT_FANOUT_MAX = env.int("FLOWS_EVENT_FANOUT_MAX", default=10)
+FLOWS_EVENT_RUNS_PER_HOUR = env.int("FLOWS_EVENT_RUNS_PER_HOUR", default=20)
+FLOWS_EVENT_RUNS_PER_DAY_PER_FLOW = env.int("FLOWS_EVENT_RUNS_PER_DAY_PER_FLOW", default=50)
+FLOWS_TRIGGER_QUEUE_MAX = env.int("FLOWS_TRIGGER_QUEUE_MAX", default=200)
+FLOWS_TRIGGER_DRAIN_PER_TICK = env.int("FLOWS_TRIGGER_DRAIN_PER_TICK", default=50)
 # The Fernet key (urlsafe base64, 32 bytes) that encrypts stored credentials
 # such as flow webhook secrets. Never in the database; back it up with the
 # age key. Empty = webhook secrets cannot be created.

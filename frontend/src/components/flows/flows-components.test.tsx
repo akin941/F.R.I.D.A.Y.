@@ -79,6 +79,12 @@ describe("describeTrigger", () => {
     expect(describeTrigger({ kind: "schedule", every_minutes: 15 })).toBe("Her 15 dakikada");
     expect(describeTrigger({ kind: "schedule", at: "09:00" })).toBe("Her gün 09:00");
     expect(describeTrigger({ kind: "schedule", at: "09:00", weekdays: [0, 2] })).toBe("Pzt, Çar 09:00");
+    expect(describeTrigger({ kind: "event", event: "nodes.came_online" })).toBe(
+      "Olay: Cihaz çevrimiçi oldu",
+    );
+    expect(
+      describeTrigger({ kind: "event", event: "flows.run_finished", condition: "status=failed" }),
+    ).toBe("Olay: Akış çalışması bitti (status=failed)");
   });
 });
 

@@ -14,6 +14,7 @@ through `for_actor()`; anything outside the actor's workspaces is a 404.
 - `POST /api/v1/flows/<id>/versions/<version_id>/approve`
   `{"sha256", "allowlist_hash"}` (ADR-019 decision 1)
 - `POST /api/v1/flows/<id>/versions/<version_id>/retire`
+- `GET /api/v1/flows/event-kinds[?workspace=]` (Phase 20 D3)
 - `GET /api/v1/flows/runs/<run_id>`
 - `POST /api/v1/flows/runs/<run_id>/cancel`
 - `POST | DELETE /api/v1/flows/<id>/webhook-secret` (branch 3)
@@ -146,6 +147,46 @@ class FlowDraftView(APIView):
         except services.FlowsError as exc:
             return _error(exc)
         return Response(result)
+
+
+class FlowEventKindsView(APIView):
+    """`GET /api/v1/flows/event-kinds?workspace=` (Phase 20 D3): what an
+    event trigger may name, for the editor -- each watchable kind with its
+    closed conditions and its current subject candidates in this workspace
+    (the owning app's callback, through `for_actor()`; ids and labels only).
+    `loop_shape_conditions` are the only conditions a flow with an
+    `approval` step may use (empty = any)."""
+
+    permission_classes = _PERMISSIONS
+
+    def get(self, request):
+        from core import events
+        from flows import triggers
+
+        workspace = _workspace(request)
+        if workspace is None:
+            return _not_found()
+        kinds = []
+        for name in triggers.TRIGGER_EVENT_KINDS:
+            kind = events.get_kind(name)
+            if kind is None:
+                continue
+            kinds.append(
+                {
+                    "name": name,
+                    "conditions": list(kind.conditions),
+                    "subjects": [
+                        {"id": subject, "label": label}
+                        for subject, label in events.list_subjects(name, workspace, request.user)
+                    ],
+                    "loop_shape_conditions": (
+                        sorted(triggers.OWNER_DECISIONS)
+                        if name == triggers.APPROVALS_DECIDED
+                        else []
+                    ),
+                }
+            )
+        return Response({"kinds": kinds})
 
 
 class FlowDetailView(APIView):

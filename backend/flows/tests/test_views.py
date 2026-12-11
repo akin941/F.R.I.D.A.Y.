@@ -79,6 +79,8 @@ ENDPOINTS = {
     "runs:post": lambda c, q, f: c.post(f"{BASE}/{f.pk}/runs", {}, format="json"),
     "delete": lambda c, q, f: c.delete(f"{BASE}/{f.pk}"),
     "trash": lambda c, q, f: c.get(f"{BASE}/trash{q}"),
+    # Phase 20 D3: the event-trigger editor listing.
+    "event-kinds": lambda c, q, f: c.get(f"{BASE}/event-kinds{q}"),
 }
 OK = {"create": 201, "versions:post": 201, "runs:post": 202, "delete": 204}
 

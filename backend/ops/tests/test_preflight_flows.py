@@ -80,6 +80,7 @@ def test_a_seeded_install_passes_ai_and_beat():
         "flows_credential_key",
         "flows_schedules",
         "flows_allowlists",
+        "flows_triggers",
         "flows_recent_runs",
     }
 
@@ -156,3 +157,52 @@ def test_read_only_and_no_flow_names(personal, owner):
     details = " ".join(r.detail for r in preflight.check_flows())
     assert SECRET_NAME not in details
     assert (FlowRun.objects.count(), ModelUsage.objects.count()) == before
+
+
+# --- Phase 20 D3: flows_triggers ---
+
+
+def _event(kind, subject=""):
+    return {"kind": "event", "event": kind, "subject": subject, "condition": ""}
+
+
+def test_triggers_pass_without_event_flows_and_with_a_live_subject(personal, owner):
+    assert _rows()["flows_triggers"].status == PASS
+    watched = _flow(personal, owner, {"kind": "manual"})
+    _flow(personal, owner, _event("flows.run_finished", str(watched.pk)))
+    row = _rows()["flows_triggers"]
+    assert row.status == PASS and "1 event-triggered" in row.detail
+
+
+def test_an_unregistered_kind_or_a_gone_subject_fails(personal, owner):
+    flow = _flow(personal, owner, _event("nodes.gone"))
+    row = _rows()["flows_triggers"]
+    assert row.status == FAIL and f"{str(flow.pk)[:8]} (unknown_event)" in row.detail
+    Flow.objects.filter(pk=flow.pk).update(enabled=False)
+    gone = _flow(
+        personal, owner, _event("flows.run_finished", "4b0f8a8e-0000-4000-8000-000000000000")
+    )
+    row = _rows()["flows_triggers"]
+    assert row.status == FAIL and f"{str(gone.pk)[:8]} (subject_invalid)" in row.detail
+
+
+def test_a_stale_queue_and_drops_warn(personal, owner):
+    from audit.models import AuditLog
+    from flows.models import FlowTriggerQueue
+
+    flow = _flow(personal, owner, _event("nodes.came_online"))
+    row = FlowTriggerQueue.objects.create(workspace=personal, flow=flow, source_key="event:x")
+    assert _rows()["flows_triggers"].status == PASS
+    FlowTriggerQueue.objects.filter(pk=row.pk).update(
+        created_at=timezone.now() - timedelta(minutes=6)
+    )
+    result = _rows()["flows_triggers"]
+    assert result.status == WARN and "tick behind: 1" in result.detail
+    FlowTriggerQueue.objects.all().delete()
+    for reason in ("depth", "depth", "throttled"):
+        AuditLog.objects.create(
+            action="flow.trigger_dropped", metadata={"flow": str(flow.pk), "reason": reason}
+        )
+    result = _rows()["flows_triggers"]
+    assert result.status == WARN and "depth=2, throttled=1" in result.detail
+    assert SECRET_NAME not in result.detail

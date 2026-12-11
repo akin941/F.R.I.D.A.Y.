@@ -38,8 +38,7 @@ from audit.unattended import DenialRecorder
 from core.channels import CHANNEL_FLOW, CHANNEL_SYSTEM, CHANNEL_WEB
 from core.context import request_id_var
 from core.unattended import UnattendedDenied, unattended_run
-from flows import templates
-from flows.event_kinds import emit_run_finished
+from flows import templates, triggers
 from flows.models import FlowRun, FlowStepRun
 from memory.ingestion.scrubber import scrub_text, scrub_value, truncate_scrubbed
 from tools import registry
@@ -273,6 +272,7 @@ class Engine:
         started=None,
         truncated=False,
         attempt=1,
+        request_id=None,
     ):
         duration = int((_monotonic() - started) * 1000) if started else 0
         size = _size(output) if output is not None else 0
@@ -293,6 +293,7 @@ class Engine:
             error_code=error,
             duration_ms=duration,
             attempt=attempt,
+            request_id=request_id,
         )
         self.state.position += 1
         if error == "limit_exceeded" and status == FlowStepRun.Status.FAILED:
@@ -411,6 +412,7 @@ class Engine:
         except Paused as paused:
             output = {"request_id": str(paused.request_id), "decision": "pending"}
             context["steps"][step["id"]] = output
+            # Phase 20 D3: the card's id, indexed (the drain's `self_card`).
             self._record(
                 step,
                 path,
@@ -418,6 +420,7 @@ class Engine:
                 output=output,
                 started=started,
                 attempt=attempt,
+                request_id=paused.request_id,
             )
             raise
         context["steps"][step["id"]] = output
@@ -600,8 +603,20 @@ class Engine:
             },
         )
         if not waiting:
-            # Cancelled while the card was being made: withdraw it.
-            revoke_request(approval_request=request, actor=None)
+            # Cancelled while the card was being made: withdraw it. The step
+            # row is written first, with the card's id, so the expiry this
+            # revoke emits is recognisable as this flow's own card.
+            try:
+                self._record(
+                    step,
+                    path,
+                    FlowStepRun.Status.FAILED,
+                    output={"request_id": str(request.pk), "decision": "withdrawn"},
+                    error="cancelled",
+                    request_id=request.pk,
+                )
+            finally:
+                revoke_request(approval_request=request, actor=None)
             raise RunCancelled()
         raise Paused(request.pk, self.top_index)
 
@@ -700,10 +715,9 @@ def _fail_before_start(run, code):
             waiting_request_id=None,
         )
         if failed:
-            # Phase 18 D5: once, only when this write ended the run.
-            emit_run_finished(
-                workspace_id=run.workspace_id, flow_id=run.flow_id, status=FlowRun.Status.FAILED
-            )
+            # Phase 18 D5 / Phase 20 D3: once, only when this write ended
+            # the run -- the event and the in-process trigger rows.
+            triggers.run_terminal(run.pk, FlowRun.Status.FAILED)
     run.refresh_from_db()
     return run
 
@@ -735,6 +749,17 @@ def redispatch_if_decided(run_id) -> bool:
 
 
 def _execute(run: FlowRun, *, unattended, allowed_tools=None, resume=None) -> FlowRun:
+    """Phase 20 D3: the run's trigger depth is the emit context of every
+    event emitted while it executes (`flows.triggers.current_run_depth`),
+    for every run, manual included."""
+    depth_token = triggers.current_run_depth.set(int(run.trigger_depth or 0))
+    try:
+        return _execute_run(run, unattended=unattended, allowed_tools=allowed_tools, resume=resume)
+    finally:
+        triggers.current_run_depth.reset(depth_token)
+
+
+def _execute_run(run: FlowRun, *, unattended, allowed_tools=None, resume=None) -> FlowRun:
     if resume is None:
         claimed = FlowRun.objects.filter(pk=run.pk, status=FlowRun.Status.QUEUED).update(
             status=FlowRun.Status.RUNNING, started_at=timezone.now()
@@ -815,7 +840,7 @@ def _execute(run: FlowRun, *, unattended, allowed_tools=None, resume=None) -> Fl
         if finished:
             # Phase 18 D5: an owner cancel already emitted for this run
             # (`services.cancel_run`); this write is excluded then.
-            emit_run_finished(workspace_id=run.workspace_id, flow_id=run.flow_id, status=status)
+            triggers.run_terminal(run.pk, status)
     FlowRun.objects.filter(pk=run.pk, status=FlowRun.Status.CANCELLED, finished_at=None).update(
         finished_at=timezone.now(), step_count=engine.state.executed if engine else 0, state={}
     )

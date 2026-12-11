@@ -44,7 +44,20 @@ Dispatch guarantees:
   subscription may name one workspace (only that workspace's events reach
   it), and a global subscriber must filter by `event.workspace_id` (the
   intents handler matches `workspace_id=event.workspace_id` in its one
-  query).
+  query). By contract a handler does bookkeeping writes only; the one
+  widening is the flows trigger subscriber (ADR-024 decision 3: one indexed
+  SELECT and one bulk INSERT of queue rows).
+
+Emit context (Phase 20 D3, ADR-024 decision 3): an app may register a
+provider with `register_emit_context`. `emit` calls every provider **at
+emit time** (in the emitter's thread, before the on-commit dispatch) and
+stores the merged result on the immutable `Event.context`, so a handler
+learns what was true when the change was made -- never what is true when
+the outermost transaction later commits. Providers return closed tokens
+only (`{token: token}`, never content), must not query and must not raise;
+a provider outside that contract is a programming error and raises
+`EventInvalid` at the emit site, like a bad attr. (`flows` registers one
+that reports the depth of the flow run executing in this context.)
 """
 
 import logging
@@ -70,6 +83,9 @@ _APP_RE = re.compile(r"^[a-z][a-z0-9_]{0,31}$")
 _TOKEN_RE = re.compile(r"^[a-z][a-z0-9_]{0,31}$")
 SUBJECT_RE = re.compile(r"^[A-Za-z0-9_.:-]{1,128}$")
 _WORKSPACE_RE = re.compile(r"^[A-Za-z0-9-]{1,64}$")
+# Emit-context values: short closed tokens (a digit may lead: a depth).
+_CONTEXT_VALUE_RE = re.compile(r"^[a-z0-9_]{1,32}$")
+MAX_CONTEXT_KEYS = 8
 # A subject label is short, plain, Friday-template or owner text (the
 # owning app builds it through `core.probes.safe_label`); the belt here is
 # the same shape `core.probes` refuses: markup, links, control characters.
@@ -96,6 +112,9 @@ class Event:
     attrs: Mapping[str, str]
     occurred_at: datetime
     id: str
+    # Closed tokens captured at emit time from the registered emit-context
+    # providers (read-only; empty when none applies).
+    context: Mapping[str, str] = field(default_factory=lambda: MappingProxyType({}))
 
     def matches(self, condition: str) -> bool:
         """`""` matches every event; `attr=value` matches when the event's
@@ -129,6 +148,8 @@ _KINDS: dict[str, EventKind] = {}
 # kind name -> [(handler, workspace_id or None)], in subscription order.
 _SUBSCRIBERS: dict[str, list[tuple[Callable[[Event], Any], str | None]]] = {}
 _CONFIG = {"handler_timeout_ms": DEFAULT_HANDLER_TIMEOUT_MS}
+# Emit-context providers, in registration order (`register_emit_context`).
+_EMIT_CONTEXT: list[Callable[[], Mapping[str, str] | None]] = []
 
 
 def configure(*, handler_timeout_ms: int) -> None:
@@ -227,6 +248,46 @@ def subscribers(name: str) -> list[Callable[[Event], Any]]:
     return [handler for handler, _ in _SUBSCRIBERS.get(name, [])]
 
 
+# --- emit context --------------------------------------------------------
+
+
+def register_emit_context(provider: Callable[[], Mapping[str, str] | None]) -> None:
+    """Register a provider called by every `emit`, at emit time. It returns
+    `{token: token}` (or nothing) -- closed tokens only, no content, no
+    query. Registering the same provider twice is a no-op."""
+    if not callable(provider):
+        raise EventInvalid("An emit-context provider must be callable.")
+    if provider not in _EMIT_CONTEXT:
+        _EMIT_CONTEXT.append(provider)
+
+
+def unregister_emit_context(provider: Callable) -> None:
+    """Test-only."""
+    while provider in _EMIT_CONTEXT:
+        _EMIT_CONTEXT.remove(provider)
+
+
+def capture_context() -> dict[str, str]:
+    """The merged emit context now (raises `EventInvalid` on a provider
+    outside the contract)."""
+    merged: dict[str, str] = {}
+    for provider in list(_EMIT_CONTEXT):
+        values = provider() or {}
+        if not isinstance(values, Mapping):
+            raise EventInvalid("An emit-context provider must return a mapping.")
+        for key, value in values.items():
+            if not isinstance(key, str) or not _TOKEN_RE.match(key):
+                raise EventInvalid(f"Emit-context key {key!r} is not a token.")
+            if not isinstance(value, str) or not _CONTEXT_VALUE_RE.match(value):
+                raise EventInvalid(f"Emit-context value for {key!r} is not a token.")
+            if key in merged:
+                raise EventInvalid(f"Emit-context key {key!r} is provided twice.")
+            merged[key] = value
+    if len(merged) > MAX_CONTEXT_KEYS:
+        raise EventInvalid("Too many emit-context keys.")
+    return merged
+
+
 # --- subjects ------------------------------------------------------------
 
 
@@ -292,8 +353,16 @@ def _workspace_key(workspace_id: Any) -> str:
     return key
 
 
-def build_event(name: str, *, workspace_id: Any, subject: Any, attrs: Mapping | None) -> Event:
-    """The checked, immutable event (raises `EventInvalid`)."""
+def build_event(
+    name: str,
+    *,
+    workspace_id: Any,
+    subject: Any,
+    attrs: Mapping | None,
+    context: Mapping[str, str] | None = None,
+) -> Event:
+    """The checked, immutable event (raises `EventInvalid`). `context` is
+    the emit context, already checked by `capture_context()`."""
     kind = _KINDS.get(name)
     if kind is None:
         raise EventInvalid(f"Event kind {name!r} is not registered.")
@@ -314,6 +383,7 @@ def build_event(name: str, *, workspace_id: Any, subject: Any, attrs: Mapping | 
         attrs=MappingProxyType(given),
         occurred_at=datetime.now(UTC),
         id=uuid.uuid4().hex,
+        context=MappingProxyType(dict(context or {})),
     )
 
 
@@ -322,8 +392,15 @@ def emit(name: str, *, workspace_id: Any, subject: Any, attrs: Mapping | None = 
     change. The event is checked now (a contract breach raises at the emit
     site) and dispatched once that transaction commits; on rollback nothing
     is dispatched. Outside any transaction (autocommit) the change is
-    already committed, so dispatch happens at once."""
-    event = build_event(name, workspace_id=workspace_id, subject=subject, attrs=attrs)
+    already committed, so dispatch happens at once. The emit context is
+    captured here, at emit time -- never at dispatch."""
+    event = build_event(
+        name,
+        workspace_id=workspace_id,
+        subject=subject,
+        attrs=attrs,
+        context=capture_context(),
+    )
     transaction.on_commit(lambda: dispatch(event))
     return event
 

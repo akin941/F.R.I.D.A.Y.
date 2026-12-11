@@ -76,6 +76,46 @@ the next future occurrence (no catch-up).
    no secret all get the same `401`; more than 30 calls a minute get `429`.
    The body reaches the run only as untrusted `input`.
 
+## 2b. Event trigger (Phase 20, ADR-024 decisions 2–3)
+
+A version whose trigger is `{"kind": "event", "event": "<kind>",
+"subject": "<id>" | "", "condition": "" | "<attr>=<value>"}` runs when that
+thing happens inside Friday: `tasks.completed`, `approvals.decided`
+(`decision=approved|rejected|expired`), `harness.implementation_finished`,
+`nodes.came_online` or `flows.run_finished` (`status=…`; subject = the
+watched flow). `GET /api/v1/flows/event-kinds?workspace=` lists the kinds,
+their conditions and the subject candidates for the editor. Refusals at
+save and approval: `unknown_event`, `bad_condition`, `subject_invalid`
+(the subject is gone or in another workspace), `self_trigger` (a flow
+cannot watch its own runs), `loop_shape` (a flow with an `approval` step
+may watch `approvals.decided` only with `decision=approved` or
+`decision=rejected`).
+
+- A matching event only adds a row to the trigger queue; the tick starts
+  the approved version within a minute (never inside another run). The run
+  input is `{"event": {"kind", "subject", "attrs", "occurred_at", "depth"}}`
+  — ids and closed tokens, never content — and is untrusted like any input.
+- **Depth.** A run started by an event caused by another run is that run's
+  depth + 1; a chain stops at `FLOWS_EVENT_MAX_DEPTH` (3): the fourth link
+  is not queued and `flow.trigger_dropped` (`reason=depth`) is audited at
+  most once per flow per hour. An owner action (a card decided on the web,
+  a task completed by a person) restarts a chain at 0.
+- A flow never fires on its own `flows.run_finished`, whatever its subject.
+  An expired card that the same flow created is dropped `self_card`.
+- **Caps.** `FLOWS_EVENT_RUNS_PER_HOUR` (20 per flow, `throttled`),
+  `FLOWS_EVENT_RUNS_PER_DAY_PER_FLOW` (50, `daily_cap`),
+  `FLOWS_EVENT_FANOUT_MAX` (10 flows per event), `FLOWS_TRIGGER_QUEUE_MAX`
+  (200 pending per workspace; more is skipped, `queue_full`),
+  `FLOWS_TRIGGER_DRAIN_PER_TICK` (50), and `FLOWS_RUNS_PER_DAY` as for
+  every run. Other drop codes: `flow_disabled`, `not_approved`,
+  `trigger_changed` (the approved version no longer watches this). Every
+  drop is audited `flow.trigger_dropped` (flow, kind, reason, depth).
+- **Delivery.** Events from other apps are delivered **at most once** (the
+  in-process dispatch after commit is lost if the process dies between the
+  commit and the dispatch). `flows.run_finished` rows are written by the
+  run's terminal write itself: exactly once. Processed queue rows are
+  pruned after 7 days.
+
 ## 3. Limits and settings
 
 `FLOWS_MAX_STEPS` 50, `FLOWS_FOREACH_MAX_ITEMS` 100,
@@ -84,7 +124,11 @@ the next future occurrence (no catch-up).
 `FLOWS_RUNS_PER_DAY` 200 (per workspace), `FLOWS_MAX_PENDING_CARDS` 5,
 `FLOWS_DRAFTS_PER_DAY` 20, `AI_BUDGET_FLOWS_MONTHLY_USD` 3 /
 `AI_BUDGET_FLOWS_DAILY_USD` 0.25 (the `flows` budget row is owner-editable
-in the admin after the first migration). All in `.env.example`.
+in the admin after the first migration); event triggers (§2b):
+`FLOWS_EVENT_MAX_DEPTH` 3, `FLOWS_EVENT_FANOUT_MAX` 10,
+`FLOWS_EVENT_RUNS_PER_HOUR` 20, `FLOWS_EVENT_RUNS_PER_DAY_PER_FLOW` 50,
+`FLOWS_TRIGGER_QUEUE_MAX` 200, `FLOWS_TRIGGER_DRAIN_PER_TICK` 50. All in
+`.env.example`.
 
 ## 4. Health — `manage.py preflight`
 
@@ -95,6 +139,7 @@ in the admin after the first migration). All in `.env.example`.
 | `flows_credential_key` | warn: no key and no stored secret (webhooks unavailable); fail: secrets stored but no key, a malformed key, or a stored secret the key cannot read (one log warning per unreadable secret) | set the key (the one that made the secrets, if you still have it); otherwise re-issue the listed flows' secrets |
 | `flows_schedules` | a scheduled flow has no next run, or it is > 10 min overdue | is `beat` running? turning the flow off and on recomputes it |
 | `flows_allowlists` | warn: the definition no longer matches its hash, or a tool changed since approval, so unattended runs refuse (`allowlist_drift`) | review and approve a new version |
+| `flows_triggers` | fail: an approved event trigger names a kind that is no longer registered, or a subject that no longer exists; warn: queue rows pending > 5 min (tick behind), or drops in the last 24 h by reason | approve a new version with a live subject; is `beat` running?; read `flow.trigger_dropped` in the audit log |
 | `flows_recent_runs` | warn: failures in the last 24 h by code, or runs queued/running past the timeout | open the run page; the tick fails stuck runs as `timeout` past twice the timeout |
 
 Details carry purposes, closed codes, counts and flow id prefixes — never a
@@ -134,9 +179,9 @@ its own `ModelUsage` row. `flow.run_finished` in the audit log carries
 - No connector is opted into the `flow` channel yet, so unattended runs
   cannot read real connectors; manual runs can (Phase 15 opts them in one
   by one).
-- Internal-event triggers, the error flow, subflows and the notices bridge
-  are not built (ADR-019 decisions 5–6 deferrals); step retries landed in
-  Phase 20 (§5).
+- The error flow, subflows and the notices bridge are not built (ADR-019
+  decisions 5–6 deferrals); step retries (§5) and internal-event triggers
+  (§2b) landed in Phase 20.
 - Deleting a flow (**Sil** on its page) moves it to the trash (ADR-009): it
   stops at once (off, no next run, live runs cancelled, a waiting card
   withdrawn) and disappears from every list, trigger and webhook. **Geri

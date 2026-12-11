@@ -23,14 +23,36 @@ export type RunStatus = "queued" | "running" | "waiting" | "succeeded" | "failed
 export type TriggerKind = "manual" | "schedule" | "webhook" | "event";
 export type StepStatus = "succeeded" | "failed" | "skipped";
 
-/** A version's trigger. Runs also carry `event` (a later trigger kind), so
- * `TriggerKind` is wider than `FlowTrigger["kind"]` on purpose. */
+/** A version's trigger (Phase 20 D3 adds `event`: a registered
+ * `core.events` kind, an optional subject id and an optional closed
+ * `attr=value` condition). */
 export interface FlowTrigger {
-  kind: "manual" | "schedule" | "webhook";
+  kind: "manual" | "schedule" | "webhook" | "event";
   every_minutes?: number;
   at?: string;
   weekdays?: number[];
+  event?: string;
+  subject?: string;
+  condition?: string;
 }
+
+/** One watchable event kind for the editor (`GET /api/flows/event-kinds`). */
+export interface EventKindOption {
+  name: string;
+  conditions: string[];
+  subjects: { id: string; label: string }[];
+  /** The only conditions a flow with an `approval` step may use (empty = any). */
+  loop_shape_conditions: string[];
+}
+
+/** Turkish names of the watchable event kinds. */
+export const EVENT_KIND_LABELS: Record<string, string> = {
+  "tasks.completed": "Görev tamamlandı",
+  "approvals.decided": "Onay kararı",
+  "harness.implementation_finished": "Uygulama işi bitti",
+  "nodes.came_online": "Cihaz çevrimiçi oldu",
+  "flows.run_finished": "Akış çalışması bitti",
+};
 
 export interface FlowSummary {
   id: string;
@@ -218,6 +240,10 @@ const WEEKDAYS = ["Pzt", "Sal", "Çar", "Per", "Cum", "Cmt", "Paz"];
 export function describeTrigger(trigger: FlowTrigger | null | undefined): string {
   if (!trigger || trigger.kind === "manual") return "Elle";
   if (trigger.kind === "webhook") return "Webhook";
+  if (trigger.kind === "event") {
+    const name = EVENT_KIND_LABELS[trigger.event ?? ""] ?? trigger.event ?? "?";
+    return trigger.condition ? `Olay: ${name} (${trigger.condition})` : `Olay: ${name}`;
+  }
   if (typeof trigger.every_minutes === "number") return `Her ${trigger.every_minutes} dakikada`;
   const days = trigger.weekdays ?? [0, 1, 2, 3, 4, 5, 6];
   const dayText = days.length === 7 ? "Her gün" : days.map((d) => WEEKDAYS[d] ?? String(d)).join(", ");
@@ -283,6 +309,10 @@ export function trashFlow(flowId: string): Promise<void> {
 
 export function fetchTrashedFlows(workspaceId: string): Promise<{ flows: FlowSummary[] }> {
   return apiGetJson(`/api/flows/trash?${ws(workspaceId)}`);
+}
+
+export function fetchEventKinds(workspaceId: string): Promise<{ kinds: EventKindOption[] }> {
+  return apiGetJson(`/api/flows/event-kinds?${ws(workspaceId)}`);
 }
 
 export function restoreFlow(flowId: string): Promise<FlowSummary> {

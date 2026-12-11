@@ -34,6 +34,15 @@ class Flow(WorkspaceScopedModel, TimestampedModel):
     # prune purges it TRASH_RETENTION_DAYS later. The default manager hides
     # trashed rows, so no list, trigger or webhook ever sees one.
     deleted_at = models.DateTimeField(null=True, blank=True, db_index=True)
+    # Phase 20 D3 (ADR-024 decision 2): the approved version's trigger,
+    # denormalised so the event subscriber and the claims match with one
+    # indexed query. Written only by `flows.triggers.sync_trigger` (and the
+    # schedule claim, which advances `next_run_at` of its own kind): all
+    # empty when the flow has no approved version, is off or is trashed.
+    trigger_kind = models.CharField(max_length=10, blank=True, default="")
+    trigger_event = models.CharField(max_length=80, blank=True, default="")
+    trigger_subject = models.CharField(max_length=128, blank=True, default="")
+    trigger_condition = models.CharField(max_length=80, blank=True, default="")
 
     objects = LiveWorkspaceScopedManager()
     all_objects = WorkspaceScopedManager()
@@ -41,7 +50,8 @@ class Flow(WorkspaceScopedModel, TimestampedModel):
     class Meta:
         indexes = [
             models.Index(fields=["workspace", "-created_at"]),
-            models.Index(fields=["enabled", "next_run_at"]),
+            models.Index(fields=["trigger_kind", "enabled", "next_run_at"]),
+            models.Index(fields=["workspace", "trigger_event"]),
         ]
 
 
@@ -155,6 +165,10 @@ class FlowRun(WorkspaceScopedModel, TimestampedModel):
     # counters); `waiting_request_id` the card it waits on.
     state = models.JSONField(default=dict, blank=True)
     waiting_request_id = models.UUIDField(null=True, blank=True, db_index=True)
+    # Phase 20 D3: how many event links led to this run (0 for manual,
+    # schedule and webhook runs; an event run is its source's depth + 1,
+    # never above FLOWS_EVENT_MAX_DEPTH).
+    trigger_depth = models.PositiveSmallIntegerField(default=0)
 
     class Meta:
         indexes = [
@@ -183,6 +197,52 @@ class FlowStepRun(TimestampedModel):
     output_truncated = models.BooleanField(default=False)
     error_code = models.CharField(max_length=32, blank=True, default="")
     duration_ms = models.PositiveIntegerField(default=0)
+    # Phase 20 D3: the card an `approval` step created (written with its
+    # output), so the trigger drain can tell "this flow's own card" with an
+    # indexed lookup (the `self_card` drop).
+    request_id = models.UUIDField(null=True, blank=True, db_index=True)
 
     class Meta:
         ordering = ["position"]
+
+
+class FlowTriggerQueue(WorkspaceScopedModel, TimestampedModel):
+    """Phase 20 D3 (ADR-024 decisions 2-3): one pending start of an
+    event-triggered flow. Written by the `core.events` subscriber (one bulk
+    insert) and by a run's terminal write (`flows.run_finished`, in its own
+    transaction); drained by the tick, which alone starts the run. Unique
+    `(flow, source_key)`: a redelivered event or a re-run terminal path
+    inserts nothing twice. `input` is ids and closed tokens only."""
+
+    class Kind(models.TextChoices):
+        EVENT = "event"
+
+    class Status(models.TextChoices):
+        PENDING = "pending"
+        STARTED = "started"
+        DROPPED = "dropped"
+
+    flow = models.ForeignKey(Flow, on_delete=models.CASCADE, related_name="trigger_rows")
+    kind = models.CharField(max_length=10, choices=Kind.choices, default=Kind.EVENT)
+    # `event:<Event.id>` (subscriber) or `run:<source run id>` (in-process).
+    source_key = models.CharField(max_length=80)
+    input = models.JSONField(default=dict, blank=True)
+    depth = models.PositiveSmallIntegerField(default=0)
+    status = models.CharField(max_length=10, choices=Status.choices, default=Status.PENDING)
+    drop_code = models.CharField(max_length=32, blank=True, default="")
+    run = models.OneToOneField(
+        FlowRun, on_delete=models.SET_NULL, null=True, blank=True, related_name="trigger_row"
+    )
+
+    objects = WorkspaceScopedManager()
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(
+                fields=["flow", "source_key"], name="flow_trigger_queue_source_unique"
+            )
+        ]
+        indexes = [
+            models.Index(fields=["status", "created_at"]),
+            models.Index(fields=["workspace", "status"]),
+        ]
