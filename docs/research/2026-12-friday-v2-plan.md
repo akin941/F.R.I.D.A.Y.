@@ -547,3 +547,18 @@ on the audit view.
   provider webhooks, Sent-folder copies, HTML mail and attachments. The
   two-week go/no-go, the heartbeat, pairing an email contact and every
   live server check are the owner's steps.
+- 2026-12-11: Phase 21 brief written
+  (`docs/prompts/phase-21-subflows-github/brief.md`, branch
+  `docs/p21-brief`), "Subflows and GitHub poll sources" (the owner's
+  choice): a top-level `subflow` step runs a pinned callee (trigger
+  `subflow`) as its own child run in its own unattended context, the
+  parent waiting on it like on a card -- no approval inheritance, one depth
+  cap of 3 shared with event links, shared step/output/time budgets, the
+  error flow fired once for the root; GitHub `list_issues` /
+  `list_pull_requests` as pollable reads over the existing MCP sidecar (new
+  items only, keyed by number, titles and metadata only, a Friday-owned
+  reducer, `poll_rate_limited` with a one-hour backoff, the PAT gaining
+  `issues: read` and staying in the sidecar); the flow list's error-flow
+  warning in one query. ADR-025 (Proposed) amends ADR-019, ADR-024 and
+  ADR-010. Next: `feat/p21-subflow-steps` and `feat/p21-github-polls` in
+  parallel.

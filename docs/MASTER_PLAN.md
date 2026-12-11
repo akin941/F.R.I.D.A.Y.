@@ -1010,6 +1010,8 @@ Learning loop v2, 19 Providers and media. Plan:
 `docs/prompts/phase-14-flows/brief.md`.
 Phase 20 (v2.1, the deferred flow/channel pieces; ADR-024 Proposed) brief:
 `docs/prompts/phase-20-flows-channels-v21/brief.md`.
+Phase 21 (subflows and GitHub poll sources; ADR-025 Proposed) brief:
+`docs/prompts/phase-21-subflows-github/brief.md`.
 
 ### Friday 3.0 phases (accepted 2026-11-20)
 
