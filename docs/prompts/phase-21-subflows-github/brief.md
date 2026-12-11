@@ -309,7 +309,11 @@ uv run lint-imports`.
   <workspace id>"))` **before** the flow row lock, and build the graph under
   it (an advisory key, not the workspace row: `start_unattended_run` locks
   workspace then flow, `approve_version` flow first, so the workspace row
-  would invite a lock-order deadlock). Test: two connections approving the
+  would invite a lock-order deadlock). `approve_version` today opens its
+  transaction with `Flow.objects.select_for_update()` (`services.py:273`–
+  `:274`); branch 1 **reorders** it so the advisory lock is the first
+  statement inside the `atomic()` block, before that row lock (same in
+  `create_version`). Test: two connections approving the
   two halves of a cycle (`transaction=True`, real Postgres) → exactly one
   succeeds, the other is refused `subflow_cycle`. The run-time chain check
   below stays the backstop.
@@ -366,8 +370,10 @@ uv run lint-imports`.
   allowlist>, nested: [...]}]` (recursively, at most 3 levels), so the owner
   sees every effect the tree can have before approving; the approval screen
   renders it (branch 2). The allowlist hash the owner echoes covers the
-  `subflow` entries (and therefore the callee pins), so a callee re-approved
-  between review and approve is a `conflict`.
+  `subflow` entries (and therefore the callee pins), so a callee approved
+  **with a changed definition or allowlist** between review and approve is
+  a `conflict` (an identical re-approval leaves the pin, and the hash,
+  unchanged).
 - **Drift.** `approval.drifted(stored)` also recomputes each `subflow`
   entry's fingerprint; a mismatch (the callee's approved version now has a
   **different definition** or a different stored allowlist, or it was
@@ -384,15 +390,36 @@ uv run lint-imports`.
   pin holds); the step fails `subflow_unavailable` at run time.
 - **Drift is transitive.** The pin covers the callee's definition and its
   stored allowlist, not the **live** specs of the callee's read tools or the
-  callee's own callees. So `drifted()` also runs, for each `subflow` entry,
-  the callee's own `verified_allowlist(<callee approved version>)`
-  recursively (≤ 3 levels; it already checks the callee's read-tool
-  fingerprints and, recursively, its `subflow` entries): a grandchild
-  re-approved with a new definition, or a read tool whose spec changed
-  under a callee, drifts every ancestor. Preflight `flows_subflows` runs the
-  same recursion. Test: a read tool's spec change under a grandchild makes
-  the root's start `allowlist_drift` and preflight FAIL naming the root and
-  the grandchild.
+  callee's own callees. So drift recurses — but **not** through
+  `engine.verified_allowlist`: that function refuses a disabled flow
+  (`flow_disabled`, `engine.py:668`), which would turn "callee disabled"
+  into drift of every ancestor (contradicting the rule above), and
+  `flows.approval` importing `flows.engine` would be a cycle (the engine
+  imports `approval`). Instead:
+  - `approval.drifted(stored, *, workspace_id)` gains the keyword (the
+    `subflow` entries name flow ids; the lookup is scoped
+    `flow__workspace_id=workspace_id, flow__deleted_at=None`). Both
+    existing callers already hold the version and pass
+    `version.flow.workspace_id`: `engine.verified_allowlist`
+    (`engine.py:675`) and preflight (`ops/preflight.py:4791`).
+  - New helper `approval._callee_drifted(entry, *, workspace_id, depth)`,
+    in `approval.py`, models imported inside the function (as
+    `verified_allowlist` already does): it loads the callee flow's
+    approved version and returns drift if there is none (retired, trashed,
+    purged), if `definition_sha256(definition) != version.sha256`, if
+    `"<sha256>:<allowlist_hash(stored)>"` differs from the entry's
+    fingerprint, if `effect_allowlist(definition, workspace_id=…)` differs
+    from the stored allowlist, or if `drifted(stored, workspace_id=…)` —
+    one level deeper, at most 3 — is true. It **never looks at
+    `flow.enabled`**: a disabled callee at any depth is not drift; its
+    caller's step fails `subflow_unavailable` at run time.
+  So a grandchild re-approved with a new definition, or a read tool whose
+  spec changed under a callee, drifts every ancestor. Preflight
+  `flows_subflows` runs the same helper. Tests: a read tool's spec change
+  under a grandchild makes the root's start `allowlist_drift` and preflight
+  FAIL naming the root and the grandchild; a **disabled** grandchild drifts
+  nothing (root and child start, preflight WARN only) and the child's
+  `subflow` step fails `subflow_unavailable`.
 - **No approval inheritance.** Approving a caller approves nothing in the
   callee: the callee version must already be approved by the owner, and its
   `approval` steps create their own cards in the child run, decided like any
@@ -470,6 +497,14 @@ uv run lint-imports`.
      "Return"). The existing reaper's `queued` cutoff (`2 ×
      FLOWS_RUN_TIMEOUT_S + 60`, `services.py:361`) is far beyond it, so a
      queued child is re-published long before it could be reaped.
+     **Republish is capped:** before publishing, the sweep sets
+     `subflow.republished_at` on the run with a conditional `UPDATE`
+     (`republished_at` absent or older than 5 minutes; the row count is the
+     claim), so a stuck child is re-published at most once per 5 minutes —
+     about twice before the reaper takes it — and two overlapping sweeps
+     publish once. The same marker (on the parent) caps `resume_parent`
+     republishes. Test: three sweeps a minute apart over a stuck `queued`
+     child → one publish; a fourth after 5 minutes → a second.
   `triggers.run_terminal` therefore gets **no** publishing hook; it only
   skips the trigger rows for a child (D5 "Error flows"). Owner web paths
   (`cancel_run`) and the tick have no context and may publish directly.
@@ -535,6 +570,21 @@ uv run lint-imports`.
   The child's `notify` messages stay on the child run (the `flows.notified`
   probe covers it like any unattended run); they are not copied to the
   parent.
+- **Resume claims refresh `started_at`.** Today the card-resume claim
+  (`engine.py:776`–`:781`) sets `running` but leaves `started_at` at the
+  first segment's start, and the reaper's `_stuck_filter` (`services.py:353`)
+  reaps `running` runs whose `started_at` is older than `2 ×
+  FLOWS_RUN_TIMEOUT_S + 60` (660 s by default): a run resumed after a long
+  card wait — or, now, a long child wait — can be reaped `timeout` in the
+  middle of a healthy segment (a pre-existing bug that subflows make
+  common). Every resume claim (the card claim and the new `resume_parent`
+  claim) also sets `started_at=now` in the same `UPDATE`; `started_at` thus
+  means "current segment started", which is what the reaper and the
+  per-segment deadline already assume. The run's first start stays
+  readable from the `flow.run_requested` audit row and `created_at`. Test
+  (branch 1): a run resumed 20 minutes after it parked (fake clock), still
+  `running` 5 minutes into the resumed segment, is not reaped; one whose
+  resumed segment is really stuck past the cutoff is.
 - **Return.** `resume_parent(child_id)` is published by the child's task
   after the engine returned (or by the tick's sweep, above). The sweep,
   `redispatch_if_child_done(parent_id)`, handles a **missing** child (purged
@@ -757,9 +807,16 @@ uv run lint-imports`.
     `created_field` guard stops it: `flows.polling` marks an unseen item
     whose `created_at` is earlier than `baselined_at −
     FLOWS_POLL_CREATED_SKEW_S` (300 s, for clock skew between GitHub and
-    Friday) as **seen without firing**. Polls of tools without
-    `created_field` — every Phase 20 source — are unchanged. No migration:
-    `baselined_at` exists (`FlowPollState`, `models.py:280`).
+    Friday) as **seen without firing**. An unseen item whose
+    `created_field` is **empty or unparseable** (the reducer emits `""` for
+    a value failing its strict ISO-8601 regex) fails closed the same way:
+    marked seen, not fired, and counted: `_finish` (`polling.py:392`) gains
+    `skipped_undated` (an int, default 0) in the `flow.poll` audit
+    metadata, and a non-zero count makes that poll write its audit row even
+    when no run started and the outcome did not change (a count only, no
+    item text). Polls of tools without `created_field` — every Phase 20
+    source — are unchanged. No migration: `baselined_at` exists
+    (`FlowPollState`, `models.py:280`).
   - **Overflow.** More than `perPage` new items between two polls: the
     oldest of them never enter the window and are never seen (documented;
     the owner picks `perPage` 20 and a short interval for a busy repo). An
@@ -793,12 +850,14 @@ uv run lint-imports`.
     not a broken source), nor does it reset `failures`. `run_due_polls`
     (`polling.py:179`, which already reads the state per due flow) also
     reads `last_outcome` and `last_polled_at`: when the last outcome is
-    `poll_rate_limited`, the claim sets `next_run_at = max(next_poll(...),
-    last_polled_at + FLOWS_POLL_RATE_LIMIT_BACKOFF_MINUTES)` (60; GitHub's
-    primary window is one hour) and dispatches nothing if that is in the
-    future. A **stale** `poll_rate_limited` (last poll more than 60 min ago)
-    therefore polls normally on the next claim — it never re-claims every
-    tick and never waits twice. The claim stays the only writer of
+    `poll_rate_limited`, let `until = last_polled_at +
+    FLOWS_POLL_RATE_LIMIT_BACKOFF_MINUTES` (60; GitHub's primary window is
+    one hour). **If `until > now`**, the claim defers: it sets
+    `next_run_at = until` and dispatches nothing. **Otherwise** (a stale
+    `poll_rate_limited`) the claim proceeds exactly as today —
+    `next_run_at = next_poll(...)` and the poll is dispatched. A
+    rate-limited flow is thus re-claimed once, at `until`, never every
+    tick, and never waits twice. The claim stays the only writer of
     `next_run_at` besides `sync_trigger` (the structural writer test is
     unchanged). This applies to every pollable read whose connector reports
     `rate_limited` (the HTTP bridges' 429 included) — a small, safer change
@@ -974,8 +1033,11 @@ in separate sections: `config/settings/base.py`, `.env.example`,
 `ops/preflight.py` and `docs/adr/ADR-025-subflows-and-github-polls.md`
 (each adds its own "As landed" notes) — plus `flows/approval.py`, where
 branch 1 edits `effect_allowlist`/`drifted` and branch 3 only the `poll`
-branch of `spec_fingerprint`. Whichever merges second rebases (no semantic
-overlap).
+branch of `spec_fingerprint`. Branch 3's `spec_fingerprint` /
+`created_field` tests live in **their own file**,
+`flows/tests/test_poll_created_field.py`, not in `test_approval.py` (which
+branch 1 edits), so the two branches never conflict in a test file.
+Whichever merges second rebases (no semantic overlap).
 Branch 2 is frontend-only and starts after branch 1's API is merged (it may
 be drafted against the API contract in D6 with mocked fetches, but merges
 after 1). Branch 4 is last.
@@ -1017,9 +1079,12 @@ Acceptance (each a test):
   `sha256:allowlist_hash`; approving a callee version with a **changed
   definition** makes the caller's next start `allowlist_drift` (an
   identical re-approval does not — pinned); a read-tool spec change under a
-  grandchild drifts the root (transitive); disabling the callee makes the step fail
-  `subflow_unavailable` without drift; the review hash changes when the
-  callee is re-approved between review and approve (`conflict`).
+  grandchild drifts the root (transitive); disabling the callee makes the
+  step fail `subflow_unavailable` without drift; **a disabled grandchild
+  drifts nothing** — the root and the child start, `flows_subflows` does
+  not FAIL, and the child's step fails `subflow_unavailable`; the review
+  hash changes when the callee is approved with a changed definition or
+  allowlist between review and approve (`conflict`).
 - Context: inside an unattended parent, `start_child` is allowed only for
   the pinned callee (`("subflow", id)` pair); a forged call to another flow
   id is denied and recorded (source `flows.run`); the parent's context
@@ -1114,7 +1179,7 @@ Scope: `ToolPolicy.reduce` and `ToolPolicy.classify_error` (fields,
 two tools with recorded fixtures; `tools.registry.PollItems.created_field`
 (+ its `spec_fingerprint` material only when set); `flows/polling.py`
 (`rate_limited` → `poll_rate_limited` in `DEFERRED_OUTCOMES`; the claim's
-`max(...)` deferral; the `created_field` skew guard; `extract_items`: no
+`until > now` deferral; the `created_field` skew guard; `extract_items`: no
 structure and not truncated → `poll_shape`, with the Phase 20 test at
 `flows/tests/test_poll_triggers.py:335` updated); settings; preflight
 `connectors_github_polls`, the `flows_polls` WARN and `--github-probe`;
@@ -1152,7 +1217,9 @@ Acceptance (each a test; fake server and `httpx.MockTransport` only):
   window → no run, 10 is marked seen; issue 31 (created after) → one run
   with 31 only. **Overflow:** 25 new issues between two polls → one run
   with the newest 20 (in `FLOWS_POLL_MAX_ITEMS`), the other 5 never fire
-  (pinned as the documented behaviour). Phase 20 sources (no
+  (pinned as the documented behaviour). **Undated:** a new issue whose
+  `created_at` is missing or malformed → no run, marked seen (it never
+  fires later either), `skipped_undated: 1` in that poll's `flow.poll` audit row. Phase 20 sources (no
   `created_field`) keep their old behaviour (pinned).
 - Rate limits: an `isError` result with GitHub's rate-limit text →
   `ReadToolError("rate_limited")` → poll outcome `poll_rate_limited`

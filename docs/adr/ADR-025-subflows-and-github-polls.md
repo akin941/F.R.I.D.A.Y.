@@ -63,8 +63,11 @@ it carries, never which effects any run has.**
    re-approval is bottom-up. The pin is content-addressed: re-approving a
    byte-identical callee is not drift. Drift is **transitive**: the
    caller's drift check also verifies each callee's own allowlist
-   recursively, so a changed read-tool spec or a re-approved grandchild
-   drifts every ancestor.
+   recursively (a helper in `flows.approval` that checks status, sha256,
+   allowlist equality and read-tool fingerprints, but **not** whether the
+   callee is enabled), so a changed read-tool spec or a re-approved
+   grandchild drifts every ancestor, while a disabled callee at any depth
+   drifts nothing and only fails its call step `subflow_unavailable`.
    **No approval is inherited:** a caller's approval approves nothing in a
    callee (whose version the owner approved separately) and a callee's
    `approval` steps create their own cards, decided on the web like any
@@ -89,7 +92,10 @@ it carries, never which effects any run has.**
    card inside it) cancels the parent (`subflow_cancelled`), and only the
    root fires its error flow, once, with the deepest child's code carried up
    level by level. A child's `step_count` is cumulative over the tree (the
-   counter is shared). The `subflow` step is never retried. Cancelling a
+   counter is shared). The `subflow` step is never retried. Every resume claim (card or child) refreshes
+   `started_at`, so the stuck-run reaper measures the current segment, not
+   the wait; the tick's republish of a stuck child or a lost resume is
+   capped at once per 5 minutes per run. Cancelling a
    parent cancels the parent first, then its child, and withdraws the
    child's card.
 4. **MCP reads may declare a Friday-owned reducer and error classifier
@@ -122,8 +128,10 @@ it carries, never which effects any run has.**
    item fires when it **first becomes visible in the newest-N window** and
    its number is unseen; a seen number never fires again, whatever is
    edited. An unseen item created before the baseline (minus a 300 s skew)
-   that slides into the window is marked seen without firing; more than N
-   arrivals between two polls are partly never seen (documented). The repository allowlist is the workspace's registered
+   that slides into the window is marked seen without firing, and so is an
+   unseen item with an empty or unparseable creation time (fail closed,
+   counted in the poll's audit row); more than N arrivals between two polls
+   are partly never seen (documented). The repository allowlist is the workspace's registered
    `HarnessRepo`s (the existing scope check, before any network call); the
    arguments are literal. The PAT stays in the sidecar (now with
    `issues: read`); Friday gains no secret, no native client and no
