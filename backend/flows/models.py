@@ -43,6 +43,13 @@ class Flow(WorkspaceScopedModel, TimestampedModel):
     trigger_event = models.CharField(max_length=80, blank=True, default="")
     trigger_subject = models.CharField(max_length=128, blank=True, default="")
     trigger_condition = models.CharField(max_length=80, blank=True, default="")
+    # Phase 20 D4 (ADR-024 decision 4): the owner's error flow -- a flow of
+    # the same workspace whose approved version has the `error` trigger,
+    # fired when an unattended run of this flow ends `failed`. Set only by
+    # `services.update_flow` (owner, web); a purged target clears it.
+    error_flow = models.ForeignKey(
+        "self", on_delete=models.SET_NULL, null=True, blank=True, related_name="+"
+    )
 
     objects = LiveWorkspaceScopedManager()
     all_objects = WorkspaceScopedManager()
@@ -142,6 +149,8 @@ class FlowRun(WorkspaceScopedModel, TimestampedModel):
         SCHEDULE = "schedule"
         WEBHOOK = "webhook"
         EVENT = "event"
+        # Phase 20 D4: fired by another flow's unattended failure.
+        ERROR = "error"
 
     ATTENDED_TRIGGERS = frozenset({TriggerKind.MANUAL})
 
@@ -167,7 +176,8 @@ class FlowRun(WorkspaceScopedModel, TimestampedModel):
     waiting_request_id = models.UUIDField(null=True, blank=True, db_index=True)
     # Phase 20 D3: how many event links led to this run (0 for manual,
     # schedule and webhook runs; an event run is its source's depth + 1,
-    # never above FLOWS_EVENT_MAX_DEPTH).
+    # never above FLOWS_EVENT_MAX_DEPTH; an error run may be one above it,
+    # since error rows are exempt from the depth cap and never chain).
     trigger_depth = models.PositiveSmallIntegerField(default=0)
 
     class Meta:
@@ -207,15 +217,18 @@ class FlowStepRun(TimestampedModel):
 
 
 class FlowTriggerQueue(WorkspaceScopedModel, TimestampedModel):
-    """Phase 20 D3 (ADR-024 decisions 2-3): one pending start of an
-    event-triggered flow. Written by the `core.events` subscriber (one bulk
-    insert) and by a run's terminal write (`flows.run_finished`, in its own
-    transaction); drained by the tick, which alone starts the run. Unique
-    `(flow, source_key)`: a redelivered event or a re-run terminal path
-    inserts nothing twice. `input` is ids and closed tokens only."""
+    """Phase 20 D3/D4 (ADR-024 decisions 2-4): one pending start of an
+    event-triggered flow or of an error flow. Written by the `core.events`
+    subscriber (one bulk insert) and by a run's terminal write
+    (`flows.run_finished` and error rows, in its own transaction); drained
+    by the tick, which alone starts the run. Unique `(flow, source_key)`:
+    a redelivered event or a re-run terminal path inserts nothing twice.
+    `input` is ids and closed tokens only."""
 
     class Kind(models.TextChoices):
         EVENT = "event"
+        # Phase 20 D4: an error flow's start (`error:<failed run id>`).
+        ERROR = "error"
 
     class Status(models.TextChoices):
         PENDING = "pending"
@@ -224,7 +237,8 @@ class FlowTriggerQueue(WorkspaceScopedModel, TimestampedModel):
 
     flow = models.ForeignKey(Flow, on_delete=models.CASCADE, related_name="trigger_rows")
     kind = models.CharField(max_length=10, choices=Kind.choices, default=Kind.EVENT)
-    # `event:<Event.id>` (subscriber) or `run:<source run id>` (in-process).
+    # `event:<Event.id>` (subscriber), `run:<source run id>` (in-process
+    # `flows.run_finished`) or `error:<failed run id>` (an error flow).
     source_key = models.CharField(max_length=80)
     input = models.JSONField(default=dict, blank=True)
     depth = models.PositiveSmallIntegerField(default=0)

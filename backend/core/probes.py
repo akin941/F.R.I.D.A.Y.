@@ -51,6 +51,9 @@ DIGEST_SECTIONS = (
     "skills",
     # Phase 18 D6: standing intents that fired ("tell me when X happens").
     "intents",
+    # Phase 20 D4: unattended flow runs that left messages (the notices
+    # bridge, `flows.notified`).
+    "flows",
 )
 
 # D5: the closed set of notice/item links. `<id>` is an opaque id.
@@ -73,6 +76,9 @@ LINK_PATTERNS = (
     # Phase 18 D6/D7: the learning timeline and one standing intent on it.
     re.compile(r"^/journey$"),
     re.compile(rf"^/journey/{_ID}$"),
+    # Phase 20 D4: the flows list and one run (`flows.notified`).
+    re.compile(r"^/flows$"),
+    re.compile(rf"^/flows/runs/{_ID}$"),
 )
 
 MAX_ITEMS = 5

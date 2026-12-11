@@ -71,6 +71,10 @@ ENDPOINTS = {
     "create": lambda c, q, f: c.post(f"{BASE}{q}", {"name": "N"}, format="json"),
     "detail": lambda c, q, f: c.get(f"{BASE}/{f.pk}"),
     "patch": lambda c, q, f: c.patch(f"{BASE}/{f.pk}", {"name": "M"}, format="json"),
+    # Phase 20 D4: the error-flow setting on the same PATCH.
+    "patch:error_flow": lambda c, q, f: c.patch(
+        f"{BASE}/{f.pk}", {"error_flow": None}, format="json"
+    ),
     "versions:get": lambda c, q, f: c.get(f"{BASE}/{f.pk}/versions"),
     "versions:post": lambda c, q, f: c.post(
         f"{BASE}/{f.pk}/versions", {"definition": DEFINITION}, format="json"

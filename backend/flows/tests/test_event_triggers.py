@@ -336,7 +336,10 @@ def test_fan_out_and_queue_caps(owner, workspace, settings):
     triggers.on_event(make_event(workspace))
     assert FlowTriggerQueue.objects.count() == 4
     drops = AuditLog.objects.filter(action="flow.trigger_dropped")
-    assert {d.metadata["reason"] for d in drops} == {"queue_full"}
+    assert {d.metadata["reason"] for d in drops} == {"queue_full", "fanout"}
+    # Phase 20 branch 3: the fan-out cut is never silent, and audited once
+    # per workspace, kind and hour (three cut events, one row).
+    assert drops.filter(metadata__reason="fanout").count() == 1
 
 
 def test_the_subscriber_takes_the_depth_from_the_event_and_drops_past_three(owner, workspace):
@@ -648,12 +651,17 @@ def test_the_hourly_and_daily_caps_hold_for_a_flapping_node(owner, workspace, se
     for _ in range(5):
         triggers.on_event(make_event(workspace))
     assert triggers.drain() == 3
-    assert dropped("throttled") == 2
+    codes = FlowTriggerQueue.objects.filter(status="dropped").values_list("drop_code", flat=True)
+    assert list(codes) == ["throttled", "throttled"]
+    # Phase 20 branch 3: a cap drop is audited once per flow, code and hour
+    # (a flapping source must not write an audit row per drop).
+    assert dropped("throttled") == 1
     FlowRun.objects.filter(flow=flow).update(created_at=timezone.now() - timedelta(hours=2))
     for _ in range(3):
         triggers.on_event(make_event(workspace))
     assert triggers.drain() == 1
-    assert dropped("daily_cap") == 2
+    assert list(codes.filter(drop_code="daily_cap")) == ["daily_cap", "daily_cap"]
+    assert dropped("daily_cap") == 1
     assert FlowRun.objects.filter(flow=flow).count() == 4
 
 

@@ -4912,11 +4912,48 @@ def _check_flows_triggers(approved, now):
     )
 
 
+def _check_flows_error_flows():
+    """Phase 20 D4 (ADR-024 decision 4): the notices bridge probe
+    `flows.notified` is registered (`fail`: unattended runs' messages never
+    reach the owner); each live flow's error flow is live, enabled and has
+    an approved `error`-trigger version (`warn`: its failures are dropped
+    `not_error_flow` / `flow_disabled`). Flow id prefixes and closed codes
+    only."""
+    from core import probes
+    from flows.models import Flow
+    from flows.services import error_flow_warning
+
+    if probes.get_probe("flows.notified") is None:
+        return CheckResult(
+            "flows_error_flows",
+            FAIL,
+            "the flows.notified probe is not registered (flow notices never reach the owner)",
+        )
+    watched = list(Flow.objects.filter(error_flow__isnull=False).order_by("created_at"))
+    broken = []
+    for flow in watched:
+        warning = error_flow_warning(flow)
+        if warning:
+            broken.append(f"{_flow_label(flow)} -> flow:{str(flow.error_flow_id)[:8]} ({warning})")
+    if broken:
+        return CheckResult(
+            "flows_error_flows",
+            WARN,
+            "error flow(s) that would not run (approve an error-trigger version, turn it on): "
+            + ", ".join(broken),
+        )
+    return CheckResult(
+        "flows_error_flows",
+        PASS,
+        f"{len(watched)} flow(s) with an error flow; flows.notified registered",
+    )
+
+
 def check_flows():
     """Phase 14 (ADR-019), read-only (no model call, no run started, nothing
     written): `flows_ai`, `flows_beat`, `flows_credential_key`,
-    `flows_schedules`, `flows_allowlists`, `flows_triggers` (Phase 20) and
-    `flows_recent_runs`. Details
+    `flows_schedules`, `flows_allowlists`, `flows_triggers`,
+    `flows_error_flows` (Phase 20) and `flows_recent_runs`. Details
     carry purposes, closed codes, counts and flow id prefixes -- never a
     flow name, definition, input or output."""
     from django.utils import timezone
@@ -4944,6 +4981,7 @@ def check_flows():
             _guarded("flows_allowlists", lambda: _check_flows_allowlists(approved)),
             _guarded("flows_triggers", lambda: _check_flows_triggers(approved, now)),
         ]
+    rows.append(_guarded("flows_error_flows", _check_flows_error_flows))
     rows.append(_guarded("flows_recent_runs", lambda: _check_flows_recent_runs(now)))
     return rows
 

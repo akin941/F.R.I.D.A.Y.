@@ -16,7 +16,7 @@ from flows import templates
 
 SCHEMA_VERSION = 1
 STEP_ID_RE = re.compile(r"^[a-z][a-z0-9_]{0,31}$")
-TRIGGER_KINDS = frozenset({"manual", "schedule", "webhook", "event"})
+TRIGGER_KINDS = frozenset({"manual", "schedule", "webhook", "event", "error"})
 STEP_KINDS = frozenset({"read", "transform", "foreach", "notify", "llm", "approval"})
 MAX_INSTRUCTION_CHARS = 2000
 LLM_MAX_TOKENS = 800
