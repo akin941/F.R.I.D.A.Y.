@@ -43,7 +43,15 @@ from typing import Any
 from rest_framework import serializers
 
 from core.channels import CHANNEL_FLOW
-from tools.registry import DATA_CLASSES, READ_CHANNELS, READ_MODE_ASYNC, READ_MODE_SYNC, READ_MODES
+from tools.registry import (
+    DATA_CLASSES,
+    READ_CHANNELS,
+    READ_MODE_ASYNC,
+    READ_MODE_SYNC,
+    READ_MODES,
+    PollItems,
+    poll_items_problems,
+)
 
 KIND_MCP = "mcp"
 KIND_NATIVE = "native"
@@ -160,6 +168,11 @@ class ToolPolicy:
     accepts_context: bool = False
     context_check: Callable[[Any, Any, dict, Any], None] | None = None
     remember: Callable[[Any, Any, Any, Any], None] | None = None
+    # Phase 20 D5 (ADR-024 decision 5): a flow read a poll trigger may watch
+    # -- the list in the reduced result, the item key and the largest list
+    # the read returns (`tools.registry.PollItems`). Only on a `flow_read`
+    # sync read; a reviewed commit, never the owner's choice.
+    poll_items: PollItems | None = None
 
     @property
     def display_label(self):
@@ -309,6 +322,8 @@ def _validate_tool(manifest, policy):
             )
         if CHANNEL_FLOW not in READ_CHANNELS[manifest.data_class]:
             raise ValueError(f"{where}: the {manifest.data_class} class has no flow channel.")
+    if policy.poll_items is not None:
+        _validate_poll_items(where, policy)
     if policy.draft_arguments and policy.kind != TOOL_WRITE:
         raise ValueError(f"{where}: draft arguments apply to writes only.")
     if policy.annotate is not None and (
@@ -327,6 +342,27 @@ def _validate_tool(manifest, policy):
         raise ValueError(f"{where}: {policy.timeout_setting!r} is not a settings name.")
     if policy.label and (len(policy.label) > 60 or not policy.label.strip()):
         raise ValueError(f"{where}: a label is 1-60 characters.")
+
+
+def _validate_poll_items(where, policy):
+    """Phase 20 D5: `poll_items` only on a `flow_read` sync read, well
+    formed, and its `max_items` equal to the serializer's limit maximum (so
+    the seen set's 10x bound is measured against the read's real window)."""
+    if not policy.flow_read or policy.kind != TOOL_READ or policy.mode != READ_MODE_SYNC:
+        raise ValueError(f"{where}: poll_items needs a flow_read sync read.")
+    problems = poll_items_problems(policy.poll_items)
+    if problems:
+        raise ValueError(f"{where}: {'; '.join(problems)}.")
+    limit_arg = policy.poll_items.limit_arg
+    if limit_arg:
+        field = policy.argument_serializer().fields.get(limit_arg)
+        if not isinstance(field, serializers.IntegerField) or field.max_value is None:
+            raise ValueError(f"{where}: poll_items.limit_arg {limit_arg!r} is no bounded integer.")
+        if field.max_value != policy.poll_items.max_items:
+            raise ValueError(
+                f"{where}: poll_items.max_items {policy.poll_items.max_items} is not the "
+                f"serializer's {limit_arg} maximum {field.max_value}."
+            )
 
 
 _MANIFESTS: dict[str, ConnectorManifest] = {}

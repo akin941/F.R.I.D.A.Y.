@@ -68,6 +68,57 @@ def test_the_manifest_refuses_a_flow_write_an_async_flow_read_and_a_manifest_wid
     assert isinstance(read, ToolPolicy) and read.flow_read
 
 
+POLLABLE = {
+    "feed_items": ("items", "link", 20),
+    "hn_front_page": ("stories", "id", 30),
+    "hn_search": ("stories", "id", 30),
+    "todoist_tasks": ("tasks", "id", 50),
+    "mail_search": ("messages", "id", 20),
+}
+
+
+def test_exactly_the_first_opt_ins_are_pollable():
+    """Phase 20 D5: poll sources are declared by reviewed connector code.
+    `calendar_agenda` (no event id in its projection) and the GitHub reads
+    (JSON-in-text, no reduced structure) are left out."""
+    from tools.registry import list_read_tool_names
+
+    declared = {
+        name: (spec.poll_items.list_path, spec.poll_items.key, spec.poll_items.max_items)
+        for name in list_read_tool_names()
+        if (spec := get_read_tool(name)).poll_items is not None
+    }
+    assert declared == POLLABLE
+    for name in POLLABLE:
+        assert CHANNEL_FLOW in get_read_tool(name).channels
+    for name in ("calendar_agenda", "github_ci_status", "mail_read", "todoist_projects"):
+        spec = get_read_tool(name)
+        assert spec is None or spec.poll_items is None, name
+
+
+def test_the_manifest_refuses_poll_items_off_a_flow_read_or_off_the_serializer_limit():
+    from tools.registry import PollItems
+
+    manifest = google_manifest.MANIFEST
+    search = manifest.get_tool("mail_search")
+    good = search.poll_items
+    for policy in (
+        dataclasses.replace(search, flow_read=False),
+        dataclasses.replace(manifest.get_tool("mail_read"), poll_items=good),
+        dataclasses.replace(manifest.get_tool("mail_send"), poll_items=good),
+        dataclasses.replace(search, poll_items=dataclasses.replace(good, max_items=50)),
+        dataclasses.replace(search, poll_items=dataclasses.replace(good, limit_arg="query")),
+        dataclasses.replace(search, poll_items=dataclasses.replace(good, limit_arg="nope")),
+        dataclasses.replace(search, poll_items=dataclasses.replace(good, key="")),
+        dataclasses.replace(search, poll_items=dataclasses.replace(good, list_path="a b")),
+        dataclasses.replace(search, poll_items=("messages", "id", 20)),
+    ):
+        with pytest.raises(ValueError):
+            validate_manifest(dataclasses.replace(manifest, tools=(policy,)))
+    validate_manifest(dataclasses.replace(manifest, tools=(search,)))
+    assert good == PollItems(list_path="messages", key="id", max_items=20, limit_arg="max_results")
+
+
 def test_the_flow_channel_is_refused_outside_an_allowlisted_run(bound, owner, workspace):
     spec = get_read_tool("ha_states")
     with pytest.raises(ReadToolError):

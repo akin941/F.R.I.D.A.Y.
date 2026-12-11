@@ -82,6 +82,7 @@ def test_a_seeded_install_passes_ai_and_beat():
         "flows_allowlists",
         "flows_triggers",
         "flows_error_flows",
+        "flows_polls",
         "flows_recent_runs",
     }
 
@@ -207,3 +208,77 @@ def test_a_stale_queue_and_drops_warn(personal, owner):
     result = _rows()["flows_triggers"]
     assert result.status == WARN and "depth=2, throttled=1" in result.detail
     assert SECRET_NAME not in result.detail
+
+
+# --- Phase 20 D5: flows_polls ------------------------------------------------
+
+
+def _poll(tool="hn_front_page", every=10):
+    return {"kind": "poll", "tool": tool, "args": {"limit": 5}, "every_minutes": every}
+
+
+def test_polls_pass_without_poll_flows_and_when_on_time(personal, owner):
+    from flows.models import FlowPollState
+
+    assert _rows()["flows_polls"].status == PASS
+    flow = _flow(personal, owner, _poll())
+    assert _rows()["flows_polls"].status == PASS  # approved just now
+    FlowPollState.objects.create(
+        workspace=personal, flow=flow, source_sha256="0" * 64, last_polled_at=timezone.now()
+    )
+    row = _rows()["flows_polls"]
+    assert row.status == PASS and "1 poll-triggered" in row.detail
+
+
+def test_a_late_or_failing_poll_warns(personal, owner, settings):
+    from flows.models import FlowPollState
+
+    flow = _flow(personal, owner, _poll(every=10))
+    FlowVersion.objects.filter(flow=flow).update(approved_at=timezone.now() - timedelta(hours=1))
+    row = _rows()["flows_polls"]
+    assert row.status == WARN and "never baselined" in row.detail
+    state = FlowPollState.objects.create(
+        workspace=personal,
+        flow=flow,
+        source_sha256="0" * 64,
+        last_polled_at=timezone.now() - timedelta(minutes=21),
+    )
+    row = _rows()["flows_polls"]
+    assert row.status == WARN and str(flow.pk)[:8] in row.detail
+    FlowPollState.objects.filter(pk=state.pk).update(
+        last_polled_at=timezone.now(),
+        failures=settings.FLOWS_POLL_FAILURE_WARN,
+        last_outcome="read_unavailable",
+    )
+    row = _rows()["flows_polls"]
+    assert row.status == WARN and "read_unavailable x3" in row.detail
+    assert SECRET_NAME not in row.detail
+
+
+def test_an_unpollable_tool_or_a_small_seen_window_fails(personal, owner, settings):
+    flow = _flow(personal, owner, _poll(tool="calendar_agenda"))
+    row = _rows()["flows_polls"]
+    assert row.status == FAIL
+    assert f"{str(flow.pk)[:8]} (calendar_agenda: not_pollable)" in row.detail
+    Flow.objects.filter(pk=flow.pk).update(enabled=False)
+    assert _rows()["flows_polls"].status == PASS
+    settings.FLOWS_POLL_SEEN_MAX = 100
+    row = _rows()["flows_polls"]
+    assert row.status == FAIL and "todoist_tasks (max_items 50)" in row.detail
+
+
+def test_the_allowlist_row_covers_the_poll_trigger_tool(personal, owner):
+    from flows import approval
+
+    definition = {
+        "schema": 1,
+        "trigger": _poll(),
+        "steps": [{"id": "hi", "kind": "notify", "text": "x"}],
+    }
+    allowlist = approval.effect_allowlist(definition)
+    assert {"hn_front_page"} == {e["subject"] for e in allowlist if e["effect"] == "read_tool"}
+    _flow(personal, owner, _poll(), allowlist=allowlist)
+    assert _rows()["flows_allowlists"].status == PASS
+    stale = [dict(e, fingerprint="0" * 64) if e.get("poll") else e for e in allowlist]
+    _flow(personal, owner, _poll(), allowlist=stale)
+    assert _rows()["flows_allowlists"].status == WARN

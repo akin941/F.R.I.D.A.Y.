@@ -151,6 +151,8 @@ class FlowRun(WorkspaceScopedModel, TimestampedModel):
         EVENT = "event"
         # Phase 20 D4: fired by another flow's unattended failure.
         ERROR = "error"
+        # Phase 20 D5: new items seen by a poll of a flow read.
+        POLL = "poll"
 
     ATTENDED_TRIGGERS = frozenset({TriggerKind.MANUAL})
 
@@ -260,3 +262,26 @@ class FlowTriggerQueue(WorkspaceScopedModel, TimestampedModel):
             models.Index(fields=["status", "created_at"]),
             models.Index(fields=["workspace", "status"]),
         ]
+
+
+class FlowPollState(WorkspaceScopedModel, TimestampedModel):
+    """Phase 20 D5 (ADR-024 decision 5): what a poll-triggered flow has
+    already seen. One row per flow, created only by a successful baseline;
+    a failed first poll leaves none. `seen` holds item-key **digests**
+    (`sha256(source_sha256 + key)[:32]`), oldest first, capped at
+    `FLOWS_POLL_SEEN_MAX` -- never item content. `source_sha256` is the
+    sha256 of the canonical `{tool, args}`: a change re-baselines. Read and
+    written by `flows.polling` under `select_for_update(nowait=True)`;
+    views reach it only through its flow (`for_actor()`)."""
+
+    flow = models.OneToOneField(Flow, on_delete=models.CASCADE, related_name="poll_state")
+    source_sha256 = models.CharField(max_length=64)
+    seen = models.JSONField(default=list, blank=True)
+    baselined_at = models.DateTimeField(null=True, blank=True)
+    last_polled_at = models.DateTimeField(null=True, blank=True)
+    # A closed code (`flows.polling.OUTCOMES`); never text.
+    last_outcome = models.CharField(max_length=32, blank=True, default="")
+    # Consecutive failed polls (reset by any successful read).
+    failures = models.PositiveIntegerField(default=0)
+
+    objects = WorkspaceScopedManager()

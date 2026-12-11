@@ -85,6 +85,8 @@ ENDPOINTS = {
     "trash": lambda c, q, f: c.get(f"{BASE}/trash{q}"),
     # Phase 20 D3: the event-trigger editor listing.
     "event-kinds": lambda c, q, f: c.get(f"{BASE}/event-kinds{q}"),
+    # Phase 20 D5: forget a poll trigger's seen items.
+    "poll:reset": lambda c, q, f: c.post(f"{BASE}/{f.pk}/poll/reset"),
 }
 OK = {"create": 201, "versions:post": 201, "runs:post": 202, "delete": 204}
 
@@ -132,6 +134,8 @@ def test_another_users_workspace_and_flow_are_404(owner, member, web_client):
     assert client.get(f"{BASE}?workspace=not-a-uuid").status_code == 404
     assert client.get(f"{BASE}/{foreign_flow.pk}").status_code == 404
     assert client.post(f"{BASE}/{foreign_flow.pk}/runs", {}, format="json").status_code == 404
+    assert client.post(f"{BASE}/{foreign_flow.pk}/poll/reset").status_code == 404
+    assert not AuditLog.objects.filter(action="flow.poll_reset").exists()
     run = FlowRun.objects.create(
         workspace=foreign,
         flow=foreign_flow,

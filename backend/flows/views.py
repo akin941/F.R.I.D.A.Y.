@@ -18,6 +18,7 @@ through `for_actor()`; anything outside the actor's workspaces is a 404.
 - `GET /api/v1/flows/runs/<run_id>`
 - `POST /api/v1/flows/runs/<run_id>/cancel`
 - `POST | DELETE /api/v1/flows/<id>/webhook-secret` (branch 3)
+- `POST /api/v1/flows/<id>/poll/reset` (Phase 20 D5)
 - `POST /api/v1/flows/hooks/<id>` (branch 3: signed webhook, no session)
 """
 
@@ -422,6 +423,23 @@ class FlowWebhookSecretView(APIView):
         except services.FlowsError as exc:
             return _error(exc)
         return Response(status=status.HTTP_204_NO_CONTENT)
+
+
+class FlowPollResetView(APIView):
+    """`POST /api/v1/flows/<id>/poll/reset` (Phase 20 D5): forget what the
+    poll trigger has seen; the next poll baselines again (owner, web)."""
+
+    permission_classes = _PERMISSIONS
+
+    def post(self, request, flow_id):
+        flow = _flow(request, flow_id)
+        if flow is None:
+            return _not_found()
+        try:
+            services.reset_poll(flow, actor=request.user, channel=request_channel(request))
+        except services.FlowsError as exc:
+            return _error(exc)
+        return Response(FlowSerializer(flow).data)
 
 
 class FlowWebhookView(APIView):

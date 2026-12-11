@@ -54,6 +54,8 @@ class FakeRead:
         flow_context=False,
         scope_fields=None,
         channels=frozenset({"web", "flow"}),
+        poll_items=None,
+        argument_serializer=None,
     ):
         self.name = name
         self.available = available
@@ -65,7 +67,7 @@ class FakeRead:
         self.spec = registry.ReadToolSpec(
             name=name,
             description="fake",
-            argument_serializer=_Args,
+            argument_serializer=argument_serializer or _Args,
             data_class=registry.DATA_CLASS_FIRM,
             channels=channels,
             execute=self._execute,
@@ -77,6 +79,8 @@ class FakeRead:
             accepts_context=accepts_context,
             flow_context=flow_context,
             scope_fields=scope_fields,
+            # Phase 20 D5: a pollable fake (`registry.PollItems`).
+            poll_items=poll_items,
         )
 
     def _available(self, workspace, context=None):

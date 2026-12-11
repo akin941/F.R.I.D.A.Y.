@@ -20,6 +20,7 @@ from connectors.manifest import (
     ToolPolicy,
 )
 from core.channels import CHANNEL_WEB
+from tools.registry import PollItems
 
 BRIDGE = bridge.BRIDGE
 
@@ -54,6 +55,9 @@ MANIFEST = ConnectorManifest(
             schema_sha256=ITEMS_PIN,
             label="Besleme",
             flow_read=True,
+            # Phase 20 D5: a poll trigger may watch it. The projection has no
+            # entry id, so an item is identified by its (safe) link.
+            poll_items=PollItems(list_path="items", key="link", max_items=20, limit_arg="limit"),
         ),
     ),
 )

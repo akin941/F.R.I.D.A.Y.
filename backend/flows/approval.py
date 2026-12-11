@@ -15,7 +15,7 @@ import json
 
 from core.channels import CHANNEL_FLOW
 from flows import templates
-from flows.schema import approval_tools_used, read_tools_used, uses_kind
+from flows.schema import approval_tools_used, poll_tool, read_tools_used, uses_kind
 from tools import registry
 
 LLM_PURPOSE = "flows.llm"
@@ -23,10 +23,15 @@ LLM_PURPOSE = "flows.llm"
 TRUSTED_ROOTS = frozenset({"now"})
 
 
-def spec_fingerprint(spec) -> str:
+def spec_fingerprint(spec, *, poll=False) -> str:
     """The tool's declared surface (argument names and field types, data
     class, channels, mode, context, scope fields) -- not its code: a change
-    to `execute` is a reviewed code change, not drift."""
+    to `execute` is a reviewed code change, not drift.
+
+    `poll` (Phase 20 D5): the fingerprint of a poll trigger's tool also
+    covers its `poll_items` declaration. Only then: a read step of a tool
+    that merely declares `poll_items` keeps its earlier fingerprint, so no
+    approved version drifts because a tool became pollable."""
     serializer = spec.argument_serializer
     try:
         fields = (
@@ -48,6 +53,15 @@ def spec_fingerprint(spec) -> str:
     if spec.flow_context:
         # Phase 17 D3: only when set, so every earlier fingerprint is unchanged.
         material["flow_context"] = True
+    if poll:
+        # Phase 20 D5: the same pattern -- only for a poll trigger's tool; a
+        # changed (or withdrawn) declaration drifts the version.
+        items = spec.poll_items
+        material["poll_items"] = (
+            {"list_path": items.list_path, "key": items.key, "max_items": items.max_items}
+            if items is not None
+            else None
+        )
     return hashlib.sha256(
         json.dumps(material, sort_keys=True, separators=(",", ":")).encode()
     ).hexdigest()
@@ -63,16 +77,22 @@ def _has_notify(steps) -> bool:
 
 
 def effect_allowlist(definition: dict) -> list[dict]:
+    """One `read_tool` entry per read tool the steps or the poll trigger
+    name; the poll trigger's tool is marked `"poll": true` (its fingerprint
+    covers `poll_items`, Phase 20 D5)."""
     allowlist = []
+    polled = poll_tool(definition)
     for name in read_tools_used(definition):
         spec = registry.get_read_tool(name)
-        allowlist.append(
-            {
-                "effect": "read_tool",
-                "subject": name,
-                "fingerprint": spec_fingerprint(spec) if spec is not None else "",
-            }
-        )
+        poll = name == polled
+        entry = {
+            "effect": "read_tool",
+            "subject": name,
+            "fingerprint": spec_fingerprint(spec, poll=poll) if spec is not None else "",
+        }
+        if poll:
+            entry["poll"] = True
+        allowlist.append(entry)
     for name in approval_tools_used(definition):
         allowlist.append({"effect": "approval_request", "subject": name, "fingerprint": ""})
     if uses_kind(definition, "llm"):
@@ -168,6 +188,8 @@ def drifted(stored: list[dict]) -> bool:
         if entry["effect"] != "read_tool":
             continue
         spec = registry.get_read_tool(entry["subject"])
-        if spec is None or spec_fingerprint(spec) != entry["fingerprint"]:
+        if spec is None or (
+            spec_fingerprint(spec, poll=bool(entry.get("poll"))) != entry["fingerprint"]
+        ):
             return True
     return False

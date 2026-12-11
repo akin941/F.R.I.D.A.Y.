@@ -9,8 +9,9 @@ through `services.start_unattended_run` -- a run never starts a run.
 
 - **Match columns, one writer.** `sync_trigger(flow)` is the only writer
   of `Flow.trigger_kind/_event/_subject/_condition` and `next_run_at`
-  (besides the schedule claim, which advances `next_run_at` of schedule
-  rows only). A structural test pins it.
+  (besides the claims, which advance `next_run_at` of their own kind only:
+  `services.run_due_schedules` schedule rows, `polling.run_due_polls` poll
+  rows). A structural test pins it.
 - **Subscriber** (`on_event`, every kind in `SUBSCRIBED_KINDS`): one
   indexed SELECT of matching flows (with the workspace's pending count as
   a subquery) and one `bulk_create(ignore_conflicts=True)`. It starts
@@ -63,8 +64,8 @@ EVENT = "event"
 ERROR = "error"
 # Phase 20 D4: an unattended run of these triggers that ends `failed` fires
 # the flow's error flow. Never `manual` (the owner is watching) and never
-# `error` (an error run's failure fires nothing: no recursion). `poll` lands
-# with branch 4.
+# `error` (an error run's failure fires nothing: no recursion). `poll` runs
+# exist since Phase 20 D5.
 ERROR_SOURCE_TRIGGERS = frozenset({"schedule", "webhook", "event", "poll"})
 ERROR_FLOW_NAME_MAX = 80
 # The kinds a flow may watch. `flows.run_finished` is enqueued in-process by
@@ -85,9 +86,11 @@ CONTEXT_KEY = "flows_depth"
 PROCESSED_RETENTION = timedelta(days=7)
 _DEPTH_DROP_TTL = 60 * 60
 _QUEUE_DROP_TTL = 24 * 60 * 60
-# Drain drops that can repeat for every row of a flapping source (the caps)
-# are audited at most once per flow, code and hour; the rest are logged.
-_THROTTLED_DROP_CODES = frozenset({"throttled", "daily_cap"})
+# Drain drops that can repeat for every row of a flapping source (the caps,
+# and a target that is off or not an error flow while its sources keep
+# failing) are audited at most once per flow, code and hour; the rest are
+# logged.
+_THROTTLED_DROP_CODES = frozenset({"throttled", "daily_cap", "not_error_flow", "flow_disabled"})
 _FANOUT_DROP_TTL = 60 * 60
 
 # The trigger depth of the flow run executing in this context (set by
@@ -179,6 +182,10 @@ def trigger_columns(flow, now=None) -> dict:
     columns["trigger_kind"] = kind[:10]
     if kind == "schedule":
         columns["next_run_at"] = next_occurrence(trigger, now or timezone.now())
+    elif kind == "poll":
+        # Phase 20 D5: due at once -- the first poll (a baseline) runs on
+        # the next tick, after approval, re-enable or restore + re-enable.
+        columns["next_run_at"] = now or timezone.now()
     elif kind == EVENT:
         columns["trigger_event"] = str(trigger.get("event") or "")[:80]
         columns["trigger_subject"] = str(trigger.get("subject") or "")[:128]
@@ -190,7 +197,8 @@ def sync_trigger(flow, now=None) -> dict:
     """Derive the match columns from the flow's current approved version and
     its `enabled` / `deleted_at` state, write them and mirror them on `flow`.
     No approved version, off or trashed: all cleared; schedule: the next
-    occurrence; event: the columns set and no `next_run_at`."""
+    occurrence; poll: now (Phase 20 D5); event: the columns set and no
+    `next_run_at`."""
     fresh = Flow.all_objects.filter(pk=flow.pk).only("pk", "enabled", "deleted_at").first()
     if fresh is None:
         return {}
@@ -565,6 +573,22 @@ def _cap_code(flow, now, trigger_kind=EVENT):
     return None
 
 
+def _source_still_names(row) -> bool:
+    """An `error:<run id>` row: whether the failed run's flow still points
+    its `error_flow` at the row's flow (joined through the source run, one
+    query). A source run already pruned cannot be checked: not started."""
+    prefix = f"{ERROR}:"
+    run_id = _uuid(row.source_key[len(prefix) :]) if row.source_key.startswith(prefix) else None
+    if run_id is None:
+        return False
+    current = (
+        FlowRun.objects.filter(pk=run_id, workspace_id=row.workspace_id)
+        .values_list("flow__error_flow_id", flat=True)
+        .first()
+    )
+    return current is not None and current == row.flow_id
+
+
 def _check_row(row, now):
     """(flow, None) when the row may start, else (flow or None, drop code)."""
     flow = Flow.objects.select_related("workspace__owner").filter(pk=row.flow_id).first()
@@ -578,6 +602,10 @@ def _check_row(row, now):
         # name one before approving its `error` version: a warning then).
         if trigger.get("kind") != ERROR:
             return flow, "not_error_flow"
+        # ... and the source flow must still name it: an owner who changed
+        # or cleared `error_flow` after the failure was enqueued wins.
+        if not _source_still_names(row):
+            return flow, "trigger_changed"
         return flow, _cap_code(flow, now, FlowRun.TriggerKind.ERROR)
     event = (row.input or {}).get("event") or {}
     if not _trigger_still_matches(trigger, event):

@@ -651,10 +651,18 @@ class _VersionRefused(Exception):
 def _unattended_allowlist(run):
     """ADR-019 decision 5: re-read the version, re-verify its sha256 and
     that the allowlist computed now equals the stored one (no tool drift)."""
+    return verified_allowlist(run.version_id)
+
+
+def verified_allowlist(version_id):
+    """The stored allowlist of an approved, live, undrifted version (by id,
+    re-read now), else `_VersionRefused` with a closed code. Shared by every
+    unattended start: a run (`_unattended_allowlist`) and a poll (Phase 20
+    D5, `flows.polling`)."""
     from flows import approval, schema
     from flows.models import FlowVersion
 
-    version = FlowVersion.objects.select_related("flow").filter(pk=run.version_id).first()
+    version = FlowVersion.objects.select_related("flow").filter(pk=version_id).first()
     if version is None:
         raise _VersionRefused("not_approved")
     if not version.flow.enabled:
