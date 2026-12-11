@@ -25,10 +25,18 @@ through `services.start_unattended_run` -- a run never starts a run.
   time**; the subscriber reads `event.context` only. A row past
   `FLOWS_EVENT_MAX_DEPTH` is not inserted; the drop is audited at most once
   per flow per hour.
+- **Error flows** (Phase 20 D4, ADR-024 decision 4): when an unattended,
+  non-error run ends `failed`, the same terminal write enqueues one `error`
+  row for the flow's `error_flow` (`error:<run id>`), at the source's
+  depth + 1 and **exempt from the depth cap** (an error run never fires an
+  error flow, so it cannot chain). Its input is ids, the owner's flow name
+  and closed codes only -- never step outputs, run input or messages.
 - **Drain** (`drain`, from the tick): rows claimed oldest first with
   `select_for_update(skip_locked=True)`, each started or dropped with a
   closed code (`flow_disabled`, `not_approved`, `trigger_changed`,
-  `self_card`, `throttled`, `daily_cap`) in one transaction.
+  `not_error_flow`, `self_card`, `throttled`, `daily_cap`, `depth`,
+  `internal`) in one transaction. A row whose processing raises is dropped
+  `internal` (its savepoint rolled back) so the queue never stalls.
 """
 
 import logging
@@ -52,6 +60,13 @@ from flows.models import Flow, FlowRun, FlowStepRun, FlowTriggerQueue, FlowVersi
 logger = logging.getLogger(__name__)
 
 EVENT = "event"
+ERROR = "error"
+# Phase 20 D4: an unattended run of these triggers that ends `failed` fires
+# the flow's error flow. Never `manual` (the owner is watching) and never
+# `error` (an error run's failure fires nothing: no recursion). `poll` lands
+# with branch 4.
+ERROR_SOURCE_TRIGGERS = frozenset({"schedule", "webhook", "event", "poll"})
+ERROR_FLOW_NAME_MAX = 80
 # The kinds a flow may watch. `flows.run_finished` is enqueued in-process by
 # the terminal write; the others through the `core.events` subscriber.
 APPROVALS_DECIDED = "approvals.decided"
@@ -70,6 +85,10 @@ CONTEXT_KEY = "flows_depth"
 PROCESSED_RETENTION = timedelta(days=7)
 _DEPTH_DROP_TTL = 60 * 60
 _QUEUE_DROP_TTL = 24 * 60 * 60
+# Drain drops that can repeat for every row of a flapping source (the caps)
+# are audited at most once per flow, code and hour; the rest are logged.
+_THROTTLED_DROP_CODES = frozenset({"throttled", "daily_cap"})
+_FANOUT_DROP_TTL = 60 * 60
 
 # The trigger depth of the flow run executing in this context (set by
 # `engine._execute` for every run, manual included); None outside a run.
@@ -126,7 +145,7 @@ def event_trigger_problems(definition: dict, *, flow, actor) -> list[tuple[str, 
 # --- the one writer of the match columns -----------------------------------
 
 
-def _approved_trigger(flow):
+def approved_trigger(flow):
     version = (
         FlowVersion.objects.filter(flow_id=flow.pk, status=FlowVersion.Status.APPROVED)
         .order_by("-number")
@@ -151,7 +170,7 @@ def trigger_columns(flow, now=None) -> dict:
     }
     if not flow.enabled or flow.deleted_at is not None:
         return columns
-    trigger = _approved_trigger(flow)
+    trigger = approved_trigger(flow)
     if trigger is None:
         return columns
     kind = trigger.get("kind")
@@ -307,6 +326,28 @@ def _drop_queue_full(workspace_id, flow_ids, kind, depth):
         )
 
 
+def _cap_fanout(workspace_id, kind, matched):
+    """`matched` was fetched with one row past `FLOWS_EVENT_FANOUT_MAX`: when
+    that row is there, the cap cut real matches. Keep the first N and audit
+    the cut once per workspace, kind and hour (naming the first flow cut);
+    log the rest. Never silent."""
+    limit = settings.FLOWS_EVENT_FANOUT_MAX
+    if len(matched) <= limit:
+        return matched
+    cut = matched[limit][0]
+    hour = timezone.now().strftime("%Y%m%d%H")
+    if _first(f"flows:trigger:fanout:{workspace_id}:{kind}:{hour}", _FANOUT_DROP_TTL):
+        _audit_dropped(workspace_id=workspace_id, flow_id=cut, kind=kind, reason="fanout", depth=0)
+    else:
+        logger.warning(
+            "flows.trigger_dropped reason=fanout workspace=%s kind=%s limit=%d",
+            workspace_id,
+            kind,
+            limit,
+        )
+    return matched[:limit]
+
+
 def _enqueue(*, workspace_id, matched, source_key, kind, input_, depth):
     """`matched` = [(flow_id, pending count)] from the one SELECT."""
     if not matched:
@@ -344,12 +385,12 @@ def on_event(event) -> int:
     matched = list(
         _matching(event.workspace_id, event.kind, event.subject, conditions)
         .annotate(pending=_pending_subquery())
-        .values_list("pk", "pending")[: settings.FLOWS_EVENT_FANOUT_MAX]
+        .values_list("pk", "pending")[: settings.FLOWS_EVENT_FANOUT_MAX + 1]
     )
     depth = _event_depth(event)
     return _enqueue(
         workspace_id=event.workspace_id,
-        matched=matched,
+        matched=_cap_fanout(event.workspace_id, event.kind, matched),
         source_key=f"event:{event.id}"[:80],
         kind=event.kind,
         input_=_event_input(event.kind, event.subject, event.attrs, event.occurred_at, depth),
@@ -360,10 +401,13 @@ def on_event(event) -> int:
 def enqueue_for_terminal(run_id, status) -> int:
     """Inside the terminal write's transaction: enqueue every flow watching
     `flows.run_finished` of this run's flow (or any flow) with a matching
-    condition -- never the source flow itself, whatever its subject. The
-    source run is known, so the depth is exact."""
+    condition -- never the source flow itself, whatever its subject -- and,
+    for an unattended failure, the flow's error flow (D4). The source run is
+    known, so the depth is exact."""
     row = (
-        FlowRun.objects.filter(pk=run_id).values("workspace_id", "flow_id", "trigger_depth").first()
+        FlowRun.objects.filter(pk=run_id)
+        .values("workspace_id", "flow_id", "trigger_depth", "trigger_kind", "flow__error_flow_id")
+        .first()
     )
     if row is None:
         return 0
@@ -373,17 +417,85 @@ def enqueue_for_terminal(run_id, status) -> int:
         _matching(row["workspace_id"], RUN_FINISHED, subject, ["", f"status={status}"])
         .exclude(pk=row["flow_id"])
         .annotate(pending=_pending_subquery())
-        .values_list("pk", "pending")[: settings.FLOWS_EVENT_FANOUT_MAX]
+        .values_list("pk", "pending")[: settings.FLOWS_EVENT_FANOUT_MAX + 1]
     )
     depth = row["trigger_depth"] + 1
-    return _enqueue(
+    enqueued = _enqueue(
         workspace_id=row["workspace_id"],
-        matched=matched,
+        matched=_cap_fanout(row["workspace_id"], RUN_FINISHED, matched),
         source_key=f"run:{run_id}",
         kind=RUN_FINISHED,
         input_=_event_input(RUN_FINISHED, subject, {"status": status}, timezone.now(), depth),
         depth=depth,
     )
+    if (
+        status == FlowRun.Status.FAILED
+        and row["trigger_kind"] in ERROR_SOURCE_TRIGGERS
+        and row["flow__error_flow_id"] is not None
+        and row["flow__error_flow_id"] != row["flow_id"]
+    ):
+        enqueued += _enqueue_error(run_id, row, depth)
+    return enqueued
+
+
+def failed_input(run_id) -> dict:
+    """The error flow's input (D4): ids, the owner's flow name (scrubbed,
+    bounded), the trigger, the run's closed error code, the failing step's
+    owner-authored id and the finish time -- never a step output, the run
+    input or a message (ADR-019 decision 6: untrusted, derived)."""
+    from flows.engine import _scrubbed
+
+    run = (
+        FlowRun.objects.filter(pk=run_id)
+        .values("flow_id", "flow__name", "trigger_kind", "error_code", "finished_at")
+        .first()
+    )
+    step_id = (
+        FlowStepRun.objects.filter(run_id=run_id, status=FlowStepRun.Status.FAILED)
+        .order_by("-position")
+        .values_list("step_id", flat=True)
+        .first()
+    )
+    finished_at = run["finished_at"] or timezone.now()
+    return {
+        "failed": {
+            "flow_id": str(run["flow_id"]),
+            "flow_name": _scrubbed(str(run["flow__name"] or ""))[:ERROR_FLOW_NAME_MAX],
+            "run_id": str(run_id),
+            "trigger": str(run["trigger_kind"]),
+            "error_code": str(run["error_code"] or "")[:32],
+            "step_id": str(step_id or "")[:32],
+            "finished_at": finished_at.isoformat(),
+        }
+    }
+
+
+def _enqueue_error(run_id, row, depth) -> int:
+    """One `error` row for the source flow's error flow. Exempt from the
+    depth cap (an error run never fires an error flow); the workspace's
+    queue cap still holds."""
+    workspace_id = row["workspace_id"]
+    target = row["flow__error_flow_id"]
+    pending = FlowTriggerQueue.objects.filter(
+        workspace_id=workspace_id, status=FlowTriggerQueue.Status.PENDING
+    ).count()
+    if pending >= settings.FLOWS_TRIGGER_QUEUE_MAX:
+        _drop_queue_full(workspace_id, [target], ERROR, depth)
+        return 0
+    FlowTriggerQueue.objects.bulk_create(
+        [
+            FlowTriggerQueue(
+                workspace_id=workspace_id,
+                flow_id=target,
+                kind=FlowTriggerQueue.Kind.ERROR,
+                source_key=f"error:{run_id}",
+                input=failed_input(run_id),
+                depth=depth,
+            )
+        ],
+        ignore_conflicts=True,
+    )
+    return 1
 
 
 def run_terminal(run_id, status) -> None:
@@ -436,8 +548,10 @@ def _is_self_card(row, event) -> bool:
     return FlowStepRun.objects.filter(request_id=request_id, run__flow_id=row.flow_id).exists()
 
 
-def _cap_code(flow, now):
-    recent = FlowRun.objects.filter(flow=flow, trigger_kind=FlowRun.TriggerKind.EVENT)
+def _cap_code(flow, now, trigger_kind=EVENT):
+    """The per-flow hourly and daily caps, counted over runs of the row's
+    own trigger kind (event rows count event runs, error rows error runs)."""
+    recent = FlowRun.objects.filter(flow=flow, trigger_kind=trigger_kind)
     if (
         recent.filter(created_at__gte=now - timedelta(hours=1)).count()
         >= settings.FLOWS_EVENT_RUNS_PER_HOUR
@@ -456,9 +570,15 @@ def _check_row(row, now):
     flow = Flow.objects.select_related("workspace__owner").filter(pk=row.flow_id).first()
     if flow is None or not flow.enabled:
         return flow, "flow_disabled"
-    trigger = _approved_trigger(flow)
+    trigger = approved_trigger(flow)
     if trigger is None:
         return flow, "not_approved"
+    if row.kind == FlowTriggerQueue.Kind.ERROR:
+        # D4: the target must be an error flow at fire time (the owner may
+        # name one before approving its `error` version: a warning then).
+        if trigger.get("kind") != ERROR:
+            return flow, "not_error_flow"
+        return flow, _cap_code(flow, now, FlowRun.TriggerKind.ERROR)
     event = (row.input or {}).get("event") or {}
     if not _trigger_still_matches(trigger, event):
         return flow, "trigger_changed"
@@ -467,27 +587,71 @@ def _check_row(row, now):
     return flow, _cap_code(flow, now)
 
 
-_START_CODES = {"flow_disabled", "not_approved", "trigger_changed"}
+_START_CODES = {"flow_disabled", "not_approved", "trigger_changed", "depth"}
+
+
+def _row_kind(row):
+    if row.kind == FlowTriggerQueue.Kind.ERROR:
+        return ERROR
+    return ((row.input or {}).get("event") or {}).get("kind", row.kind)
 
 
 def _drop(row, code):
     row.status = FlowTriggerQueue.Status.DROPPED
     row.drop_code = code
     row.save(update_fields=["status", "drop_code", "updated_at"])
+    if code in _THROTTLED_DROP_CODES:
+        # A flapping source can drop thousands of rows a day on the caps:
+        # one audit row per flow, code and hour; the rest are logged.
+        hour = timezone.now().strftime("%Y%m%d%H")
+        if not _first(f"flows:trigger:{code}:{row.flow_id}:{hour}", _DEPTH_DROP_TTL):
+            logger.warning(
+                "flows.trigger_dropped reason=%s flow=%s depth=%d", code, row.flow_id, row.depth
+            )
+            return
     _audit_dropped(
         workspace_id=row.workspace_id,
         flow_id=row.flow_id,
-        kind=((row.input or {}).get("event") or {}).get("kind", row.kind),
+        kind=_row_kind(row),
         reason=code,
         depth=row.depth,
     )
 
 
-def _drain_one(now) -> str | None:
-    """Claim and process the oldest pending row; returns "started", a drop
-    code, or None when nothing is pending."""
+def _process(row, now):
+    """Check and start one claimed row: `(run, None)` or `(None, drop
+    code)`. An unexpected failure raises (the caller drops `internal`)."""
     from flows import services
 
+    flow, code = _check_row(row, now)
+    if code is not None:
+        return None, code
+    trigger_kind = (
+        FlowRun.TriggerKind.ERROR
+        if row.kind == FlowTriggerQueue.Kind.ERROR
+        else FlowRun.TriggerKind.EVENT
+    )
+    try:
+        run = services.start_unattended_run(
+            flow, trigger_kind=trigger_kind, run_input=row.input, trigger_depth=row.depth
+        )
+    except services.FlowsThrottled:
+        return None, "throttled"
+    except services.FlowsError as exc:
+        code = exc.code if exc.code in _START_CODES else "not_approved"
+        if code == "trigger_changed" and trigger_kind == FlowRun.TriggerKind.ERROR:
+            code = "not_error_flow"
+        return None, code
+    return run, None
+
+
+def _drain_one(now) -> str | None:
+    """Claim and process the oldest pending row; returns "started", a drop
+    code, or None when nothing is pending. The row's work runs in a
+    savepoint: an unexpected exception rolls it back (with any run or
+    dispatch it made) and drops the row `internal`, so one bad row never
+    stalls the queue. `UnattendedDenied` (a `BaseException`) is not caught:
+    the drain must never run inside a context."""
     with transaction.atomic():
         row = (
             FlowTriggerQueue.objects.select_for_update(skip_locked=True)
@@ -497,24 +661,22 @@ def _drain_one(now) -> str | None:
         )
         if row is None:
             return None
-        flow, code = _check_row(row, now)
-        if code is None:
-            try:
-                run = services.start_unattended_run(
-                    flow,
-                    trigger_kind=FlowRun.TriggerKind.EVENT,
-                    run_input=row.input,
-                    trigger_depth=row.depth,
-                )
-            except services.FlowsThrottled:
-                code = "throttled"
-            except services.FlowsError as exc:
-                code = exc.code if exc.code in _START_CODES else "not_approved"
-            else:
-                row.status = FlowTriggerQueue.Status.STARTED
-                row.run = run
-                row.save(update_fields=["status", "run", "updated_at"])
-                return "started"
+        try:
+            with transaction.atomic():
+                run, code = _process(row, now)
+        except Exception as exc:  # noqa: BLE001 -- any per-row failure
+            logger.error(
+                "flows.trigger_drain_failed row=%s flow=%s error=%s",
+                row.pk,
+                row.flow_id,
+                type(exc).__name__,
+            )
+            run, code = None, "internal"
+        if run is not None:
+            row.status = FlowTriggerQueue.Status.STARTED
+            row.run = run
+            row.save(update_fields=["status", "run", "updated_at"])
+            return "started"
         _drop(row, code)
         return code
 

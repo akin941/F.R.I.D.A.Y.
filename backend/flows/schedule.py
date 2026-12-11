@@ -34,7 +34,8 @@ MAX_EVERY = 24 * 60
 
 def trigger_problems(trigger: dict) -> list[tuple[str, str]]:
     kind = trigger.get("kind")
-    if kind == "manual" or kind == "webhook":
+    # Phase 20 D4: `{"kind": "error"}` (an error flow) takes no other key.
+    if kind in ("manual", "webhook", "error"):
         if set(trigger) - {"kind"}:
             return [("trigger", "unknown_keys")]
         return []

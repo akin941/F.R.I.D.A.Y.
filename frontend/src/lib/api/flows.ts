@@ -20,14 +20,15 @@ import {
 
 export type VersionStatus = "draft" | "approved" | "retired";
 export type RunStatus = "queued" | "running" | "waiting" | "succeeded" | "failed" | "cancelled";
-export type TriggerKind = "manual" | "schedule" | "webhook" | "event";
+export type TriggerKind = "manual" | "schedule" | "webhook" | "event" | "error";
 export type StepStatus = "succeeded" | "failed" | "skipped";
 
 /** A version's trigger (Phase 20 D3 adds `event`: a registered
  * `core.events` kind, an optional subject id and an optional closed
- * `attr=value` condition). */
+ * `attr=value` condition; D4 adds `error`: an error flow, started only by
+ * another flow's unattended failure). */
 export interface FlowTrigger {
-  kind: "manual" | "schedule" | "webhook" | "event";
+  kind: TriggerKind;
   every_minutes?: number;
   at?: string;
   weekdays?: number[];
@@ -68,6 +69,10 @@ export interface FlowSummary {
   latest_version: { id: string; number: number; status: VersionStatus } | null;
   approved_version: { id: string; number: number; trigger: FlowTrigger } | null;
   deleted_at?: string | null;
+  /** Phase 20 D4: the error flow's id, and why it would not run today
+   * (`not_error_flow`, `error_flow_disabled`; "" when it would). */
+  error_flow?: string | null;
+  error_flow_warning?: string;
 }
 
 export interface AllowlistEntry {
@@ -107,6 +112,8 @@ export interface FlowRun {
   flow: string;
   version: number;
   trigger_kind: TriggerKind;
+  /** Phase 20 D3: event links that led to this run (0 = none). */
+  trigger_depth?: number;
   status: RunStatus;
   error_code: string;
   created_at: string;
@@ -122,6 +129,8 @@ export interface FlowStepRun {
   kind: string;
   position: number;
   status: StepStatus;
+  /** Phase 20 D2: 1 for a first try, 2..3 for a retry. */
+  attempt?: number;
   output: unknown;
   output_truncated: boolean;
   error_code: string;
@@ -164,6 +173,7 @@ export const TRIGGER_LABELS: Record<TriggerKind, string> = {
   schedule: "Zamanlama",
   webhook: "Webhook",
   event: "Olay",
+  error: "Hata akışı",
 };
 
 export const EFFECT_LABELS: Record<string, string> = {
@@ -218,6 +228,15 @@ export const CODE_LABELS: Record<string, string> = {
   templates_not_allowed: "Burada şablon kullanılamaz",
   approval_in_loop: "Onay adımı döngü içinde olamaz",
   bad_field_name: "Geçersiz alan adı",
+  error_flow_invalid: "Hata akışı bu çalışma alanındaki başka, silinmemiş bir akış olmalı",
+  not_error_flow:
+    "Seçilen akışın onaylı sürümünün tetikleyicisi hata akışı değil; onaylayana kadar hatalar onu çalıştırmaz",
+  error_flow_disabled: "Seçilen hata akışı kapalı ya da çöp kutusunda",
+  unknown_event: "Bilinmeyen olay türü",
+  bad_condition: "Bu olay için geçersiz koşul",
+  subject_invalid: "İzlenen öğe bulunamadı",
+  self_trigger: "Bir akış kendi çalışmalarını izleyemez",
+  loop_shape: "Onay adımı olan bir akış yalnızca onaylanan ya da reddedilen kararları izleyebilir",
 };
 
 export function codeLabel(code: string): string {
@@ -240,6 +259,7 @@ const WEEKDAYS = ["Pzt", "Sal", "Çar", "Per", "Cum", "Cmt", "Paz"];
 export function describeTrigger(trigger: FlowTrigger | null | undefined): string {
   if (!trigger || trigger.kind === "manual") return "Elle";
   if (trigger.kind === "webhook") return "Webhook";
+  if (trigger.kind === "error") return "Hata akışı (başka bir akış başarısız olunca)";
   if (trigger.kind === "event") {
     const name = EVENT_KIND_LABELS[trigger.event ?? ""] ?? trigger.event ?? "?";
     return trigger.condition ? `Olay: ${name} (${trigger.condition})` : `Olay: ${name}`;
@@ -321,7 +341,7 @@ export function restoreFlow(flowId: string): Promise<FlowSummary> {
 
 export function updateFlow(
   flowId: string,
-  fields: Partial<Pick<FlowSummary, "name" | "description" | "enabled">>,
+  fields: Partial<Pick<FlowSummary, "name" | "description" | "enabled" | "error_flow">>,
 ): Promise<FlowSummary> {
   return apiPatchJson(`/api/flows/${id(flowId)}`, fields);
 }

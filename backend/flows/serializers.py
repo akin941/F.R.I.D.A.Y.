@@ -22,6 +22,9 @@ class FlowSerializer(serializers.ModelSerializer):
     latest_version = serializers.SerializerMethodField()
     approved_version = serializers.SerializerMethodField()
     webhook_configured = serializers.SerializerMethodField()
+    # Phase 20 D4: the owner's error flow and, when it would not run today,
+    # why (`error_flow_disabled`, `not_error_flow`); "" otherwise.
+    error_flow_warning = serializers.SerializerMethodField()
 
     class Meta:
         model = Flow
@@ -39,6 +42,8 @@ class FlowSerializer(serializers.ModelSerializer):
             "latest_version",
             "approved_version",
             "deleted_at",
+            "error_flow",
+            "error_flow_warning",
         ]
 
     def get_latest_version(self, flow):
@@ -62,6 +67,11 @@ class FlowSerializer(serializers.ModelSerializer):
             "trigger": trigger if isinstance(trigger, dict) else {"kind": "manual"},
         }
 
+    def get_error_flow_warning(self, flow):
+        from flows.services import error_flow_warning
+
+        return error_flow_warning(flow)
+
     def get_webhook_configured(self, flow):
         # Whether a secret is stored -- never the secret or its ciphertext.
         return bool(flow.webhook_secret)
@@ -76,6 +86,7 @@ class FlowStepRunSerializer(serializers.ModelSerializer):
             "kind",
             "position",
             "status",
+            "attempt",
             "output",
             "output_truncated",
             "error_code",

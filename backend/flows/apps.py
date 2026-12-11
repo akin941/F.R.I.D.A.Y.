@@ -23,3 +23,10 @@ class FlowsConfig(AppConfig):
         from flows.triggers import register as register_triggers
 
         register_triggers()
+
+        # Phase 20 D4: the notices bridge -- unattended runs that left
+        # messages reach the owner as one heartbeat notice each (flow name
+        # and link only, never the text).
+        from flows.probes import register as register_probes
+
+        register_probes()

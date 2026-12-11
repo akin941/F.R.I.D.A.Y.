@@ -5,6 +5,7 @@ workspace they own) and refuses inside an unattended context.
 """
 
 import json
+import uuid
 from datetime import timedelta
 
 from django.conf import settings
@@ -119,10 +120,13 @@ def draft_flow(*, actor, workspace, channel, request_text):
 
 def update_flow(flow, *, actor, channel, fields):
     _require_owner(actor=actor, workspace=flow.workspace, channel=channel)
-    unknown = set(fields) - {"name", "description", "enabled"}
+    unknown = set(fields) - {"name", "description", "enabled", "error_flow"}
     if unknown:
         raise FlowsError("Unknown fields.")
     changed = []
+    if "error_flow" in fields:
+        flow.error_flow = _error_flow_target(flow, actor=actor, value=fields["error_flow"])
+        changed.append("error_flow")
     if "name" in fields:
         flow.name = _clean_text(fields["name"], limit=80, field="name", required=True)
         changed.append("name")
@@ -152,6 +156,48 @@ def update_flow(flow, *, actor, channel, fields):
             fields=sorted(changed),
         )
     return flow
+
+
+def _error_flow_target(flow, *, actor, value):
+    """Phase 20 D4: the owner's error flow -- None, or a live flow of the
+    same workspace that the actor may see (`for_actor()`), not the flow
+    itself. Anything else (another workspace, trashed, unknown, malformed)
+    is `error_flow_invalid`. Whether the target is approved with the
+    `error` trigger is a warning (`error_flow_warning`), not a refusal: the
+    drain drops `not_error_flow` until it is."""
+    if value is None or value == "":
+        return None
+    if not isinstance(value, str):
+        raise FlowsError("error_flow must be a flow id.", code="error_flow_invalid")
+    try:
+        target_id = uuid.UUID(value)
+    except ValueError:
+        raise FlowsError("error_flow must be a flow id.", code="error_flow_invalid") from None
+    if target_id == flow.pk:
+        raise FlowsError("A flow cannot be its own error flow.", code="error_flow_invalid")
+    target = (
+        Flow.objects.for_actor(actor, workspace=flow.workspace)
+        .filter(pk=target_id, workspace_id=flow.workspace_id)
+        .first()
+    )
+    if target is None:
+        raise FlowsError("No such flow in this workspace.", code="error_flow_invalid")
+    return target
+
+
+def error_flow_warning(flow) -> str:
+    """ "" when the flow's error flow (if any) would run today; otherwise a
+    closed code the flow page shows: `error_flow_disabled` (off or
+    trashed) or `not_error_flow` (no approved `error`-trigger version)."""
+    if flow.error_flow_id is None:
+        return ""
+    target = Flow.objects.filter(pk=flow.error_flow_id).first()
+    if target is None or not target.enabled:
+        return "error_flow_disabled"
+    trigger = triggers.approved_trigger(target)
+    if not trigger or trigger.get("kind") != triggers.ERROR:
+        return "not_error_flow"
+    return ""
 
 
 def _create_version(flow, *, actor, definition):
@@ -426,10 +472,15 @@ def start_unattended_run(flow, *, trigger_kind, run_input=None, trigger_depth=0)
         raise FlowsError("This flow has no approved version.", code="not_approved")
     if version.definition.get("trigger", {}).get("kind") != trigger_kind:
         raise FlowsError("The approved version has another trigger.", code="trigger_changed")
+    # Phase 20 D4: an error run may sit one link past the cap (error rows
+    # are exempt from it; an error run never fires an error flow).
+    max_depth = settings.FLOWS_EVENT_MAX_DEPTH + (
+        1 if trigger_kind == FlowRun.TriggerKind.ERROR else 0
+    )
     if (
         not isinstance(trigger_depth, int)
         or isinstance(trigger_depth, bool)
-        or not 0 <= trigger_depth <= settings.FLOWS_EVENT_MAX_DEPTH
+        or not 0 <= trigger_depth <= max_depth
     ):
         raise FlowsError("The trigger chain is too deep.", code="depth")
     run_input = _scrubbed(run_input if isinstance(run_input, dict) else {})

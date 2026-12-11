@@ -116,6 +116,43 @@ may watch `approvals.decided` only with `decision=approved` or
   run's terminal write itself: exactly once. Processed queue rows are
   pruned after 7 days.
 
+- **Residual loop (accepted, bounded).** Flow A with an `approval` step
+  watching `flows.run_finished` of flow B, and flow B (no `approval` step)
+  watching `approvals.decided` `decision=expired`, can loop through the beat
+  sweep that expires A's cards: the sweep is a system emit, so each lap
+  restarts at depth 0. It is bounded by the per-flow hourly (20) and daily
+  (50) caps, the card TTL (one lap per expiry), `FLOWS_MAX_PENDING_CARDS`
+  and your approval of both flows. If you see it, turn either flow off or
+  give B a condition other than `decision=expired` (ADR-024, Consequences).
+- Cap drops (`throttled`, `daily_cap`) are audited once per flow and hour
+  (the rest are logged); a fan-out cut is audited `reason=fanout` once per
+  workspace, kind and hour; a row whose start fails unexpectedly is dropped
+  `internal` and the queue moves on.
+
+## 2c. Error flows and notices (Phase 20, ADR-024 decision 4)
+
+- **Error flow.** A flow whose approved version has `{"kind": "error"}` runs
+  only when another flow fails. On a flow's page pick it under **Hata
+  akışı** (`PATCH /api/v1/flows/<id>` `{"error_flow": "<id>" | null}`): a
+  live flow of the same workspace, not the flow itself
+  (`error_flow_invalid`). A target not yet approved as an error flow is
+  allowed with a warning; its failures are dropped `not_error_flow` until
+  you approve an `error` version.
+- **When it fires.** Only when an **unattended** run (schedule, webhook,
+  event) ends `failed`. Never for a manual run (you are watching), a
+  cancelled run, or an error run's own failure (no recursion). Error starts
+  share the hourly/daily per-flow caps and the queue cap, but not the
+  depth cap: a failure at depth 3 still reaches its error flow (depth 4).
+- **Input.** `{"failed": {"flow_id", "flow_name", "run_id", "trigger",
+  "error_code", "step_id", "finished_at"}}` — never the failed run's step
+  outputs, input or messages. Treat it as untrusted like every input.
+- **Notices.** With the heartbeat enabled on `/today` (`docs/runbooks/proactive.md`),
+  each unattended run that left `notify` messages in the last 24 h becomes
+  one notice "Akış: <flow name>" linking `/flows/runs/<id>`. The notice
+  never contains the message text (it may come from a feed or a webhook):
+  open the run to read it. Manual runs make no notice. An error flow with a
+  `notify` step is how a failure reaches you.
+
 ## 3. Limits and settings
 
 `FLOWS_MAX_STEPS` 50, `FLOWS_FOREACH_MAX_ITEMS` 100,
@@ -140,6 +177,7 @@ in the admin after the first migration); event triggers (§2b):
 | `flows_schedules` | a scheduled flow has no next run, or it is > 10 min overdue | is `beat` running? turning the flow off and on recomputes it |
 | `flows_allowlists` | warn: the definition no longer matches its hash, or a tool changed since approval, so unattended runs refuse (`allowlist_drift`) | review and approve a new version |
 | `flows_triggers` | fail: an approved event trigger names a kind that is no longer registered, or a subject that no longer exists; warn: queue rows pending > 5 min (tick behind), or drops in the last 24 h by reason | approve a new version with a live subject; is `beat` running?; read `flow.trigger_dropped` in the audit log |
+| `flows_error_flows` | fail: the `flows.notified` probe is not registered (notices never arrive); warn: a flow's error flow is off, trashed or has no approved `error`-trigger version | approve an `{"kind": "error"}` version of the error flow, turn it on, or pick another |
 | `flows_recent_runs` | warn: failures in the last 24 h by code, or runs queued/running past the timeout | open the run page; the tick fails stuck runs as `timeout` past twice the timeout |
 
 Details carry purposes, closed codes, counts and flow id prefixes — never a
@@ -155,7 +193,10 @@ or could not be reached — `timeout`, `transport_error`,
 and refused — it is in the audit log), `llm_unavailable`,
 `budget_exceeded`, `card_limit`, `card_refused`, `card_rejected`,
 `card_expired`, `allowlist_drift`, `not_approved`, `flow_disabled`,
-`internal`. A definition with `retry` on any step other than `read` or
+`internal`. Queue drop codes (`flow.trigger_dropped`): `flow_disabled`,
+`not_approved`, `trigger_changed`, `not_error_flow`, `self_card`,
+`throttled`, `daily_cap`, `depth`, `queue_full`, `fanout`, `internal`. A
+definition with `retry` on any step other than `read` or
 `llm` is refused with `retry_not_allowed`.
 
 **Step retries (Phase 20, ADR-024 decision 1).** A `read` or `llm` step may
@@ -179,9 +220,9 @@ its own `ModelUsage` row. `flow.run_finished` in the audit log carries
 - No connector is opted into the `flow` channel yet, so unattended runs
   cannot read real connectors; manual runs can (Phase 15 opts them in one
   by one).
-- The error flow, subflows and the notices bridge are not built (ADR-019
-  decisions 5–6 deferrals); step retries (§5) and internal-event triggers
-  (§2b) landed in Phase 20.
+- Subflows are not built (ADR-019 decision 6 deferral); step retries (§5),
+  internal-event triggers (§2b), error flows and the notices bridge (§2c)
+  landed in Phase 20.
 - Deleting a flow (**Sil** on its page) moves it to the trash (ADR-009): it
   stops at once (off, no next run, live runs cancelled, a waiting card
   withdrawn) and disappears from every list, trigger and webhook. **Geri
