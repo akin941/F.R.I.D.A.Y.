@@ -4956,9 +4956,11 @@ def _check_flows_polls(approved, now):
     pollable read's largest list (`fail`); each poll flow polled within
     twice its interval (`warn`: is the beat running?) and is not failing
     `FLOWS_POLL_FAILURE_WARN` times in a row (`warn`, with the closed code).
-    Flow id prefixes, tool names and codes only -- never an item."""
+    Phase 21 D7: a last outcome `poll_rate_limited` is a `warn` with the
+    next allowed poll time. Flow id prefixes, tool names and codes only --
+    never an item."""
     from flows.models import FlowPollState
-    from flows.polling import POLL, poll_interval, seen_window_problems
+    from flows.polling import POLL, poll_interval, rate_limit_until, seen_window_problems
     from tools import registry
 
     polled = [
@@ -4984,12 +4986,21 @@ def _check_flows_polls(approved, now):
     if not polled:
         return CheckResult("flows_polls", PASS, "no poll-triggered flow")
     states = {s.flow_id: s for s in FlowPollState.objects.filter(flow__in=[f for f, _ in polled])}
-    late, failing = [], []
+    late, failing, limited = [], [], []
     for flow, version in polled:
         trigger = version.definition.get("trigger") or {}
         state = states.get(flow.pk)
         failures = state.failures if state is not None else 0
         last = (state.last_polled_at if state is not None else None) or version.approved_at
+        # Phase 21 D7: the provider asked us to wait (not a failure); the
+        # deferred claim is not "late" before its next allowed poll. Once
+        # that time has passed, lateness is measured from the real last
+        # poll again.
+        until = rate_limit_until(state.last_outcome, state.last_polled_at) if state else None
+        if until is not None:
+            limited.append(f"{_flow_label(flow)} (next allowed poll {until.isoformat()})")
+            if until > now:
+                last = until
         if last is not None and now - last > 2 * poll_interval(trigger, failures):
             late.append(_flow_label(flow) + ("" if state is not None else " (never baselined)"))
         if state is not None and failures >= settings.FLOWS_POLL_FAILURE_WARN:
@@ -4999,6 +5010,8 @@ def _check_flows_polls(approved, now):
         notes.append("not polled within 2x the interval (is the beat running?): " + ", ".join(late))
     if failing:
         notes.append("failing polls: " + ", ".join(failing))
+    if limited:
+        notes.append("rate-limited polls (the provider asked to wait): " + ", ".join(limited))
     if notes:
         return CheckResult("flows_polls", WARN, "; ".join(notes))
     return CheckResult("flows_polls", PASS, f"{len(polled)} poll-triggered flow(s) polling")
@@ -5241,13 +5254,147 @@ def _check_connectors_keyed():
 
 def check_connectors():
     """Phase 15, read-only: `connectors_credentials` (no outside contact),
+    `connectors_github_polls` (Phase 21, stored pin state only),
     `connectors_http` (DNS lookups only) and `connectors_keyed` (database
     only)."""
     return [
         _guarded("connectors_credentials", _check_connectors_credentials),
         _guarded("connectors_http", _check_connectors_http),
         _guarded("connectors_keyed", _check_connectors_keyed),
+        _guarded("connectors_github_polls", _check_connectors_github_polls),
     ]
+
+
+# --- Phase 21 D7/D10 (ADR-025 decision 5): GitHub poll sources ----------------
+
+GITHUB_POLL_TOOLS = ("github_issues", "github_pull_requests")
+GITHUB_PROBE_TOOL = "github_issues"
+GITHUB_PROBE_SKIPPED = "owner step: GitHub probe skipped (FRIDAY_OWNER_PROBE=1, a TTY and yes)"
+
+
+def _check_connectors_github_polls():
+    """State only, no network: when an approved, enabled poll trigger names
+    a GitHub list read, `GITHUB_MCP_URL` is set (else FAIL) and each such
+    flow's workspace binding has that tool's stored pin status `ok` (PASS);
+    `unchecked` or no enabled binding is an owner step (WARN), `mismatch` /
+    `missing` FAIL (the reconstructed schema differs from the live server:
+    record the live one in a reviewed commit with a manifest version bump).
+    Flow id prefixes, tool names and status codes only."""
+    import os
+
+    from connectors.models import ConnectorBinding
+
+    polls = [
+        (flow, (version.definition.get("trigger") or {}).get("tool"))
+        for flow, version in _approved_flows()
+        if (version.definition.get("trigger") or {}).get("kind") == "poll"
+    ]
+    polls = [(flow, tool) for flow, tool in polls if tool in GITHUB_POLL_TOOLS]
+    if not polls:
+        return CheckResult("connectors_github_polls", PASS, "no GitHub poll trigger")
+    if not os.environ.get("GITHUB_MCP_URL", "").strip():
+        return CheckResult(
+            "connectors_github_polls",
+            FAIL,
+            f"{len(polls)} GitHub poll trigger(s) but GITHUB_MCP_URL is not set",
+        )
+    bindings = {
+        b.workspace_id: b
+        for b in ConnectorBinding.objects.filter(
+            connector="github", enabled=True, workspace_id__in={f.workspace_id for f, _ in polls}
+        )
+    }
+    failing, waiting = [], []
+    for flow, tool in polls:
+        binding = bindings.get(flow.workspace_id)
+        status = binding.tool_status(tool) if binding is not None else "binding_off"
+        if status == "ok":
+            continue
+        label = f"{_flow_label(flow)} ({tool}: {status})"
+        (failing if status in ("mismatch", "missing") else waiting).append(label)
+    if failing:
+        return CheckResult(
+            "connectors_github_polls",
+            FAIL,
+            "record the live schema in a reviewed commit (manifest version bump, "
+            "docs/mcp/github.md): " + ", ".join(failing),
+        )
+    if waiting:
+        return CheckResult(
+            "connectors_github_polls",
+            WARN,
+            "owner step: enable/recheck the GitHub binding on /connectors: " + ", ".join(waiting),
+        )
+    return CheckResult(
+        "connectors_github_polls", PASS, f"{len(polls)} GitHub poll trigger(s), pins ok"
+    )
+
+
+def _github_probe_target():
+    """`(workspace, owner_user, owner, repo)` for the probe: the first
+    registered github.com `HarnessRepo` of the owner's workspaces (personal
+    first), or None."""
+    from accounts.models import User
+    from connectors.github import split_github_remote
+    from harness.models import HarnessRepo
+    from workspaces.models import Workspace
+
+    user = User.objects.filter(is_owner=True).order_by("created_at").first()
+    if user is None:
+        return None
+    workspaces = sorted(
+        Workspace.objects.filter(owner=user), key=lambda w: (w.type != "personal", w.created_at)
+    )
+    for workspace in workspaces:
+        for git_url in (
+            HarnessRepo.objects.filter(workspace=workspace)
+            .order_by("created_at")
+            .values_list("git_url", flat=True)
+        ):
+            parsed = split_github_remote(git_url)
+            if parsed is not None:
+                return workspace, user, parsed[0], parsed[1]
+    return None
+
+
+def check_github_probe(*, allowed):
+    """`github_probe` (D10, owner step `--github-probe`): ONE `github_issues`
+    read, `perPage=1`, on the first registered repository of the owner's
+    workspace, over the web channel (one `connector.read` row). Prints the
+    outcome code and the item count only -- never a title or a repo name.
+    Runs only when the owner opted in (`allowed`, decided in
+    `Command.handle`: `FRIDAY_OWNER_PROBE=1` + TTY + `yes`); otherwise
+    `WARN owner step` and nothing is called. No default for `allowed`."""
+    import json
+
+    from core.channels import CHANNEL_WEB
+    from tools.registry import ReadToolError, get_read_tool
+
+    if not allowed:
+        return CheckResult("github_probe", WARN, GITHUB_PROBE_SKIPPED)
+    target = _github_probe_target()
+    if target is None:
+        return CheckResult("github_probe", WARN, "no registered github.com repository")
+    workspace, user, owner, repo = target
+    spec = get_read_tool(GITHUB_PROBE_TOOL)
+    if spec is None:
+        return CheckResult("github_probe", FAIL, f"{GITHUB_PROBE_TOOL} is not registered")
+    try:
+        result = spec.execute(
+            workspace=workspace,
+            actor=user,
+            args={"owner": owner, "repo": repo, "perPage": 1},
+            channel=CHANNEL_WEB,
+        )
+    except ReadToolError as exc:
+        return CheckResult("github_probe", FAIL, f"read failed: {exc.code}")
+    except Exception as exc:
+        return CheckResult("github_probe", FAIL, f"read failed: {_error_label(exc)}")
+    try:
+        count = int(json.loads(result.text or "{}").get("count", 0))
+    except (TypeError, ValueError, AttributeError):
+        return CheckResult("github_probe", FAIL, "read ok but the reduced result is unreadable")
+    return CheckResult("github_probe", PASS, f"outcome ok; {count} item(s)")
 
 
 # Phase 16 D8: channel rows, database only (no provider is contacted).

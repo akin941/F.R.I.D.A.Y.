@@ -43,6 +43,7 @@ from connectors.manifest import (
     schema_hash,
 )
 from core.channels import CHANNEL_CLI, CHANNEL_WEB
+from tools.registry import PollItems
 
 SIDECAR_IMAGE = (
     "ghcr.io/github/github-mcp-server:v1.12.2"
@@ -138,8 +139,71 @@ SERVER_SCHEMAS = {
         },
         "required": ["owner", "repo", "title", "head", "base"],
     },
+    # Phase 21 D7 (ADR-025 decision 5): reconstructed for v1.12.2 without a
+    # live server -- GraphQL-backed `list_issues` (uppercase state, no
+    # "all"; `orderBy` + `direction`), REST-backed `list_pull_requests`.
+    # The owner's first pin check is authoritative (a differing schema is
+    # `mismatch`, sticky until a manifest version bump records the live one).
+    "list_issues": {
+        "type": "object",
+        "properties": {
+            "owner": _OWNER,
+            "repo": _REPO,
+            "state": {"type": "string", "enum": ["OPEN", "CLOSED"]},
+            "labels": {"type": "array", "items": {"type": "string"}},
+            "orderBy": {"type": "string", "enum": ["CREATED_AT", "UPDATED_AT", "COMMENTS"]},
+            "direction": {"type": "string", "enum": ["ASC", "DESC"]},
+            "since": {"type": "string"},
+            "perPage": {"type": "number", "minimum": 1, "maximum": 100},
+            "after": {"type": "string"},
+        },
+        "required": ["owner", "repo"],
+    },
+    "list_pull_requests": {
+        "type": "object",
+        "properties": {
+            "owner": _OWNER,
+            "repo": _REPO,
+            "state": {"type": "string", "enum": ["open", "closed", "all"]},
+            "head": {"type": "string"},
+            "base": {"type": "string"},
+            "sort": {
+                "type": "string",
+                "enum": ["created", "updated", "popularity", "long-running"],
+            },
+            "direction": {"type": "string", "enum": ["asc", "desc"]},
+            "page": {"type": "number", "minimum": 1},
+            "perPage": {"type": "number", "minimum": 1, "maximum": 100},
+        },
+        "required": ["owner", "repo"],
+    },
 }
 SERVER_TOOLS = tuple(SERVER_SCHEMAS)
+
+# Phase 21 D7: a list read is pollable only if its pinned schema can ask
+# for newest-created-first order -- and Friday always sends exactly these
+# values (fixed serializer fields, not owner arguments).
+NEWEST_FIRST = {
+    "list_issues": {"orderBy": "CREATED_AT", "direction": "DESC"},
+    "list_pull_requests": {"sort": "created", "direction": "desc"},
+}
+LIST_PER_PAGE_MAX = 20
+
+
+def newest_first_problems(server_tool, schemas=None):
+    """Why `server_tool`'s pinned schema cannot express Friday's fixed
+    newest-created-first ordering (empty when it can): every ordering
+    property must exist and its enum must contain Friday's value."""
+    schemas = SERVER_SCHEMAS if schemas is None else schemas
+    properties = (schemas.get(server_tool) or {}).get("properties") or {}
+    problems = []
+    for name, value in NEWEST_FIRST.get(server_tool, {}).items():
+        prop = properties.get(name)
+        if not isinstance(prop, dict) or value not in (prop.get("enum") or ()):
+            problems.append(f"{server_tool}.{name} cannot be {value!r}")
+    if server_tool not in NEWEST_FIRST:
+        problems.append(f"{server_tool} has no newest-first ordering")
+    return problems
 
 
 class _RepoArgs(serializers.Serializer):
@@ -182,6 +246,49 @@ class BranchHeadArgs(_RepoArgs):
         if value:
             raise serializers.ValidationError("diffs are not read")
         return False
+
+
+def _no_control_characters(value):
+    if any(ch.isspace() and ch != " " for ch in value) or github.clean_text(value, 50) != value:
+        raise serializers.ValidationError("control or format characters")
+    return value
+
+
+class GithubIssuesArgs(_RepoArgs):
+    """`github_issues` -> `list_issues` (GraphQL-backed). `orderBy` and
+    `direction` are fixed by Friday (newest created first, the poll's
+    window rule): a single-choice field with a default, always sent."""
+
+    state = serializers.ChoiceField(choices=["OPEN", "CLOSED"], required=False, default="OPEN")
+    labels = serializers.ListField(
+        child=serializers.CharField(
+            max_length=50, trim_whitespace=False, validators=[_no_control_characters]
+        ),
+        required=False,
+        max_length=5,
+    )
+    perPage = serializers.IntegerField(  # noqa: N815
+        min_value=1, max_value=LIST_PER_PAGE_MAX, required=False, default=10
+    )
+    orderBy = serializers.ChoiceField(  # noqa: N815
+        choices=["CREATED_AT"], required=False, default="CREATED_AT"
+    )
+    direction = serializers.ChoiceField(choices=["DESC"], required=False, default="DESC")
+
+
+class GithubPullRequestsArgs(_RepoArgs):
+    """`github_pull_requests` -> `list_pull_requests` (REST-backed). `sort`
+    and `direction` are fixed by Friday (newest created first)."""
+
+    state = serializers.ChoiceField(
+        choices=["open", "closed", "all"], required=False, default="open"
+    )
+    base = serializers.RegexField(github.BRANCH_RE, max_length=255, required=False)
+    perPage = serializers.IntegerField(  # noqa: N815
+        min_value=1, max_value=LIST_PER_PAGE_MAX, required=False, default=10
+    )
+    sort = serializers.ChoiceField(choices=["created"], required=False, default="created")
+    direction = serializers.ChoiceField(choices=["desc"], required=False, default="desc")
 
 
 class OpenPullRequestArgs(_RepoArgs):
@@ -269,7 +376,7 @@ def head_unmoved(manifest, binding, payload):
     return None
 
 
-def _read(name, server_tool, description, serializer):
+def _read(name, server_tool, description, serializer, **extra):
     return ToolPolicy(
         name=name,
         server_tool=server_tool,
@@ -282,12 +389,41 @@ def _read(name, server_tool, description, serializer):
         # Phase 15 D1: approved flows may run it unattended (the repo and
         # every other argument named literally in the flow).
         flow_read=True,
+        **extra,
+    )
+
+
+def list_poll_items(server_tool, schemas=None):
+    """Phase 21 D7: the `PollItems` of a list read -- `None` (not pollable)
+    when its pinned schema cannot express newest-created-first order."""
+    if newest_first_problems(server_tool, schemas):
+        return None
+    return PollItems(
+        list_path="items",
+        key="number",
+        max_items=LIST_PER_PAGE_MAX,
+        limit_arg="perPage",
+        created_field="created_at",
+    )
+
+
+def _list_read(name, server_tool, description, serializer, reducer):
+    return _read(
+        name,
+        server_tool,
+        description,
+        serializer,
+        poll_items=list_poll_items(server_tool),
+        reduce=reducer,
+        classify_error=github.classify_error,
     )
 
 
 MANIFEST = ConnectorManifest(
     name="github",
-    version=1,
+    # 2 (Phase 21 D7): `github_issues` and `github_pull_requests` added --
+    # a widening; sticky pin statuses re-check under the new version.
+    version=2,
     display_name="GitHub",
     kind=KIND_MCP,
     status=STATUS_ACTIVE,
@@ -321,6 +457,27 @@ MANIFEST = ConnectorManifest(
             "repository registered in this workspace: SHA, message, author. "
             "Arguments: owner, repo, sha (a branch name or commit SHA).",
             BranchHeadArgs,
+        ),
+        _list_read(
+            "github_issues",
+            "list_issues",
+            "The newest issues (not pull requests) of a GitHub repository registered "
+            "in this workspace, newest created first: number, title, state, author, a "
+            "few labels, timestamps, comment count -- never the issue body. "
+            "Arguments: owner, repo, optional state (OPEN | CLOSED), labels, perPage (1-20).",
+            GithubIssuesArgs,
+            github.reduce_issues,
+        ),
+        _list_read(
+            "github_pull_requests",
+            "list_pull_requests",
+            "The newest pull requests of a GitHub repository registered in this "
+            "workspace, newest created first: number, title, state, author, a few "
+            "labels, timestamps, comment count, draft, base and head branch -- never "
+            "the body or the diff. Arguments: owner, repo, optional state "
+            "(open | closed | all), base, perPage (1-20).",
+            GithubPullRequestsArgs,
+            github.reduce_pull_requests,
         ),
         ToolPolicy(
             name="github_open_pr",

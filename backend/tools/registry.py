@@ -304,9 +304,13 @@ class ReadToolError(Exception):
     bilgisayar: MacBook mu, Masaüstü mü?") or a refusal naming the PC. Never
     server, node or model text."""
 
-    def __init__(self, code, *, reply=""):
+    def __init__(self, code, *, reply="", upstream=False):
         self.code = code
         self.reply = reply
+        # Phase 21 D7: a `rate_limited` the provider itself answered (a
+        # classified rate-limit text, an HTTP 429) -- never Friday's own
+        # local limiter. `flows.polling` defers only these.
+        self.upstream = bool(upstream)
         super().__init__(code)
 
 
@@ -362,12 +366,19 @@ class PollItems:
       limit maximum or its projection cap) -- the seen set holds at least
       ten times this (`FLOWS_POLL_SEEN_MAX`);
     - `limit_arg`: the argument whose maximum is `max_items` ("" when the
-      read takes no limit); the connector's manifest check compares them."""
+      read takes no limit); the connector's manifest check compares them;
+    - `created_field` (Phase 21 D7, ADR-025 decision 5): the item field
+      holding its ISO-8601 creation time, "" when the read has none. When
+      set, a poll marks an unseen item created before its baseline (minus
+      `FLOWS_POLL_CREATED_SKEW_S`), or one whose creation time is empty or
+      unparseable, as seen without firing (a windowed list that slides
+      never fires old items)."""
 
     list_path: str
     key: str
     max_items: int
     limit_arg: str = ""
+    created_field: str = ""
 
 
 def poll_items_problems(poll_items) -> list[str]:
@@ -387,6 +398,9 @@ def poll_items_problems(poll_items) -> list[str]:
         or not 1 <= poll_items.max_items <= 100
     ):
         problems.append("max_items must be 1-100")
+    created = poll_items.created_field
+    if not isinstance(created, str) or (created and not created.isidentifier()):
+        problems.append("created_field must be empty or an identifier")
     return problems
 
 

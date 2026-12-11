@@ -74,12 +74,15 @@ POLLABLE = {
     "hn_search": ("stories", "id", 30),
     "todoist_tasks": ("tasks", "id", 50),
     "mail_search": ("messages", "id", 20),
+    # Phase 21 D7: the GitHub list reads (reduced by Friday, newest first).
+    "github_issues": ("items", "number", 20),
+    "github_pull_requests": ("items", "number", 20),
 }
 
 
 def test_exactly_the_first_opt_ins_are_pollable():
     """Phase 20 D5: poll sources are declared by reviewed connector code.
-    `calendar_agenda` (no event id in its projection) and the GitHub reads
+    `calendar_agenda` (no event id in its projection) and the other GitHub reads
     (JSON-in-text, no reduced structure) are left out."""
     from tools.registry import list_read_tool_names
 

@@ -73,6 +73,9 @@ def spec_fingerprint(spec, *, poll=False) -> str:
             if items is not None
             else None
         )
+        if items is not None and getattr(items, "created_field", ""):
+            # Phase 21 D7: only when set, so no Phase 20 poll version drifts.
+            material["poll_items"]["created_field"] = items.created_field
     return hashlib.sha256(
         json.dumps(material, sort_keys=True, separators=(",", ":")).encode()
     ).hexdigest()

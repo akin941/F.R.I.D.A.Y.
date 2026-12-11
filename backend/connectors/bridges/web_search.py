@@ -217,7 +217,7 @@ def search(query, *, max_results=DEFAULT_RESULTS, language="", timeout=None) -> 
             raise ConnectorError("transport_error") from None
         try:
             if response.status_code == 429:
-                raise ConnectorError("rate_limited")
+                raise ConnectorError("rate_limited", upstream=True)
             if response.status_code != 200:
                 raise ConnectorError("protocol_error")
             encoding = response.headers.get("content-encoding", "identity").lower()

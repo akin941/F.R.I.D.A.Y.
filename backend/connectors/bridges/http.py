@@ -372,7 +372,7 @@ def fetch(
                     redirects_left -= 1
                     continue
                 if response.status_code == 429:
-                    raise ConnectorError("rate_limited")
+                    raise ConnectorError("rate_limited", upstream=True)
                 if response.status_code == 404:
                     raise ConnectorError("target_missing")
                 if response.status_code != 200:
@@ -580,7 +580,9 @@ def send_write(op: HttpOperation, host, path, params, *, headers: dict, argument
                 return status, {}
         if 400 <= status < 500 and status != 429:
             return status, None
-        error = ConnectorError("rate_limited" if status == 429 else "protocol_error")
+        error = ConnectorError(
+            "rate_limited" if status == 429 else "protocol_error", upstream=status == 429
+        )
         # A 429 was refused before acting; a 5xx may have acted.
         error.sent = status != 429
         raise error

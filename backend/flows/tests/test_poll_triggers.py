@@ -332,7 +332,8 @@ def test_changed_args_re_baseline(owner, workspace, feed):
     ("read", "code"),
     [
         (registry.ReadResult(text="cut", structured=None, truncated=True), "poll_truncated"),
-        (registry.ReadResult(text="x", structured=None), "poll_truncated"),
+        # Phase 21 D7: no structure without a cut is a shape problem, not a cut.
+        (registry.ReadResult(text="x", structured=None), "poll_shape"),
         (registry.ReadResult(text="x", structured={"other": []}), "poll_shape"),
         (registry.ReadResult(text="x", structured={"items": [{"title": "no id"}]}), "poll_shape"),
         (registry.ReadResult(text="x", structured={"items": ["a"]}), "poll_shape"),
@@ -369,6 +370,7 @@ def test_an_item_with_an_empty_key_is_skipped(owner, workspace, feed):
     [
         (registry.ReadToolError("timeout"), "read_unavailable"),
         (registry.ReadToolError("transport_error"), "read_unavailable"),
+        # Friday's own limiter (not the provider's): unchanged since Phase 20.
         (registry.ReadToolError("rate_limited"), "read_refused"),
         (registry.ReadToolError("not_configured"), "read_refused"),
         (RuntimeError("boom"), "read_failed"),
@@ -728,6 +730,9 @@ def test_the_seen_window_holds_ten_times_every_opted_in_tool(settings):
         "hn_search",
         "todoist_tasks",
         "mail_search",
+        # Phase 21 D7.
+        "github_issues",
+        "github_pull_requests",
     }
     for name, items in opted.items():
         assert settings.FLOWS_POLL_SEEN_MAX >= 10 * items.max_items, name

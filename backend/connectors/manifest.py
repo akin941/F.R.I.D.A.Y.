@@ -173,6 +173,17 @@ class ToolPolicy:
     # the read returns (`tools.registry.PollItems`). Only on a `flow_read`
     # sync read; a reviewed commit, never the owner's choice.
     poll_items: PollItems | None = None
+    # Phase 21 D7 (ADR-025 decision 4, amends ADR-010 decision 4): sync
+    # reads of MCP manifests only -- `reduce(CallResult) -> structure |
+    # None`, Friday's own closed projection of the server's answer. Applied
+    # by `perform_read` on every channel (not `as_data`): the server's text
+    # is replaced by the reduced structure, so raw server text never reaches
+    # a prompt, a flow or a log for that tool. `None` = an unknown shape.
+    reduce: Callable[[Any], Any] | None = None
+    # Reads only: `classify_error(CallResult) -> "rate_limited" |
+    # "tool_error"` for an `isError` result (the server's text is inspected
+    # in memory, never stored); any other answer is `tool_error`.
+    classify_error: Callable[[Any], str] | None = None
 
     @property
     def display_label(self):
@@ -324,6 +335,13 @@ def _validate_tool(manifest, policy):
             raise ValueError(f"{where}: the {manifest.data_class} class has no flow channel.")
     if policy.poll_items is not None:
         _validate_poll_items(where, policy)
+    if policy.reduce is not None and (
+        policy.kind != TOOL_READ or policy.mode != READ_MODE_SYNC or manifest.kind != KIND_MCP
+    ):
+        # A native bridge already reduces in the bridge (Phase 21 D7).
+        raise ValueError(f"{where}: reduce applies to sync reads of MCP manifests only.")
+    if policy.classify_error is not None and policy.kind != TOOL_READ:
+        raise ValueError(f"{where}: classify_error applies to reads only.")
     if policy.draft_arguments and policy.kind != TOOL_WRITE:
         raise ValueError(f"{where}: draft arguments apply to writes only.")
     if policy.annotate is not None and (

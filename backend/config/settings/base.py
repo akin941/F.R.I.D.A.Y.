@@ -1837,6 +1837,13 @@ CONNECTOR_HTTP_PER_MINUTE = env.int("CONNECTOR_HTTP_PER_MINUTE", default=30)
 # Branch 5: drafts the assistant may write per workspace per day (each is
 # one `flows.draft` gateway call); more is refused with 429.
 FLOWS_DRAFTS_PER_DAY = env.int("FLOWS_DRAFTS_PER_DAY", default=20)
+# Phase 21 D7 (ADR-025 decisions 4-5): GitHub poll sources -- how long a
+# poll the provider rate-limited waits before reading again (GitHub's
+# primary window is one hour; not a failure, never doubled), and the clock
+# skew allowed when an unseen item's creation time is compared with the
+# poll's baseline (older items that slide into the window never fire).
+FLOWS_POLL_RATE_LIMIT_BACKOFF_MINUTES = env.int("FLOWS_POLL_RATE_LIMIT_BACKOFF_MINUTES", default=60)
+FLOWS_POLL_CREATED_SKEW_S = env.int("FLOWS_POLL_CREATED_SKEW_S", default=300)
 
 # --- Web search (Phase 17 D2, ADR-021) ---
 # The `web` connector's `web_search` read asks a local SearXNG sidecar

@@ -240,7 +240,7 @@ def fetch_page(url, *, timeout=DEADLINE_SECONDS):
                     redirects_left -= 1
                     continue
                 if response.status_code == 429:
-                    raise ConnectorError("rate_limited")
+                    raise ConnectorError("rate_limited", upstream=True)
                 if response.status_code in (404, 410):
                     raise ConnectorError("target_missing")
                 if response.status_code != 200:

@@ -6,7 +6,7 @@ import { FlowRunDetailPage } from "@/components/flows/FlowRunDetail";
 import { FlowsView } from "@/components/flows/FlowsView";
 import { HudFlowsPanel, showFlowsPanel } from "@/components/hud/HudFlowsPanel";
 import { EMPTY_FLOWS, applyHudFrame, parseHudFrame } from "@/lib/hud/events";
-import { describeTrigger } from "@/lib/api/flows";
+import { codeLabel, describeTrigger } from "@/lib/api/flows";
 
 const push = vi.fn();
 vi.mock("next/navigation", () => ({ useRouter: () => ({ push }) }));
@@ -366,6 +366,33 @@ describe("FlowDetailView", () => {
     await screen.findByText(/Yoklama sıfırlandı/);
     expect(calls.some((c) => c.method === "POST" && c.url === "/api/flows/f1/poll/reset")).toBe(true);
     expect(await screen.findByTestId("flow-poll-state")).toHaveTextContent(/Henüz başlangıç alınmadı/);
+  });
+
+  it("labels a rate-limited poll and the read failure codes in Turkish", async () => {
+    expect(codeLabel("poll_rate_limited")).toMatch(/istek sınırına ulaştı/);
+    for (const code of ["read_refused", "read_unavailable", "read_failed"]) {
+      expect(codeLabel(code)).not.toBe(code);
+    }
+    const trigger = { kind: "poll", tool: "github_issues", args: { owner: "o", repo: "r" }, every_minutes: 15 };
+    const limited = flow({
+      approved_version: { id: "v1", number: 1, trigger },
+      poll_state: {
+        baselined_at: null,
+        last_polled_at: "2026-12-01T07:15:00Z",
+        last_outcome: "poll_rate_limited",
+        failures: 0,
+      },
+    });
+    stub(
+      routes({
+        "GET /api/flows/f1": json(limited),
+        "GET /api/flows?workspace=w1": json({ flows: [limited] }),
+      }),
+    );
+    render(<FlowDetailView flowId="f1" />);
+    const state = await screen.findByTestId("flow-poll-state");
+    expect(state).toHaveTextContent(/istek sınırına ulaştı/);
+    expect(state).not.toHaveTextContent(/poll_rate_limited/);
   });
 
   it("shows why a poll flow has not baselined yet", async () => {

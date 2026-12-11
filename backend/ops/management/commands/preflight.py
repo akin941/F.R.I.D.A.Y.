@@ -36,6 +36,15 @@ image). It needs the same three-part opt-in and is listed in the same
 prompt; otherwise each row is `WARN image_call:...  owner step: ...`. Cloud
 image rows are never called by the default provider rows.
 
+`--github-probe` (Phase 21 D10) adds one owner-gated row, `github_probe`:
+one `github_issues` read (`perPage=1`) on the first registered repository
+of the owner's workspace, printing only the outcome code and the item
+count. It is not a model call (so `--no-model-calls` does not skip it, and
+then the prompt names the probe alone), but it reaches GitHub under the
+owner's PAT, so it needs the same three-part opt-in and is listed in the
+same prompt; otherwise it is `WARN github_probe  owner step: ...` and
+nothing is called.
+
 Phase 6 branch 5: the summary (counts, overall status, failing check names
 -- never a detail string, which can name a host or an env var) is left in
 the shared cache under `HUD_PREFLIGHT_CACHE_KEY` for the HUD's health
@@ -62,6 +71,8 @@ COST_PROBE_MARKER = "cost-probe:openrouter"
 POOL_CALLS_MARKER = "pool-calls"
 # Phase 19 D7: the `--image-calls` entry of the owner's allowed set.
 IMAGE_CALLS_MARKER = "image-calls"
+# Phase 21 D10: the `--github-probe` entry of the owner's allowed set.
+GITHUB_PROBE_MARKER = "github-probe"
 
 
 class Command(BaseCommand):
@@ -101,19 +112,40 @@ class Command(BaseCommand):
                 "(make preflight-owner PREFLIGHT_ARGS=--image-calls)."
             ),
         )
+        self._add_github_probe(parser)
+
+    def _add_github_probe(self, parser):
+        parser.add_argument(
+            "--github-probe",
+            action="store_true",
+            help=(
+                "Owner step (Phase 21 D10): one github_issues read (perPage=1) on the first "
+                "registered repository, printing the outcome and item count only. Needs "
+                "FRIDAY_OWNER_PROBE=1, a TTY and a typed yes "
+                "(make preflight-owner PREFLIGHT_ARGS=--github-probe)."
+            ),
+        )
 
     def handle(self, *args, **options):
         model_calls = not options["no_model_calls"]
         cost_probe = bool(options.get("cost_probe"))
         pool_calls = bool(options.get("pool_calls"))
         image_calls = bool(options.get("image_calls"))
-        allowed = (
-            self._owner_allowed_cloud_calls(
-                cost_probe=cost_probe, pool_calls=pool_calls, image_calls=image_calls
+        github_probe = bool(options.get("github_probe"))
+        if model_calls:
+            allowed = self._owner_allowed_cloud_calls(
+                cost_probe=cost_probe,
+                pool_calls=pool_calls,
+                image_calls=image_calls,
+                github_probe=github_probe,
             )
-            if model_calls
-            else frozenset()
-        )
+        elif github_probe:
+            # Not a model call: the prompt names the GitHub probe alone.
+            allowed = self._owner_allowed_cloud_calls(github_probe=True, include_rows=False)
+        else:
+            allowed = frozenset()
+        github_allowed = GITHUB_PROBE_MARKER in allowed
+        allowed = allowed - {GITHUB_PROBE_MARKER}
         results = preflight.run_preflight(model_calls=model_calls, allow_cloud_calls=allowed)
         if cost_probe:
             if model_calls:
@@ -142,6 +174,8 @@ class Command(BaseCommand):
                         "image_calls", preflight.WARN, "skipped (--no-model-calls)"
                     )
                 )
+        if github_probe:
+            results.append(preflight.check_github_probe(allowed=github_allowed))
         styles = {
             preflight.PASS: self.style.SUCCESS,
             preflight.FAIL: self.style.ERROR,
@@ -158,7 +192,15 @@ class Command(BaseCommand):
         if failed:
             raise SystemExit(1)
 
-    def _owner_allowed_cloud_calls(self, *, cost_probe=False, pool_calls=False, image_calls=False):
+    def _owner_allowed_cloud_calls(
+        self,
+        *,
+        cost_probe=False,
+        pool_calls=False,
+        image_calls=False,
+        github_probe=False,
+        include_rows=True,
+    ):
         """The cloud rows the owner opted into for THIS run (a frozenset of
         provider names, plus `COST_PROBE_MARKER` when `--cost-probe` and
         `POOL_CALLS_MARKER` when `--pool-calls` was confirmed; empty =
@@ -167,10 +209,10 @@ class Command(BaseCommand):
         literal `yes` to a prompt naming every row and the possible cost.
         Anything else -- no variable, no TTY (CI, an agent, `make
         preflight`), another answer, end of input -- calls no cloud row."""
-        rows = preflight.cloud_call_rows()
+        rows = preflight.cloud_call_rows() if include_rows else []
         pool_slots = preflight.pool_call_slots() if pool_calls else []
         image_rows = preflight.image_call_rows() if image_calls else []
-        if not rows and not cost_probe and not pool_slots and not image_rows:
+        if not rows and not cost_probe and not pool_slots and not image_rows and not github_probe:
             return frozenset()
         if os.environ.get("FRIDAY_OWNER_PROBE", "") != "1":
             return frozenset()
@@ -178,11 +220,14 @@ class Command(BaseCommand):
         if stdin is None or not stdin.isatty():
             return frozenset()
         names = [row.name for row in rows]
-        self.stdout.write(
-            "Owner step: one minimal pinned call to each cloud provider row below. "
-            "Each call leaves this Mac and may be billed at the provider's price "
-            "(a few tokens / one short audio clip per row):"
-        )
+        if rows or cost_probe or pool_slots or image_rows:
+            self.stdout.write(
+                "Owner step: one minimal pinned call to each cloud provider row below. "
+                "Each call leaves this Mac and may be billed at the provider's price "
+                "(a few tokens / one short audio clip per row):"
+            )
+        else:
+            self.stdout.write("Owner step: the call below leaves this Mac:")
         for row in rows:
             self.stdout.write(f"  {row.name}  ({row.capability}, model {row.model_id})")
         if cost_probe:
@@ -206,6 +251,13 @@ class Command(BaseCommand):
             for row in image_rows:
                 self.stdout.write(f"    {row.name}  (model {row.model_id})")
             names.append(IMAGE_CALLS_MARKER)
+        if github_probe:
+            # Not billed: one read under the owner's PAT (rate budget only).
+            self.stdout.write(
+                "  github probe: one github_issues read (perPage=1) on the first registered "
+                "repository, through the github-mcp sidecar"
+            )
+            names.append(GITHUB_PROBE_MARKER)
         self.stdout.write("Type yes to make these calls: ", ending="")
         self.stdout.flush()
         try:
