@@ -510,3 +510,17 @@ on the audit view.
   go/no-go, prices/ceilings, pool keys, cloud rows, live probes and local
   servers/models are the owner's steps. Phase 19 is the last phase of this
   plan.
+- 2026-12-11: Phase 20 brief written
+  (`docs/prompts/phase-20-flows-channels-v21/brief.md`, branch
+  `docs/p20-brief`), "Flows and channels v2.1": the automation pieces the
+  Phase 14-16 briefs deferred that need no owner hardware, account or
+  money -- bounded step retries for reads and model calls only (never a
+  write), internal-event triggers on `core.events` with a depth cap of 3
+  and a tick-drained queue, error flows plus the `flows.notified` notices
+  bridge, app-event poll triggers over opted-in flow reads (baseline, digest
+  seen set, one run per poll in its own `flowpoll:` unattended context),
+  email `channel_send` (gated, a new `Auto-Submitted: auto-generated`
+  message to the paired address only) and IMAP IDLE with poll fallback;
+  ADR-024 (Proposed) amends ADR-019, ADR-020 and ADR-022. Subflows, the
+  OAuth2 helper, WhatsApp, Workshop and live-account work stay deferred.
+  Next: `feat/p20-step-retries`.
