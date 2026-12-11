@@ -14,6 +14,7 @@ import { Textarea } from "@/components/ui/textarea";
 import { VIEW_SCROLL_ROOT } from "@/components/shell/view-scroll";
 import { FlowVersions } from "@/components/flows/FlowVersions";
 import { parseDefinition } from "@/components/flows/FlowsView";
+import { ErrorFlowPanel } from "@/components/flows/ErrorFlowPanel";
 import { ProblemList } from "@/components/flows/ProblemList";
 import { WebhookPanel } from "@/components/flows/WebhookPanel";
 import { errorMessage } from "@/lib/api-client";
@@ -237,6 +238,7 @@ export function FlowDetailView({ flowId }: { flowId: string }) {
               </span>
             ) : null}
           </p>
+          <ErrorFlowPanel flow={flow} onChanged={changed} />
           <details>
             <summary className="cursor-pointer text-muted-foreground">Webhook</summary>
             <div className="mt-2">

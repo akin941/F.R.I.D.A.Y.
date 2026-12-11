@@ -84,7 +84,13 @@ export function FlowRunDetailPage({ runId }: { runId: string }) {
       </Link>
       <PageHeader
         title={`Çalışma · v${run.version}`}
-        description={`${TRIGGER_LABELS[run.trigger_kind]} · ${formatDateTime(run.created_at)}`}
+        description={[
+          TRIGGER_LABELS[run.trigger_kind] ?? run.trigger_kind,
+          run.trigger_depth ? `zincir derinliği ${run.trigger_depth}` : null,
+          formatDateTime(run.created_at),
+        ]
+          .filter(Boolean)
+          .join(" · ")}
         actions={
           <>
             <StatusPill domain="flowRun" status={run.status} label={RUN_STATUS_LABELS[run.status]} />
@@ -147,6 +153,11 @@ export function FlowRunDetailPage({ runId }: { runId: string }) {
                   <span className="flex flex-wrap items-center gap-2">
                     <code className="font-mono text-xs">{step.path}</code>
                     <span className="text-xs text-muted-foreground">{step.kind}</span>
+                    {step.attempt && step.attempt > 1 ? (
+                      <span className="text-xs text-muted-foreground" data-testid="flow-step-attempt">
+                        {`${step.attempt}. deneme`}
+                      </span>
+                    ) : null}
                   </span>
                   <span className="flex items-center gap-2 text-xs text-muted-foreground">
                     {step.duration_ms !== null ? `${step.duration_ms} ms` : null}

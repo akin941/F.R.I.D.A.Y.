@@ -85,6 +85,7 @@ describe("describeTrigger", () => {
     expect(
       describeTrigger({ kind: "event", event: "flows.run_finished", condition: "status=failed" }),
     ).toBe("Olay: Akış çalışması bitti (status=failed)");
+    expect(describeTrigger({ kind: "error" })).toBe("Hata akışı (başka bir akış başarısız olunca)");
   });
 });
 
@@ -291,6 +292,50 @@ describe("FlowDetailView", () => {
     expect(calls.filter((c) => c.method === "DELETE")).toHaveLength(1);
   });
 
+  it("sets an error flow from the workspace's other flows and shows the warning", async () => {
+    const handler = flow({ id: "f2", name: "Hata işleyici", approved_version: null });
+    stub(
+      routes({
+        "GET /api/flows?workspace=w1": json({ flows: [flow(), handler] }),
+        "PATCH /api/flows/f1": json(flow({ error_flow: "f2", error_flow_warning: "not_error_flow" })),
+      }),
+    );
+    render(<FlowDetailView flowId="f1" />);
+    const select = await screen.findByLabelText("Hata akışı");
+    await waitFor(() => expect(select).not.toBeDisabled());
+    const options = within(select).getAllByRole("option").map((o) => o.textContent);
+    // Never the flow itself; a flow without the error trigger is marked.
+    expect(options).toEqual(["Yok", "Hata işleyici (hata tetikleyicisi yok)"]);
+    // After the PATCH the page reloads the flow with the server's warning.
+    const calls = stub(
+      routes({
+        "GET /api/flows/f1": json(flow({ error_flow: "f2", error_flow_warning: "not_error_flow" })),
+        "GET /api/flows?workspace=w1": json({ flows: [flow(), handler] }),
+        "PATCH /api/flows/f1": json(flow({ error_flow: "f2" })),
+      }),
+    );
+    await userEvent.selectOptions(select, "f2");
+    await screen.findByText("Hata akışı ayarlandı.");
+    expect(await screen.findByTestId("flow-error-flow-warning")).toHaveTextContent(
+      /tetikleyicisi hata akışı değil/,
+    );
+    expect(calls.find((c) => c.method === "PATCH")!.body).toEqual({ error_flow: "f2" });
+  });
+
+  it("shows the refusal code when the error flow is invalid", async () => {
+    stub(
+      routes({
+        "GET /api/flows?workspace=w1": json({ flows: [flow(), flow({ id: "f2", name: "B" })] }),
+        "PATCH /api/flows/f1": json({ code: "error_flow_invalid", detail: "x" }, 400),
+      }),
+    );
+    render(<FlowDetailView flowId="f1" />);
+    const select = await screen.findByLabelText("Hata akışı");
+    await waitFor(() => expect(select).not.toBeDisabled());
+    await userEvent.selectOptions(select, "f2");
+    expect(await screen.findByText(/başka, silinmemiş bir akış olmalı/)).toBeInTheDocument();
+  });
+
   it("toggles the flow off", async () => {
     const calls = stub(routes({ "PATCH /api/flows/f1": json(flow({ enabled: false })) }));
     render(<FlowDetailView flowId="f1" />);
@@ -345,6 +390,43 @@ describe("FlowRunDetailPage", () => {
     expect(await screen.findByTestId("flow-run-error")).toHaveTextContent("Onay kartı reddedildi");
     expect(calls.some((c) => c.url.endsWith("/cancel"))).toBe(true);
     expect(screen.queryByRole("button", { name: "İptal et" })).not.toBeInTheDocument();
+  });
+});
+
+describe("FlowRunDetailPage triggers", () => {
+  it("shows an error run's trigger, its depth and a retry attempt", async () => {
+    const run = {
+      id: "r2",
+      flow: "f2",
+      version: 1,
+      trigger_kind: "error",
+      trigger_depth: 2,
+      status: "succeeded",
+      error_code: "",
+      created_at: "2026-12-01T07:00:00Z",
+      started_at: null,
+      finished_at: null,
+      messages: [],
+      step_count: 2,
+      input: {},
+      steps: [1, 2].map((attempt) => ({
+        step_id: "r",
+        path: "r",
+        kind: "read",
+        position: attempt - 1,
+        status: attempt === 1 ? "failed" : "succeeded",
+        attempt,
+        output: null,
+        output_truncated: false,
+        error_code: attempt === 1 ? "read_unavailable" : "",
+        duration_ms: 3,
+      })),
+    };
+    stub({ "GET /api/flows/runs/r2": json(run) });
+    render(<FlowRunDetailPage runId="r2" />);
+    await screen.findByTestId("flow-run-detail");
+    expect(screen.getByText(/Hata akışı · zincir derinliği 2/)).toBeInTheDocument();
+    expect(screen.getAllByTestId("flow-step-attempt").map((e) => e.textContent)).toEqual(["2. deneme"]);
   });
 });
 

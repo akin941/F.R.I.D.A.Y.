@@ -13,7 +13,7 @@ export async function GET(request: NextRequest, { params }: RouteParams) {
   return proxyGet(request, `/flows/${flowId}`);
 }
 
-// name, description, enabled.
+// name, description, enabled, error_flow (Phase 20 D4).
 export async function PATCH(request: NextRequest, { params }: RouteParams) {
   const { flowId } = await params;
   if (!validSegments([flowId])) return notFound();
