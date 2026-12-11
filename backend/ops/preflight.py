@@ -4787,8 +4787,9 @@ def _check_flows_allowlists(approved):
         _flow_label(flow)
         for flow, version in approved
         if definition_sha256(version.definition) != version.sha256
-        or approval.effect_allowlist(version.definition) != (version.effect_allowlist or [])
-        or approval.drifted(version.effect_allowlist or [])
+        or approval.effect_allowlist(version.definition, workspace_id=flow.workspace_id)
+        != (version.effect_allowlist or [])
+        or approval.drifted(version.effect_allowlist or [], workspace_id=flow.workspace_id)
     ]
     if drifted:
         return CheckResult(

@@ -230,6 +230,7 @@ def test_an_unattended_failure_runs_the_error_flow_with_ids_and_codes_only(
             "trigger": "webhook",
             "error_code": "read_failed",
             "step_id": "boom",
+            "subflow_error_code": "",
             "finished_at": run.finished_at.isoformat(),
         }
     }

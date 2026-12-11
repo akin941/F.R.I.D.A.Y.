@@ -32,6 +32,10 @@ class FlowSerializer(serializers.ModelSerializer):
     # shows the closed code of its last failed poll; "" otherwise, and
     # always "" in lists (`context={"summary": True}`: no per-row query).
     poll_failure = serializers.SerializerMethodField()
+    # Phase 21 D6: the approved callers of this flow and a warning about its
+    # own subflow steps -- detail only (`[]` / "" in lists: no per-row query).
+    called_by = serializers.SerializerMethodField()
+    subflow_warning = serializers.SerializerMethodField()
 
     class Meta:
         model = Flow
@@ -53,7 +57,23 @@ class FlowSerializer(serializers.ModelSerializer):
             "error_flow_warning",
             "poll_state",
             "poll_failure",
+            "called_by",
+            "subflow_warning",
         ]
+
+    def get_called_by(self, flow):
+        from flows import subflows
+
+        if self.context.get("summary"):
+            return []
+        return subflows.callers_of(flow)
+
+    def get_subflow_warning(self, flow):
+        from flows import subflows
+
+        if self.context.get("summary"):
+            return ""
+        return subflows.subflow_warning(flow)
 
     def _poll_state(self, flow):
         # Reached through the flow the view already resolved with
@@ -156,11 +176,51 @@ class FlowRunSerializer(serializers.ModelSerializer):
             "finished_at",
             "messages",
             "step_count",
+            # Phase 21 D6: a subflow child's caller run id (lists badge it).
+            "parent_run",
         ]
 
 
 class FlowRunDetailSerializer(FlowRunSerializer):
     steps = FlowStepRunSerializer(many=True, read_only=True)
+    # Phase 21 D6: the caller run (`{id, flow, flow_name, step_id}`) and the
+    # child runs, both in the run's own workspace only.
+    parent_run = serializers.SerializerMethodField()
+    subflow_runs = serializers.SerializerMethodField()
 
     class Meta(FlowRunSerializer.Meta):
-        fields = [*FlowRunSerializer.Meta.fields, "input", "steps"]
+        fields = [*FlowRunSerializer.Meta.fields, "input", "steps", "subflow_runs"]
+
+    def get_parent_run(self, run):
+        if run.parent_run_id is None:
+            return None
+        parent = (
+            FlowRun.objects.filter(pk=run.parent_run_id, workspace_id=run.workspace_id)
+            .values("pk", "flow_id", "flow__name")
+            .first()
+        )
+        if parent is None:
+            return None
+        return {
+            "id": str(parent["pk"]),
+            "flow": str(parent["flow_id"]),
+            "flow_name": parent["flow__name"],
+            "step_id": str((run.subflow or {}).get("parent_step") or ""),
+        }
+
+    def get_subflow_runs(self, run):
+        children = (
+            FlowRun.objects.filter(parent_run_id=run.pk, workspace_id=run.workspace_id)
+            .order_by("created_at")
+            .values("pk", "flow_id", "flow__name", "status", "subflow")
+        )
+        return [
+            {
+                "id": str(child["pk"]),
+                "flow": str(child["flow_id"]),
+                "flow_name": child["flow__name"],
+                "status": child["status"],
+                "step_id": str((child["subflow"] or {}).get("parent_step") or ""),
+            }
+            for child in children
+        ]

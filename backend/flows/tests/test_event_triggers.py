@@ -721,6 +721,8 @@ ALLOWED_WRITERS = {
     # `FlowRun.trigger_kind` (another model's column of the same name).
     ("flows/services.py", "request_run"),
     ("flows/services.py", "start_unattended_run"),
+    # Phase 21 D5: a subflow child's `FlowRun.trigger_kind` (same reason).
+    ("flows/subflows.py", "start_child"),
 }
 
 

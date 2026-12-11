@@ -39,6 +39,12 @@ def trigger_problems(trigger: dict) -> list[tuple[str, str]]:
         if set(trigger) - {"kind"}:
             return [("trigger", "unknown_keys")]
         return []
+    if kind == "subflow":
+        # Phase 21 D2 (ADR-025 decision 1): a callable flow -- runs only as a
+        # child of a caller's `subflow` step (or manually, attended).
+        from flows.schema import subflow_trigger_problems
+
+        return subflow_trigger_problems(trigger)
     if kind == "event":
         # Phase 20 D3: the shape, the registered kind and its closed
         # conditions; the workspace checks run in `services`.

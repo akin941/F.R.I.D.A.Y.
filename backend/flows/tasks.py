@@ -1,7 +1,7 @@
 from celery import shared_task
 from django.conf import settings
 
-from flows import engine, polling, services, triggers
+from flows import engine, polling, services, subflows, triggers
 from flows.models import FlowRun
 
 
@@ -24,6 +24,9 @@ def execute_run(run_id: str) -> None:
     finished = engine.execute(run)
     if finished.status in FlowRun.TERMINAL and finished.started_at is not None:
         services.record_finished(finished)
+    # Phase 21 D5: the engine's unattended context is closed here, so the
+    # child's `execute_run` / the parent's `resume_parent` may be published.
+    subflows.dispatch_after(finished)
 
 
 @shared_task(name="flows.tasks.resume_run", time_limit=settings.FLOWS_RUN_TIMEOUT_S + 60)
@@ -41,6 +44,20 @@ def resume_run(request_id: str, decision: str) -> None:
     finished = engine.execute(run, resume={"request_id": request_id, "decision": decision})
     if finished.status in FlowRun.TERMINAL:
         services.record_finished(finished)
+    subflows.dispatch_after(finished)
+
+
+@shared_task(name="flows.tasks.resume_parent", time_limit=settings.FLOWS_RUN_TIMEOUT_S + 60)
+def resume_parent(child_id: str, parent_id: str | None = None) -> None:
+    """Phase 21 D5: resume the run waiting on this subflow child (payload:
+    the child id; the parent id too when the child row is gone). A parent
+    that is not waiting on it (already resumed, cancelled) is left alone."""
+    finished = subflows.resume_parent(child_id, parent_id)
+    if finished is None:
+        return
+    if finished.status in FlowRun.TERMINAL:
+        services.record_finished(finished)
+    subflows.dispatch_after(finished)
 
 
 @shared_task(name="flows.tasks.tick")
@@ -50,6 +67,9 @@ def tick() -> int:
     (Phase 20 D3) -- outside any unattended context, so a run never starts
     a run itself."""
     services.reap_stuck_runs()
+    # Phase 21 D5: re-publish subflow children whose dispatch was lost (the
+    # lost resumes are re-published by the reaper's `_resume_decided`).
+    subflows.sweep()
     started = services.run_due_schedules()
     # Phase 20 D5: claim due poll flows and dispatch one poll task each
     # (the poll, not the tick, may start a run).

@@ -15,6 +15,7 @@ through `for_actor()`; anything outside the actor's workspaces is a 404.
   `{"sha256", "allowlist_hash"}` (ADR-019 decision 1)
 - `POST /api/v1/flows/<id>/versions/<version_id>/retire`
 - `GET /api/v1/flows/event-kinds[?workspace=]` (Phase 20 D3)
+- `GET /api/v1/flows/subflow-targets[?workspace=]` (Phase 21 D6)
 - `GET /api/v1/flows/runs/<run_id>`
 - `POST /api/v1/flows/runs/<run_id>/cancel`
 - `POST | DELETE /api/v1/flows/<id>/webhook-secret` (branch 3)
@@ -36,7 +37,7 @@ from rest_framework.views import APIView
 from core.channels import request_channel
 from core.permissions import IsOwner, IsWebChannel
 from flows import services
-from flows.models import Flow, FlowRun
+from flows.models import Flow, FlowRun, FlowVersion
 from flows.schedule import decrypt_secret, verify
 from flows.serializers import (
     FlowRunDetailSerializer,
@@ -91,6 +92,21 @@ def _not_found():
     return Response(status=status.HTTP_404_NOT_FOUND)
 
 
+def _listed(flows):
+    """Phase 21 D8: the list rows' error-flow targets and their approved
+    versions in two queries for the whole list (not two per row)."""
+    from django.db.models import Prefetch
+
+    return flows.select_related("poll_state", "error_flow").prefetch_related(
+        "versions",
+        Prefetch(
+            "error_flow__versions",
+            queryset=FlowVersion.objects.filter(status=FlowVersion.Status.APPROVED),
+            to_attr="approved_versions_list",
+        ),
+    )
+
+
 def _body(request):
     return request.data if isinstance(request.data, dict) else {}
 
@@ -102,11 +118,8 @@ class FlowListView(APIView):
         workspace = _workspace(request)
         if workspace is None:
             return _not_found()
-        flows = (
-            Flow.objects.for_actor(request.user, workspace=workspace)
-            .select_related("poll_state")
-            .prefetch_related("versions")
-            .order_by("-created_at")
+        flows = _listed(Flow.objects.for_actor(request.user, workspace=workspace)).order_by(
+            "-created_at"
         )
         return Response(
             {"flows": FlowSerializer(flows[:LIST_LIMIT], many=True, context={"summary": True}).data}
@@ -193,6 +206,50 @@ class FlowEventKindsView(APIView):
         return Response({"kinds": kinds})
 
 
+class FlowSubflowTargetsView(APIView):
+    """`GET /api/v1/flows/subflow-targets?workspace=` (Phase 21 D6): what a
+    `subflow` step may call -- the workspace's live, enabled flows whose
+    approved version has the `subflow` trigger (the indexed
+    `trigger_kind` column), with their declared inputs and output."""
+
+    permission_classes = _PERMISSIONS
+
+    def get(self, request):
+        from django.db.models import Prefetch
+
+        workspace = _workspace(request)
+        if workspace is None:
+            return _not_found()
+        flows = (
+            Flow.objects.for_actor(request.user, workspace=workspace)
+            .filter(trigger_kind="subflow", enabled=True)
+            .prefetch_related(
+                Prefetch(
+                    "versions",
+                    queryset=FlowVersion.objects.filter(status=FlowVersion.Status.APPROVED),
+                    to_attr="approved_list",
+                )
+            )
+            .order_by("name", "created_at")
+        )
+        targets = []
+        for flow in flows[:LIST_LIMIT]:
+            version = max(flow.approved_list, key=lambda v: v.number, default=None)
+            trigger = (version.definition or {}).get("trigger") if version else None
+            if not isinstance(trigger, dict) or trigger.get("kind") != "subflow":
+                continue
+            targets.append(
+                {
+                    "id": str(flow.pk),
+                    "name": flow.name,
+                    "version": version.number,
+                    "inputs": list(trigger.get("inputs") or []),
+                    "output": trigger.get("output") or "",
+                }
+            )
+        return Response({"targets": targets})
+
+
 class FlowDetailView(APIView):
     permission_classes = _PERMISSIONS
 
@@ -235,13 +292,11 @@ class FlowTrashListView(APIView):
         workspace = _workspace(request)
         if workspace is None:
             return _not_found()
-        flows = (
-            Flow.all_objects.for_actor(request.user, workspace=workspace)
-            .filter(deleted_at__isnull=False)
-            .select_related("poll_state")
-            .prefetch_related("versions")
-            .order_by("-deleted_at")
-        )
+        flows = _listed(
+            Flow.all_objects.for_actor(request.user, workspace=workspace).filter(
+                deleted_at__isnull=False
+            )
+        ).order_by("-deleted_at")
         return Response(
             {"flows": FlowSerializer(flows[:LIST_LIMIT], many=True, context={"summary": True}).data}
         )
@@ -355,8 +410,13 @@ class FlowVersionReviewView(APIView):
         version = _version(request, flow_id, version_id)
         if version is None:
             return _not_found()
+        # Phase 21 D2: with the owner, so the review shows the approval-time
+        # checks (subflow callees, event subjects) the approve call makes.
         return Response(
-            {**FlowVersionSerializer(version).data, "review": services.preview_version(version)}
+            {
+                **FlowVersionSerializer(version).data,
+                "review": services.preview_version(version, actor=request.user),
+            }
         )
 
 
