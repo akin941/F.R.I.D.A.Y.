@@ -220,6 +220,55 @@ may watch `approvals.decided` only with `decision=approved` or
   approved version (trigger `poll`, depth 0); its failure fires the flow's
   error flow (§2c).
 
+## 2e. Subflows (Phase 21, ADR-025 decisions 1–3)
+
+- **Callee.** A flow is callable when its approved version has the
+  trigger `{"kind": "subflow", "inputs": ["who", …], "output": "<step id>"}`:
+  at most 10 input names (lowercase, not `input`), and `output` names a
+  top-level step that is not an `approval` step (or is empty). Such a flow
+  never runs on its own (no schedule, event, poll, webhook or manual
+  start).
+- **Caller.** A top-level step `{"id": "call", "kind": "subflow", "flow":
+  "<flow id>", "input": {"who": "{{ steps.t.x }}"}}`. The flow id is a
+  literal (`templates_not_allowed`, `subflow_invalid` for anything that is
+  not a flow of this workspace); not inside a `foreach`
+  (`subflow_in_loop`), never retried, at most `FLOWS_SUBFLOW_STEPS_MAX`
+  (5) per flow. The editor's callee list is
+  `GET /api/v1/flows/subflow-targets`. Approval needs the callee approved,
+  on and callable (`subflow_not_callable`) and the input names to match
+  its declared inputs (`subflow_input_mismatch`); an omitted input is
+  `null`. Cycles (`subflow_cycle`) and chains deeper than
+  `FLOWS_EVENT_MAX_DEPTH` (3, shared with event links: `subflow_too_deep`)
+  are refused at save and at approval.
+- **Review and pins.** The review shows each callee tree's effects. The
+  approval pins each callee's approved version; re-approving a callee with
+  a different definition, retiring or trashing it, or a changed read tool
+  anywhere under it makes every caller refuse unattended runs
+  (`allowlist_drift`) until re-approved, bottom-up. Re-approving a
+  byte-identical callee is not drift. A callee turned off is not drift:
+  the caller's step fails `subflow_unavailable`. The flow page shows
+  `called_by` and a `subflow_warning` (`subflow_drift`,
+  `subflow_unavailable`, `subflow_not_callable`).
+- **Running.** The step starts a child run (trigger `subflow`, depth + 1,
+  counted against the daily cap) in its own unattended context; the parent
+  waits like on a card, then continues with `steps.<id>.output` =
+  `{run_id, status, output, output_truncated}`. The output is untrusted
+  data (never a card's destination) and at most
+  `FLOWS_SUBFLOW_OUTPUT_MAX_BYTES` (8 KB; over it `output` is `null` and
+  `output_truncated` true); the input at most
+  `FLOWS_SUBFLOW_INPUT_MAX_BYTES` (8 KB, else `limit_exceeded`). A tree
+  shares one executed-step, stored-output and retry-sleep budget, and the
+  child's first segment gets only the parent's remaining time. A caller's
+  approval approves nothing in the callee: a callee's `approval` steps
+  make their own cards.
+- **Errors and cancel.** A failed child fails the step `subflow_failed`
+  (the deepest child's code in `subflow_error_code`), a cancelled one
+  (also a rejected or expired card) cancels the parent `subflow_cancelled`.
+  Only the root fires its error flow, once (`failed.subflow_error_code`);
+  a child enqueues no `run_finished` or error rows. Cancelling a parent
+  cancels its child and withdraws the child's card. A parent whose child
+  never reports back is resumed by the tick (at most once per 5 min).
+
 ## 3. Limits and settings
 
 `FLOWS_MAX_STEPS` 50, `FLOWS_FOREACH_MAX_ITEMS` 100,
@@ -234,7 +283,9 @@ in the admin after the first migration); event triggers (§2b):
 `FLOWS_TRIGGER_QUEUE_MAX` 200, `FLOWS_TRIGGER_DRAIN_PER_TICK` 50; poll
 triggers (§2d): `FLOWS_POLL_MAX_ITEMS` 20, `FLOWS_POLL_INPUT_MAX_BYTES`
 16384, `FLOWS_POLL_SEEN_MAX` 1000, `FLOWS_POLL_FAILURE_WARN` 3,
-`FLOWS_POLL_FAILURE_BACKOFF` 10. All in `.env.example`.
+`FLOWS_POLL_FAILURE_BACKOFF` 10; subflows (§2e):
+`FLOWS_SUBFLOW_STEPS_MAX` 5, `FLOWS_SUBFLOW_INPUT_MAX_BYTES` 8192,
+`FLOWS_SUBFLOW_OUTPUT_MAX_BYTES` 8192. All in `.env.example`.
 
 ## 4. Health — `manage.py preflight`
 
@@ -248,6 +299,7 @@ triggers (§2d): `FLOWS_POLL_MAX_ITEMS` 20, `FLOWS_POLL_INPUT_MAX_BYTES`
 | `flows_triggers` | fail: an approved event trigger names a kind that is no longer registered, or a subject that no longer exists; warn: queue rows pending > 5 min (tick behind), or drops in the last 24 h by reason | approve a new version with a live subject; is `beat` running?; read `flow.trigger_dropped` in the audit log |
 | `flows_error_flows` | fail: the `flows.notified` probe is not registered (notices never arrive); warn: a flow's error flow is off, trashed or has no approved `error`-trigger version | approve an `{"kind": "error"}` version of the error flow, turn it on, or pick another |
 | `flows_polls` | fail: an approved poll trigger's tool is no longer pollable, or `FLOWS_POLL_SEEN_MAX` is below ten times a pollable read's largest list; warn: a poll flow not polled within twice its interval (or never baselined), or failing `FLOWS_POLL_FAILURE_WARN` times in a row (with the outcome code) | approve a new version; is `beat` running?; read the flow page's poll state (`poll_truncated`: lower `limit`) |
+| `flows_subflows` | fail: a caller's pin no longer resolves (a callee, or a tool under it, changed; names the root and the deepest drifted flow), its call tree is now a `loop_shape`, or the approved graph has a cycle or is too deep; warn: a callee turned off at any depth, or a waiting parent whose child ended > 5 min ago | re-approve bottom-up; turn the callee on; is `beat` running? |
 | `flows_recent_runs` | warn: failures in the last 24 h by code, or runs queued/running past the timeout | open the run page; the tick fails stuck runs as `timeout` past twice the timeout |
 
 Details carry purposes, closed codes, counts and flow id prefixes — never a
@@ -263,7 +315,9 @@ or could not be reached — `timeout`, `transport_error`,
 and refused — it is in the audit log), `llm_unavailable`,
 `budget_exceeded`, `card_limit`, `card_refused`, `card_rejected`,
 `card_expired`, `allowlist_drift`, `not_approved`, `flow_disabled`,
-`internal`. Queue drop codes (`flow.trigger_dropped`): `flow_disabled`,
+`internal`; subflows (§2e): `subflow_failed`, `subflow_cancelled`,
+`subflow_unavailable`, `subflow_throttled`, `subflow_cycle`,
+`subflow_too_deep`, `subflow_drift`. Queue drop codes (`flow.trigger_dropped`): `flow_disabled`,
 `not_approved`, `trigger_changed`, `not_error_flow`, `self_card`,
 `throttled`, `daily_cap`, `depth`, `queue_full`, `fanout`, `internal`. A
 definition with `retry` on any step other than `read` or
@@ -294,7 +348,7 @@ owner step, setting, preflight row and the go/no-go table are in
 - Unattended runs read only connectors opted into the `flow` channel
   (Phase 15 opted them in one by one; `/connectors` shows which); a
   `mail_read` and every write stay out of unattended runs.
-- Subflows are not built (ADR-019 decision 6 deferral); step retries (§5),
+- Subflows landed in Phase 21 (§2e); step retries (§5),
   internal-event triggers (§2b), error flows and the notices bridge (§2c)
   and poll triggers (§2d) landed in Phase 20. A poll run carries all of a
   poll's new items (never one run per item).

@@ -50,6 +50,20 @@ it carries, never which effects any run has.**
    child only writes rows; the child's `execute_run` and the parent's
    `resume_parent` are published by the flows task after the engine has
    left its context, with the tick's sweep as the backstop.
+
+   *As landed (`feat/p21-subflow-steps`):* `flows/subflows.py` owns the
+   child (`start_child`, `resume_parent`, `dispatch_after`, `sweep`).
+   `FlowRun` gains `parent_run`, `subflow` (`parent_step`, `budget_in`,
+   then `budget_out`, `result`, `result_truncated` merged in by the child's
+   terminal write with jsonb `||`, never replaced), `segment_started_at`
+   and `republished_at`, all in one migration (`flows` 0010). The child
+   is requested by the workspace owner and runs from the callee's
+   approved version even when the root is a manual draft run. The editor
+   lists callable flows at `GET /api/v1/flows/subflow-targets`; a flow's
+   detail shows `called_by` and `subflow_warning`, a run's detail its
+   `parent_run` and `subflow_runs`. Settings: `FLOWS_SUBFLOW_STEPS_MAX`
+   (5), `FLOWS_SUBFLOW_INPUT_MAX_BYTES` and
+   `FLOWS_SUBFLOW_OUTPUT_MAX_BYTES` (8192 each).
 2. **Pin, review, drift — but never fold into the context.** Approving a
    caller stores, per callee, an allowlist entry `subflow:<callee id>` whose
    fingerprint is the callee's approved version sha256 and its stored
@@ -74,6 +88,17 @@ it carries, never which effects any run has.**
    other. "A run cannot start a run" (`start_unattended_run`'s guard) is
    unchanged; the single exception is the pinned child, allowed by the
    `("subflow", id)` pair of the approved definition.
+
+   *As landed (`feat/p21-subflow-steps`):* the pin is
+   `"<sha256>:<allowlist hash>"`; `flows.approval.drifted(stored, *,
+   workspace_id)` now takes the workspace (every caller updated) and
+   delegates to `drift_chain`, which names the deepest drifted flow for
+   preflight. A pin found at the depth cap whose version still names
+   further callees is drift (fail closed). The callee lookup is scoped to
+   the caller's workspace (`for_actor()` at save and review). The version
+   review (`preview_version`) now takes the acting user so it can add
+   `subflow_not_callable` and `subflow_input_mismatch` (which block
+   approval, not the save) and returns the folded `subflows` trees.
 3. **One depth, shared budgets, one error flow.** A child's depth is its
    parent's + 1 and the existing cap of 3 (ADR-024 decision 2) bounds event
    and subflow links together; cycles and over-deep chains are refused at
@@ -98,6 +123,19 @@ it carries, never which effects any run has.**
    capped at once per 5 minutes per run. Cancelling a
    parent cancels the parent first, then its child, and withdraws the
    child's card.
+
+   *As landed (`feat/p21-subflow-steps`), two deviations from the text
+   above, both from the round-3 review:* resume claims do **not** refresh
+   `started_at` (so a run's `now` root and its recorded start stay
+   stable); every claim sets a new nullable `segment_started_at` instead,
+   and the reaper measures that (falling back to `started_at` on older
+   rows). The republish cap is a nullable `republished_at` column claimed
+   by a conditional UPDATE, not a key in the run's JSON. An unattended
+   root re-verifies its allowlist on every resume, so a callee re-approved
+   or trashed while its child waits ends the root `allowlist_drift`
+   (its step still records the child's outcome); a manual root ends
+   `subflow_failed` / `subflow_cancelled`. The error-flow input gains
+   `subflow_error_code`. Preflight adds `flows_subflows`.
 4. **MCP reads may declare a Friday-owned reducer and error classifier
    (amends ADR-010 decision 4).** A sync read of an MCP manifest may
    declare `reduce(result) -> structure | None`: applied in the read
