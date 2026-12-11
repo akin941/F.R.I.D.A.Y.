@@ -388,7 +388,8 @@ def _resume_decided(workspace):
 
     waiting = (
         FlowRun.objects.filter(workspace=workspace, status=FlowRun.Status.WAITING)
-        .order_by("updated_at")
+        .annotate(wait_started=subflows.wait_started())
+        .order_by("wait_started", "created_at")
         .values_list("pk", "state")[:50]
     )
     for run_id, state in waiting:
@@ -634,6 +635,15 @@ def cancel_run(run, *, actor, channel, _cascade=False):
         # An owner path, outside any context: publishing is allowed here.
         subflows.publish_resume_for(run)
     return run
+
+
+def finished_by_this_call(run) -> bool:
+    """True when the `engine.execute` call that returned `run` wrote its
+    terminal `finished_at` (the conditional UPDATE's row count): the one
+    caller that records `flow.run_finished`. A duplicate delivery, or a
+    duplicate resume that lost the claim, returns the run unchanged with
+    `finished_now` False -- recording again would double the audit row."""
+    return bool(getattr(run, "finished_now", False)) and run.status in FlowRun.TERMINAL
 
 
 def record_finished(run):

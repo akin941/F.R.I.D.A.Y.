@@ -22,7 +22,7 @@ def execute_run(run_id: str) -> None:
     if run is None:
         return
     finished = engine.execute(run)
-    if finished.status in FlowRun.TERMINAL and finished.started_at is not None:
+    if services.finished_by_this_call(finished):
         services.record_finished(finished)
     # Phase 21 D5: the engine's unattended context is closed here, so the
     # child's `execute_run` / the parent's `resume_parent` may be published.
@@ -42,7 +42,7 @@ def resume_run(request_id: str, decision: str) -> None:
     if run is None:
         return
     finished = engine.execute(run, resume={"request_id": request_id, "decision": decision})
-    if finished.status in FlowRun.TERMINAL:
+    if services.finished_by_this_call(finished):
         services.record_finished(finished)
     subflows.dispatch_after(finished)
 
@@ -55,7 +55,7 @@ def resume_parent(child_id: str, parent_id: str | None = None) -> None:
     finished = subflows.resume_parent(child_id, parent_id)
     if finished is None:
         return
-    if finished.status in FlowRun.TERMINAL:
+    if services.finished_by_this_call(finished):
         services.record_finished(finished)
     subflows.dispatch_after(finished)
 

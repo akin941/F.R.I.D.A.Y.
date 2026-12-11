@@ -203,11 +203,50 @@ def test_a_waiting_parent_whose_child_is_gone_ends_subflow_failed(
     child = child_of(run)
     monkeypatch.undo()
     FlowRun.objects.filter(pk=child.pk).delete()
-    FlowRun.objects.filter(pk=run.pk).update(updated_at=timezone.now() - timedelta(minutes=2))
+    # `updated_at` is never bumped by the park's `.update()`: an old value
+    # alone is not a stale wait -- the segment start is what counts.
+    FlowRun.objects.filter(pk=run.pk).update(updated_at=timezone.now() - timedelta(hours=1))
+    assert subflows.redispatch_if_child_done(run.pk) is False
+    assert subflows.lost_resumes(timezone.now(), older_than=timedelta(minutes=1)) == []
+    FlowRun.objects.filter(pk=run.pk).update(
+        segment_started_at=timezone.now() - timedelta(minutes=2)
+    )
+    assert subflows.lost_resumes(timezone.now(), older_than=timedelta(minutes=1)) == [str(run.pk)]
     assert subflows.redispatch_if_child_done(run.pk) is True
     run.refresh_from_db()
     assert (run.status, run.error_code) == ("failed", "subflow_failed")
     assert step_row(run).output["status"] == "missing"
+
+
+def finished_rows(run):
+    return AuditLog.objects.filter(action="flow.run_finished", resource_id=str(run.pk)).count()
+
+
+@pytest.mark.django_db
+def test_run_finished_is_recorded_once_per_run(owner, workspace, leaf, monkeypatch):
+    """`record_finished` follows the conditional `finished_at` write: a
+    duplicate `execute_run` delivery and a duplicate resume that loses the
+    claim record no second `flow.run_finished` row."""
+    from flows import engine, tasks
+
+    root = approved(owner, workspace, SCHEDULE, call(leaf, who="Ada"), NOTE)
+    run = start(root)
+    child = child_of(run)
+    assert (run.status, child.status) == ("succeeded", "succeeded")
+    assert (finished_rows(run), finished_rows(child)) == (1, 1)
+    tasks.execute_run(str(child.pk))  # a duplicate delivery
+    tasks.execute_run(str(run.pk))
+    tasks.resume_parent(str(child.pk))  # the parent is no longer waiting
+    stale = FlowRun.objects.get(pk=run.pk)
+    lost = engine.execute(
+        stale,
+        resume={"child_run": str(child.pk), "outcome": "succeeded", "output": {}, "budget": {}},
+    )
+    assert lost.finished_now is False and not services.finished_by_this_call(lost)
+    # A duplicate resume that got past the waiting filter but lost the claim.
+    monkeypatch.setattr(subflows, "resume_parent", lambda child_id, parent_id=None: lost)
+    tasks.resume_parent(str(child.pk))
+    assert (finished_rows(run), finished_rows(child)) == (1, 1)
 
 
 @pytest.mark.django_db
@@ -226,7 +265,12 @@ def test_the_sweep_handles_the_oldest_fifty_waits_first(owner, workspace, leaf, 
             state={"subflow_step": "call", "child_run": str(uuid.uuid4()), "next": 1},
         )
         # Newest first in creation order, so the cut is by age, not by id.
-        FlowRun.objects.filter(pk=run.pk).update(updated_at=now - timedelta(minutes=index))
+        # The wait's age is its segment start; `updated_at` (never bumped by
+        # a queryset update) runs the other way and must not decide.
+        FlowRun.objects.filter(pk=run.pk).update(
+            segment_started_at=now - timedelta(minutes=index),
+            updated_at=now - timedelta(hours=2) + timedelta(minutes=index),
+        )
         made.append(run.pk)
     seen = []
     monkeypatch.setattr(subflows, "redispatch_if_child_done", lambda run_id: seen.append(run_id))
@@ -593,6 +637,23 @@ def test_the_api_fields(owner, workspace, firm, web_client):
     ]
     runs = client.get(f"{BASE}/{target.pk}/runs").json()["runs"]
     assert runs[0]["parent_run"] == str(parent.pk)
+
+
+@pytest.mark.django_db
+def test_subflow_targets_follow_the_approved_versions_trigger(owner, workspace, web_client):
+    """A callable flow with a newer, differently-triggered draft stays
+    listed (its approved version still says `subflow`); the stored
+    `Flow.trigger_kind` column does not decide either way."""
+    target = approved(owner, workspace, callee_trigger(["who"], ""), name="Hedef")
+    new_version(owner, target, MANUAL, NOTE)
+    other = approved(owner, workspace, SCHEDULE, NOTE, name="Zamanlı")
+    Flow.objects.filter(pk=target.pk).update(trigger_kind="manual")
+    Flow.objects.filter(pk=other.pk).update(trigger_kind="subflow")
+    client = web_client(owner)
+    targets = client.get(f"{BASE}/subflow-targets?workspace={workspace.pk}").json()["targets"]
+    assert targets == [
+        {"id": str(target.pk), "name": "Hedef", "version": 1, "inputs": ["who"], "output": ""}
+    ]
 
 
 @pytest.mark.django_db

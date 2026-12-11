@@ -270,21 +270,34 @@ def disabled_callees(definition, *, workspace_id, _depth=0) -> list[str]:
     return found
 
 
+def wait_started():
+    """When a waiting run's wait began, at the latest: its current segment's
+    start (the park is a queryset `.update()`, which never bumps
+    `updated_at`), falling back to `started_at` / `created_at` for rows
+    from before the column. Used for staleness and oldest-first order."""
+    from django.db.models.functions import Coalesce
+
+    return Coalesce("segment_started_at", "started_at", "created_at")
+
+
 def lost_resumes(now, *, older_than=timedelta(minutes=5)) -> list[str]:
     """Waiting parents whose child has been terminal (or gone) longer than
     `older_than` -- a lost `resume_parent` the tick re-dispatches."""
     lost = []
-    waiting = FlowRun.objects.filter(
-        status=FlowRun.Status.WAITING, state__has_key="subflow_step"
-    ).values_list("pk", "state", "updated_at")
-    for parent_id, state, updated_at in waiting[:200]:
+    waiting = (
+        FlowRun.objects.filter(status=FlowRun.Status.WAITING, state__has_key="subflow_step")
+        .annotate(wait_started=wait_started())
+        .order_by("wait_started")
+        .values_list("pk", "state", "wait_started")
+    )
+    for parent_id, state, waited_from in waiting[:200]:
         child = (
             FlowRun.objects.filter(pk=(state or {}).get("child_run"))
             .values("status", "finished_at")
             .first()
         )
         if child is None:
-            stale = updated_at < now - older_than
+            stale = waited_from < now - older_than
         else:
             stale = (
                 child["status"] in FlowRun.TERMINAL
@@ -607,7 +620,8 @@ def redispatch_if_child_done(parent_id, now=None) -> bool:
         FlowRun.objects.filter(
             pk=parent_id, status=FlowRun.Status.WAITING, state__has_key="subflow_step"
         )
-        .values("state", "updated_at")
+        .annotate(wait_started=wait_started())
+        .values("state", "wait_started")
         .first()
     )
     if parent is None:
@@ -615,7 +629,7 @@ def redispatch_if_child_done(parent_id, now=None) -> bool:
     child_id = (parent["state"] or {}).get("child_run")
     child = FlowRun.objects.filter(pk=child_id).values("status", "finished_at").first()
     if child is None:
-        if parent["updated_at"] > now - REPUBLISH_GRACE:
+        if parent["wait_started"] > now - REPUBLISH_GRACE:
             return False
     elif child["status"] not in FlowRun.TERMINAL:
         return False
