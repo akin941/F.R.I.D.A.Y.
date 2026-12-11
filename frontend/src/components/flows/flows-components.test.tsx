@@ -86,6 +86,9 @@ describe("describeTrigger", () => {
       describeTrigger({ kind: "event", event: "flows.run_finished", condition: "status=failed" }),
     ).toBe("Olay: Akış çalışması bitti (status=failed)");
     expect(describeTrigger({ kind: "error" })).toBe("Hata akışı (başka bir akış başarısız olunca)");
+    expect(describeTrigger({ kind: "poll", tool: "hn_search", every_minutes: 30 })).toBe(
+      "Yoklama: hn_search, her 30 dakikada",
+    );
   });
 });
 
@@ -334,6 +337,35 @@ describe("FlowDetailView", () => {
     await waitFor(() => expect(select).not.toBeDisabled());
     await userEvent.selectOptions(select, "f2");
     expect(await screen.findByText(/başka, silinmemiş bir akış olmalı/)).toBeInTheDocument();
+  });
+
+  it("shows a poll trigger's state and resets it", async () => {
+    const trigger = { kind: "poll", tool: "feed_items", args: { feed: "blog" }, every_minutes: 15 };
+    const polled = flow({
+      approved_version: { id: "v1", number: 1, trigger },
+      poll_state: {
+        baselined_at: "2026-12-01T07:00:00Z",
+        last_polled_at: "2026-12-01T07:15:00Z",
+        last_outcome: "poll_truncated",
+        failures: 2,
+      },
+    });
+    const calls = stub(
+      routes({
+        "GET /api/flows/f1": [json(polled), json(flow({ approved_version: polled.approved_version, poll_state: null }))],
+        "GET /api/flows?workspace=w1": json({ flows: [polled] }),
+        "POST /api/flows/f1/poll/reset": json(flow({ poll_state: null })),
+      }),
+    );
+    render(<FlowDetailView flowId="f1" />);
+    const state = await screen.findByTestId("flow-poll-state");
+    expect(state).toHaveTextContent(/sınırı düşür/);
+    expect(state).toHaveTextContent(/art arda 2 hata/);
+    expect(screen.getByTestId("flow-trigger")).toHaveTextContent("Yoklama: feed_items, her 15 dakikada");
+    await userEvent.click(screen.getByRole("button", { name: "Sıfırla" }));
+    await screen.findByText(/Yoklama sıfırlandı/);
+    expect(calls.some((c) => c.method === "POST" && c.url === "/api/flows/f1/poll/reset")).toBe(true);
+    expect(await screen.findByTestId("flow-poll-state")).toHaveTextContent(/Henüz başlangıç alınmadı/);
   });
 
   it("toggles the flow off", async () => {

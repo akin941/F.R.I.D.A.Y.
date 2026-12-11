@@ -1804,6 +1804,15 @@ FLOWS_EVENT_RUNS_PER_HOUR = env.int("FLOWS_EVENT_RUNS_PER_HOUR", default=20)
 FLOWS_EVENT_RUNS_PER_DAY_PER_FLOW = env.int("FLOWS_EVENT_RUNS_PER_DAY_PER_FLOW", default=50)
 FLOWS_TRIGGER_QUEUE_MAX = env.int("FLOWS_TRIGGER_QUEUE_MAX", default=200)
 FLOWS_TRIGGER_DRAIN_PER_TICK = env.int("FLOWS_TRIGGER_DRAIN_PER_TICK", default=50)
+# Phase 20 D5 (ADR-024 decision 5): poll triggers -- new items one poll run
+# carries and their scrubbed size, the seen-digest set per flow (at least
+# 10x every pollable read's largest list: a boot check), consecutive
+# failures before preflight warns and before the interval starts doubling.
+FLOWS_POLL_MAX_ITEMS = env.int("FLOWS_POLL_MAX_ITEMS", default=20)
+FLOWS_POLL_INPUT_MAX_BYTES = env.int("FLOWS_POLL_INPUT_MAX_BYTES", default=16384)
+FLOWS_POLL_SEEN_MAX = env.int("FLOWS_POLL_SEEN_MAX", default=1000)
+FLOWS_POLL_FAILURE_WARN = env.int("FLOWS_POLL_FAILURE_WARN", default=3)
+FLOWS_POLL_FAILURE_BACKOFF = env.int("FLOWS_POLL_FAILURE_BACKOFF", default=10)
 # The Fernet key (urlsafe base64, 32 bytes) that encrypts stored credentials
 # such as flow webhook secrets. Never in the database; back it up with the
 # age key. Empty = webhook secrets cannot be created.

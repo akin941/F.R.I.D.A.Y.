@@ -143,6 +143,20 @@ def test_todoist_tasks_send_the_vault_token_and_keep_only_declared_fields(
         assert TODOIST_TOKEN not in json.dumps(log.metadata, default=str)
 
 
+def test_todoist_poll_items_carry_the_task_id(net, enable, workspace, owner):
+    """Phase 20 D5: the fake server's projection carries a stable key."""
+    from connectors.tests.test_catalogue import flow_read, poll_items_of
+
+    enable(get_manifest("todoist"), workspace)
+    _token(owner, workspace, "todoist", TODOIST_TOKEN)
+    net["routes"][("GET", "api.todoist.com", "/api/v1/tasks/filter")] = {
+        "results": [{"id": "6X7", "content": "A"}, {"id": "6X8", "content": "B"}],
+        "next_cursor": None,
+    }
+    result = flow_read("todoist_tasks", workspace, owner, {"limit": 50})
+    assert poll_items_of("todoist_tasks", result) == ["6X7", "6X8"]
+
+
 def test_todoist_without_a_vault_token_is_not_configured(net, enable, workspace, owner):
     enable(get_manifest("todoist"), workspace)
     with pytest.raises(ReadToolError) as exc:

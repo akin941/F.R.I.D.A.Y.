@@ -98,6 +98,46 @@ def test_hacker_news_front_page(net, enable, workspace, owner):
     assert "Show HN" in result.text and "_highlightResult" not in result.text
 
 
+def flow_read(name, workspace, owner, args):
+    """One read over the `flow` channel inside a context allowing exactly
+    its two pairs -- what a Phase 20 D5 poll does."""
+    from core.unattended import unattended_run
+
+    with unattended_run(
+        f"flowpoll:{name}",
+        allowed_purposes=frozenset(),
+        on_denied=lambda denial: None,
+        allowed_effects=frozenset({("read_tool", name), ("connector_read", name)}),
+    ):
+        return get_read_tool(name).execute(
+            workspace=workspace, actor=owner, args=args, channel=CHANNEL_FLOW
+        )
+
+
+def poll_items_of(name, result):
+    """The declared list and keys of a pollable read's reduced result."""
+    declared = get_read_tool(name).poll_items
+    data = result.structured
+    for part in declared.list_path.split("."):
+        data = data[part]
+    return [item[declared.key] for item in data]
+
+
+@pytest.mark.parametrize("tool", ["hn_front_page", "hn_search"])
+def test_hacker_news_poll_items_carry_the_story_id(net, enable, workspace, owner, tool):
+    """Phase 20 D5: the fake server's projection carries a stable key."""
+    enable(get_manifest("hacker_news"), workspace)
+    net["routes"][("hn.algolia.com", "/api/v1/search")] = {
+        "hits": [
+            {"title": "A", "url": "https://x.example/a", "objectID": "101"},
+            {"title": "B", "url": "https://x.example/b", "objectID": "102"},
+        ]
+    }
+    args = {"limit": 30} if tool == "hn_front_page" else {"query": "rust", "limit": 30}
+    result = flow_read(tool, workspace, owner, args)
+    assert poll_items_of(tool, result) == ["101", "102"]
+
+
 def test_wikipedia_language_host_and_title_segment(net, enable, workspace, owner):
     enable(get_manifest("wikipedia"), workspace)
     net["routes"][("tr.wikipedia.org", "/api/rest_v1/page/summary/Ankara_Kalesi")] = {

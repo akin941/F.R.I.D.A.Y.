@@ -349,6 +349,48 @@ class ToolCallContext:
 
 
 @dataclass(frozen=True)
+class PollItems:
+    """Phase 20 D5 (ADR-024 decision 5): how a flow poll trigger reads new
+    items out of a sync flow read -- declared by reviewed code (the
+    connector's `ToolPolicy.poll_items`), never by the owner.
+
+    - `list_path`: the list inside the read's **reduced** structured result
+      (dotted for nested objects, e.g. `items` or `data.stories`);
+    - `key`: the item field that identifies an item (a non-empty string or
+      integer);
+    - `max_items`: the largest list the read can return (its serializer's
+      limit maximum or its projection cap) -- the seen set holds at least
+      ten times this (`FLOWS_POLL_SEEN_MAX`);
+    - `limit_arg`: the argument whose maximum is `max_items` ("" when the
+      read takes no limit); the connector's manifest check compares them."""
+
+    list_path: str
+    key: str
+    max_items: int
+    limit_arg: str = ""
+
+
+def poll_items_problems(poll_items) -> list[str]:
+    """Shape problems of a `PollItems` declaration (empty when sound)."""
+    if not isinstance(poll_items, PollItems):
+        return ["poll_items must be a tools.registry.PollItems"]
+    problems = []
+    if not isinstance(poll_items.list_path, str) or not all(
+        part.isidentifier() for part in poll_items.list_path.split(".")
+    ):
+        problems.append("list_path must be dotted identifiers")
+    if not isinstance(poll_items.key, str) or not poll_items.key.isidentifier():
+        problems.append("key must be an identifier")
+    if (
+        not isinstance(poll_items.max_items, int)
+        or isinstance(poll_items.max_items, bool)
+        or not 1 <= poll_items.max_items <= 100
+    ):
+        problems.append("max_items must be 1-100")
+    return problems
+
+
+@dataclass(frozen=True)
 class ReadResult:
     """What a read hands back to the caller: text and, optionally, the
     server's `structuredContent`. Everything else an MCP result may carry
@@ -439,6 +481,9 @@ class ReadToolSpec:
     # literals. `None` (default) fails closed: every argument is a scope
     # field.
     scope_fields: frozenset | None = None
+    # Phase 20 D5: a sync flow read a poll trigger may watch (`PollItems`),
+    # declared by reviewed connector code; None = not pollable.
+    poll_items: PollItems | None = None
 
     @property
     def display_label(self) -> str:
@@ -518,6 +563,13 @@ def register_read_tool(spec: ReadToolSpec) -> None:
         raise ValueError(f"{spec.name!r}: an async read needs start_async and fetch_async.")
     if spec.flow_context and not spec.accepts_context:
         raise ValueError(f"{spec.name!r}: flow_context needs accepts_context.")
+    if spec.poll_items is not None:
+        # Phase 20 D5: only a sync read that already runs over `flow`.
+        if spec.mode != READ_MODE_SYNC or CHANNEL_FLOW not in channels:
+            raise ValueError(f"{spec.name!r}: poll_items needs a sync flow read.")
+        problems = poll_items_problems(spec.poll_items)
+        if problems:
+            raise ValueError(f"{spec.name!r}: {'; '.join(problems)}.")
     _READ_REGISTRY[spec.name] = spec
 
 

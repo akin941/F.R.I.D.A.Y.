@@ -603,6 +603,24 @@ def clear_webhook_secret(flow, *, actor, channel):
     _audit("flow.webhook_secret_cleared", actor=actor, workspace=flow.workspace, resource=flow)
 
 
+def reset_poll(flow, *, actor, channel):
+    """Phase 20 D5: forget what the flow's poll trigger has seen (owner,
+    web; refused inside any unattended context): the next poll -- due at
+    once -- baselines again and starts no run. Audited `flow.poll_reset`
+    without content."""
+    from flows import polling
+
+    _require_owner(actor=actor, workspace=flow.workspace, channel=channel)
+    with transaction.atomic():
+        had_state = polling.reset(flow)
+        # A poll flow is due again at once (`sync_trigger`: poll -> now).
+        triggers.sync_trigger(flow)
+    _audit(
+        "flow.poll_reset", actor=actor, workspace=flow.workspace, resource=flow, had_state=had_state
+    )
+    return flow
+
+
 def run_due_schedules(now=None):
     """The beat's one step: start every enabled flow whose approved
     schedule is due. Each row is claimed by advancing `next_run_at` to the

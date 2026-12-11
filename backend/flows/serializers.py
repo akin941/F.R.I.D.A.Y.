@@ -1,6 +1,6 @@
 from rest_framework import serializers
 
-from flows.models import Flow, FlowRun, FlowStepRun, FlowVersion
+from flows.models import Flow, FlowPollState, FlowRun, FlowStepRun, FlowVersion
 
 
 class FlowVersionSerializer(serializers.ModelSerializer):
@@ -25,6 +25,9 @@ class FlowSerializer(serializers.ModelSerializer):
     # Phase 20 D4: the owner's error flow and, when it would not run today,
     # why (`error_flow_disabled`, `not_error_flow`); "" otherwise.
     error_flow_warning = serializers.SerializerMethodField()
+    # Phase 20 D5: the poll trigger's state -- timestamps, the last closed
+    # outcome and the consecutive failures; never the seen digests.
+    poll_state = serializers.SerializerMethodField()
 
     class Meta:
         model = Flow
@@ -44,7 +47,17 @@ class FlowSerializer(serializers.ModelSerializer):
             "deleted_at",
             "error_flow",
             "error_flow_warning",
+            "poll_state",
         ]
+
+    def get_poll_state(self, flow):
+        # Reached through the flow the view already resolved with
+        # `for_actor()`, and pinned to its workspace.
+        return (
+            FlowPollState.objects.filter(flow_id=flow.pk, workspace_id=flow.workspace_id)
+            .values("baselined_at", "last_polled_at", "last_outcome", "failures")
+            .first()
+        )
 
     def get_latest_version(self, flow):
         # Over the prefetched versions (the list view prefetches them).

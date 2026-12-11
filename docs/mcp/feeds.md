@@ -14,9 +14,9 @@
   `backend/uv.lock`).
 
 ## Tools
-| Friday name | Operation | Kind | Pin (sha256) | Scope | Gate | work_log |
-|---|---|---|---|---|---|---|
-| `feed_items` | `items` | read | `a7438a99ba9381afa8679bcd3b4b3166bf2c94bf1527c6da6442eaf3a63e3f21` | the feed **name** must be one of the owner's live feeds (else `target_missing`); limit 1-20 | — | — |
+| Friday name | Operation | Kind | Pin (sha256) | Scope | Gate | work_log | Poll (Phase 20 D5) |
+|---|---|---|---|---|---|---|---|
+| `feed_items` | `items` | read | `a7438a99ba9381afa8679bcd3b4b3166bf2c94bf1527c6da6442eaf3a63e3f21` | the feed **name** must be one of the owner's live feeds (else `target_missing`); limit 1-20 | — | — | `items[].link`, ≤ 20 |
 
 ## Credentials
 - None; a feed never carries a credential (cross-host redirects are

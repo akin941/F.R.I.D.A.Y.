@@ -113,6 +113,21 @@ def test_rss_is_reduced_and_unsafe_links_dropped(net, feed, owner, workspace):
     assert log.metadata["outcome"] == "ok" and "blog.example.org" not in str(log.metadata)
 
 
+def test_feed_poll_items_are_keyed_by_their_safe_link(net, feed, owner, workspace):
+    """Phase 20 D5: over the flow channel (a poll's context) the reduced
+    result lists `items` keyed by `link`; an unsafe link is dropped to ""
+    (the poll skips an item it cannot identify)."""
+    from connectors.tests.test_catalogue import flow_read, poll_items_of
+
+    net["responses"][("blog.example.org", "/feed.xml")] = (
+        200,
+        {"content-type": "application/rss+xml"},
+        RSS,
+    )
+    result = flow_read("feed_items", workspace, owner, {"feed": "blog", "limit": 20})
+    assert poll_items_of("feed_items", result) == ["https://blog.example.org/1", ""]
+
+
 def test_atom_and_a_cross_host_redirect(net, feed, owner, workspace):
     net["responses"][("blog.example.org", "/feed.xml")] = (
         301,

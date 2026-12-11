@@ -217,6 +217,72 @@ one threat model: **untrusted data may steer *when* an approved flow runs and
    The seen set holds at least ten times the largest list the tool can
    return. Poll flows share the schedule cursor column but are claimed
    only by a poll-aware claim.
+
+   *As landed (`feat/p20-poll-triggers`, 2026-12-11):* `tools.registry`
+   defines `PollItems(list_path, key, max_items, limit_arg)` and
+   `ReadToolSpec.poll_items` (registration refuses it off a sync `flow`
+   read or with a bad shape); `connectors.manifest.ToolPolicy.poll_items`
+   is the same object, allowed only on a `flow_read` sync read, with
+   `max_items` equal to the serializer's `limit_arg` maximum, and
+   `register_reads` copies it. First opt-ins: `feed_items` (key `link`:
+   the projection carries no entry id; an item whose unsafe link was
+   dropped to "" is skipped), `hn_front_page` / `hn_search` (`id`, 30),
+   `todoist_tasks` (`id`, 50), `mail_search` (`id`, 20). Left out:
+   `calendar_agenda` (no event id in its projection) and `github_ci_status`
+   (the MCP server answers JSON-in-text, no reduced structure). The trigger
+   `{"kind": "poll", "tool", "args", "every_minutes": 5..1440}` is checked
+   in `flows.polling.poll_trigger_problems` (`not_pollable`,
+   `templates_not_allowed` for any `{{`/`}}`, `invalid_arguments` by the
+   tool's own serializer); `schema.read_tools_used` includes the trigger's
+   tool, so the allowlist, `unavailable_tools`, `drifted` and preflight
+   `flows_allowlists` cover it. **Fingerprint refinement:** the trigger
+   tool's allowlist entry carries `"poll": true` and only its fingerprint
+   covers `poll_items` (`spec_fingerprint(spec, poll=True)`); a read step
+   of a tool that merely became pollable keeps its earlier fingerprint
+   (pinned in tests), so no approved version drifts. `FlowRun.TriggerKind`
+   gains `poll`; `FlowPollState` (workspace FK, `WorkspaceScopedManager`,
+   one-to-one with the flow) stores `source_sha256`, `seen` digests
+   (`sha256(source_sha256 + key)[:32]`, capped at `FLOWS_POLL_SEEN_MAX`,
+   oldest dropped), `baselined_at`, `last_polled_at`, `last_outcome`,
+   `failures`. `triggers.sync_trigger` sets `next_run_at = now` for a poll
+   trigger (approve, re-enable, restore + re-enable, reset);
+   `flows.polling.run_due_polls` (from the tick) claims only
+   `trigger_kind="poll"` rows by advancing `next_run_at` by the interval
+   (doubling from `FLOWS_POLL_FAILURE_BACKOFF` consecutive failures, at
+   most 24 h) and dispatches `flows.tasks.poll_flow`. **Lock refinement:**
+   a poll takes a transaction-scoped Postgres advisory try-lock keyed by
+   the flow, then the state row with `select_for_update(nowait=True)`;
+   either held is `poll_busy` with no read. The advisory lock replaces the
+   flow row lock the brief named for the first baseline, so the tick's
+   claim (an `UPDATE` of the flow row) never waits behind a slow read. The
+   poll re-verifies the version through `engine.verified_allowlist`
+   (shared with `_unattended_allowlist`), requires the trigger tool's
+   `poll` entry, reads inside `unattended_run("flowpoll:<id>",
+   allowed_purposes=frozenset(), allowed_effects={read_tool,
+   connector_read} of that tool, on_denied=DenialRecorder(workspace=…,
+   source="flows.poll"))` with `request_id_var = "flowpoll:<id>"`, closes
+   the context, then baselines (no run) or calls `start_unattended_run(…,
+   trigger_kind="poll", run_input={"items", "count", "tool"})` and saves
+   the new digests in the same transaction (a refused start saves
+   nothing). The first new item is always taken even past
+   `FLOWS_POLL_INPUT_MAX_BYTES` (it is bounded by the read's own
+   result cap) so a poll always progresses. Outcomes are closed codes;
+   `flow.poll` is audited when a run starts or the outcome changes (with
+   no state row: once per flow, outcome and day). `POST
+   /api/v1/flows/<id>/poll/reset` (owner, web, `deny_if_unattended`)
+   deletes the state and makes the flow due; audited `flow.poll_reset`.
+   `GET /api/v1/flows/<id>` carries `poll_state` (timestamps, outcome,
+   failures; never digests). A Django system check (`flows.E001`) and
+   preflight `flows_polls` require `FLOWS_POLL_SEEN_MAX >= 10 x max_items`
+   for every pollable read; `flows_polls` also fails an approved trigger
+   whose tool is no longer pollable and warns on a late (2 x interval) or
+   repeatedly failing poll. With poll runs existing, `poll` in
+   `ERROR_SOURCE_TRIGGERS` is live: a failed poll run fires its error flow.
+   Also landed here, from branch 3's review: the drain re-checks an error
+   row against the source flow's current `error_flow` (joined through the
+   source run; a changed, cleared or unverifiable link drops
+   `trigger_changed`), and `not_error_flow` / `flow_disabled` drops are
+   audited once per flow, code and hour like the cap drops.
 6. **Email sends and IMAP IDLE (amends ADR-020 decisions 4 and 6).**
    `channel_send` may now deliver to a paired **email** peer: a new message
    (not a reply) with `Auto-Submitted: auto-generated`, exactly one

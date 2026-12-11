@@ -16,7 +16,7 @@ from flows import templates
 
 SCHEMA_VERSION = 1
 STEP_ID_RE = re.compile(r"^[a-z][a-z0-9_]{0,31}$")
-TRIGGER_KINDS = frozenset({"manual", "schedule", "webhook", "event", "error"})
+TRIGGER_KINDS = frozenset({"manual", "schedule", "webhook", "event", "error", "poll"})
 STEP_KINDS = frozenset({"read", "transform", "foreach", "notify", "llm", "approval"})
 MAX_INSTRUCTION_CHARS = 2000
 LLM_MAX_TOKENS = 800
@@ -239,6 +239,13 @@ def validate_definition(definition, *, read_tools, gated_tools=()) -> dict:
     trigger = definition.get("trigger")
     if not isinstance(trigger, dict):
         checker.problem("trigger.kind", "unknown_trigger")
+    elif trigger.get("kind") == "poll":
+        # Phase 20 D5: the watched tool must be one of the readable tools
+        # passed in, declare `poll_items`, and take literal arguments only.
+        from flows.polling import poll_trigger_problems
+
+        for path, code in poll_trigger_problems(trigger, read_tools=read_tools):
+            checker.problem(path, code)
     else:
         from flows.schedule import trigger_problems
 
@@ -280,8 +287,18 @@ def approval_tools_used(definition: dict) -> list[str]:
     )
 
 
+def poll_tool(definition: dict) -> str | None:
+    """The read tool a poll trigger watches (Phase 20 D5), else None."""
+    trigger = definition.get("trigger") if isinstance(definition, dict) else None
+    if isinstance(trigger, dict) and trigger.get("kind") == "poll":
+        tool = trigger.get("tool")
+        return tool if isinstance(tool, str) and tool else None
+    return None
+
+
 def read_tools_used(definition: dict) -> list[str]:
-    """Every read tool a (valid) definition names, sorted and unique."""
+    """Every read tool a (valid) definition names -- its `read` steps' and
+    its poll trigger's (Phase 20 D5) -- sorted and unique."""
     found: set[str] = set()
 
     def walk(steps):
@@ -292,4 +309,7 @@ def read_tools_used(definition: dict) -> list[str]:
                 walk(step.get("steps"))
 
     walk(definition.get("steps"))
+    polled = poll_tool(definition)
+    if polled is not None:
+        found.add(polled)
     return sorted(found)

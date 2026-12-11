@@ -1,7 +1,7 @@
 from celery import shared_task
 from django.conf import settings
 
-from flows import engine, services, triggers
+from flows import engine, polling, services, triggers
 from flows.models import FlowRun
 
 
@@ -51,7 +51,23 @@ def tick() -> int:
     a run itself."""
     services.reap_stuck_runs()
     started = services.run_due_schedules()
+    # Phase 20 D5: claim due poll flows and dispatch one poll task each
+    # (the poll, not the tick, may start a run).
+    polling.run_due_polls()
     return started + triggers.drain()
+
+
+@shared_task(
+    name="flows.tasks.poll_flow",
+    # One read (bounded by the connector's own timeout) and at most one run
+    # start; this hard limit ends a poll that never returns.
+    time_limit=max(settings.CONNECTOR_READ_TIMEOUT_SECONDS, 30) * 2 + 60,
+)
+def poll_flow(flow_id: str) -> str:
+    """Phase 20 D5: one poll of one poll-triggered flow (payload: the flow
+    id only). A concurrent poll of the same flow ends `poll_busy` without
+    reading."""
+    return polling.poll(flow_id)
 
 
 @shared_task(name="flows.tasks.prune")

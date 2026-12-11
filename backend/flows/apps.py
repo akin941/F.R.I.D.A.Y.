@@ -11,7 +11,9 @@ class FlowsConfig(AppConfig):
     name = "flows"
 
     def ready(self):
-        from flows import signals  # noqa: F401 -- connects the decision receiver
+        # Phase 20 D5: `checks` registers the poll triggers' seen-window
+        # boot check.
+        from flows import checks, signals  # noqa: F401 -- connects the decision receiver
 
         # Phase 18 D5: the `flows.run_finished` event kind (core.events).
         from flows.event_kinds import register as register_event_kinds

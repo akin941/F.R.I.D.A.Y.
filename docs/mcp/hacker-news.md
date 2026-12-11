@@ -13,10 +13,10 @@
   Hacker News; no key.
 
 ## Tools
-| Friday name | Operation | Kind | Pin (sha256) | Scope | Gate | work_log |
-|---|---|---|---|---|---|---|
-| `hn_front_page` | `front_page` | read | `cfd5817479c30396db8092cbec1429bba98fa8bfbac1f3648f33d0a4c6bc4134` | serializer (limit 1-30) | — | — |
-| `hn_search` | `search` | read | `939921bf610fba7841356094d5a47a570d4c36ecedac7cb6ec1b2ca9e107ae33` | serializer (2-120 chars, limit 1-30) | — | — |
+| Friday name | Operation | Kind | Pin (sha256) | Scope | Gate | work_log | Poll (Phase 20 D5) |
+|---|---|---|---|---|---|---|---|
+| `hn_front_page` | `front_page` | read | `cfd5817479c30396db8092cbec1429bba98fa8bfbac1f3648f33d0a4c6bc4134` | serializer (limit 1-30) | — | — | `stories[].id`, ≤ 30 |
+| `hn_search` | `search` | read | `939921bf610fba7841356094d5a47a570d4c36ecedac7cb6ec1b2ca9e107ae33` | serializer (2-120 chars, limit 1-30) | — | — | `stories[].id`, ≤ 30 |
 
 ## Credentials
 - None.

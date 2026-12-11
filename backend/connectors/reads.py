@@ -397,6 +397,8 @@ def register_reads(manifest):
                 # A context read opted into flows gets the step's literal
                 # argument text as its context (Phase 17 D3).
                 flow_context=policy.accepts_context and policy.flow_read,
+                # Phase 20 D5: a flow read a poll trigger may watch.
+                poll_items=policy.poll_items,
             )
         )
 

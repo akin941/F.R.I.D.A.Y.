@@ -143,6 +143,7 @@ describe("flows BFF routes", () => {
     ["@/app/api/flows/[flowId]/webhook-secret/route", "POST", `/api/flows/${ID}/webhook-secret`, { flowId: ID }, undefined, `/flows/${ID}/webhook-secret`, 201],
     ["@/app/api/flows/[flowId]/route", "DELETE", `/api/flows/${ID}`, { flowId: ID }, undefined, `/flows/${ID}`, 204],
     ["@/app/api/flows/[flowId]/restore/route", "POST", `/api/flows/${ID}/restore`, { flowId: ID }, undefined, `/flows/${ID}/restore`, 200],
+    ["@/app/api/flows/[flowId]/poll/reset/route", "POST", `/api/flows/${ID}/poll/reset`, { flowId: ID }, undefined, `/flows/${ID}/poll/reset`, 200],
     ["@/app/api/flows/[flowId]/webhook-secret/route", "DELETE", `/api/flows/${ID}/webhook-secret`, { flowId: ID }, undefined, `/flows/${ID}/webhook-secret`, 204],
   ];
 

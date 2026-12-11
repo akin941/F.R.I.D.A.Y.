@@ -30,6 +30,7 @@ from connectors.manifest import (
     ToolPolicy,
 )
 from core.channels import CHANNEL_WEB
+from tools.registry import PollItems
 
 # Bare addresses only -- no display names, no quoted local parts, no
 # comments: what the dialog shows is exactly what goes into the header.
@@ -256,6 +257,12 @@ MANIFEST = ConnectorManifest(
             # Phase 15 D1: approved flows may search unattended (the query
             # written literally in the flow). `mail_read` is not opted in.
             flow_read=True,
+            # Phase 20 D5: a poll trigger may watch it (the message id;
+            # metadata and snippet only). `calendar_agenda` is not pollable:
+            # its projection carries no event id.
+            poll_items=PollItems(
+                list_path="messages", key="id", max_items=20, limit_arg="max_results"
+            ),
         ),
         ToolPolicy(
             name="mail_read",

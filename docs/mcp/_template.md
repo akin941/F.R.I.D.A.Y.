@@ -21,10 +21,10 @@ not pass review.
 - MCP protocol version negotiated (from the binding's health report)
 
 ## Tools
-| Friday name | Server tool | Kind | Schema pin (sha256) | Scope check | Gate / user-invocable | work_log |
-|---|---|---|---|---|---|---|
-| `<name>_...` | `...` | read | `...` | ... | — | — |
-| `<name>_...` | `...` | write | `...` | ... | `mcp_<name>_...` / yes | yes |
+| Friday name | Server tool | Kind | Schema pin (sha256) | Scope check | Gate / user-invocable | work_log | Poll |
+|---|---|---|---|---|---|---|---|
+| `<name>_...` | `...` | read | `...` | ... | — | — | — or `list[].key`, ≤ max |
+| `<name>_...` | `...` | write | `...` | ... | `mcp_<name>_...` / yes | yes | — |
 
 Tools the server offers that are deliberately NOT listed (and why):
 

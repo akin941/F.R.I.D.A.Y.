@@ -715,6 +715,8 @@ ALLOWED_WRITERS = {
     ("flows/triggers.py", "sync_trigger"),
     # The schedule claim advances `next_run_at` of schedule rows only.
     ("flows/services.py", "run_due_schedules"),
+    # Phase 20 D5: the poll claim advances `next_run_at` of poll rows only.
+    ("flows/polling.py", "run_due_polls"),
     ("flows/migrations/0007_fill_trigger_columns.py", "fill"),
     # `FlowRun.trigger_kind` (another model's column of the same name).
     ("flows/services.py", "request_run"),

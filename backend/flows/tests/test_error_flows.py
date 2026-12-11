@@ -319,6 +319,49 @@ def test_a_disabled_or_trashed_target_drops_flow_disabled(owner, pair):
     assert FlowTriggerQueue.objects.get().drop_code == "flow_disabled"
 
 
+# --- branch 3's reviewer minors (folded into branch 4) ---------------------------
+
+
+@pytest.mark.parametrize("change", ["cleared", "retargeted"])
+def test_an_error_row_is_dropped_when_the_source_no_longer_names_the_target(
+    owner, workspace, pair, change
+):
+    """The drain re-checks the source flow's current `error_flow` (joined
+    through the source run): an owner who cleared or changed it after the
+    failure was enqueued wins."""
+    source, handler = pair
+    finished_run(owner, source)
+    other = approved(owner, workspace, ERROR, name="Başka işleyici")
+    set_error_flow(owner, source, None if change == "cleared" else other)
+    assert triggers.drain() == 0
+    assert FlowTriggerQueue.objects.get(flow=handler).drop_code == "trigger_changed"
+    assert not FlowRun.objects.filter(flow__in=[handler, other]).exists()
+    assert dropped("trigger_changed") == 1
+
+
+def test_an_error_row_whose_source_run_is_gone_is_not_started(owner, pair):
+    source, handler = pair
+    run = finished_run(owner, source)
+    FlowRun.objects.filter(pk=run.pk).delete()
+    assert triggers.drain() == 0
+    assert FlowTriggerQueue.objects.get(flow=handler).drop_code == "trigger_changed"
+
+
+@pytest.mark.parametrize("code", ["not_error_flow", "flow_disabled"])
+def test_repeated_target_drops_are_audited_once_per_flow_and_hour(owner, workspace, caplog, code):
+    target = approved(owner, workspace, ERROR if code == "flow_disabled" else WEBHOOK, name="Hedef")
+    source = approved(owner, workspace, WEBHOOK, name="S")
+    set_error_flow(owner, source, target)
+    if code == "flow_disabled":
+        services.update_flow(target, actor=owner, channel=CHANNEL_WEB, fields={"enabled": False})
+    for _ in range(3):
+        finished_run(owner, source, trigger_kind="webhook")
+    assert triggers.drain() == 0
+    assert FlowTriggerQueue.objects.filter(drop_code=code).count() == 3
+    assert dropped(code) == 1
+    assert caplog.text.count(f"reason={code}") == 2
+
+
 def test_error_rows_past_depth_three_are_still_delivered(owner, workspace, pair):
     source, handler = pair
     watcher = approved(

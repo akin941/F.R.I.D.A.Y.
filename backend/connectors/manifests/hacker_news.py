@@ -20,6 +20,7 @@ from connectors.manifest import (
     ToolPolicy,
 )
 from core.channels import CHANNEL_WEB
+from tools.registry import PollItems
 
 STORY = {
     "title": "title",
@@ -65,6 +66,10 @@ SEARCH = HttpOperation(
 
 BRIDGE = HttpBridge((FRONT_PAGE, SEARCH), server_name="hn-algolia")
 
+# Phase 20 D5: both reads list `stories` (at most 30, the projection cap and
+# the serializer's limit maximum), each identified by its HN story id.
+STORIES = PollItems(list_path="stories", key="id", max_items=30, limit_arg="limit")
+
 FRONT_PAGE_PIN = "cfd5817479c30396db8092cbec1429bba98fa8bfbac1f3648f33d0a4c6bc4134"
 SEARCH_PIN = "939921bf610fba7841356094d5a47a570d4c36ecedac7cb6ec1b2ca9e107ae33"
 
@@ -90,6 +95,8 @@ MANIFEST = ConnectorManifest(
             schema_sha256=FRONT_PAGE_PIN,
             label="Hacker News",
             flow_read=True,
+            # Phase 20 D5: a poll trigger may watch it (the story id).
+            poll_items=STORIES,
         ),
         ToolPolicy(
             name="hn_search",
@@ -103,6 +110,7 @@ MANIFEST = ConnectorManifest(
             schema_sha256=SEARCH_PIN,
             label="Hacker News arama",
             flow_read=True,
+            poll_items=STORIES,
         ),
     ),
 )

@@ -4949,11 +4949,66 @@ def _check_flows_error_flows():
     )
 
 
+def _check_flows_polls(approved, now):
+    """Phase 20 D5 (ADR-024 decision 5): every approved poll trigger's tool
+    still declares `poll_items` and the seen window holds ten times every
+    pollable read's largest list (`fail`); each poll flow polled within
+    twice its interval (`warn`: is the beat running?) and is not failing
+    `FLOWS_POLL_FAILURE_WARN` times in a row (`warn`, with the closed code).
+    Flow id prefixes, tool names and codes only -- never an item."""
+    from flows.models import FlowPollState
+    from flows.polling import POLL, poll_interval, seen_window_problems
+    from tools import registry
+
+    polled = [
+        (flow, version)
+        for flow, version in approved
+        if (version.definition.get("trigger") or {}).get("kind") == POLL
+    ]
+    broken = []
+    for flow, version in polled:
+        tool = (version.definition.get("trigger") or {}).get("tool")
+        spec = registry.get_read_tool(tool) if isinstance(tool, str) else None
+        if spec is None or spec.poll_items is None:
+            broken.append(f"{_flow_label(flow)} ({tool}: not_pollable)")
+    window = seen_window_problems()
+    if window:
+        broken.append("FLOWS_POLL_SEEN_MAX below 10 x max_items: " + ", ".join(window))
+    if broken:
+        return CheckResult(
+            "flows_polls",
+            FAIL,
+            "poll trigger(s) that can no longer poll (approve a new version): " + ", ".join(broken),
+        )
+    if not polled:
+        return CheckResult("flows_polls", PASS, "no poll-triggered flow")
+    states = {s.flow_id: s for s in FlowPollState.objects.filter(flow__in=[f for f, _ in polled])}
+    late, failing = [], []
+    for flow, version in polled:
+        trigger = version.definition.get("trigger") or {}
+        state = states.get(flow.pk)
+        failures = state.failures if state is not None else 0
+        last = (state.last_polled_at if state is not None else None) or version.approved_at
+        if last is not None and now - last > 2 * poll_interval(trigger, failures):
+            late.append(_flow_label(flow) + ("" if state is not None else " (never baselined)"))
+        if state is not None and failures >= settings.FLOWS_POLL_FAILURE_WARN:
+            failing.append(f"{_flow_label(flow)} ({state.last_outcome} x{failures})")
+    notes = []
+    if late:
+        notes.append("not polled within 2x the interval (is the beat running?): " + ", ".join(late))
+    if failing:
+        notes.append("failing polls: " + ", ".join(failing))
+    if notes:
+        return CheckResult("flows_polls", WARN, "; ".join(notes))
+    return CheckResult("flows_polls", PASS, f"{len(polled)} poll-triggered flow(s) polling")
+
+
 def check_flows():
     """Phase 14 (ADR-019), read-only (no model call, no run started, nothing
     written): `flows_ai`, `flows_beat`, `flows_credential_key`,
-    `flows_schedules`, `flows_allowlists`, `flows_triggers`,
-    `flows_error_flows` (Phase 20) and `flows_recent_runs`. Details
+    `flows_schedules`, `flows_allowlists` (step and poll-trigger reads),
+    `flows_triggers`, `flows_error_flows`, `flows_polls` (Phase 20) and
+    `flows_recent_runs`. Details
     carry purposes, closed codes, counts and flow id prefixes -- never a
     flow name, definition, input or output."""
     from django.utils import timezone
@@ -4974,12 +5029,14 @@ def check_flows():
             CheckResult("flows_schedules", FAIL, crashed),
             CheckResult("flows_allowlists", FAIL, crashed),
             CheckResult("flows_triggers", FAIL, crashed),
+            CheckResult("flows_polls", FAIL, crashed),
         ]
     else:
         rows += [
             _guarded("flows_schedules", lambda: _check_flows_schedules(approved, now)),
             _guarded("flows_allowlists", lambda: _check_flows_allowlists(approved)),
             _guarded("flows_triggers", lambda: _check_flows_triggers(approved, now)),
+            _guarded("flows_polls", lambda: _check_flows_polls(approved, now)),
         ]
     rows.append(_guarded("flows_error_flows", _check_flows_error_flows))
     rows.append(_guarded("flows_recent_runs", lambda: _check_flows_recent_runs(now)))

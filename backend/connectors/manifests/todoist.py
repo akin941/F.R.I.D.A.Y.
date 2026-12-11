@@ -29,6 +29,7 @@ from connectors.manifest import (
     ToolPolicy,
 )
 from core.channels import CHANNEL_WEB
+from tools.registry import PollItems
 
 HOST = "api.todoist.com"
 CREDENTIAL = "api_token"
@@ -178,6 +179,8 @@ MANIFEST = ConnectorManifest(
             schema_sha256=TASKS_PIN,
             label="Todoist görevleri",
             flow_read=True,
+            # Phase 20 D5: a poll trigger may watch it (the task id).
+            poll_items=PollItems(list_path="tasks", key="id", max_items=50, limit_arg="limit"),
         ),
         ToolPolicy(
             name="todoist_projects",
