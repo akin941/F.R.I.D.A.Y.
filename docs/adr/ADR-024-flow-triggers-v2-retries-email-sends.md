@@ -63,8 +63,10 @@ one threat model: **untrusted data may steer *when* an approved flow runs and
    isolated, time-bounded dispatch, **one indexed SELECT** of matching flows
    (bounded fan-out) and **one bulk INSERT** of queue rows (ignoring
    conflicts on a unique `(flow, source key)`); the depth comes from a
-   flows-owned context variable set while a run executes, never from a
-   query. It still starts nothing, dispatches nothing, calls no model and
+   flows-owned context variable set while a run executes, **captured at
+   emit time** through a new `core.events` emit-context hook (closed tokens
+   on the immutable event), never read at the later on-commit dispatch and
+   never from a query. It still starts nothing, dispatches nothing, calls no model and
    touches no guarded service. Its rows are delivered **at most once** (an
    in-process on-commit dispatch is lost if the process dies in between).
    `flows.run_finished` and error rows are enqueued in-process by the
@@ -116,8 +118,11 @@ one threat model: **untrusted data may steer *when* an approved flow runs and
    IDLE, after repeated early failures, or when the owner turns it off, it
    polls every 2 minutes as before. IDLE is spoken on `imaplib`'s documented
    `send`/`socket()` with a `selectors` tick on a blocking socket (never a
-   timeout on imaplib's file object, which would poison it) — no new
-   dependency. Nothing listens; the cursor,
+   timeout on imaplib's file object, which would poison it; the pre-IDLE
+   drain treats `ssl.SSLWantReadError` and `BlockingIOError` as "nothing
+   buffered") — no new dependency. The send's claim locks the account row
+   and takes the peer row with `nowait`, leaving a send pending for the
+   sweep rather than stalling behind a reply in flight. Nothing listens; the cursor,
    screening, dedupe and fencing are the poll path's.
 7. **Subflows stay deferred.** ADR-019 decision 6's subflow rule (pin by
    sha256, fold the child's allowlist) stands, unimplemented: nested resume

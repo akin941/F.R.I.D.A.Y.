@@ -297,19 +297,38 @@ branch's reviewer runs `uv run ruff check . && uv run lint-imports`.
   re-enter it with no person involved). (b) **Self-card detector** (at
   drain, not in the handler; defence in depth behind (a)): an
   `approvals.decided` row with `decision=expired` whose subject is a card
-  created by a run of the same flow (a `FlowStepRun` of that flow with
-  `kind="approval"` and `output.request_id` = the subject; one indexed
-  query) is dropped `self_card` and audited. An owner's approve/reject of
+  created by a run of the same flow is dropped `self_card` and audited. To
+  make this an indexed lookup rather than a JSON filter on
+  `FlowStepRun.output`, `FlowStepRun` gains `request_id` (nullable UUID,
+  `db_index=True`), written by `step_approval` together with its output; the
+  detector is `FlowStepRun.objects.filter(request_id=subject,
+  run__flow_id=row.flow_id).exists()` (not `FlowRun.waiting_request_id`,
+  which the resume clears and may already be `None` when the expiry is
+  drained). An owner's approve/reject of
   the flow's own card is not dropped: the owner is the brake there.
   (c) **Daily cap for system roots:** besides the hourly cap, `FLOWS_EVENT_RUNS_PER_DAY_PER_FLOW` (50)
   bounds event runs per flow per day (`daily_cap`), so a flapping node or a
   harness storm cannot spend the workspace's whole `FLOWS_RUNS_PER_DAY`.
   Every drop is audited `flow.trigger_dropped` with its reason.
-- **Denormalised match columns.** On approval (and cleared on retire,
-  trash, a new approved version with another trigger): `Flow.trigger_event`
-  (≤ 80, indexed with `workspace`), `trigger_subject`, `trigger_condition`.
-  A trashed or disabled flow never matches (the queries filter
-  `enabled=True, deleted_at=None`).
+- **Denormalised match columns, one writer.** `Flow.trigger_kind`,
+  `trigger_event` (≤ 80, indexed with `workspace`), `trigger_subject`,
+  `trigger_condition` and `next_run_at` are written **only** by one helper,
+  `flows.triggers.sync_trigger(flow, now)`, which derives them from the
+  flow's current approved version and its `enabled`/`deleted_at` state
+  (no approved version, disabled or trashed: all cleared; schedule:
+  `next_occurrence`; poll: `now`; event/error/webhook: columns set,
+  `next_run_at=None`). Today `next_run_at` is written in five places —
+  `update_flow` re-enable (`flows/services.py:139`, `_next_scheduled`),
+  `approve_version` (`:248`), `retire_version` (`:275`), `trash_flow`
+  (`:611`) and `restore_flow` (`:636`) — plus the schedule claim (`:571`);
+  every one except the claims is routed through `sync_trigger` (so a poll
+  flow disabled and re-enabled gets `next_run_at = now` again instead of
+  `None`, and a restored flow, which comes back disabled, gets its columns
+  back when the owner re-enables it). The claims (`run_due_schedules`,
+  `run_due_polls`) only advance `next_run_at` of rows of their own
+  `trigger_kind`. A structural test pins that no other code writes these
+  columns. A trashed or disabled flow never matches (the queries also
+  filter `enabled=True, deleted_at=None`).
 - **The subscriber does bookkeeping only.** `flows.triggers.on_event`
   subscribes (globally, in `FlowsConfig.ready`) to every registered kind
   **except** `flows.run_finished` (handled in-process, below). In its one
@@ -318,8 +337,8 @@ branch's reviewer runs `uv run ruff check . && uv run lint-imports`.
   subject `""` or equal, at most `FLOWS_EVENT_FANOUT_MAX` (10) rows; the
   condition is matched in Python against the closed attrs) and **one
   `bulk_create(ignore_conflicts=True)`** of `FlowTriggerQueue` rows. The
-  depth comes from a flows-owned `ContextVar` (below) -- **no second
-  query**. It starts no run, dispatches no task, calls no model and touches
+  depth comes from the event itself, captured at emit time (below) --
+  **no second query**. It starts no run, dispatches no task, calls no model and touches
   no guarded service. This widens ADR-022 decision 4's "one `update()`"
   contract for this subscriber only (ADR-024 decision 3).
 - **Queue model.** `FlowTriggerQueue` is a `WorkspaceScopedModel` (explicit
@@ -350,11 +369,22 @@ branch's reviewer runs `uv run ruff check . && uv run lint-imports`.
   runs (the explicit-subject case is refused as `self_trigger`).
 - **Depth.** `FlowRun.trigger_depth` (0-3, or 4 for an error run fired by
   a depth-3 failure; 0 for manual, schedule, webhook and poll runs). A queue row carries `depth = source.trigger_depth + 1`
-  for in-process rows. For other kinds the subscriber reads a flows-owned
-  `ContextVar` (`flows.triggers.current_run_depth`) that `engine._execute`
-  sets to the executing run's `trigger_depth` for the whole execution of
-  **every** run (manual included) and resets afterwards -- no query. An
-  emit made while a run executes gets depth + 1; any other emit gets 0. The
+  for in-process rows. For other kinds the depth is **captured at emit
+  time, not at dispatch**: dispatch runs `on_commit`, so a ContextVar read
+  there would see the value of whenever the outermost transaction commits —
+  after the run's `finally` if an in-run emit were ever wrapped in an outer
+  `atomic()`. `core.events` therefore gains a small hook,
+  `register_emit_context(provider)` (still stdlib + `transaction` only):
+  `emit` calls each provider and stores the returned closed tokens on the
+  immutable `Event.context` (a new field, default empty). `flows` registers
+  a provider returning `{"flows_depth": "<n>"}` while its ContextVar
+  `flows.triggers.current_run_depth` is set — `engine._execute` sets it to
+  the executing run's `trigger_depth` for the whole execution of **every**
+  run (manual included) and resets it afterwards. The subscriber reads
+  `event.context`, never the ContextVar: an emit made while a run executes
+  gets depth + 1; any other emit gets 0. Constraint, documented in
+  `core/events.py`: providers return closed tokens only (no content) and
+  must not query. The
   in-run case today is `engine.py:472`: `revoke_request(actor=None)` of the
   card a run created while being cancelled, which emits
   `approvals.decided` expired. (`services.cancel_run`'s revoke,
@@ -493,8 +523,9 @@ branch's reviewer runs `uv run ruff check . && uv run lint-imports`.
   `trigger_kind="poll"` and claims by advancing `next_run_at` to
   `now + every_minutes` first (`flows.polling.next_poll`), never catching
   up. `approve_version` (today `next_occurrence` only, `services.py:247`)
-  goes through one kind-aware helper that sets `next_run_at = now` for a
-  poll trigger (the first poll, a baseline, runs on the next tick). The
+  and every other writer go through `sync_trigger` (D3), which sets
+  `next_run_at = now` for a poll trigger (the first poll, a baseline, runs
+  on the next tick). The
   tick dispatches `flows.tasks.poll_flow(flow_id)` (ids only). The task
   re-reads the approved version, re-verifies its sha256 and allowlist
   (`engine._unattended_allowlist`, shared), then opens
@@ -563,7 +594,16 @@ branch's reviewer runs `uv run ruff check . && uv run lint-imports`.
   peer today, so two peers of one account could both pass an account cap:
   `_claim` now also locks the peer's **`ChannelAccount` row**
   (`select_for_update`) for every kind, in one fixed order -- send, account,
-  peer -- and counts both caps under those locks. A cap hit ends the send
+  peer -- and counts both caps under those locks. The email reply path
+  (`channels/pipeline.py:139` `_send`) holds the **peer** lock across up to
+  30 s of SMTP I/O by design, so `_claim` takes the peer lock with
+  `select_for_update(nowait=True)`: on a lock error it rolls back (releasing
+  the account lock at once, so the account's other writers -- the IMAP
+  cursor save, pairing -- never wait behind it), leaves the `ChannelSend`
+  `pending` and returns; the existing sweep (`recover_sends`, re-publish
+  after `PENDING_REDISPATCH_AFTER`, 60 s) claims it again. `_claim` itself
+  does no I/O (the send happens after its transaction commits), so the
+  account lock is held for milliseconds. A cap hit ends the send
   `rate_limited`. The reply path's own cap (`pipeline.py:78`) is unchanged
   and separate.
 - **Unattended.** Unchanged: a flow may *propose* it through an `approval`
@@ -594,10 +634,17 @@ branch's reviewer runs `uv run ruff check . && uv run lint-imports`.
   read raises `OSError("cannot read from timed out object")`, so a quiet
   30-second tick would kill the connection. Mechanism:
   1. Before sending `IDLE`, drain what imaplib already buffered: put the
-     socket in non-blocking mode (an `EAGAIN` makes `SocketIO.readinto`
-     return `None` and does **not** set the timeout flag), take
-     `conn.file.read1()` until it yields nothing, then restore blocking. Any
-     bytes found (an unsolicited `* n EXISTS`) mean "fetch first": IDLE is
+     socket in non-blocking mode, take `conn.file.read1()` until it yields
+     nothing, then restore blocking. "Nothing buffered" is any of: an empty
+     or `None` result (plain TCP: `SocketIO.readinto` swallows
+     `EAGAIN`/`EWOULDBLOCK` and does **not** set the timeout flag),
+     `BlockingIOError`, or **`ssl.SSLWantReadError`** — over TLS (production
+     is `IMAP4_SSL`) a non-blocking `recv_into` raises `SSLWantReadError`,
+     which `SocketIO` does not swallow; it propagates out of `read1()`
+     without poisoning the file (a later blocking `readline` still works,
+     reproduced on Python 3.12 against loopback TLS by the reviewer).
+     `SSLWantWriteError` (renegotiation) is treated the same way. Any bytes
+     found (an unsolicited `* n EXISTS`) mean "fetch first": IDLE is
      skipped this round.
   2. While idling, Friday's own line reader reads the raw socket
      (`conn.socket()`): it first consumes `SSLSocket.pending()` bytes, then
@@ -696,7 +743,10 @@ APPROVE before merge into `integ/phase-13`)
    sleep, per-attempt rows, `retries` in the audit, the runbook error-code
    list updated. Lands first (smallest, and it fixes the lost read code the
    later branches rely on).
-2. `feat/p20-event-triggers` — D3: the `event` trigger, match columns,
+2. `feat/p20-event-triggers` — D3: the `event` trigger, match columns and
+   `sync_trigger` (every existing `next_run_at` writer routed through it),
+   the `core.events` emit-context hook (`Event.context`, with its AST
+   import test still green), `FlowStepRun.request_id`,
    `FlowTriggerQueue`, `flows.triggers` (subscriber, in-process
    `enqueue_for_terminal` at the five terminal sites, depth), drain in the
    tick, `trigger_depth`, `GET /api/v1/flows/event-kinds` (owner, web: the
@@ -786,7 +836,11 @@ APPROVE before merge into `integ/phase-13`)
   (`transaction=True`, real Postgres) start each row exactly once; the
   subscriber runs exactly one SELECT and one INSERT
   (`django_assert_num_queries`) and takes the depth from the ContextVar;
-  error rows past depth 3 are still delivered.
+  error rows past depth 3 are still delivered; **depth at emit time:**
+  under `TestCase` with `captureOnCommitCallbacks`, an in-run emit wrapped
+  in an outer `atomic()` that commits after the run's `finally` reset still
+  enqueues at `trigger_depth + 1` (the context was captured at emit), and an
+  emit outside any run enqueues at 0.
 - **Error flows:** fired on unattended `failed` only; not on manual,
   cancelled or an error run's own failure; the input holds no step output,
   input or message; a target without the `error` trigger drops
@@ -803,6 +857,10 @@ APPROVE before merge into `integ/phase-13`)
   flight) read once and start at most one run (`poll_busy` for the loser);
   `run_due_schedules` never claims a poll flow and `run_due_polls` never a
   schedule flow; `approve_version` sets `next_run_at` for a poll trigger;
+  **re-enable:** a poll flow disabled and re-enabled through `PATCH` gets
+  `next_run_at = now` and polls on the next tick (a schedule flow gets its
+  next future occurrence, as today); retire and trash clear the trigger
+  columns and `restore` + re-enable brings them back;
   `FLOWS_POLL_SEEN_MAX >= 10 x max_items` is asserted for every opted-in
   tool;
   the reset endpoint re-baselines; the trigger tool's spec change drifts the
@@ -817,18 +875,27 @@ APPROVE before merge into `integ/phase-13`)
   one recipient = the paired address, no `In-Reply-To`); both caps; never
   retried; two sends to two peers of one email account racing the
   account cap (two threads, real Postgres) deliver at most the cap; a
+  claim that meets a peer locked by a reply in flight returns at once with
+  the send still `pending` (the account row is not held) and the sweep
+  delivers it later, once; a
   `send_new` to the account's own address is `refused`;
   `subject_not_supported` for other kinds; existing Telegram,
   Discord, Slack and Signal send tests unchanged.
-- **IDLE over a real socket:** a loopback fake IMAP server (plain TCP on
-  127.0.0.1, allowed by the `connect` guard, injected through
-  `imap_factory`) stays silent for longer than one tick
+- **IDLE over a real TLS socket:** a loopback fake IMAP server speaking
+  **TLS** on 127.0.0.1 (allowed by the `connect` guard) with a throwaway
+  self-signed certificate generated inside the test (the `cryptography`
+  package already pinned for Fernet; nothing written outside `tmp_path`),
+  reached through an injected `imap_factory` that builds an `IMAP4_SSL`
+  subclass with a test `ssl_context` trusting that certificate, stays
+  silent for longer than one tick
   (`IDLE_READ_TICK_SECONDS` set to 0.2 s in the test), then pushes
   `* 5 EXISTS`: the session sends `DONE`, reads the tagged `OK`, fetches the
   new message and re-enters IDLE on the **same** connection (no `cannot
-  read from timed out object`); bytes imaplib buffered before `IDLE` are
-  drained without blocking; a runner `stop()` ends a silent session at once
-  through `shutdown()`.
+  read from timed out object`); the pre-IDLE drain over TLS with nothing
+  buffered hits `SSLWantReadError` and treats it as empty, and with an
+  unsolicited `* 4 EXISTS` already buffered returns it without blocking; a
+  runner `stop()` ends a silent session at once through `shutdown()`. A
+  plain-TCP variant of the same test runs too (the `EAGAIN` path).
 - **IDLE (fakes):** capability absent -> poll mode for 24 h; `EXISTS` -> fetch; re-arm
   at the interval and the safety fetch without notifications (fake clock);
   `BYE`/`NO`/oversized line → closed codes; three early failures → 1 h
