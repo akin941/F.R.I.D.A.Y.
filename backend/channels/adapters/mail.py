@@ -129,6 +129,10 @@ EMPTY_REPLY = "(empty reply)"
 # The selector tick: `session.stop` is checked at least this often.
 IDLE_READ_TICK_SECONDS = 30
 # IDLE is ended and re-armed this often (RFC 2177: below 29 minutes).
+# With the defaults this bound never fires: the safety fetch below ends
+# every IDLE after at most 10 minutes first, so the effective re-arm is
+# every `IDLE_SAFETY_POLL_SECONDS`. It stays as the RFC's guard should the
+# safety interval ever be raised past it.
 IDLE_REARM_SECONDS = 1500
 # A fetch runs at least this often even without a notification.
 IDLE_SAFETY_POLL_SECONDS = 600
@@ -467,7 +471,10 @@ class _IdleReader:
         self._selector.close()
 
     def discard(self):
+        """Drop what is buffered; returns whether anything was."""
+        dropped = bool(self._buffer)
         self._buffer.clear()
+        return dropped
 
     def read_line(self, wait):
         """One line without its CRLF, or None when no line completed within
@@ -799,6 +806,11 @@ class EmailAdapter(ChannelAdapter):
                     reason = "safety"
                     break
                 line = reader.read_line(IDLE_READ_TICK_SECONDS)
+                # A quiet IDLE is a healthy one: stamp `last_ok_at` (at
+                # most once a minute, `StreamSession.mark_ok`) so the
+                # 10-minute `channels_poll` row never calls it stale
+                # between safety fetches.
+                session.mark_ok()
                 if line is None:
                     continue
                 kind = _idle_line(line, tag)
@@ -819,8 +831,10 @@ class EmailAdapter(ChannelAdapter):
                     raise ChannelError(kind if kind != "continuation" else "unexpected_response")
             progress["in_idle"] = False
             # Anything after the tagged OK is dropped: the next command
-            # starts on an empty imaplib file and the fetch reads the folder.
-            reader.discard()
+            # starts on an empty imaplib file. Dropped bytes may hold an
+            # `* n EXISTS` that came in the same read, so they mean "fetch".
+            if reader.discard() and reason == "rearm":
+                reason = "notify"
             return reason
         finally:
             reader.close()

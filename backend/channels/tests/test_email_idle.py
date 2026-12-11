@@ -106,9 +106,10 @@ def fast_tick(monkeypatch):
     monkeypatch.setattr(mail, "IDLE_READ_TICK_SECONDS", TICK)
 
 
-def _drive(steps):
+def _drive(steps, session=None):
     """Run `steps` (the server side of a scenario) on a thread; returns a
-    join() that re-raises its failure."""
+    join() that re-raises its failure. A failing driver stops `session`,
+    so the test fails instead of hanging."""
     failure = []
 
     def body():
@@ -116,6 +117,8 @@ def _drive(steps):
             steps()
         except BaseException as exc:  # noqa: BLE001 -- re-raised by join
             failure.append(exc)
+            if session is not None:
+                session.request_stop()
 
     thread = threading.Thread(target=body, daemon=True)
     thread.start()
@@ -150,7 +153,7 @@ def test_exists_after_a_quiet_tick_fetches_and_reidles_on_the_same_connection(
         server.wait_idle(2)
         session.request_stop()
 
-    join = _drive(steps)
+    join = _drive(steps, session)
     with django_capture_on_commit_callbacks():
         outcome = adapter.run_session(paired, session)
     join()
@@ -215,7 +218,7 @@ def test_session_stop_is_honoured_within_one_tick(adapter, server, paired, fast_
         stopped_at.append(time.monotonic())
         session.stop.set()
 
-    join = _drive(steps)
+    join = _drive(steps, session)
     assert adapter.run_session(paired, session) == "stopped"
     ended = time.monotonic()
     join()
@@ -306,7 +309,7 @@ def test_a_buffered_exists_fetches_before_idling(adapter, server, box, paired, f
         server.wait_idle(1)
         session.request_stop()
 
-    join = _drive(steps)
+    join = _drive(steps, session)
     adapter.run_session(paired, session)
     join()
     verbs = _verbs(server)
@@ -410,7 +413,7 @@ def test_keepalives_and_flag_updates_are_ignored(tcp_adapter, tcp_server, paired
         time.sleep(TICK * 2)
         session.request_stop()
 
-    join = _drive(steps)
+    join = _drive(steps, session)
     assert tcp_adapter.run_session(paired, session) == "stopped"
     join()
     assert tcp_server.idles == 1
@@ -448,7 +451,7 @@ def test_a_confirmed_idle_resets_the_early_failure_count(
         time.sleep(TICK)  # the continuation is read first
         session.request_stop()
 
-    join = _drive(steps)
+    join = _drive(steps, session)
     assert tcp_adapter.run_session(paired, session) == "stopped"
     join()
     paired.refresh_from_db()
@@ -484,7 +487,7 @@ def test_idle_is_rearmed_at_the_interval_without_a_fetch(tcp_server, paired, mon
         tcp_server.wait_idle(3)
         session.request_stop()
 
-    join = _drive(steps)
+    join = _drive(steps, session)
     assert adapter.run_session(paired, session) == "stopped"
     join()
     assert tcp_server.dones >= 2
@@ -502,13 +505,87 @@ def test_the_safety_fetch_runs_without_a_notification(tcp_server, paired, monkey
         tcp_server.wait_idle(3)
         session.request_stop()
 
-    join = _drive(steps)
+    join = _drive(steps, session)
     assert adapter.run_session(paired, session) == "stopped"
     join()
     verbs = _verbs(tcp_server)
     third = [i for i, v in enumerate(verbs) if v == "IDLE"][2]
     assert verbs[:third].count("STATUS") == 3  # a fetch before each IDLE
     assert verbs[:third].count("DONE") == 2
+
+
+class ManualClock:
+    def __init__(self):
+        self.now = 0.0
+
+    def __call__(self):
+        return self.now
+
+
+def test_an_exists_in_the_same_read_as_the_rearm_ok_is_fetched(
+    tcp_server, box, paired, monkeypatch, django_capture_on_commit_callbacks
+):
+    """Review m2: `* 5 EXISTS` arriving in one write with the tagged OK of
+    a re-arm is dropped from the reader's buffer -- so it means "fetch"."""
+    monkeypatch.setattr(mail, "IDLE_READ_TICK_SECONDS", 0.01)
+    monkeypatch.setattr(mail, "IDLE_SAFETY_POLL_SECONDS", 10**9)
+    clock = ManualClock()
+
+    def factory(host, port, *, ssl_context, timeout):
+        return imaplib.IMAP4("127.0.0.1", tcp_server.port, timeout=timeout)
+
+    adapter = EmailAdapter(imap_factory=factory, monotonic=clock)
+    session = StreamSession(paired.pk)
+
+    def steps():
+        tcp_server.wait_idle(1)
+        time.sleep(0.3)  # the session has read `+` and its start time
+        box.add(build_mail(message_id="<same-read@example.com>"))
+        tcp_server.after_idle_ok = b"* 5 EXISTS\r\n"
+        clock.now += mail.IDLE_REARM_SECONDS  # the re-arm is due
+        tcp_server.wait_idle(2)
+        session.request_stop()
+
+    join = _drive(steps, session)
+    with django_capture_on_commit_callbacks():
+        assert adapter.run_session(paired, session) == "stopped"
+    join()
+    verbs = _verbs(tcp_server)
+    second = [i for i, v in enumerate(verbs) if v == "IDLE"][1]
+    assert verbs[:second].count("STATUS") == 2  # fetched before re-idling
+    assert InboundMessage.objects.get().message_id == "<same-read@example.com>"
+
+
+class CountingSession(StreamSession):
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.oks = 0
+
+    def mark_ok(self):
+        self.oks += 1
+        super().mark_ok()
+
+
+def test_a_quiet_idle_keeps_stamping_last_ok(tcp_adapter, tcp_server, paired, fast_tick):
+    """Review m1: every tick of a quiet IDLE calls `mark_ok()` (the stamp
+    itself stays throttled to once a minute), so `channels_poll` never
+    sees a healthy IDLE account as stale between safety fetches."""
+    session = CountingSession(paired.pk)
+    seen = []
+
+    def steps():
+        tcp_server.wait_idle(1)
+        time.sleep(TICK / 2)
+        seen.append(session.oks)  # the fetch and the continuation
+        time.sleep(TICK * 4)
+        seen.append(session.oks)
+        session.request_stop()
+
+    join = _drive(steps, session)
+    assert tcp_adapter.run_session(paired, session) == "stopped"
+    join()
+    assert seen[1] - seen[0] >= 2, seen
+    assert tcp_server.idles == 1  # no fetch or re-arm in between
 
 
 def test_an_owner_settings_change_reconnects(tcp_adapter, tcp_server, paired, fast_tick):
@@ -604,6 +681,61 @@ def test_a_session_whose_account_switches_to_polling_is_stopped(make_account, mo
     adapter.mode = "poll"
     assert loop.run_once() == {account.pk: "ok"}
     assert session.stop.is_set()
+
+
+def test_a_switch_to_streaming_skips_the_poll_interval(make_account, monkeypatch):
+    """Review m5: IDLE turned back on starts a session on the next
+    iteration, not after the 2-minute poll interval the last poll left."""
+    account = make_account(kind="email")
+    adapter = HookAdapter("poll")
+    adapter.poll_interval_seconds = 120
+    monkeypatch.setattr(runner, "get_adapter", lambda kind: adapter)
+    loop = Runner(sleep=lambda s: None, spawn=lambda target: target())
+    assert loop.run_once() == {account.pk: "ok"}
+    assert loop.run_once() == {account.pk: "backoff"}  # the interval, polled
+    adapter.mode = "stream"
+    assert loop.run_once() == {account.pk: "started"}
+    assert adapter.sessions == 1
+
+
+def test_a_switch_to_streaming_keeps_a_failure_backoff(make_account, monkeypatch):
+    account = make_account(kind="email")
+    adapter = HookAdapter("poll")
+
+    def failing(account):
+        raise ChannelError("network")
+
+    adapter.poll_once = failing
+    monkeypatch.setattr(runner, "get_adapter", lambda kind: adapter)
+    loop = Runner(sleep=lambda s: None, spawn=lambda target: target())
+    assert loop.run_once() == {account.pk: "network"}
+    adapter.mode = "stream"
+    assert loop.run_once() == {account.pk: "backoff"}
+    assert adapter.sessions == 0
+
+
+def test_shutdown_runs_under_the_socket_lock(monkeypatch):
+    """Review m4: the shutdown cannot interleave with the session's
+    `attach_socket(None)` and close."""
+    import socket
+
+    session = StreamSession("x")
+    held = []
+    monkeypatch.setattr(
+        runner, "_shutdown", lambda sock: held.append(session._socket_lock.locked())
+    )
+    left, right = socket.socketpair()
+    try:
+        session.attach_socket(left)
+        session.request_stop()
+        session.attach_socket(left)  # attached after the stop
+        assert held == [True, True]
+        session.attach_socket(None)
+        session.request_stop()
+        assert held == [True, True]  # nothing attached: nothing shut
+    finally:
+        left.close()
+        right.close()
 
 
 def test_request_stop_shuts_an_attached_socket_down():

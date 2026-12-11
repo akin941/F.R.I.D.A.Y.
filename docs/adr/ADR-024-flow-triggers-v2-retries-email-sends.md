@@ -281,7 +281,18 @@ one threat model: **untrusted data may steer *when* an approved flow runs and
    gains the IDLE select. Tests: `channels/tests/test_email_idle.py` over
    `channels/tests/imap_server.py` (a loopback IMAP server on 127.0.0.1,
    TLS with a throwaway P-384 certificate made in the test, and plain
-   TCP).
+   TCP). Review fixes: with the defaults the 10-minute safety fetch always
+   ends an IDLE before the 25-minute re-arm bound, so the **effective
+   re-arm is every 10 minutes** (`IDLE_REARM_SECONDS` stays as RFC 2177's
+   guard); every selector tick of a quiet IDLE calls `session.mark_ok()`
+   (stamped at most once a minute), so `channels_poll`'s 10-minute
+   staleness never fires for a healthy IDLE account; bytes left in the
+   reader after a re-arm's tagged OK (an `EXISTS` in the same read) mean
+   "fetch"; the socket shutdown runs under the session's socket lock; a
+   switch from poll to stream drops the poll interval the last good poll
+   left (a failure's backoff still holds). A `PATCH` whose `email` object
+   omits `idle` sets it back to `auto`, as every omitted setting returns
+   to its default.
 7. **Subflows stay deferred.** ADR-019 decision 6's subflow rule (pin by
    sha256, fold the child's allowlist) stands, unimplemented: nested resume
    positions for a child's approval steps are not small.

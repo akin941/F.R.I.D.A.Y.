@@ -93,6 +93,8 @@ class LoopbackImapServer:
         self.idle = idle
         self.idle_reply = None  # e.g. b"NO not now": refuse IDLE
         self.bye_on_idle = False
+        # Sent in the same write as the next IDLE's tagged OK (once).
+        self.after_idle_ok = b""
         self.after_ok = {}
         self.log = []
         self.idles = 0
@@ -331,5 +333,7 @@ class _Conn:
             self.send(tag + b" BAD expected DONE\r\n")
             return "closed"
         server._record(self.number, "DONE")
-        self.send(tag + b" OK IDLE terminated\r\n")
+        extra, server.after_idle_ok = server.after_idle_ok, b""
+        # One write: the extra reaches the client in the same read.
+        self.send(tag + b" OK IDLE terminated\r\n" + extra)
         return None

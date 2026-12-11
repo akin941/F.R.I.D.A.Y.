@@ -193,18 +193,18 @@ class StreamSession:
         requested before it was attached shuts it down at once."""
         with self._socket_lock:
             self._socket = sock
-            stopping = sock is not None and self.stop.is_set()
-        if stopping:
-            _shutdown(sock)
+            if sock is not None and self.stop.is_set():
+                _shutdown(sock)
 
     def request_stop(self):
         """Set `stop` and shut the attached socket down (`SHUT_RDWR`): a
-        thread blocked reading it wakes at once."""
+        thread blocked reading it wakes at once. Under the lock, so the
+        session's `attach_socket(None)` and close cannot interleave with
+        it (never a shutdown of a closed, possibly reused descriptor)."""
         with self._socket_lock:
             self.stop.set()
-            sock = self._socket
-        if sock is not None:
-            _shutdown(sock)
+            if self._socket is not None:
+                _shutdown(self._socket)
 
     def mark_ok(self):
         self.healthy = True
@@ -262,6 +262,7 @@ class Runner:
         self._failures = {}  # account id -> consecutive failures
         self._not_before = {}  # account id -> monotonic time
         self._sessions = {}  # account id -> StreamSession
+        self._modes = {}  # account id -> the mode of the last iteration (D7)
         self._stopped = False
 
     def _wait(self, seconds):
@@ -310,7 +311,17 @@ class Runner:
             if adapter is None:
                 continue
             # D7: per account -- an email account streams (IDLE) or polls.
-            if session_mode(adapter, account) == MODE_STREAM and hasattr(adapter, "run_session"):
+            mode = session_mode(adapter, account)
+            if mode == MODE_STREAM and not hasattr(adapter, "run_session"):
+                mode = MODE_POLL
+            previous = self._modes.get(account.pk)
+            self._modes[account.pk] = mode
+            if mode == MODE_STREAM and previous == MODE_POLL and not self._failures.get(account.pk):
+                # Switched to a session (e.g. IDLE turned back on): the
+                # poll interval the last good poll left does not apply; a
+                # failure's backoff still does.
+                self._not_before.pop(account.pk, None)
+            if mode == MODE_STREAM:
                 live.add(account.pk)
                 outcomes[account.pk] = self._supervise(adapter, account)
                 continue
