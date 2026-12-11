@@ -277,10 +277,10 @@
   ],
   "phase": {
     "file": "docs/MASTER_PLAN.md",
-    "line": 1056,
+    "line": 1058,
     "phase": "12 Reach and proactivity",
     "outcome": "Friday starts useful conversations and uses your automations",
     "status": "server side done (2026-11-20); go/no-go checkpoint in progress — branches 1–7 + closeout implemented (the `proactive` app: `core.probes` registry, the unattended deny guard in every effect's owning service, owner-only web schedules (\"cron…"
   },
-  "content_hash": "8e46459a667b7521ec0ac7cc26c91c2f07f4b37c705ed752a9a41380478e8493"
+  "content_hash": "094cddeee903bfb65a0636457aa62a7c295bd8613a1757eefb2e689deff0cafd"
 }
