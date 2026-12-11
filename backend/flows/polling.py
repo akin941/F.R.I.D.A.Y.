@@ -30,7 +30,11 @@ only -- `flows` never imports `connectors`), never by the owner.
   `FLOWS_POLL_INPUT_MAX_BYTES`; the rest wait for the next poll) as
   `input.items` -- derived data, never a scope or destination. The run
   start and the seen update commit together: a refused start marks nothing
-  seen. A failed first poll leaves no state row.
+  seen. A failed first poll leaves no state row (its closed code is still
+  shown on the flow page: `last_stateless_failure`, from its `flow.poll`
+  audit row). Every poll moves the digests of the items still in the
+  result to the newest end of `seen` (`_refreshed`), so the cap never
+  evicts an item the read still returns.
 - **Untrusted.** Items are connector data: they choose nothing (the tool,
   its arguments and every effect are the approved version's), they reach
   an `llm` step only fenced and a notice never. The state stores digests
@@ -93,6 +97,8 @@ _START_CODES = frozenset({"flow_disabled", "not_approved", "trigger_changed"})
 # The same transient read codes the engine retries (`engine.RETRYABLE_READ_CODES`).
 _TRANSIENT_READ_CODES = frozenset({"timeout", "transport_error", "proxy_unavailable"})
 _NO_STATE_AUDIT_TTL = 24 * 60 * 60
+# PostgreSQL's `lock_not_available`: the `nowait` state-row lock met a holder.
+_LOCK_NOT_AVAILABLE = "55P03"
 
 
 class _Busy(Exception):
@@ -223,9 +229,16 @@ def _advisory_key(flow_id) -> int:
     return int(hashlib.sha256(f"flows-poll:{flow_id}".encode()).hexdigest()[:15], 16)
 
 
+def _lock_not_available(exc) -> bool:
+    cause = exc.__cause__
+    return _LOCK_NOT_AVAILABLE in (getattr(cause, "sqlstate", None), getattr(cause, "pgcode", None))
+
+
 def _lock(flow):
     """Inside the poll's transaction: the flow's advisory try-lock, then its
-    state row (if any) with `nowait`. Raises `_Busy` when either is held."""
+    state row (if any) with `nowait`. Raises `_Busy` when either is held;
+    any other database error (a dropped connection, a statement timeout) is
+    not "busy" and propagates."""
     if connection.vendor == "postgresql":
         with connection.cursor() as cursor:
             cursor.execute("SELECT pg_try_advisory_xact_lock(%s)", [_advisory_key(flow.pk)])
@@ -234,8 +247,10 @@ def _lock(flow):
     try:
         with transaction.atomic():
             return FlowPollState.objects.select_for_update(nowait=True).filter(flow=flow).first()
-    except DatabaseError:
-        raise _Busy from None
+    except DatabaseError as exc:
+        if _lock_not_available(exc):
+            raise _Busy from None
+        raise
 
 
 def _read(flow, spec, args):
@@ -338,6 +353,18 @@ def _capped(digests):
     return list(digests)[-settings.FLOWS_POLL_SEEN_MAX :]
 
 
+def _refreshed(seen, present, added=()):
+    """The seen list with every digest still in the current result (`present`,
+    in result order) moved to the newest end, then the `added` ones, capped.
+    The cap drops the oldest first, so an item the read keeps returning is
+    never evicted while it is still in the read's window and never fires
+    again however many new items pass it."""
+    known = set(seen or [])
+    tail = list(dict.fromkeys([*(d for d in present if d in known), *added]))
+    moved = set(tail)
+    return _capped([d for d in seen or [] if d not in moved] + tail)
+
+
 def _baseline(flow, state, source, keyed, now):
     digests = list(dict.fromkeys(item_digest(source, key) for key, _ in keyed))
     if state is None:
@@ -433,7 +460,12 @@ def _poll_locked(flow, state, now):
         state = _baseline(flow, state, source, keyed, now)
         return _finish(flow, state, now, BASELINE, tool=tool)
     items, digests = _new_items(state, source, keyed)
+    present = [item_digest(source, key) for key, _ in keyed]
     if not items:
+        refreshed = _refreshed(state.seen, present)
+        if refreshed != state.seen:
+            state.seen = refreshed
+            state.save(update_fields=["seen", "updated_at"])
         return _finish(flow, state, now, NO_NEW, tool=tool)
     # The context is closed: the run starts outside it (a poll never starts
     # a run from inside an unattended context), in this transaction.
@@ -448,7 +480,7 @@ def _poll_locked(flow, state, now):
     except services.FlowsError as exc:
         code = exc.code if exc.code in _START_CODES else "not_approved"
         return _finish(flow, state, now, code, tool=tool)
-    state.seen = _capped([*(state.seen or []), *digests])
+    state.seen = _refreshed(state.seen, present, digests)
     state.save(update_fields=["seen", "updated_at"])
     return _finish(flow, state, now, STARTED, tool=tool, run=run, items=len(items))
 
@@ -468,6 +500,30 @@ def poll(flow_id, now=None) -> str:
     except _Busy:
         logger.info("flows.poll_busy flow=%s", flow_id)
         return POLL_BUSY
+
+
+def last_stateless_failure(flow) -> str:
+    """For a poll flow without a state row (it never baselined, or the owner
+    reset it since): the closed failure code of its latest `flow.poll`
+    audit row, or "" when that row is not a failure or a reset came after
+    it. State-less outcomes are audited once per flow, outcome and day, so
+    this is the latest *new* failure code that day. The flow detail view
+    only (one indexed query), never the list."""
+    row = (
+        AuditLog.objects.filter(
+            workspace_id=flow.workspace_id,
+            action__in=("flow.poll", "flow.poll_reset"),
+            resource_type=flow._meta.label_lower,
+            resource_id=str(flow.pk),
+        )
+        .order_by("-created_at")
+        .values_list("action", "metadata")
+        .first()
+    )
+    if row is None or row[0] != "flow.poll":
+        return ""
+    outcome = (row[1] or {}).get("outcome")
+    return outcome if outcome in FAILURE_OUTCOMES else ""
 
 
 def reset(flow) -> bool:

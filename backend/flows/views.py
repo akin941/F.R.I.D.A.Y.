@@ -104,10 +104,13 @@ class FlowListView(APIView):
             return _not_found()
         flows = (
             Flow.objects.for_actor(request.user, workspace=workspace)
+            .select_related("poll_state")
             .prefetch_related("versions")
             .order_by("-created_at")
         )
-        return Response({"flows": FlowSerializer(flows[:LIST_LIMIT], many=True).data})
+        return Response(
+            {"flows": FlowSerializer(flows[:LIST_LIMIT], many=True, context={"summary": True}).data}
+        )
 
     def post(self, request):
         workspace = _workspace(request)
@@ -235,10 +238,13 @@ class FlowTrashListView(APIView):
         flows = (
             Flow.all_objects.for_actor(request.user, workspace=workspace)
             .filter(deleted_at__isnull=False)
+            .select_related("poll_state")
             .prefetch_related("versions")
             .order_by("-deleted_at")
         )
-        return Response({"flows": FlowSerializer(flows[:LIST_LIMIT], many=True).data})
+        return Response(
+            {"flows": FlowSerializer(flows[:LIST_LIMIT], many=True, context={"summary": True}).data}
+        )
 
 
 class FlowRestoreView(APIView):

@@ -368,6 +368,26 @@ describe("FlowDetailView", () => {
     expect(await screen.findByTestId("flow-poll-state")).toHaveTextContent(/Henüz başlangıç alınmadı/);
   });
 
+  it("shows why a poll flow has not baselined yet", async () => {
+    const trigger = { kind: "poll", tool: "feed_items", args: { feed: "blog" }, every_minutes: 15 };
+    const failing = flow({
+      approved_version: { id: "v1", number: 1, trigger },
+      poll_state: null,
+      poll_failure: "read_unavailable",
+    });
+    stub(
+      routes({
+        "GET /api/flows/f1": json(failing),
+        "GET /api/flows?workspace=w1": json({ flows: [failing] }),
+      }),
+    );
+    render(<FlowDetailView flowId="f1" />);
+    const state = await screen.findByTestId("flow-poll-state");
+    expect(state).toHaveTextContent(/Henüz başlangıç alınmadı/);
+    expect(state).toHaveTextContent(/Son yoklama başarısız: Okuma kaynağına şu anda ulaşılamadı/);
+    expect(screen.getByRole("button", { name: "Sıfırla" })).toBeDisabled();
+  });
+
   it("toggles the flow off", async () => {
     const calls = stub(routes({ "PATCH /api/flows/f1": json(flow({ enabled: false })) }));
     render(<FlowDetailView flowId="f1" />);

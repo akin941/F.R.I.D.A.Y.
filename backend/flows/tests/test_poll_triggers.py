@@ -735,3 +735,128 @@ def test_the_seen_window_holds_ten_times_every_opted_in_tool(settings):
     settings.FLOWS_POLL_SEEN_MAX = 499
     (error,) = checks.check_poll_seen_window()
     assert error.id == "flows.E001" and "todoist_tasks" in error.msg
+
+
+# --- closeout: the branch-4 review minors -------------------------------------------
+
+
+def test_an_item_the_read_keeps_returning_is_never_evicted_and_never_fires_again(
+    owner, workspace, feed, settings
+):
+    """Every poll moves the digests still in the result to the newest end
+    of `seen` (the no-new path and the started path), so the cap evicts
+    items that left the read's window, never one it still returns."""
+    settings.FLOWS_POLL_SEEN_MAX = 2
+    flow = approved(owner, workspace)
+    feed.result = result("a")
+    assert polling.poll(flow.pk) == "baseline"
+    feed.result = result("b")
+    assert polling.poll(flow.pk) == "started"  # seen: a, b
+    feed.result = result("a")
+    assert polling.poll(flow.pk) == "no_new"  # refreshed: b, a
+    state = FlowPollState.objects.get(flow=flow)
+    assert state.seen == [polling.item_digest(state.source_sha256, k) for k in ("b", "a")]
+    feed.result = result("c", "a")
+    assert polling.poll(flow.pk) == "started"  # a kept, b (gone) evicted: a, c
+    feed.result = result("a")
+    assert polling.poll(flow.pk) == "no_new"
+    assert [run.input["items"][0]["id"] for run in runs(flow)] == ["b", "c"]
+
+
+def test_a_no_new_poll_with_nothing_to_refresh_keeps_the_seen_order(owner, workspace, feed):
+    flow = approved(owner, workspace)
+    polling.poll(flow.pk)  # baseline: a, b (result order)
+    before = FlowPollState.objects.get(flow=flow).seen
+    assert polling.poll(flow.pk) == "no_new"
+    assert FlowPollState.objects.get(flow=flow).seen == before
+
+
+def _raising_select(cause):
+    from django.db import OperationalError
+
+    class Raising:
+        def filter(self, **kwargs):
+            return self
+
+        def first(self):
+            try:
+                raise cause
+            except Exception as exc:
+                raise OperationalError("lock") from exc
+
+    return lambda **kwargs: Raising()
+
+
+def test_only_a_lock_not_available_error_is_poll_busy(owner, workspace, feed, monkeypatch):
+    from django.db import OperationalError
+
+    class LockNotAvailable(Exception):
+        sqlstate = "55P03"
+
+    flow = approved(owner, workspace)
+    monkeypatch.setattr(
+        FlowPollState.objects, "select_for_update", _raising_select(LockNotAvailable())
+    )
+    assert polling.poll(flow.pk) == "poll_busy"
+    assert feed.calls == []
+    monkeypatch.setattr(
+        FlowPollState.objects, "select_for_update", _raising_select(RuntimeError("other"))
+    )
+    with pytest.raises(OperationalError):
+        polling.poll(flow.pk)
+    assert feed.calls == []
+
+
+def test_the_flow_list_reads_poll_states_in_one_query(owner, workspace, feed, web_client):
+    from django.test.utils import CaptureQueriesContext
+
+    client = web_client(owner)
+
+    def list_queries():
+        with CaptureQueriesContext(connection) as captured:
+            response = client.get(f"/api/v1/flows?workspace={workspace.pk}")
+        assert response.status_code == 200
+        return len(captured), response.json()["flows"]
+
+    polling.poll(approved(owner, workspace, name="P1").pk)
+    one, _ = list_queries()
+    for n in range(2, 5):
+        polling.poll(approved(owner, workspace, name=f"P{n}").pk)
+    many, flows = list_queries()
+    assert many == one
+    assert len(flows) == 4
+    assert {f["poll_state"]["last_outcome"] for f in flows} == {"baseline"}
+    assert {f["poll_failure"] for f in flows} == {""}
+
+
+def test_a_never_baselined_poll_flow_shows_its_last_failure_code(
+    owner, workspace, feed, web_client
+):
+    flow = approved(owner, workspace)
+    client = web_client(owner)
+    detail = client.get(f"/api/v1/flows/{flow.pk}").json()
+    assert (detail["poll_state"], detail["poll_failure"]) == (None, "")
+    feed.error = registry.ReadToolError("timeout")
+    assert polling.poll(flow.pk) == "read_unavailable"
+    detail = client.get(f"/api/v1/flows/{flow.pk}").json()
+    assert (detail["poll_state"], detail["poll_failure"]) == (None, "read_unavailable")
+    # Lists never pay a query per row for it.
+    (listed,) = client.get(f"/api/v1/flows?workspace={workspace.pk}").json()["flows"]
+    assert listed["poll_failure"] == ""
+    # A reset after the failure clears it; a success baselines (a state row).
+    assert client.post(f"/api/v1/flows/{flow.pk}/poll/reset").status_code == 200
+    assert client.get(f"/api/v1/flows/{flow.pk}").json()["poll_failure"] == ""
+    feed.error = None
+    assert polling.poll(flow.pk) == "baseline"
+    detail = client.get(f"/api/v1/flows/{flow.pk}").json()
+    assert detail["poll_failure"] == "" and detail["poll_state"]["last_outcome"] == "baseline"
+
+
+def test_a_state_less_failure_of_another_flow_is_not_shown(owner, workspace, feed, web_client):
+    flow = approved(owner, workspace)
+    other = approved(owner, workspace, name="Other")
+    feed.error = registry.ReadToolError("timeout")
+    assert polling.poll(other.pk) == "read_unavailable"
+    assert polling.last_stateless_failure(other) == "read_unavailable"
+    assert polling.last_stateless_failure(flow) == ""
+    assert web_client(owner).get(f"/api/v1/flows/{flow.pk}").json()["poll_failure"] == ""

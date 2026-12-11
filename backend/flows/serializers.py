@@ -28,6 +28,10 @@ class FlowSerializer(serializers.ModelSerializer):
     # Phase 20 D5: the poll trigger's state -- timestamps, the last closed
     # outcome and the consecutive failures; never the seen digests.
     poll_state = serializers.SerializerMethodField()
+    # Phase 20 closeout: a poll flow without a state row (never baselined)
+    # shows the closed code of its last failed poll; "" otherwise, and
+    # always "" in lists (`context={"summary": True}`: no per-row query).
+    poll_failure = serializers.SerializerMethodField()
 
     class Meta:
         model = Flow
@@ -48,16 +52,43 @@ class FlowSerializer(serializers.ModelSerializer):
             "error_flow",
             "error_flow_warning",
             "poll_state",
+            "poll_failure",
         ]
 
-    def get_poll_state(self, flow):
+    def _poll_state(self, flow):
         # Reached through the flow the view already resolved with
-        # `for_actor()`, and pinned to its workspace.
-        return (
-            FlowPollState.objects.filter(flow_id=flow.pk, workspace_id=flow.workspace_id)
-            .values("baselined_at", "last_polled_at", "last_outcome", "failures")
-            .first()
-        )
+        # `for_actor()`, and pinned to its workspace. The list views
+        # `select_related("poll_state")` (one query for every row); a single
+        # flow reads its row here.
+        related = Flow.poll_state.related
+        if related.is_cached(flow):
+            state = related.get_cached_value(flow)
+        else:
+            state = FlowPollState.objects.filter(flow_id=flow.pk).first()
+        if state is None or state.workspace_id != flow.workspace_id:
+            return None
+        return state
+
+    def get_poll_state(self, flow):
+        state = self._poll_state(flow)
+        if state is None:
+            return None
+        return {
+            "baselined_at": state.baselined_at,
+            "last_polled_at": state.last_polled_at,
+            "last_outcome": state.last_outcome,
+            "failures": state.failures,
+        }
+
+    def get_poll_failure(self, flow):
+        from flows import polling
+
+        if self.context.get("summary"):
+            return ""
+        trigger = (self.get_approved_version(flow) or {}).get("trigger") or {}
+        if trigger.get("kind") != polling.POLL or self._poll_state(flow) is not None:
+            return ""
+        return polling.last_stateless_failure(flow)
 
     def get_latest_version(self, flow):
         # Over the prefetched versions (the list view prefetches them).
