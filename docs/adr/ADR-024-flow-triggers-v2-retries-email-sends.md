@@ -2,9 +2,10 @@
 
 ## Status
 Proposed 2026-12-11 — written with the Phase 20 brief
-(`docs/prompts/phase-20-flows-channels-v21/brief.md`); lands with branch 1
-(`feat/p20-step-retries`), and each later branch adds an "As landed" note
-to its decision. Becomes Accepted on the owner's review after the Phase 20
+(`docs/prompts/phase-20-flows-channels-v21/brief.md`) and committed with it
+on `docs/p20-brief`; revised the same day after the brief's independent
+review (REVISE). Each implementing branch adds an "As landed" note to the
+decision it implements. Becomes Accepted on the owner's review after the Phase 20
 closeout. **Amends ADR-019** decisions 5 and 6, **ADR-022** decision 4 and
 **ADR-020** decisions 4 and 6. Builds on ADR-001, ADR-003, ADR-004,
 ADR-009, ADR-010, ADR-016 and ADR-021.
@@ -43,25 +44,40 @@ one threat model: **untrusted data may steer *when* an approved flow runs and
    approved version **outside any unattended context**, so
    `start_unattended_run`'s "a run cannot start a run" guard is unchanged.
    **Depth:** every run records `trigger_depth`; a row enqueued by a flow
-   run's terminal write or by an event emitted inside a flow run's context
+   run's terminal write, or by an event emitted while a flow run executes,
    is that run's depth + 1; a row past depth 3 is not enqueued and the drop
-   is audited. A chain that passes through an owner action (a decided card,
-   a completed task) restarts at 0 — the owner is the brake, and the card
-   caps of ADR-019 decision 4 bound it. Event input is ids and closed tokens
-   only and counts as derived data for pinning.
+   is audited. A flow never matches its own `flows.run_finished`, whatever
+   its subject. A chain that passes through an **owner** action (a card
+   approved or rejected on the web, a task completed by a person) restarts
+   at 0 — the owner is the brake there. **System-driven** emits (the beat
+   that expires cards, `actor=None` revokes, harness worker transitions,
+   node hellos) are not braked by anyone, so they are bounded instead: a
+   flow with an `approval` step may not watch `approvals.decided` except
+   `decision=approved`/`rejected` (refused at creation and approval as a
+   loop shape), an expired row about a card the same flow created is
+   dropped at drain, and event runs are capped per flow per hour and per
+   day. Event input is ids and closed tokens only and counts as derived
+   data for pinning.
 3. **The flows subscriber may insert (amends ADR-022 decision 4).** The
    flows trigger subscriber is the one `core.events` handler allowed, in its
    isolated, time-bounded dispatch, **one indexed SELECT** of matching flows
-   (bounded fan-out) and **one bulk INSERT** of queue rows. It still starts
-   nothing, dispatches nothing, calls no model and touches no guarded
-   service. `flows.run_finished` is enqueued in-process by the terminal
-   write itself (same transaction), so its depth is exact.
+   (bounded fan-out) and **one bulk INSERT** of queue rows (ignoring
+   conflicts on a unique `(flow, source key)`); the depth comes from a
+   flows-owned context variable set while a run executes, never from a
+   query. It still starts nothing, dispatches nothing, calls no model and
+   touches no guarded service. Its rows are delivered **at most once** (an
+   in-process on-commit dispatch is lost if the process dies in between).
+   `flows.run_finished` and error rows are enqueued in-process by the
+   terminal write itself (same transaction): **exactly once**, with an exact
+   depth. The queue is workspace-scoped (`for_actor()`), and the tick claims
+   rows with `skip_locked`, so a row starts at most one run.
 4. **Error flows (concretes ADR-019 decision 6).** The owner names, over
    the web, an error flow in the same workspace; it runs only from an
    approved version whose trigger is `error`, through the same queue, when
    an **unattended** run of the watched flow ends `failed`. An error run's
    own failure never fires an error flow; a manual or cancelled run fires
-   nothing. The input is Friday-generated (ids, the owner's flow name,
+   nothing. Error rows are exempt from the depth cap (they cannot chain), so
+   a failure at depth 3 still reaches its error flow. The input is Friday-generated (ids, the owner's flow name,
    closed codes) and never carries step outputs, input or messages; it is
    still treated as derived. A notice probe tells the owner that an
    unattended run left messages, by flow name and link only — **a notice
@@ -78,15 +94,20 @@ one threat model: **untrusted data may steer *when* an approved flow runs and
    other effect is denied and recorded. The first poll (and any change of
    tool or arguments) only baselines; later polls start at most one run
    with at most 20 new, scrubbed, bounded items as `input.items` (derived
-   data), recording item **digests** only. A refused start marks nothing
-   seen.
+   data), recording item **digests** only, in a workspace-scoped state row
+   locked per poll (a concurrent poll of the same flow reads nothing). A
+   refused start marks nothing seen; a failed first poll stores nothing.
+   The seen set holds at least ten times the largest list the tool can
+   return. Poll flows share the schedule cursor column but are claimed
+   only by a poll-aware claim.
 6. **Email sends and IMAP IDLE (amends ADR-020 decisions 4 and 6).**
    `channel_send` may now deliver to a paired **email** peer: a new message
    (not a reply) with `Auto-Submitted: auto-generated`, exactly one
-   recipient — the peer's paired address — no Cc/Bcc/Reply-To, text only, an
+   recipient — the peer's paired address, never the account's own — no
+   Cc/Bcc/Reply-To, text only, an
    optional sanitised single-line subject shown on the card, the existing
    TLS-only, host-guarded SMTP path, at most once, under the per-peer cap and
-   a per-account daily cap. Everything else in decision 4 holds (decided on
+   a per-account daily cap counted under a lock on the account row. Everything else in decision 4 holds (decided on
    the web, never executed inside an unattended run, a flow may only
    propose it with a literal peer). Decision 6's "no IDLE" is replaced: an
    email account dials out and, when the server offers IDLE (RFC 2177),
@@ -94,7 +115,9 @@ one threat model: **untrusted data may steer *when* an approved flow runs and
    IDLE every 25 minutes and fetching at least every 10 minutes; without
    IDLE, after repeated early failures, or when the owner turns it off, it
    polls every 2 minutes as before. IDLE is spoken on `imaplib`'s documented
-   `send`/`readline` — no new dependency. Nothing listens; the cursor,
+   `send`/`socket()` with a `selectors` tick on a blocking socket (never a
+   timeout on imaplib's file object, which would poison it) — no new
+   dependency. Nothing listens; the cursor,
    screening, dedupe and fencing are the poll path's.
 7. **Subflows stay deferred.** ADR-019 decision 6's subflow rule (pin by
    sha256, fold the child's allowlist) stands, unimplemented: nested resume
@@ -109,8 +132,11 @@ one threat model: **untrusted data may steer *when* an approved flow runs and
   new import edge, no new dependency, no new listener, no new LLM purpose.
 - Threat model (summary). Attacker-controlled data — a feed item, a mail
   matching a search, an event caused by another flow — can make an approved
-  flow run (bounded by per-flow hourly and per-workspace daily run caps, the
-  queue cap and depth 3), change the text an `llm` step sees (fenced) or a
+  flow run, bounded per trigger: event runs by `FLOWS_EVENT_RUNS_PER_HOUR`
+  and a per-flow daily cap, the queue cap, depth 3 and the loop-shape rule;
+  polls by their interval (≥ 5 minutes) and at most one run per poll;
+  webhooks by their per-flow per-minute rate; all of them by the
+  per-workspace `FLOWS_RUNS_PER_DAY`. It can change the text an `llm` step sees (fenced) or a
   card proposes (the owner reads the whole text before deciding), and cause
   transient-failure retries (bounded by the per-run sleep cap). It cannot
   add a tool, widen a read's arguments (every poll and scope argument is

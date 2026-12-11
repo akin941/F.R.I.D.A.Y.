@@ -521,6 +521,6 @@ on the audit view.
   seen set, one run per poll in its own `flowpoll:` unattended context),
   email `channel_send` (gated, a new `Auto-Submitted: auto-generated`
   message to the paired address only) and IMAP IDLE with poll fallback;
-  ADR-024 (Proposed) amends ADR-019, ADR-020 and ADR-022. Subflows, the
+  ADR-024 (Proposed) amends ADR-019, ADR-020 and ADR-022; revised after an independent review (REVISE: 3 major, 8 minor). Subflows, the
   OAuth2 helper, WhatsApp, Workshop and live-account work stay deferred.
   Next: `feat/p20-step-retries`.
