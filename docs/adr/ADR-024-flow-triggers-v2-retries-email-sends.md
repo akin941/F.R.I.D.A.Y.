@@ -36,6 +36,25 @@ one threat model: **untrusted data may steer *when* an approved flow runs and
    wall time; every attempt is its own step row, counts against the
    executed-step budget, and — for `llm` — is its own gateway call with its
    own `ModelUsage` row under the `flows.llm` budget.
+
+   *As landed (`feat/p20-step-retries`):* `flows.schema` accepts `retry`
+   (both keys required, integers) on `read`/`llm` and refuses it elsewhere
+   as `retry_not_allowed`; the allowlist is unchanged. `step_read` keeps
+   the read's code — `RETRYABLE_READ_CODES` end as `read_unavailable`
+   (retryable), every other `ReadToolError` stays `read_refused`, any other
+   exception `read_failed`. `step_llm` marks `llm_unavailable` retryable
+   only when the gateway's `GatewayError.retryable` is set and its
+   `error_type` is not `rate_limit` (so an auth error, a pool cooling after
+   429s, or a missing `friday_flows_llm` prompt fail once); `BudgetExceeded`
+   stays `budget_exceeded`. `Engine.run_step` is the only retry loop and
+   reads a policy only for `RETRY_STEP_KINDS = {read, llm}`; a structural
+   test pins that only `step_read` and `step_llm` raise a retryable
+   `StepFailed`. Backoff sleeps through the engine's injectable
+   `_sleep`/`_monotonic`/`_jitter` in ≤ 5 s slices with a cancel check per
+   slice; `FLOWS_RETRY_MAX_DELAY_S` (30) and `FLOWS_RETRY_MAX_TOTAL_S` (60)
+   are settings. Each attempt is a `FlowStepRun` row with `attempt` 1..3
+   (no migration: the column existed); `flow.run_finished` carries
+   `retries` = rows with `attempt > 1`.
 2. **Event triggers (amends ADR-019 decision 6).** A version may name one
    registered `core.events` kind, an optional subject (validated by the
    owning app's callback at creation and approval; a flow never watches its

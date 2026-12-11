@@ -155,6 +155,8 @@ export const EFFECT_LABELS: Record<string, string> = {
 export const CODE_LABELS: Record<string, string> = {
   read_refused: "Okuma aracı reddedildi",
   read_failed: "Okuma başarısız oldu",
+  read_unavailable: "Okuma kaynağına şu anda ulaşılamadı",
+  retry_not_allowed: "Yeniden deneme yalnızca okuma ve yapay zekâ adımlarında olabilir",
   template_error: "Şablon hatası",
   limit_exceeded: "Sınır aşıldı",
   timeout: "Süre doldu",

@@ -10,10 +10,18 @@ attributable to the run (ADR-019 decision 9).
 
 Errors never store exception text: each failure is a closed code.
 `UnattendedDenied` is a `BaseException`; it is caught by name per step.
+
+Phase 20 D2 (ADR-024 decision 1): a `read` or `llm` step may carry a
+`retry` policy. Only a failure the step itself marks `retryable` (a
+transient read code, a transient gateway failure) is tried again, after an
+in-task backoff bounded per attempt, per run and by the run's deadline.
+Every attempt is its own executed step and `FlowStepRun` row. Nothing else
+is ever retried: not an `approval` step, not a card's execution.
 """
 
 import hashlib
 import json
+import random
 import re
 import time
 from contextlib import contextmanager
@@ -41,6 +49,21 @@ LLM_PURPOSE = "flows.llm"
 LLM_PROMPT_NAME = "friday_flows_llm"
 LLM_OUTPUT_MAX_CHARS = 4000
 
+# Phase 20 D2: the closed sets that may be retried. A read's own transient
+# codes (`connectors.mcp_client.ConnectorError`, re-raised as
+# `ReadToolError(code)`); `rate_limited` is not one -- the provider asked us
+# to stop, and the next trigger tries again.
+RETRYABLE_READ_CODES = frozenset({"timeout", "transport_error", "proxy_unavailable"})
+RETRY_STEP_KINDS = frozenset({"read", "llm"})
+# The backoff sleeps in slices of at most this long, checking cancel between.
+RETRY_SLEEP_SLICE_S = 5.0
+RETRY_JITTER = 0.2
+
+# Injectable clock (tests replace these module functions).
+_monotonic = time.monotonic
+_sleep = time.sleep
+_jitter = random.uniform
+
 
 def _llm_prompt():
     template = (
@@ -60,8 +83,13 @@ def _fence(text: str) -> str:
 
 
 class StepFailed(Exception):
-    def __init__(self, code):
+    """A step failed with closed `code`. `retryable` is set only by
+    `step_read` (a transient read code) and `step_llm` (a transient gateway
+    failure); the retry loop retries nothing else."""
+
+    def __init__(self, code, *, retryable=False):
         self.code = code
+        self.retryable = retryable
         super().__init__(code)
 
 
@@ -200,6 +228,8 @@ class _State:
     position: int = 0
     stored_bytes: int = 0
     messages: list = field(default_factory=list)
+    # Phase 20 D2: the total backoff slept in this run (capped per run).
+    retry_slept: float = 0.0
 
 
 class Engine:
@@ -217,20 +247,34 @@ class Engine:
         self.allowed_tools = (
             frozenset(allowed_tools) if unattended else frozenset(readable_tools(self.workspace))
         )
-        self.state = _State(run=run, deadline=time.monotonic() + settings.FLOWS_RUN_TIMEOUT_S)
+        self.state = _State(run=run, deadline=_monotonic() + settings.FLOWS_RUN_TIMEOUT_S)
 
     # --- context -----------------------------------------------------
 
     def _check_budget(self):
-        if time.monotonic() > self.state.deadline:
+        if _monotonic() > self.state.deadline:
             raise StepFailed("timeout")
         if self.state.executed >= settings.FLOWS_MAX_EXECUTED_STEPS:
             raise StepFailed("limit_exceeded")
+        self._check_cancelled()
+
+    def _check_cancelled(self):
         if FlowRun.objects.filter(pk=self.run.pk, status=FlowRun.Status.CANCELLED).exists():
             raise RunCancelled()
 
-    def _record(self, step, path, status, *, output=None, error="", started=None, truncated=False):
-        duration = int((time.monotonic() - started) * 1000) if started else 0
+    def _record(
+        self,
+        step,
+        path,
+        status,
+        *,
+        output=None,
+        error="",
+        started=None,
+        truncated=False,
+        attempt=1,
+    ):
+        duration = int((_monotonic() - started) * 1000) if started else 0
         size = _size(output) if output is not None else 0
         self.state.stored_bytes += size
         if self.state.stored_bytes > settings.FLOWS_RUN_OUTPUT_MAX_BYTES:
@@ -248,6 +292,7 @@ class Engine:
             output_truncated=truncated,
             error_code=error,
             duration_ms=duration,
+            attempt=attempt,
         )
         self.state.position += 1
         if error == "limit_exceeded" and status == FlowStepRun.Status.FAILED:
@@ -269,11 +314,57 @@ class Engine:
             self.run_step(steps[index], context, steps[index]["id"])
 
     def run_step(self, step, context, path):
+        """Run one step, retrying it under its `retry` policy (Phase 20 D2).
+        Only `read` and `llm` steps can carry one (the schema refuses it
+        elsewhere, and the kind is checked again here), and only a
+        `retryable` failure is tried again."""
+        policy = step.get("retry") if step["kind"] in RETRY_STEP_KINDS else None
+        attempts = policy["attempts"] if policy else 1
+        attempt = 1
+        while True:
+            try:
+                return self._run_attempt(step, context, path, attempt)
+            except StepFailed as exc:
+                if not exc.retryable or attempt >= attempts:
+                    raise
+                delay = self._retry_delay(policy, attempt + 1)
+                if delay is None:
+                    raise
+                self._backoff(delay)
+                attempt += 1
+
+    def _retry_delay(self, policy, attempt):
+        """Attempt `n` (n >= 2) waits `backoff_seconds * 2^(n-2)` +-20 %,
+        capped at `FLOWS_RETRY_MAX_DELAY_S`. `None` when the wait would pass
+        the run's total retry sleep cap or its deadline: the step then fails
+        with its last code."""
+        base = policy["backoff_seconds"] * 2 ** (attempt - 2)
+        delay = base * (1 + _jitter(-RETRY_JITTER, RETRY_JITTER))
+        delay = max(0.0, min(delay, float(settings.FLOWS_RETRY_MAX_DELAY_S)))
+        if self.state.retry_slept + delay > settings.FLOWS_RETRY_MAX_TOTAL_S:
+            return None
+        if _monotonic() + delay >= self.state.deadline:
+            return None
+        return delay
+
+    def _backoff(self, delay):
+        """Sleep in the task in slices, checking cancel between them, so a
+        cancel during the backoff ends the run `cancelled` promptly."""
+        self.state.retry_slept += delay
+        remaining = delay
+        while remaining > 0:
+            self._check_cancelled()
+            chunk = min(remaining, RETRY_SLEEP_SLICE_S)
+            _sleep(chunk)
+            remaining -= chunk
+
+    def _run_attempt(self, step, context, path, attempt):
         # Every step counts -- skipped ones too -- so `when: false` inside
-        # nested loops cannot create rows without bound.
+        # nested loops cannot create rows without bound. Every retry
+        # attempt counts too (Phase 20 D2).
         self._check_budget()
         self.state.executed += 1
-        started = time.monotonic()
+        started = _monotonic()
         extra = frozenset(context) - templates.ROOTS
         try:
             if "when" in step:
@@ -282,26 +373,52 @@ class Engine:
                 right = templates.render(when.get("right"), context, extra_roots=extra)
                 if not compare(left, when["op"], right):
                     context["steps"][step["id"]] = None
-                    self._record(step, path, FlowStepRun.Status.SKIPPED, started=started)
+                    self._record(
+                        step, path, FlowStepRun.Status.SKIPPED, started=started, attempt=attempt
+                    )
                     return None
             output, truncated = getattr(self, f"step_{step['kind']}")(step, context, path, extra)
         except templates.TemplateError:
             self._record(
-                step, path, FlowStepRun.Status.FAILED, error="template_error", started=started
+                step,
+                path,
+                FlowStepRun.Status.FAILED,
+                error="template_error",
+                started=started,
+                attempt=attempt,
             )
             raise StepFailed("template_error") from None
         except StepFailed as exc:
-            self._record(step, path, FlowStepRun.Status.FAILED, error=exc.code, started=started)
+            self._record(
+                step,
+                path,
+                FlowStepRun.Status.FAILED,
+                error=exc.code,
+                started=started,
+                attempt=attempt,
+            )
             raise
         except UnattendedDenied:
             self._record(
-                step, path, FlowStepRun.Status.FAILED, error="unattended_denied", started=started
+                step,
+                path,
+                FlowStepRun.Status.FAILED,
+                error="unattended_denied",
+                started=started,
+                attempt=attempt,
             )
             raise StepFailed("unattended_denied") from None
         except Paused as paused:
             output = {"request_id": str(paused.request_id), "decision": "pending"}
             context["steps"][step["id"]] = output
-            self._record(step, path, FlowStepRun.Status.SUCCEEDED, output=output, started=started)
+            self._record(
+                step,
+                path,
+                FlowStepRun.Status.SUCCEEDED,
+                output=output,
+                started=started,
+                attempt=attempt,
+            )
             raise
         context["steps"][step["id"]] = output
         if step["kind"] != "foreach":
@@ -312,6 +429,7 @@ class Engine:
                 output=output,
                 started=started,
                 truncated=truncated,
+                attempt=attempt,
             )
         else:
             self._record(
@@ -320,6 +438,7 @@ class Engine:
                 FlowStepRun.Status.SUCCEEDED,
                 output={"count": output["count"]},
                 started=started,
+                attempt=attempt,
             )
         return output
 
@@ -345,7 +464,12 @@ class Engine:
                 channel=self.channel,
                 context=call_context,
             )
-        except registry.ReadToolError:
+        except registry.ReadToolError as exc:
+            # Phase 20 D2: keep the read's own closed code -- a transient
+            # failure is `read_unavailable` (retryable), anything else stays
+            # a refusal.
+            if getattr(exc, "code", None) in RETRYABLE_READ_CODES:
+                raise StepFailed("read_unavailable", retryable=True) from None
             raise StepFailed("read_refused") from None
         except UnattendedDenied:
             raise
@@ -387,6 +511,7 @@ class Engine:
         data_text = templates._to_text(data)
         prompt = _llm_prompt()
         if prompt is None:
+            # Deterministic: a missing prompt is never retried.
             raise StepFailed("llm_unavailable")
         messages = [
             {"role": "system", "content": prompt.content},
@@ -411,8 +536,13 @@ class Engine:
             )
         except BudgetExceeded:
             raise StepFailed("budget_exceeded") from None
-        except GatewayError:
-            raise StepFailed("llm_unavailable") from None
+        except GatewayError as exc:
+            # Phase 20 D2: retryable only when the gateway itself says the
+            # failure is transient (after its own chain and key-pool
+            # fallback) and it is not a rate limit -- a provider that asked
+            # us to stop is not asked again in the same run.
+            transient = bool(exc.retryable) and exc.error_type != "rate_limit"
+            raise StepFailed("llm_unavailable", retryable=transient) from None
         text = _scrubbed((result.text or "").strip())[:LLM_OUTPUT_MAX_CHARS]
         return {"text": text}, False
 
@@ -464,6 +594,8 @@ class Engine:
                 "executed": self.state.executed,
                 "position": self.state.position + 1,
                 "stored_bytes": self.state.stored_bytes,
+                # Phase 20 D2: the retry sleep cap is per run, across a pause.
+                "retry_slept": self.state.retry_slept,
                 "messages": self.state.messages,
             },
         )
@@ -635,6 +767,7 @@ def _execute(run: FlowRun, *, unattended, allowed_tools=None, resume=None) -> Fl
             engine.state.executed = state.get("executed", 0)
             engine.state.position = state.get("position", 0)
             engine.state.stored_bytes = state.get("stored_bytes", 0)
+            engine.state.retry_slept = float(state.get("retry_slept", 0.0))
             engine.state.messages = list(state.get("messages") or [])
             step_id = state["approval_step"]
             decision = resume["decision"]

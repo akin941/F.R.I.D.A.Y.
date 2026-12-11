@@ -102,20 +102,41 @@ flow name, definition, input or output.
 
 ## 5. Error codes on a run
 
-`read_refused`, `read_failed`, `template_error`, `limit_exceeded`,
+`read_refused`, `read_unavailable` (Phase 20: the read's source timed out
+or could not be reached — `timeout`, `transport_error`,
+`proxy_unavailable`; a step with a `retry` policy tries again),
+`read_failed`, `template_error`, `limit_exceeded`,
 `timeout`, `unattended_denied` (something outside the allowlist was tried
 and refused — it is in the audit log), `llm_unavailable`,
 `budget_exceeded`, `card_limit`, `card_refused`, `card_rejected`,
 `card_expired`, `allowlist_drift`, `not_approved`, `flow_disabled`,
-`internal`.
+`internal`. A definition with `retry` on any step other than `read` or
+`llm` is refused with `retry_not_allowed`.
+
+**Step retries (Phase 20, ADR-024 decision 1).** A `read` or `llm` step may
+carry `"retry": {"attempts": 2..3, "backoff_seconds": 1..30}` (`attempts`
+counts the first try). Only `read_unavailable` and a transient
+`llm_unavailable` (the gateway's own retryable failure, not a rate limit
+and not a missing prompt) are retried; `read_refused` (including a
+provider's `rate_limited`), `read_failed`, `budget_exceeded`, denials and
+every `card_*` code fail at once, and an `approval` step or a card's
+execution is never retried. Attempt *n* waits `backoff_seconds × 2^(n−2)`
+±20 %, at most `FLOWS_RETRY_MAX_DELAY_S` (30) each and
+`FLOWS_RETRY_MAX_TOTAL_S` (60) per run, never past the run's timeout; a
+cancel during the wait ends the run `cancelled`. Every attempt is its own
+step row (`FlowStepRun.attempt` 1, 2, 3), counts against
+`FLOWS_MAX_EXECUTED_STEPS`, and — for `llm` — is its own gateway call with
+its own `ModelUsage` row. `flow.run_finished` in the audit log carries
+`retries` (how many retry attempts ran).
 
 ## 6. Known limits (v1)
 
 - No connector is opted into the `flow` channel yet, so unattended runs
   cannot read real connectors; manual runs can (Phase 15 opts them in one
   by one).
-- Internal-event triggers, step retries, the error flow, subflows and the
-  notices bridge are not built (ADR-019 decisions 5–6 deferrals).
+- Internal-event triggers, the error flow, subflows and the notices bridge
+  are not built (ADR-019 decisions 5–6 deferrals); step retries landed in
+  Phase 20 (§5).
 - Deleting a flow (**Sil** on its page) moves it to the trash (ADR-009): it
   stops at once (off, no next run, live runs cancelled, a waiting card
   withdrawn) and disappears from every list, trigger and webhook. **Geri
