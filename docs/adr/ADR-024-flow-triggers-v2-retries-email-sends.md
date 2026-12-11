@@ -160,6 +160,45 @@ one threat model: **untrusted data may steer *when* an approved flow runs and
    still treated as derived. A notice probe tells the owner that an
    unattended run left messages, by flow name and link only — **a notice
    never carries a `notify` text**, which may come from untrusted data.
+
+   *As landed (`feat/p20-error-flows`):* the trigger is `{"kind": "error"}`
+   (no other key; `FlowRun.TriggerKind.ERROR`, `FlowTriggerQueue.Kind.ERROR`).
+   `Flow.error_flow` (nullable self-FK, `SET_NULL`) is set only through
+   `PATCH /api/v1/flows/<id>` `{"error_flow": <uuid> | null}` (owner, web,
+   `deny_if_unattended`; audited `flow.updated` with the field name only):
+   the target is a live flow of the same workspace reached through
+   `for_actor()`, never the flow itself, else `error_flow_invalid`. The flow
+   payload carries `error_flow` and `error_flow_warning` (`not_error_flow`,
+   `error_flow_disabled`, or ""); the flow page has a "Hata akışı" select.
+   `triggers.enqueue_for_terminal` (inside every terminal write) adds one
+   row `error:<run id>` when the run ended `failed` and its trigger is in
+   `ERROR_SOURCE_TRIGGERS` (`schedule`, `webhook`, `event`, `poll`) --
+   never `manual`, never `error` -- at the source's depth + 1, exempt from
+   the depth cap but not from `FLOWS_TRIGGER_QUEUE_MAX`. The input is
+   `{"failed": {"flow_id", "flow_name" (scrubbed, <= 80), "run_id",
+   "trigger", "error_code", "step_id" (the last failed step row's id),
+   "finished_at"}}`. The drain drops `not_error_flow` when the target's
+   approved version is not `error`; error runs share the per-flow hourly
+   and daily caps, counted over error runs; `start_unattended_run` accepts
+   depth `FLOWS_EVENT_MAX_DEPTH + 1` for an error run only, so a depth-3
+   failure reaches its error flow (depth 4) and that run's own
+   `flows.run_finished` rows are dropped `depth`. The notices bridge is
+   `flows.probes` (`flows.notified`): unattended terminal runs of live flows
+   finished in the last 24 h with non-empty `messages`, keyed by run id,
+   labelled `Akış: <flow name>` through `probes.safe_label`, linking
+   `/flows/runs/<id>`; `messages` is never read. `core.probes` gains the
+   `flows` digest section and the `/flows`, `/flows/runs/<id>` links. The
+   run page shows the trigger, the chain depth and each step's attempt.
+   Preflight `flows_error_flows`: FAIL when the probe is not registered,
+   WARN per flow whose error flow would not run (id prefixes and codes).
+   Also landed here, from branch 2's review: drain cap drops (`throttled`,
+   `daily_cap`) are audited once per flow, code and hour and logged
+   otherwise; a row whose processing raises anything is rolled back to its
+   savepoint and dropped `internal` (audited; the log names the exception
+   type only), so the queue never stalls; `depth` from
+   `start_unattended_run` keeps its code; the fan-out cap fetches one row
+   more and, when it cuts, audits `flow.trigger_dropped` `reason=fanout`
+   once per workspace, kind and hour.
 5. **Poll triggers are a second kind of unattended context (amends ADR-019
    decision 5).** Which reads may be polled, and which field identifies an
    item, is declared by reviewed connector code (`poll_items`, part of the
@@ -263,6 +302,20 @@ one threat model: **untrusted data may steer *when* an approved flow runs and
   goes only to an address the owner paired and is decided by the owner on
   the web. IDLE changes latency, not trust: inbound mail is screened and
   fenced exactly as before.
+- Residual risk (event triggers): a **cross-flow loop through the card
+  sweep**. Flow A has an `approval` step and watches `flows.run_finished`
+  of flow B; flow B has no `approval` step and watches `approvals.decided`
+  with `decision=expired`. A's run waits on a card; the beat sweep expires
+  it (a system emit, depth 0), which starts B at depth 0; B finishing
+  starts A at depth 1, which makes a new card, and so on: the beat sweep
+  restarts the depth at 0 on every lap, so the depth cap does not stop it.
+  Neither flow is refused (`loop_shape` and `self_card` only see one flow).
+  It is bounded by `FLOWS_EVENT_RUNS_PER_HOUR` (20) and
+  `FLOWS_EVENT_RUNS_PER_DAY_PER_FLOW` (50) per flow, by the card TTL (one
+  lap per expiry), by `FLOWS_MAX_PENDING_CARDS`, and by the owner having
+  approved both versions; every lap's card is visible on `/approvals`.
+  Carrying the originating run's depth onto a beat-sweep expiry of a
+  flow-created card would close it and is left for a later change.
 - Residual risks: a server that never sends `EXISTS` for new mail is
   caught by the 10-minute safety fetch, not instantly; an email Friday
   starts is not saved to the owner's Sent folder (deferred), so the audit
