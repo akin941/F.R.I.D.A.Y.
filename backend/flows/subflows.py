@@ -254,6 +254,47 @@ def review_tree(definition, *, workspace_id, _depth=0) -> list[dict]:
     return tree
 
 
+def disabled_callees(definition, *, workspace_id, _depth=0) -> list[str]:
+    """Callee flow ids, at any depth of the approved call tree, that are
+    turned off (not drift: their callers' steps fail `subflow_unavailable`)."""
+    found = []
+    if _depth >= max_depth():
+        return found
+    for callee in subflow_callees(definition):
+        version = approval.approved_callee_version(callee, workspace_id=workspace_id)
+        if version is None:
+            continue
+        if not version.flow.enabled:
+            found.append(callee)
+        found += disabled_callees(version.definition, workspace_id=workspace_id, _depth=_depth + 1)
+    return found
+
+
+def lost_resumes(now, *, older_than=timedelta(minutes=5)) -> list[str]:
+    """Waiting parents whose child has been terminal (or gone) longer than
+    `older_than` -- a lost `resume_parent` the tick re-dispatches."""
+    lost = []
+    waiting = FlowRun.objects.filter(
+        status=FlowRun.Status.WAITING, state__has_key="subflow_step"
+    ).values_list("pk", "state", "updated_at")
+    for parent_id, state, updated_at in waiting[:200]:
+        child = (
+            FlowRun.objects.filter(pk=(state or {}).get("child_run"))
+            .values("status", "finished_at")
+            .first()
+        )
+        if child is None:
+            stale = updated_at < now - older_than
+        else:
+            stale = (
+                child["status"] in FlowRun.TERMINAL
+                and (child["finished_at"] or now) < now - older_than
+            )
+        if stale:
+            lost.append(str(parent_id))
+    return lost
+
+
 def callers_of(flow) -> list[dict]:
     """Approved callers of `flow` in its workspace (`id`, `name`)."""
     rows = (

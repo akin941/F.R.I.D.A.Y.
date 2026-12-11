@@ -87,6 +87,8 @@ ENDPOINTS = {
     "event-kinds": lambda c, q, f: c.get(f"{BASE}/event-kinds{q}"),
     # Phase 20 D5: forget a poll trigger's seen items.
     "poll:reset": lambda c, q, f: c.post(f"{BASE}/{f.pk}/poll/reset"),
+    # Phase 21 D7: the subflow-step editor's callee listing.
+    "subflow-targets": lambda c, q, f: c.get(f"{BASE}/subflow-targets{q}"),
 }
 OK = {"create": 201, "versions:post": 201, "runs:post": 202, "delete": 204}
 
