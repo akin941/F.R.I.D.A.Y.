@@ -11,23 +11,26 @@ refuses every other channel), and an unattended flow may only *propose* it
 The card's life:
 
 1. **Request** (`precheck_request` + `prepare_payload`, no network):
-   `{"arguments": {"peer": <ChannelPeer UUID, dashed>, "text": ...}}` is
-   validated by `SendArgs` (text 1..4000 characters); the peer is reached
+   `{"arguments": {"peer": <ChannelPeer UUID, dashed>, "text": ...,
+   "subject": ...}}` is validated by `SendArgs` (text 1..4000 characters;
+   `subject` only for an email peer, Phase 20 D6); the peer is reached
    through `for_actor()` in the card's workspace and must be paired,
    unrevoked, still eligible, on an enabled account of a supported kind and
-   under the daily cap. The stored payload is built here, wholesale: the
+   under the daily caps. The stored payload is built here, wholesale: the
    normalized arguments, their sha256, the peer/account/kind snapshot and
-   the decision-dialog rows (kind, peer display, the whole text).
+   the decision-dialog rows (kind, peer display, subject, the whole text).
 2. **Approval** (`create_execution`, inside the decision's transaction): the
    peer is checked again; a peer revoked or an account disabled since the
    proposal ends the execution `failed` with a closed code right there --
    nothing is ever sent. Otherwise a `pending` `ChannelSend`.
 3. **Execution** (`channels.tasks.run_channel_send`): claims the `pending`
-   row under a lock on the peer (checks again, counts the per-peer daily
-   cap, sets `started_at`), then hands exactly the snapshotted text to the
-   kind's adapter once (it chunks to the provider's limit itself). Never
-   retried: `SendFailed` -> `failed` with the adapter's closed code, any
-   other exception -> `unknown_outcome`, a lost worker -> `unknown_outcome`
+   row under locks on the send, the peer's account and the peer, in that
+   order (checks again, counts the per-peer daily cap and, for email, the
+   per-account one, sets `started_at`), then hands exactly the snapshotted
+   text to the kind's adapter once (it chunks to the provider's limit
+   itself; email gets a new message through `send_new`). Never retried:
+   `SendFailed` -> `failed` with the adapter's closed code, any other
+   exception -> `unknown_outcome`, a lost worker -> `unknown_outcome`
    (`recover_sends`).
 
 Every terminal outcome is audited `channel.send` with the kind, the peer
@@ -43,13 +46,14 @@ import uuid
 from datetime import timedelta
 
 from django.conf import settings
-from django.db import transaction
+from django.db import OperationalError, transaction
 from django.utils import timezone
 from rest_framework import serializers
 
 from channels import trail
 from channels.adapters import SendFailed, get_adapter
-from channels.models import ChannelPeer, ChannelSend
+from channels.email_config import NEW_SUBJECT_DEFAULT, NEW_SUBJECT_MAX_CHARS, clean_new_subject
+from channels.models import ChannelAccount, ChannelPeer, ChannelSend
 from core.channels import CHANNEL_EMAIL
 from core.unattended import deny_if_unattended
 from tools.registry import (
@@ -85,22 +89,31 @@ SNAPSHOT_CHANGED = "snapshot_changed"
 WORKER_LOST = "worker_lost"
 UNKNOWN = "unknown"
 SEND_FAILED = "send_failed"
+SUBJECT_NOT_SUPPORTED = "subject_not_supported"
 
-# Kinds `channel_send` never delivers. Email (D6) is reply-only per
-# ADR-020: its adapter answers a peer's own mail (`Auto-Submitted:
-# auto-replied`, `In-Reply-To`, capped per day); a message Friday starts
-# itself would need its own SMTP path, so email is refused here with a
-# closed `unsupported_kind` (at request and again at execution).
-UNSUPPORTED_KINDS = frozenset({CHANNEL_EMAIL})
+# Kinds `channel_send` never delivers (refused with a closed
+# `unsupported_kind` at request and again at execution). Empty since Phase
+# 20 D6 (ADR-024 decision 6): email gets a new message through
+# `EmailAdapter.send_new`; the mechanism stays for a future kind.
+UNSUPPORTED_KINDS = frozenset()
+# An email subject, after normalisation (never cut: longer is refused).
+SUBJECT_MAX_CHARS = NEW_SUBJECT_MAX_CHARS
+SUBJECT_DEFAULT = NEW_SUBJECT_DEFAULT
+# Raw subject input bound before normalisation.
+_SUBJECT_RAW_MAX_CHARS = 1000
+# PostgreSQL's `lock_not_available`: a `nowait` row lock met a holder.
+_LOCK_NOT_AVAILABLE = "55P03"
 
 _UUID_RE = r"\A[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}\Z"
 _CODE_RE = re.compile(r"\A[a-z][a-z0-9_]{0,39}\Z")
 
 DESCRIPTION = (
-    "Send a message Friday starts itself to one of the owner's paired chat contacts "
-    "(Telegram, Discord, Slack, Signal). `peer` is the contact's id from the list below "
-    "(the dashed UUID), `text` the exact message (at most 4000 characters). Needs the "
-    "owner's approval on the web each time."
+    "Send a message Friday starts itself to one of the owner's paired contacts "
+    "(Telegram, Discord, Slack, Signal, e-mail). `peer` is the contact's id from the list "
+    "below (the dashed UUID), `text` the exact message (at most 4000 characters). For an "
+    "e-mail contact only, `subject` is an optional one-line subject (at most 120 "
+    'characters; default "Friday"); leave it out for every other kind. Needs the owner\'s '
+    "approval on the web each time."
 )
 
 
@@ -109,9 +122,21 @@ class SendArgs(serializers.Serializer):
     # characters as a possible secret (fail closed), the dashed form survives.
     peer = serializers.RegexField(_UUID_RE)
     text = serializers.CharField(min_length=1, max_length=TEXT_MAX_CHARS)
+    # Phase 20 D6: email only (bound to the peer's kind by `_bind_subject`).
+    subject = serializers.CharField(
+        required=False, allow_blank=True, trim_whitespace=False, max_length=_SUBJECT_RAW_MAX_CHARS
+    )
 
     def validate_peer(self, value):
         return str(uuid.UUID(value))
+
+    def validate_subject(self, value):
+        """NFC, control and line-break characters removed, whitespace
+        collapsed; at most `SUBJECT_MAX_CHARS` after that (never cut)."""
+        cleaned = clean_new_subject(value)
+        if len(cleaned) > SUBJECT_MAX_CHARS:
+            raise serializers.ValidationError("Subject too long.")
+        return cleaned
 
 
 def canonical_json(value):
@@ -131,6 +156,35 @@ def _clean_arguments(payload):
         # Field names only -- the rejected values are the caller's data.
         raise ToolValidationError(f"Invalid arguments: {', '.join(sorted(serializer.errors))}.")
     return dict(serializer.validated_data)
+
+
+def _bind_subject(arguments, kind):
+    """The subject belongs to email only: an email peer's arguments always
+    carry one (default `SUBJECT_DEFAULT`), every other kind's never do -- a
+    non-empty subject there is refused `subject_not_supported`."""
+    arguments = dict(arguments)
+    subject = arguments.pop("subject", "")
+    if kind == CHANNEL_EMAIL:
+        arguments["subject"] = subject or SUBJECT_DEFAULT
+    elif subject:
+        raise ToolValidationError(
+            f"A subject is only for e-mail contacts ({SUBJECT_NOT_SUPPORTED})."
+        )
+    return arguments
+
+
+def _subject_refusal(arguments, kind):
+    """The stored arguments' subject still obeys `_bind_subject`."""
+    subject = arguments.get("subject")
+    if kind != CHANNEL_EMAIL:
+        return SNAPSHOT_CHANGED if "subject" in arguments else None
+    if (
+        not isinstance(subject, str)
+        or not 0 < len(subject) <= SUBJECT_MAX_CHARS
+        or clean_new_subject(subject) != subject
+    ):
+        return SNAPSHOT_CHANGED
+    return None
 
 
 def _still_eligible(peer):
@@ -160,8 +214,27 @@ def sends_today(peer, now=None):
     return ChannelSend.objects.filter(peer=peer, started_at__gte=now - timedelta(days=1)).count()
 
 
+def email_sends_today(account, now=None):
+    """Email sends claimed for this account's workspace in the last 24
+    hours. A workspace has at most one email account (`unique_channel_kind`),
+    and the row's own `kind` survives a deleted peer."""
+    now = now or timezone.now()
+    return ChannelSend.objects.filter(
+        workspace_id=account.workspace_id,
+        kind=CHANNEL_EMAIL,
+        started_at__gte=now - timedelta(days=1),
+    ).count()
+
+
 def _over_daily_cap(peer):
-    return sends_today(peer) >= settings.CHANNEL_SEND_PER_PEER_PER_DAY
+    """The per-peer cap for every kind and, for email, the per-account one
+    (Phase 20 D6: mail reputation)."""
+    if sends_today(peer) >= settings.CHANNEL_SEND_PER_PEER_PER_DAY:
+        return True
+    return (
+        peer.account.kind == CHANNEL_EMAIL
+        and email_sends_today(peer.account) >= settings.CHANNEL_EMAIL_SEND_PER_ACCOUNT_PER_DAY
+    )
 
 
 def _visible_peer(actor, workspace, peer_id):
@@ -190,22 +263,30 @@ def precheck_request(workspace, actor, payload):
     refusal = peer_refusal(peer)
     if refusal is not None:
         raise ToolValidationError(f"This contact cannot receive messages ({refusal}).")
+    _bind_subject(arguments, peer.account.kind)
     return str(peer.pk)
 
 
-def display_rows(peer, text):
-    """Decision-dialog rows: exactly where the message goes and what it says."""
+def display_rows(peer, arguments):
+    """Decision-dialog rows: exactly where the message goes and what it says
+    (an email's subject too; never the address)."""
     account = peer.account
-    return [
+    text = arguments["text"]
+    rows = [
         {"label": "Kanal", "value": account.kind},
         {"label": "Alıcı", "value": peer.display or "—"},
         {
             "label": "Hesap",
             "value": "kişisel" if account.personal else "kişisel değil (boş bağlam)",
         },
+    ]
+    if "subject" in arguments:
+        rows.append({"label": "Konu", "value": arguments["subject"]})
+    rows += [
         {"label": "Mesaj", "value": text},
         {"label": "Uzunluk", "value": f"{len(text)} karakter"},
     ]
+    return rows
 
 
 def prepare_payload(workspace, payload, *, precheck):
@@ -221,6 +302,7 @@ def prepare_payload(workspace, payload, *, precheck):
     refusal = peer_refusal(peer)
     if refusal is not None:
         raise ToolValidationError(f"This contact cannot receive messages ({refusal}).")
+    arguments = _bind_subject(arguments, peer.account.kind)
     if _over_daily_cap(peer):
         raise ToolValidationError(f"This contact cannot receive messages ({RATE_LIMITED}).")
     return {
@@ -230,7 +312,7 @@ def prepare_payload(workspace, payload, *, precheck):
         "peer_id": str(peer.pk),
         "account_id": str(peer.account_id),
         "kind": peer.account.kind,
-        "display": {"rows": display_rows(peer, arguments["text"])},
+        "display": {"rows": display_rows(peer, arguments)},
     }
 
 
@@ -294,6 +376,7 @@ def _snapshot_refusal(payload, peer):
         or payload.get("arguments_sha256") != arguments_sha256(arguments)
         or not isinstance(arguments.get("text"), str)
         or not 0 < len(arguments["text"]) <= TEXT_MAX_CHARS
+        or _subject_refusal(arguments, payload.get("kind")) is not None
     ):
         return SNAPSHOT_CHANGED
     if peer is None:
@@ -360,10 +443,50 @@ def dispatch(send_id):
 # --- execution ---
 
 
+def _lock_not_available(exc):
+    cause = exc.__cause__
+    return _LOCK_NOT_AVAILABLE in (getattr(cause, "sqlstate", None), getattr(cause, "pgcode", None))
+
+
+def _adapter_for(kind):
+    """The kind's adapter, or None; email needs `send_new` (a new message,
+    never a reply)."""
+    adapter = get_adapter(kind)
+    if kind == CHANNEL_EMAIL and not callable(getattr(adapter, "send_new", None)):
+        return None
+    return adapter
+
+
 def _claim(send_id):
-    """`pending` -> `running` under a lock on the peer (so two sends to the
-    same peer count the daily cap one after the other). A refusal found
-    here finalizes the row and returns None."""
+    """`pending` -> `running`, or None. An email peer whose row a reply in
+    flight holds (`channels.pipeline._send` keeps the peer lock across up
+    to 30 s of SMTP I/O) makes the `nowait` peer lock fail: the transaction
+    rolls back -- releasing the send and account locks at once, so the
+    account's other writers (the IMAP cursor save, pairing) never wait
+    behind it -- and the send stays `pending` for the sweep
+    (`recover_sends`, after `PENDING_REDISPATCH_AFTER`). The lock error is
+    caught here, outside the `atomic()` block, so the rollback has already
+    happened."""
+    try:
+        return _claim_locked(send_id)
+    except OperationalError as exc:
+        if not _lock_not_available(exc):
+            raise
+        logger.info("channel send left pending: the contact is busy (kind=email)")
+        return None
+
+
+def _claim_locked(send_id):
+    """Locks in one fixed order -- the send, the peer's account, the peer --
+    so the per-peer cap and the per-account email cap are counted one claim
+    after the other (two peers of one account cannot both pass the account
+    cap). The account lock is taken for every kind. Only the email peer
+    lock is `nowait` (only the email reply path holds a peer lock across
+    I/O); every other kind waits, so concurrent chat sends to one contact
+    serialise instead of waiting for the sweep. No I/O happens here: the
+    send runs after this transaction commits, so the account lock is held
+    for milliseconds. A refusal found here finalizes the row and returns
+    None."""
     with transaction.atomic():
         send = (
             ChannelSend.objects.select_for_update(skip_locked=True, of=("self",))
@@ -373,17 +496,33 @@ def _claim(send_id):
         )
         if send is None:
             return None
-        peer = (
-            ChannelPeer.objects.select_for_update(of=("self",))
-            .select_related("account", "user", "workspace")
-            .filter(pk=send.peer_id, workspace_id=send.workspace_id)
+        account_id = (
+            ChannelPeer.objects.filter(pk=send.peer_id, workspace_id=send.workspace_id)
+            .values_list("account_id", flat=True)
             .first()
             if send.peer_id
             else None
         )
+        account = (
+            ChannelAccount.objects.select_for_update()
+            .filter(pk=account_id, workspace_id=send.workspace_id)
+            .first()
+            if account_id
+            else None
+        )
+        peer = (
+            ChannelPeer.objects.select_for_update(
+                of=("self",), nowait=account.kind == CHANNEL_EMAIL
+            )
+            .select_related("account", "user", "workspace")
+            .filter(pk=send.peer_id, account=account)
+            .first()
+            if account is not None
+            else None
+        )
         payload = send.approval_request.payload or {}
         refusal = _snapshot_refusal(payload, peer)
-        if refusal is None and get_adapter(peer.account.kind) is None:
+        if refusal is None and _adapter_for(peer.account.kind) is None:
             refusal = NO_ADAPTER
         if refusal is None and _over_daily_cap(peer):
             refusal = RATE_LIMITED
@@ -393,7 +532,7 @@ def _claim(send_id):
         send.status = Status.RUNNING
         send.started_at = timezone.now()
         send.save(update_fields=["status", "started_at", "updated_at"])
-        return send, peer, payload["arguments"]["text"]
+        return send, peer, payload["arguments"]
 
 
 def run(send_id):
@@ -404,10 +543,15 @@ def run(send_id):
     claimed = _claim(send_id)
     if claimed is None:
         return None
-    send, peer, text = claimed
-    adapter = get_adapter(peer.account.kind)
+    send, peer, arguments = claimed
+    adapter = _adapter_for(peer.account.kind)
+    text = arguments["text"]
     try:
-        adapter.send(peer.account, peer.external_id, text)
+        if peer.account.kind == CHANNEL_EMAIL:
+            # A new message to the paired address only (Phase 20 D6).
+            adapter.send_new(peer.account, peer.external_id, text, subject=arguments["subject"])
+        else:
+            adapter.send(peer.account, peer.external_id, text)
     except SendFailed as exc:
         code = exc.code if isinstance(exc.code, str) and _CODE_RE.match(exc.code) else SEND_FAILED
         return _finalize_running(send, status=Status.FAILED, error_code=code)

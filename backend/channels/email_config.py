@@ -6,6 +6,7 @@ the adapter (and with it the credential vault).
 """
 
 import re
+import unicodedata
 
 STATE_SETTINGS = "email"
 STATE_UIDVALIDITY = "email_uidvalidity"
@@ -146,3 +147,23 @@ def masked(address):
     list, without printing it whole."""
     local, _, domain = (address or "").partition("@")
     return f"{local[:1]}…@{domain}" if local and domain else ""
+
+
+# Phase 20 D6 (ADR-024 decision 6): the subject of a message Friday starts
+# itself (`channel_send` to an email peer). Here, not in the adapter, so
+# `channels.send` validates it without importing the credential vault.
+NEW_SUBJECT_MAX_CHARS = 120
+NEW_SUBJECT_DEFAULT = "Friday"
+
+
+def clean_new_subject(value):
+    """NFC, control/format and line-break characters removed, whitespace
+    collapsed. The caller decides what an over-long result means
+    (`channel_send` refuses it; `send_new` bounds it again)."""
+    if not isinstance(value, str):
+        return ""
+    value = unicodedata.normalize("NFC", value)
+    # Every line break is a control (CR, LF, VT, FF, NEL, ...) or a line/
+    # paragraph separator (Zl, Zp): all removed, so no header can be added.
+    kept = "".join(ch for ch in value if not unicodedata.category(ch).startswith(("C", "Zl", "Zp")))
+    return " ".join(kept.split())
