@@ -1008,6 +1008,8 @@ Proposed), 15 Connector SDK + catalogue, 16 Channels, 17 Agent tools, 18
 Learning loop v2, 19 Providers and media. Plan:
 `docs/research/2026-12-friday-v2-plan.md`; Phase 14 brief:
 `docs/prompts/phase-14-flows/brief.md`.
+Phase 20 (v2.1, the deferred flow/channel pieces; ADR-024 Proposed) brief:
+`docs/prompts/phase-20-flows-channels-v21/brief.md`.
 
 ### Friday 3.0 phases (accepted 2026-11-20)
 
