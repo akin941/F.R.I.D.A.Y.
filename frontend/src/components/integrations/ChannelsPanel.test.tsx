@@ -157,6 +157,8 @@ describe("ChannelsPanel", () => {
     await userEvent.type(screen.getByLabelText("Friday'nin adresi"), "friday@mine.dev");
     await userEvent.type(screen.getByLabelText("SMTP sunucusu"), "smtp.mine.dev");
     await userEvent.selectOptions(screen.getByLabelText("SMTP güvenliği"), "starttls");
+    expect(screen.getByLabelText("Anlık posta (IMAP IDLE)")).toHaveValue("auto");
+    await userEvent.selectOptions(screen.getByLabelText("Anlık posta (IMAP IDLE)"), "off");
     await userEvent.click(screen.getByRole("button", { name: "E-posta ayarlarını kaydet" }));
     await screen.findByText("E-posta ayarları kaydedildi.");
     expect(calls.find((c) => c.method === "PATCH")!.body).toEqual({
@@ -169,6 +171,7 @@ describe("ChannelsPanel", () => {
         smtp_host: "smtp.mine.dev",
         smtp_port: 465,
         smtp_security: "starttls",
+        idle: "off",
       },
     });
   });

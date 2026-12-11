@@ -7,12 +7,23 @@ the adapter (and with it the credential vault).
 
 import re
 import unicodedata
+from datetime import datetime
 
 STATE_SETTINGS = "email"
 STATE_UIDVALIDITY = "email_uidvalidity"
 STATE_LAST_UID = "email_last_uid"
 STATE_AUTH_ABSENT = "email_auth_results_absent"
 CURSOR_KEYS = (STATE_UIDVALIDITY, STATE_LAST_UID)
+# Phase 20 D7 (ADR-024 decision 6): IMAP IDLE. ISO-8601 instants until which
+# the account polls instead (the server lacks IDLE: 24 h; repeated early
+# session failures: 1 h), and the count of those early failures.
+STATE_IDLE_UNSUPPORTED_UNTIL = "email_idle_unsupported_until"
+STATE_IDLE_BACKOFF_UNTIL = "email_idle_backoff_until"
+STATE_IDLE_FAILURES = "email_idle_failures"
+IDLE_STATE_KEYS = (STATE_IDLE_UNSUPPORTED_UNTIL, STATE_IDLE_BACKOFF_UNTIL, STATE_IDLE_FAILURES)
+IDLE_AUTO = "auto"
+IDLE_OFF = "off"
+IDLE_CHOICES = (IDLE_AUTO, IDLE_OFF)
 
 SECURITY_SSL = "ssl"
 SECURITY_STARTTLS = "starttls"
@@ -37,7 +48,11 @@ SETTINGS_FIELDS = (
     "smtp_security",
     "smtp_username",
     "authserv_id",
+    "idle",
 )
+# The owner's IDLE choice is not a connection setting: changing it never
+# resets the IMAP cursor (`connection_settings`).
+NON_CONNECTION_FIELDS = ("idle",)
 REQUIRED_SETTINGS = ("imap_host", "username", "address", "smtp_host")
 DEFAULTS = {
     "imap_port": 993,
@@ -46,6 +61,7 @@ DEFAULTS = {
     "smtp_security": SECURITY_SSL,
     "smtp_username": "",
     "authserv_id": "",
+    "idle": IDLE_AUTO,
 }
 
 
@@ -119,6 +135,8 @@ def clean_settings(raw):
         authserv and not _AUTHSERV_RE.match(authserv.strip().lower())
     ):
         raise SettingsInvalid("authserv_id must be a host name.")
+    if not isinstance(merged["idle"], str) or merged["idle"] not in IDLE_CHOICES:
+        raise SettingsInvalid("idle must be auto or off.")
     return {
         "imap_host": _host(merged["imap_host"], "imap_host"),
         "imap_port": _port(merged["imap_port"], "imap_port"),
@@ -130,7 +148,16 @@ def clean_settings(raw):
         "smtp_security": security,
         "smtp_username": _username(merged["smtp_username"], "smtp_username", required=False),
         "authserv_id": authserv.strip().lower(),
+        "idle": merged["idle"],
     }
+
+
+def connection_settings(settings_):
+    """The settings without the owner's non-connection choices (`idle`):
+    what an IMAP cursor belongs to. None stays None."""
+    if settings_ is None:
+        return None
+    return {k: v for k, v in settings_.items() if k not in NON_CONNECTION_FIELDS}
 
 
 def account_settings(account):
@@ -140,6 +167,19 @@ def account_settings(account):
         return clean_settings(raw) if raw else None
     except SettingsInvalid:
         return None
+
+
+def state_instant(account, key):
+    """The aware datetime stored as ISO-8601 under `key` in the account's
+    state, or None (absent, malformed or naive)."""
+    value = (account.state or {}).get(key)
+    if not isinstance(value, str):
+        return None
+    try:
+        parsed = datetime.fromisoformat(value)
+    except ValueError:
+        return None
+    return parsed if parsed.tzinfo is not None else None
 
 
 def masked(address):

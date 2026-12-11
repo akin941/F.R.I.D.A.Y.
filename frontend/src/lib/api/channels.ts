@@ -26,7 +26,11 @@ export interface EmailSettings {
   smtp_security: SmtpSecurity;
   smtp_username?: string;
   authserv_id?: string;
+  /** Phase 20 D7: IMAP IDLE (`auto`, the default) or polling only (`off`). */
+  idle?: EmailIdle;
 }
+
+export type EmailIdle = "auto" | "off";
 
 export interface ChannelAccount {
   id: string;

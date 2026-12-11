@@ -23,6 +23,7 @@ import {
   type ChannelAccount,
   type ChannelKind,
   type ChannelPeer,
+  type EmailIdle,
   type EmailPairingStart,
   type EmailSettings,
   type PairingMode,
@@ -416,6 +417,7 @@ const EMPTY_EMAIL: EmailSettings = {
   smtp_host: "",
   smtp_port: 465,
   smtp_security: "ssl",
+  idle: "auto",
 };
 
 /**
@@ -492,6 +494,22 @@ function EmailSection({
           >
             <option value="ssl">SSL/TLS (465)</option>
             <option value="starttls">STARTTLS (587)</option>
+          </select>
+        </div>
+        <div className="flex flex-col gap-1">
+          <label htmlFor={`${prefix}-idle`} className="text-xs font-medium">
+            Anlık posta (IMAP IDLE)
+          </label>
+          <select
+            id={`${prefix}-idle`}
+            className={SELECT_CLASS}
+            value={form.idle ?? "auto"}
+            onChange={(event) =>
+              setForm((prev) => ({ ...prev, idle: event.target.value as EmailIdle }))
+            }
+          >
+            <option value="auto">Açık: sunucu destekliyorsa saniyeler içinde</option>
+            <option value="off">Kapalı: 2 dakikada bir kontrol et</option>
           </select>
         </div>
       </div>

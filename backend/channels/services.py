@@ -113,8 +113,9 @@ EMAIL_SETTINGS_FIELD = "email"
 
 def _update_email_settings(account, raw, *, actor):
     """Validate and store an email account's settings (hosts, ports, user,
-    own address, folder, SMTP security). A change resets the IMAP cursor,
-    so the next poll starts at the folder's end. Audited as a flag only --
+    own address, folder, SMTP security, Phase 20's `idle`). A change of a
+    connection setting resets the IMAP cursor, so the next poll starts at
+    the folder's end; an `idle`-only change never does. Audited as a flag only --
     no host, user or address in the row. Returns whether anything changed."""
     try:
         cleaned = email_config.clean_settings(raw)
@@ -130,11 +131,23 @@ def _update_email_settings(account, raw, *, actor):
     with transaction.atomic():
         locked = ChannelAccount.objects.select_for_update().get(pk=account.pk)
         state = dict(locked.state or {})
-        if state.get(email_config.STATE_SETTINGS) == cleaned:
+        previous = email_config.account_settings(locked)
+        if previous == cleaned:
             return False
         state[email_config.STATE_SETTINGS] = cleaned
-        for key in (*email_config.CURSOR_KEYS, email_config.STATE_AUTH_ABSENT):
-            state.pop(key, None)
+        if email_config.connection_settings(previous) != email_config.connection_settings(cleaned):
+            # New connection facts: a new cursor, and IDLE is tried afresh.
+            for key in (
+                *email_config.CURSOR_KEYS,
+                email_config.STATE_AUTH_ABSENT,
+                *email_config.IDLE_STATE_KEYS,
+            ):
+                state.pop(key, None)
+        elif cleaned["idle"] == email_config.IDLE_AUTO:
+            # Phase 20 D7: only `idle` changed (never resets the cursor);
+            # turning it back on tries IDLE now, not after a fallback window.
+            for key in email_config.IDLE_STATE_KEYS:
+                state.pop(key, None)
         locked.state = state
         locked.save(update_fields=["state", "updated_at"])
         trail.record("channel.account.updated", account=locked, actor=actor, email_settings=True)
