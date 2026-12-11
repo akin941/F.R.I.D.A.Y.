@@ -393,11 +393,23 @@ A reply to a contact's own message goes out directly. Anything Friday
 - **Deciding:** only on the web, only by you (the owner who paired the
   contact). The card shows the channel kind, the contact's name, whether
   the account is personal and the whole message. Approving sends it once.
+- **Email contacts (Phase 20 D6, ADR-024 decision 6):** the card may carry
+  an optional one-line `subject` (at most 120 characters after control and
+  line-break characters are removed; default `Friday`), shown as "Konu"
+  on the card. Approving sends a **new** message (not a reply) to the
+  paired address only: `Auto-Submitted: auto-generated`, no Cc/Bcc/
+  Reply-To, text only, over the same TLS-only SMTP settings as replies. It
+  is not saved to the mailbox's Sent folder: the card and the
+  `channel.send` audit row are the record. A send that meets the contact's
+  reply still going out stays `pending` and the recovery scan sends it
+  about a minute later (once).
 - **Refusals (closed codes on the card):** `peer_unavailable` (unknown,
   revoked or no longer eligible), `account_disabled`, `unsupported_kind`
-  (email is reply-only), `rate_limited` (more than
-  `CHANNEL_SEND_PER_PEER_PER_DAY`, default 20, per contact per 24 h),
-  `snapshot_changed`, `no_adapter`. A contact revoked or an account turned
+  (no kind today), `subject_not_supported` (a subject for a non-email
+  contact), `rate_limited` (more than `CHANNEL_SEND_PER_PEER_PER_DAY`,
+  default 20, per contact per 24 h, or for email more than
+  `CHANNEL_EMAIL_SEND_PER_ACCOUNT_PER_DAY`, default 10, per email account
+  per 24 h), `snapshot_changed`, `no_adapter`. A contact revoked or an account turned
   off after the card was made: approving ends it `failed`, nothing sent.
 - **Failures:** an adapter error ends `failed` with its code (`timeout`,
   `auth_failed`, …); an unexpected error or a lost worker ends

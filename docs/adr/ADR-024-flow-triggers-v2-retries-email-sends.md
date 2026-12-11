@@ -143,6 +143,39 @@ one threat model: **untrusted data may steer *when* an approved flow runs and
    and takes the peer row with `nowait`, leaving a send pending for the
    sweep rather than stalling behind a reply in flight. Nothing listens; the cursor,
    screening, dedupe and fencing are the poll path's.
+
+   *As landed (email sends, `feat/p20-email-send`, 2026-12-11):*
+   `channels.send.UNSUPPORTED_KINDS` is empty (the mechanism stays); email
+   peers join the router's vocabulary and `DESCRIPTION` names e-mail.
+   `SendArgs.subject` is optional and normalised by
+   `channels.email_config.clean_new_subject` (pure, so `channels.send`
+   gains no import of the adapter or the vault; NFC; every control, format,
+   line- and paragraph-separator character removed; whitespace collapsed);
+   longer than 120 characters after that is refused, never cut. An email
+   card's arguments always carry a subject (default `Friday`), so it is in
+   the arguments' sha256, the snapshot and a "Konu" row of the decision
+   dialog (the address never is); any other kind with a non-empty subject
+   is refused `subject_not_supported`, and a stored snapshot that breaks
+   either rule ends `snapshot_changed`. `EmailAdapter.send_new` shares the
+   recipient refusal (`_recipient`: not a clean single address, or the
+   account's own -> `refused`), the header builder and the TLS-only
+   `_deliver` with `send_reply`; the message carries exactly From, To,
+   Subject, `Auto-Submitted: auto-generated`, Date, Message-ID and the
+   text/plain MIME headers. `send` still raises `reply_only`. An email
+   adapter without `send_new` ends the send `no_adapter`, never a fallback
+   to `send`. `CHANNEL_EMAIL_SEND_PER_ACCOUNT_PER_DAY` (10) counts the
+   workspace's claimed email sends (a workspace has at most one email
+   account), at request time and again at claim time. `_claim` locks the
+   send, the peer's account and the peer, in that order, for every kind;
+   **only the email peer lock is `nowait`** (only the email reply path holds
+   a peer lock across I/O), so concurrent chat sends to one contact still
+   serialise instead of waiting a minute for the sweep. The lock error
+   (`OperationalError`, SQLSTATE 55P03) is caught outside the `atomic()`
+   block, after its rollback, so the task ends quietly with the send
+   `pending`; any other `OperationalError` still raises. Tests:
+   `channels/tests/test_email_send.py` (two-connection races on real
+   Postgres for the account cap, a claim meeting a real reply in flight,
+   and a chat send that waits).
 7. **Subflows stay deferred.** ADR-019 decision 6's subflow rule (pin by
    sha256, fold the child's allowlist) stands, unimplemented: nested resume
    positions for a child's approval steps are not small.
