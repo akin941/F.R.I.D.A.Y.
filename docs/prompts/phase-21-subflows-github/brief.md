@@ -14,7 +14,13 @@ started; every branch below is reviewed by an independent Sonnet reviewer
 new published port, no new listener, no new Python dependency, no new
 secret. ADR-025 (Proposed) is written with this brief and lands with this
 docs change (`docs/p21-brief`); each implementing branch adds an "As
-landed" note to the decision it implements.
+landed" note to the decision it implements. Revised 2026-12-11 after an
+independent review (REVISE: 1 blocker, 3 major, 8 minor; every finding
+re-checked against the code): dispatch outside every unattended context
+(the Celery publish guard), loop shape and `self_card` through callees,
+the real semantics of a windowed GitHub list, transitive drift, the
+wait-path holes, the concurrent-approval lock, and the GraphQL/REST shapes
+of the two GitHub tools with the expected version-3 follow-up.
 
 **Implementation policy (as Phases 19 and 20).** Implementing agents make
 **no real network call** — no real GitHub, no owner PAT, no sidecar. The
@@ -220,7 +226,7 @@ attacker-controlled titles stay fenced data.
 | Piece | Lives in | Reached by |
 |---|---|---|
 | `subflow` step and trigger kind, schema | `flows.schema`, `flows.schedule.trigger_problems` | — |
-| Call graph, start, resume, pin (new module) | `flows.subflows` | `flows.engine`, `flows.services`, `flows.triggers.run_terminal`, `flows.tasks` |
+| Call graph, start, resume, pin, dispatch-after, sweep (new module) | `flows.subflows` | `flows.engine`, `flows.services`, `flows.triggers` (loop shape, `self_card`), `flows.tasks` (after `engine.execute` returns; the tick) |
 | Subflow allowlist entry and drift | `flows.approval` | `engine.verified_allowlist`, `services.preview_version`, preflight |
 | Child/parent link | `FlowRun.parent_run`, `FlowRun.subflow` | views (through `for_actor()`) |
 | MCP result reducer + error classifier hooks | `connectors.manifest.ToolPolicy` (`reduce`, `classify_error`), applied in `connectors.reads.perform_read` | every read of a tool that declares them |
@@ -296,6 +302,17 @@ uv run lint-imports`.
   it — over `FLOWS_EVENT_MAX_DEPTH` levels (`subflow_too_deep`). Run at
   `create_version`, at approval of a caller **and** at approval of a callee
   (approving a callee that now calls one of its own callers is refused).
+  **Concurrent approvals:** two approvals in one workspace could each pass
+  the graph check against the other's old edges (A→B and B→A approved at
+  the same moment). `create_version` and `approve_version` therefore take a
+  transaction-scoped advisory lock `pg_advisory_xact_lock(key("flows-graph:
+  <workspace id>"))` **before** the flow row lock, and build the graph under
+  it (an advisory key, not the workspace row: `start_unattended_run` locks
+  workspace then flow, `approve_version` flow first, so the workspace row
+  would invite a lock-order deadlock). Test: two connections approving the
+  two halves of a cycle (`transaction=True`, real Postgres) → exactly one
+  succeeds, the other is refused `subflow_cycle`. The run-time chain check
+  below stays the backstop.
 - **Run time (defence in depth).** Before creating a child,
   `start_child` walks the `parent_run` chain (≤ 3 indexed lookups) and
   refuses with the step code `subflow_cycle` if the callee's flow id is the
@@ -303,6 +320,31 @@ uv run lint-imports`.
   depth would exceed the cap. Because every caller pins its callee's exact
   version (D4), a cycle can only appear at run time through a version that
   the static check would have refused; the run-time check is the backstop.
+- **Loop shape follows the call graph.** Today `event_trigger_problems`
+  (`triggers.py:124`) refuses `loop_shape` only when the flow's **own**
+  steps contain an `approval` step (`uses_kind`, which does not descend into
+  callees), and the drain's `_is_self_card` (`triggers.py:546`) matches only
+  `run__flow_id == row.flow_id`. With subflows that leaves a loop: caller C
+  watches `approvals.decided` with `decision=expired` (or unconditioned) and
+  calls callee K, which has an `approval` step; K's card (created by the
+  **child** run) expires in the beat sweep, C fires again, calls K, a new
+  card — one card per lap. Fixes, both in branch 1:
+  (a) `loop_shape` uses `subflows.tree_uses_kind(definition, "approval", *,
+  workspace_id)`: the flow's own steps **or** any callee's approved version,
+  recursively over the call graph (≤ 3 levels). Checked at `create_version`
+  and approval of the caller; a callee that later gains an `approval` step
+  is a new approved version, which drifts every caller (D4), and the
+  caller's re-approval runs the check again — so the shape cannot be
+  reached without a refused approval.
+  (b) `_is_self_card` follows the card's run up the `parent_run` chain
+  (≤ 3 hops): an expired card created by a child run whose **root** (or any
+  ancestor) is `row.flow_id` is dropped `self_card` and audited, like a card
+  of the flow's own run.
+  Tests: C (expired-watching, no own approval step) calling K (with an
+  approval step) is refused `loop_shape` at save and at approval; K gaining
+  an approval step drifts C and C's re-approval is refused `loop_shape`; an
+  expired-card row for a grandchild's card that reaches the drain directly
+  (inserted in the test) is dropped `self_card`.
 
 ### D4 — Approval, pinning and drift (ADR-019 decision 6 made concrete)
 - **Pin, do not fold into the context.** `approval.effect_allowlist(
@@ -327,14 +369,30 @@ uv run lint-imports`.
   `subflow` entries (and therefore the callee pins), so a callee re-approved
   between review and approve is a `conflict`.
 - **Drift.** `approval.drifted(stored)` also recomputes each `subflow`
-  entry's fingerprint; a mismatch (callee re-approved, retired, trashed,
-  purged, or its own allowlist changed) is drift, so the caller's next
-  start fails `allowlist_drift` (existing code path, `verified_allowlist`)
-  until the owner re-approves the caller. **Re-approval is bottom-up**: a
-  re-approved callee drifts every approved caller (preflight
-  `flows_subflows` lists them, the flow page shows `subflow_warning`). A
-  disabled-but-approved callee is **not** drift (the pin holds); the step
-  fails `subflow_unavailable` at run time.
+  entry's fingerprint; a mismatch (the callee's approved version now has a
+  **different definition** or a different stored allowlist, or it was
+  retired, trashed or purged) is drift, so the caller's next start fails
+  `allowlist_drift` (existing code path, `verified_allowlist`) until the
+  owner re-approves the caller. The pin is content-addressed
+  (`definition_sha256` hashes only the definition, `schema.py:266`):
+  re-approving a callee with a **byte-identical** definition and allowlist
+  is not drift — the callee's behaviour is the same — and the tests use a
+  changed definition to provoke drift. **Re-approval is bottom-up**: a
+  callee approved with another definition drifts every approved caller
+  (preflight `flows_subflows` lists them, the flow page shows
+  `subflow_warning`). A disabled-but-approved callee is **not** drift (the
+  pin holds); the step fails `subflow_unavailable` at run time.
+- **Drift is transitive.** The pin covers the callee's definition and its
+  stored allowlist, not the **live** specs of the callee's read tools or the
+  callee's own callees. So `drifted()` also runs, for each `subflow` entry,
+  the callee's own `verified_allowlist(<callee approved version>)`
+  recursively (≤ 3 levels; it already checks the callee's read-tool
+  fingerprints and, recursively, its `subflow` entries): a grandchild
+  re-approved with a new definition, or a read tool whose spec changed
+  under a callee, drifts every ancestor. Preflight `flows_subflows` runs the
+  same recursion. Test: a read tool's spec change under a grandchild makes
+  the root's start `allowlist_drift` and preflight FAIL naming the root and
+  the grandchild.
 - **No approval inheritance.** Approving a caller approves nothing in the
   callee: the callee version must already be approved by the owner, and its
   `approval` steps create their own cards in the child run, decided like any
@@ -379,12 +437,48 @@ uv run lint-imports`.
   executed, position, stored_bytes, retry_slept, messages}` (no
   `approval_step` key, `waiting_request_id` stays null); audits
   `flow.subflow_started` and the child's `flow.run_requested`
-  (`trigger=subflow`, `depth`, `parent_run`); dispatches the child's
-  `execute_run` on commit. The step row is recorded `succeeded` with
+  (`trigger=subflow`, `depth`, `parent_run`). **It dispatches nothing**
+  (D5 "Dispatch happens outside every context", below). The step row is recorded `succeeded` with
   output `{"run_id": <child>, "status": "running"}` and the engine raises
   `WaitingOnChild` (handled like `Paused`; a parent cancelled meanwhile →
   the child is cancelled and the parent ends `cancelled`, the
   `step_approval` withdraw pattern, `engine.py:605`–`:620`).
+- **Dispatch happens outside every context.** The Celery publish guard
+  (`proactive/apps.py:7`–`:19`, `before_task_publish` and `task_prerun` →
+  `core.unattended.deny_task_if_unattended`, `unattended.py:150`) denies any
+  task outside `PROACTIVE_UNATTENDED_TASKS` (`config/settings/base.py:1603`:
+  only the two proactive tasks) with effect `celery_dispatch` while a
+  context is open. `start_child` runs inside the parent's
+  `flowrun:<parent>` context and a child's terminal write runs inside the
+  child's (`engine.execute`, `:698`–`:709`), and an `on_commit` callback
+  registered there fires while the context is still open (the step's or the
+  terminal write's own `atomic()` commits inside it). So **no subflow code
+  publishes a task from inside a run**, and `PROACTIVE_UNATTENDED_TASKS` is
+  **not** widened. Instead:
+  1. `start_child` only writes the child row (`queued`) and parks the
+     parent (`waiting`) in one transaction.
+  2. `flows.tasks.execute_run` and `resume_run` / `resume_parent`, after
+     `engine.execute(...)` has returned (its `unattended_run` block is
+     closed; the task itself runs with no context, `proactive/apps.py:15`–
+     `:19` is a no-op there), call `subflows.dispatch_after(run)`: if the run
+     is now `waiting` on a child that is `queued`, publish the child's
+     `execute_run`; if the run is a child that is now terminal, publish
+     `resume_parent(child_id)`.
+  3. The tick (no context) is the backstop: `subflows.sweep()` publishes
+     `execute_run` for `subflow` runs `queued` for more than 60 s and
+     `resume_parent` for waiting parents whose child is terminal (D5
+     "Return"). The existing reaper's `queued` cutoff (`2 ×
+     FLOWS_RUN_TIMEOUT_S + 60`, `services.py:361`) is far beyond it, so a
+     queued child is re-published long before it could be reaped.
+  `triggers.run_terminal` therefore gets **no** publishing hook; it only
+  skips the trigger rows for a child (D5 "Error flows"). Owner web paths
+  (`cancel_run`) and the tick have no context and may publish directly.
+  Acceptance test (branch 1): a full tree — root `schedule` run → child with
+  a read → return → `notify` — runs end to end with the publish guard
+  **connected** (the default `ProactiveConfig.ready` signals, eager Celery
+  so `task_prerun` checks every hop) and **zero** `celery_dispatch` denial
+  rows; a companion test makes `start_child` try to publish from inside the
+  context and asserts the denial, pinning why the design is as it is.
 - **Child.** `execute_run(child)` → unattended (`subflow ∉
   ATTENDED_TRIGGERS`) → `verified_allowlist(child.version_id)` → its own
   `unattended_run(f"flowrun:{child}")` → `_execute`. Its input is the
@@ -402,13 +496,37 @@ uv run lint-imports`.
   as wall-clock time — **the child consumes the parent's remaining time**.
   After any pause (a card inside the child; the parent's own resume when the
   child returns) the next segment gets a fresh `FLOWS_RUN_TIMEOUT_S`, as
-  every resume does today (ADR-019 decision 4, "per segment"). The child's
-  `step_count` is its own steps; `budget_out` carries the tree totals back.
+  every resume does today (ADR-019 decision 4, "per segment"). Because the
+  executed counter is shared, a child's `step_count` (written from
+  `engine.state.executed` by the terminal write, `engine.py:844`) is
+  **cumulative** — the tree's executed steps up to the child's end, not the
+  child's own; the audit's `executed_steps` likewise, while
+  `recorded_steps` (`services.record_finished`) stays the child's own rows.
+  The run page labels it ("ağaçta toplam"). `budget_out` carries the tree
+  totals back. The child's terminal write stores `subflow.result` and
+  `subflow.budget_out` **in the same `UPDATE`** as its terminal status (the
+  `_execute_run` terminal update, `engine.py:836`–`:847`), so a terminal
+  child always has them — except a child that ended through a path that
+  never ran the engine (`_fail_before_start`, the reaper, `_dispatch`'s lost
+  publish, a cancel): `resume_parent` then uses `budget_in` (or the
+  parent's own state counters when that is missing too) and never fails on
+  a missing `budget_out`.
   Gateway budgets (`flows.llm`, per workspace) are unchanged and shared by
   construction.
+- **Input contract.** The child's `input` holds exactly the callee's
+  declared `inputs`: a declared name the caller omits is present with
+  `null` (templates see `input.<name>` as null, so `when` conditions such
+  as `not_empty` work); an undeclared key is refused at approval
+  (`subflow_input_mismatch`) and, should one reach run time (a callee
+  re-approved with fewer inputs — which is drift anyway), is dropped, never
+  passed through.
 - **Output contract.** On success the child stores `subflow.result` = the
   scrubbed output of the callee's `output` step (`null` if `""` or the step
-  was skipped), ≤ `FLOWS_SUBFLOW_OUTPUT_MAX_BYTES` (8 192): over it,
+  was skipped). `output` may name any non-`approval` top-level step,
+  **including a `read` step**: its connector data stays untrusted — derived
+  for pinning in the caller, fenced in the caller's `llm` steps, plain text
+  in `notify`, never in a notice — exactly as if the caller had read it
+  itself; ≤ `FLOWS_SUBFLOW_OUTPUT_MAX_BYTES` (8 192): over it,
   `result = null, result_truncated = true` (not a failure). The parent's
   step output becomes `{"run_id", "status": "succeeded", "output",
   "output_truncated"}` — **untrusted, derived data** like any step output
@@ -417,12 +535,15 @@ uv run lint-imports`.
   The child's `notify` messages stay on the child run (the `flows.notified`
   probe covers it like any unattended run); they are not copied to the
   parent.
-- **Return (`run_terminal` hook).** `triggers.run_terminal(child)` calls
-  `subflows.on_child_terminal(child_id)` inside the terminal transaction,
-  which dispatches `flows.tasks.resume_parent(child_id)` on commit; the
-  tick's `_resume_decided` sweep also re-dispatches for waiting parents whose
-  child is terminal (`redispatch_if_child_done`), so a lost dispatch is
-  recovered within a minute. `resume_parent` claims the parent with
+- **Return.** `resume_parent(child_id)` is published by the child's task
+  after the engine returned (or by the tick's sweep, above). The sweep,
+  `redispatch_if_child_done(parent_id)`, handles a **missing** child (purged
+  or never created) by publishing `resume_parent` with a "missing" marker so
+  the parent ends `subflow_failed` rather than waiting forever; it runs
+  from `services._resume_decided`, whose candidate list is **ordered by age**
+  (`order_by("updated_at")` before the existing `[:50]` cap,
+  `services.py:346`–`:348`), so a backlog never starves the oldest waits.
+  `resume_parent` claims the parent with
   `status=waiting, state__child_run=<child id>, state has "subflow_step"`
   (a card resume can never claim it, and vice versa), takes the tree
   counters from `budget_out`, updates the subflow step row's output in place
@@ -434,6 +555,30 @@ uv run lint-imports`.
   - child `cancelled` (owner cancel, trash, a rejected or expired card
     inside it) → the parent ends `cancelled` / `subflow_cancelled`;
   - child missing (purged) → `subflow_failed`.
+  `subflow_error_code` is **carried up**, one level per return: when
+  `resume_parent` fails a step `subflow_failed`, the step row's output gets
+  `error_code` = the child's run `error_code` and `subflow_error_code` = the
+  child's own carried value if the child itself failed `subflow_failed`,
+  else the child's `error_code`. The root's step row therefore holds the
+  deepest failure's code without any walk down the tree.
+  After the claim the parent runs through `engine.execute(parent, resume=…)`,
+  which re-verifies the parent's own version first (`verified_allowlist`),
+  so two waits end differently than the bullets above:
+  - **callee re-approved (changed definition) while its child waits on a
+    card** — the child's version is now `retired`: when the card is decided
+    the child's resume fails before start `not_approved`
+    (`_fail_before_start`, `engine.py:714`); the card's own execution, if
+    approved, is the approvals app's and is unchanged. Then the parent's
+    resume fails before start `allowlist_drift` (its pin no longer
+    resolves); the step row is updated first by `resume_parent`
+    (`subflow_failed`, `subflow_error_code=not_approved`). Both runs end
+    `failed`; the child fires nothing; the root's error flow fires **once**
+    if the root's trigger is unattended (manual root: none). Test.
+  - **parent flow disabled while waiting** — the child runs on (it is its
+    own flow's run); the parent's resume fails before start
+    `flow_disabled`, which is `failed` and, for an unattended root, fires
+    its error flow (today's behaviour for a card wait too; documented, not
+    changed).
 - **Retries.** The `subflow` step is never retried (no `retry` key); the
   child's own `read`/`llm` steps retry under their own policies, counted in
   the shared `retry_slept`. A failed child is never re-run.
@@ -442,8 +587,10 @@ uv run lint-imports`.
   rows and **no** error row (`subflow ∉ ERROR_SOURCE_TRIGGERS`). The failure
   propagates up as `subflow_failed`; only the root (if its trigger is
   unattended) fires its error flow. `failed_input` gains
-  `"subflow_error_code"` (the deepest failed child's closed code, read from
-  the step row output; `""` otherwise) — still ids and closed codes only.
+  `"subflow_error_code"` (the deepest failed child's closed code, carried
+  up one level per return — D5 "Return" — so `failed_input` reads it from
+  the root's own failed step row with no walk down the tree; `""`
+  otherwise) — still ids and closed codes only.
   The child's `flows.run_finished` **event** is still emitted (other
   subscribers, e.g. intents, see every run); only the flows trigger rows are
   skipped. A flow watching `flows.run_finished` of a callee therefore never
@@ -453,8 +600,10 @@ uv run lint-imports`.
   or a manual run): the child never uses the web channel. A child started
   from a `poll` root receives poll items only through the parent's `input`
   mapping (derived).
-- **Cancel and trash.** `cancel_run(parent)` also cancels the parent's live
-  child (recursively; depth ≤ 3), which withdraws the child's card.
+- **Cancel and trash.** `cancel_run(parent)` cancels the **parent first**
+  (so the resume the child's cancellation would cause can no longer claim
+  it) and then its live child, recursively (depth ≤ 3), which withdraws the
+  child's card.
   Cancelling a child directly (owner, web) ends the parent
   `subflow_cancelled`. `trash_flow(callee)` cancels its live runs (existing)
   — parents waiting on them end `subflow_cancelled` — and approved callers
@@ -507,20 +656,34 @@ uv run lint-imports`.
   stays in the sidecar env; no vault entry, no Friday env var beyond the
   existing `GITHUB_MCP_URL`.
 - **Two new read tools** (`ToolPolicy`, `flow_read=True`, sync):
-  - `github_issues` → server `list_issues`: `owner`, `repo`, `state` ∈
-    {`open`, `closed`, `all`} (default `open`), optional `labels` (≤ 5
-    names, each ≤ 50 characters, no control characters), `perPage` 1–20
-    (default 10). Pull requests that the server includes in issue lists (the
-    REST shape's `pull_request` key) are dropped by the reducer.
-  - `github_pull_requests` → server `list_pull_requests`: `owner`, `repo`,
-    `state` (as above), optional `base` (`BRANCH_RE`), `perPage` 1–20.
-  - Sorting: Friday sends no sort argument the recorded schema does not
-    have; when the schema has `sort`/`direction` (or `orderBy`) the
-    serializer **fixes** them to newest-created first (not an owner choice).
-    The branch records which, from the pinned schema, in a test docstring.
+  - `github_issues` → server `list_issues`. In current `github-mcp-server`
+    releases this tool is **GraphQL-backed**: `state` is `OPEN` / `CLOSED`
+    (uppercase, **no "all"**), ordering is `orderBy` (`CREATED_AT`, …) +
+    `direction` (`ASC`/`DESC`), plus `labels`, `since`, `perPage`, `after`.
+    Friday's serializer: `owner`, `repo`, `state` ∈ {`OPEN`, `CLOSED`}
+    (default `OPEN`), optional `labels` (≤ 5 names, ≤ 50 characters, no
+    control characters), `perPage` 1–20 (default 10); `orderBy=CREATED_AT`,
+    `direction=DESC` **fixed by Friday** (not owner arguments). Any pull
+    request a REST-shaped answer might include (`pull_request` key) is
+    dropped by the reducer.
+  - `github_pull_requests` → server `list_pull_requests`, **REST-backed**:
+    `state` ∈ {`open`, `closed`, `all`} (default `open`), optional `base`
+    (`BRANCH_RE`), `perPage` 1–20; `sort=created`, `direction=desc`
+    **fixed by Friday**.
+  - **Deterministic newest-first order is a hard requirement.** A tool is
+    pollable (`poll_items` set) only if its pinned schema can express
+    newest-created-first ordering and Friday always sends it: a test asserts
+    the ordering properties exist in `SERVER_SCHEMAS[...]` and that every
+    call the fake server records carries them. If the recorded live schema
+    (owner pin check, below) cannot express it, that tool ships **without**
+    `poll_items` (chat/flow read only) and is listed as not pollable.
   - Both `poll_items=PollItems(list_path="items", key="number",
-    max_items=20, limit_arg="perPage")`; `FLOWS_POLL_SEEN_MAX` (1 000) ≥ 10 ×
-    20 holds (`flows.E001`).
+    max_items=20, limit_arg="perPage", created_field="created_at")`;
+    `FLOWS_POLL_SEEN_MAX` (1 000) ≥ 10 × 20 holds (`flows.E001`).
+    `created_field` is a new optional `PollItems` field (default `""`, see
+    "What fires" below); `spec_fingerprint(spec, poll=True)` adds it to the
+    `poll_items` material **only when set**, so no Phase 20 approved poll
+    version drifts (pinned).
   - Description, scope check (`github.scope_check`) and `classify` exactly
     as the existing reads. Both also become chat-readable over web/CLI
     (the manifest's read channels) — the reduced projection, never raw
@@ -532,7 +695,16 @@ uv run lint-imports`.
   disabled (`mismatch`, sticky, `connector.pin_mismatch`) until a reviewed
   commit records the live schema — fail closed. `MANIFEST.version` 1 → 2 in
   the same commit (a widening; existing sticky statuses re-check under the
-  new version — `connectors/services.py:210`). Compose `--tools=` and
+  new version — `connectors/services.py:210`). **A `mismatch` is sticky until
+  the manifest version changes** (`_sticky_disabled` returns the disabled
+  statuses while `last_health.manifest_version == manifest.version`), so
+  the follow-up commit that records the live schema **must bump the
+  manifest to version 3**, or the tools stay disabled. The shapes above are
+  this brief's best reconstruction (GraphQL `list_issues`, REST
+  `list_pull_requests`); they may still differ in detail from v1.12.2, so
+  **branch 3 most likely needs a second, reviewed commit after the owner's
+  first pin check** (schema + reducer fixtures + version 3) — planned, not a
+  failure. Compose `--tools=` and
   `BRIDGE_ALLOWED_TOOLS` gain both names (the existing compose test keeps
   them equal to `SERVER_TOOLS`). The image digest does not change.
 - **The reducer hook (`ToolPolicy.reduce`).** New optional
@@ -563,40 +735,81 @@ uv run lint-imports`.
   no avatar, no email:** the body is attacker-authored text with no v1 use;
   a URL is built by the owner's literal template
   (`https://github.com/<owner>/<repo>/issues/{{ item.number }}`). The
-  reduced object is `{"items": [...], "count": n}`. **It always fits:** the
+  reduced object is `{"items": [...], "count": n}`; the reducer keeps the
+  server's order (newest first, as requested). **It always fits:** the
   reducer guarantees the canonical JSON ≤ `CONNECTOR_RESULT_MAX_CHARS`
   (8 000) for 20 items by cutting titles to 60 and then dropping labels
   when needed — never dropping an item (a pinned test serialises 20
   maximal items), so a poll is never `poll_truncated`.
-- **Item identity and "new".** The poll key is the issue/PR `number`:
-  unique and never reused within a repository, present in both REST and
-  GraphQL result shapes, and the seen digest already binds the repository
+- **Item identity.** The poll key is the issue/PR `number`: unique and never
+  reused within a repository, present in both REST and GraphQL result
+  shapes, and the seen digest already binds the repository
   (`sha256(source_sha256 + key)`, `source_sha256` over `{tool, args}`).
-  **Only new items fire**: an edited, commented, relabelled, closed or
-  reopened item, a draft PR turned ready, or a force-pushed PR does not
-  start a run (its number is already seen). An issue transferred into the
-  repo gets a new number and fires once. With `state: open`, an item opened
-  and closed between two polls is never seen (documented; `state: all`
-  catches it). "Updated items" triggers are deferred (they need a
-  per-trigger key choice in `PollItems`, a reviewed extension).
+- **What fires (the real semantics of a windowed list).** A poll sees only
+  the newest `perPage` (≤ 20) items matching the arguments. An item fires
+  when it **first becomes visible in that newest-N window** and its number
+  is not in the seen set — "new to Friday", not strictly "newly created":
+  - A seen number never fires again: an edited, commented, relabelled,
+    closed or reopened item, a draft PR turned ready, or a force-pushed PR
+    does not start a run.
+  - **Window slide.** With an open-only state filter, closing a newer issue
+    lets an older, never-seen open issue slide into the window. The
+    `created_field` guard stops it: `flows.polling` marks an unseen item
+    whose `created_at` is earlier than `baselined_at −
+    FLOWS_POLL_CREATED_SKEW_S` (300 s, for clock skew between GitHub and
+    Friday) as **seen without firing**. Polls of tools without
+    `created_field` — every Phase 20 source — are unchanged. No migration:
+    `baselined_at` exists (`FlowPollState`, `models.py:280`).
+  - **Overflow.** More than `perPage` new items between two polls: the
+    oldest of them never enter the window and are never seen (documented;
+    the owner picks `perPage` 20 and a short interval for a busy repo). An
+    overflowed item that later slides back into the window (others closed)
+    was created after the baseline and fires late — acceptable and
+    documented.
+  - With an open-only filter, an item opened and closed between two polls
+    is never seen; `github_pull_requests` with `state: all` catches it; for
+    issues the GraphQL tool has no "all".
+  - An issue transferred into the repo gets a new number; its `created_at`
+    is the original one, so the skew guard suppresses it when it is older
+    than the baseline (documented).
+  "Updated items" triggers stay deferred (they need a per-trigger key choice
+  in `PollItems`, a reviewed extension).
 - **Rate limits (honest version).** Friday cannot see GitHub's status code,
   `Retry-After` or `X-RateLimit-Remaining`: the server makes the HTTP call
   and returns an `isError` tool result whose text is all Friday gets. So:
   - new optional `ToolPolicy.classify_error: Callable[[CallResult], str]`
     (reads only; its answer must be in `{"rate_limited", "tool_error"}`,
     anything else is `tool_error`). GitHub's matches a closed, case-
-    insensitive pattern list on the error text in memory (`rate limit`,
-    `secondary rate`, `abuse detection`, `429`) → `rate_limited`. The text
+    insensitive pattern list on the error text in memory (`rate limit
+    exceeded`, `secondary rate limit`, `abuse detection mechanism`) →
+    `rate_limited`; no bare `429` pattern (it would match an issue number or
+    any other digits in an error text). The text
     is never stored, logged or returned. A misclassification fails safe
     either way (a failure count or a longer wait).
-  - `flows.polling._read` keeps `rate_limited` distinct: new failure
-    outcome **`poll_rate_limited`**; `run_due_polls` (which already reads the
-    state for the failure backoff) gives a flow whose last outcome is
-    `poll_rate_limited` `next_run_at = last_polled_at +
-    FLOWS_POLL_RATE_LIMIT_BACKOFF_MINUTES` (60; GitHub's primary window is
-    one hour) and dispatches nothing before it. This applies to every
-    pollable read whose connector reports `rate_limited` (the HTTP bridges'
-    429 included) — a small, safer change for Phase 20's sources too.
+  - `flows.polling._read` keeps `rate_limited` distinct: new outcome
+    **`poll_rate_limited`**, in a new `DEFERRED_OUTCOMES` set — **not** a
+    failure outcome: it does not increment `failures` and so never feeds the
+    `FLOWS_POLL_FAILURE_BACKOFF` doubling (a provider asking us to wait is
+    not a broken source), nor does it reset `failures`. `run_due_polls`
+    (`polling.py:179`, which already reads the state per due flow) also
+    reads `last_outcome` and `last_polled_at`: when the last outcome is
+    `poll_rate_limited`, the claim sets `next_run_at = max(next_poll(...),
+    last_polled_at + FLOWS_POLL_RATE_LIMIT_BACKOFF_MINUTES)` (60; GitHub's
+    primary window is one hour) and dispatches nothing if that is in the
+    future. A **stale** `poll_rate_limited` (last poll more than 60 min ago)
+    therefore polls normally on the next claim — it never re-claims every
+    tick and never waits twice. The claim stays the only writer of
+    `next_run_at` besides `sync_trigger` (the structural writer test is
+    unchanged). This applies to every pollable read whose connector reports
+    `rate_limited` (the HTTP bridges' 429 included) — a small, safer change
+    for Phase 20's sources too; preflight `flows_polls` WARNs on it.
+  - `extract_items`: a result with **no reduced structure that was not
+    truncated** now ends `poll_shape` instead of `poll_truncated`
+    (`polling.py:305`–`:306`). This changes Phase 20 sources too (a bridge
+    that returned no structure was reported as truncated, misleading the
+    owner into lowering `limit`); the Phase 20 test that pins the old code
+    (`flows/tests/test_poll_triggers.py:335`) is updated in branch 3, and
+    the runbook's outcome list says so.
   - In a flow **step**, `rate_limited` stays non-retryable and keeps ending
     `read_refused` (ADR-024 decision 1: a provider that asked us to stop is
     not asked again in the same run). The orchestration idea "403/429 →
@@ -657,22 +870,28 @@ uv run lint-imports`.
 - New settings in `.env.example` with safe defaults:
   `FLOWS_SUBFLOW_STEPS_MAX` (5), `FLOWS_SUBFLOW_INPUT_MAX_BYTES` (8 192),
   `FLOWS_SUBFLOW_OUTPUT_MAX_BYTES` (8 192),
-  `FLOWS_POLL_RATE_LIMIT_BACKOFF_MINUTES` (60). No secret, no new key, no
-  new env var for GitHub.
+  `FLOWS_POLL_RATE_LIMIT_BACKOFF_MINUTES` (60), `FLOWS_POLL_CREATED_SKEW_S`
+  (300). No secret, no new key, no new env var for GitHub.
 - **No new LLM purpose, prompt or budget.** A child's `llm` steps use
   `flows.llm`, each call its own `ModelUsage` row (CLAUDE.md rule 3).
 - New audit actions: `flow.subflow_started`; changed: `flow.run_requested`
   (`parent_run`), `flow.run_finished` (`parent_run`). `connector.read`
   unchanged (the two new tools appear with their names; `outcome`
   `rate_limited` is new for GitHub).
-- Migrations: `flows` only — `FlowRun.parent_run`, `FlowRun.subflow`;
-  `TriggerKind` gains `subflow` (choices only). Reversible, data-free.
-  `connectors`: none (manifests are code).
+- Migrations: **one, in branch 1 only** (`flows`): `FlowRun.parent_run`,
+  `FlowRun.subflow`; `TriggerKind` gains `subflow` (choices only).
+  Reversible, data-free. Branch 3 adds **no** migration (the `created_at`
+  guard uses the existing `FlowPollState.baselined_at`; `PollItems` and
+  manifests are code), so the two parallel branches never race on a
+  migration number. `connectors`: none.
 
 ### D10 — Preflight rows and the owner probe
 - `flows_subflows` (branch 1): per approved caller — every `subflow` entry's
-  pin still resolves (else **FAIL**: "re-approve <id prefix>; its callee
-  changed", the run would refuse `allowlist_drift`); callee disabled →
+  pin still resolves **and, recursively, each callee's own
+  `verified_allowlist` passes** (D4 "Drift is transitive"; else **FAIL**:
+  "re-approve <id prefix>; a callee or a callee's tool changed", naming the
+  deepest drifted flow — the run would refuse `allowlist_drift`); a caller
+  whose call tree would now be refused `loop_shape` → FAIL; callee disabled →
   WARN; the static graph of approved versions is acyclic and within depth
   (else FAIL); waiting parents whose child has been terminal for > 5 min →
   WARN ("resume lost; the tick re-dispatches"). PASS "no subflow" when
@@ -732,19 +951,31 @@ uv run lint-imports`.
   check (fail closed). (5) A public repo can be spammed with issues: each
   poll still starts one run with ≤ 20 items, but every such run costs
   `flows.llm` budget if the flow summarises them (the budget's own caps
-  hold). (6) The Phase 20 cross-flow card-sweep loop (ADR-024 residual
-  risk) is unchanged; subflows do not create a new loop shape because a
-  child never enqueues trigger rows.
+  hold). (6) Subflows **would** have added a loop shape — a caller watching
+  expired cards calling a callee that makes cards — which is closed by
+  `loop_shape` following the call graph and `self_card` following the
+  `parent_run` chain (D3); a child itself enqueues no trigger rows. The
+  Phase 20 cross-flow card-sweep loop between two **independent** flows
+  (ADR-024 residual risk) is unchanged, and a callee with an `approval` step
+  can now sit on either side of it (still bounded by the same per-flow
+  hourly/daily caps and the card TTL). (7) Overflow: more than `perPage` new
+  GitHub items between two polls are partly never seen (D7 "What fires").
 
 ## Branches (each reviewed by an independent Sonnet reviewer, APPROVE before merge into `integ/phase-13`)
 
 **Order and parallelism.** Branches 1 and 3 touch disjoint code (1:
-`backend/flows/` except `polling.py`; 3: `backend/connectors/`,
-`flows/polling.py`, `deploy/docker/compose.yml`, `docs/mcp/`) and can be
-built **in parallel** in separate worktrees, each with its own
-`DJANGO_TEST_DATABASE_NAME`. Their only shared files are
-`config/settings/base.py`, `.env.example` and `ops/preflight.py`, in
-separate sections; whichever merges second rebases (no semantic overlap).
+`backend/flows/` except `polling.py`, the only migration; 3:
+`backend/connectors/`, `backend/tools/registry.py` (`PollItems.
+created_field`), `flows/polling.py`, `flows/approval.py`'s
+`spec_fingerprint` poll material only, `deploy/docker/compose.yml`,
+`docs/mcp/`) and can be built **in parallel** in separate worktrees, each
+with its own `DJANGO_TEST_DATABASE_NAME`. Their shared files, each touched
+in separate sections: `config/settings/base.py`, `.env.example`,
+`ops/preflight.py` and `docs/adr/ADR-025-subflows-and-github-polls.md`
+(each adds its own "As landed" notes) — plus `flows/approval.py`, where
+branch 1 edits `effect_allowlist`/`drifted` and branch 3 only the `poll`
+branch of `spec_fingerprint`. Whichever merges second rebases (no semantic
+overlap).
 Branch 2 is frontend-only and starts after branch 1's API is merged (it may
 be drafted against the API contract in D6 with mocked fetches, but merges
 after 1). Branch 4 is last.
@@ -752,16 +983,22 @@ after 1). Branch 4 is last.
 ### 1. `feat/p21-subflow-steps` — D2–D6 backend, D8, preflight `flows_subflows`
 Scope: `subflow` trigger in `schedule.trigger_problems` and step in
 `schema` (keys, top-level rule, literal `flow`, step cap); new
-`flows/subflows.py` (`subflow_problems`, `call_graph`, `start_child`,
-`on_child_terminal`, `redispatch_if_child_done`, resume helper);
-`FlowRun.parent_run` / `subflow` + migration; `TriggerKind.SUBFLOW`;
-`engine.step_subflow`, `WaitingOnChild`, child budget initialisation,
-`_execute_run` resume branch keyed by `subflow_step`/`child_run`;
-`triggers.run_terminal` hook and the `enqueue_for_terminal` early return for
-child runs; `failed_input.subflow_error_code`; `services` (cancel cascade,
-`start_unattended_run` refuses `subflow`, `_resume_decided` sweep);
-`tasks.resume_parent`; `approval.effect_allowlist(…, workspace_id=)`,
-`drifted` over `subflow` entries; `preview_version.subflows`; the D6 API
+`flows/subflows.py` (`subflow_problems`, `call_graph`, `tree_uses_kind`,
+`start_child`, `dispatch_after`, `sweep`, `redispatch_if_child_done`,
+resume helper); `FlowRun.parent_run` / `subflow` + **the phase's only
+migration**; `TriggerKind.SUBFLOW`; `engine.step_subflow`,
+`WaitingOnChild`, child budget initialisation, `result`/`budget_out` in the
+terminal `UPDATE`, `_execute_run` resume branch keyed by
+`subflow_step`/`child_run`; the `enqueue_for_terminal` early return for
+child runs (no publishing hook in `run_terminal`); `loop_shape` over the
+call graph and `_is_self_card` over the `parent_run` chain;
+`failed_input.subflow_error_code` (carried up); `services` (cancel cascade
+parent-first, `start_unattended_run` refuses `subflow`, `_resume_decided`
+ordered by age, the graph advisory lock in `create_version` /
+`approve_version`); `tasks.resume_parent` and `dispatch_after` in
+`execute_run` / `resume_run` / `resume_parent`, `subflows.sweep` in the
+tick; `approval.effect_allowlist(…, workspace_id=)`, transitive `drifted`
+over `subflow` entries; `preview_version.subflows`; the D6 API
 fields and `GET /api/v1/flows/subflow-targets`; D8; settings; preflight
 `flows_subflows`; `docs/runbooks/flows.md` gets a §2e "Subflows" section;
 ADR-025 decisions 1–3 "As landed".
@@ -777,8 +1014,10 @@ Acceptance (each a test):
   `subflow_too_deep`; `subflow_not_callable` and `subflow_input_mismatch`
   block approval but not the save.
 - Pinning: approving a caller stores a `subflow` entry with the callee's
-  `sha256:allowlist_hash`; re-approving the callee makes the caller's next
-  start `allowlist_drift`; disabling the callee makes the step fail
+  `sha256:allowlist_hash`; approving a callee version with a **changed
+  definition** makes the caller's next start `allowlist_drift` (an
+  identical re-approval does not — pinned); a read-tool spec change under a
+  grandchild drifts the root (transitive); disabling the callee makes the step fail
   `subflow_unavailable` without drift; the review hash changes when the
   callee is re-approved between review and approve (`conflict`).
 - Context: inside an unattended parent, `start_child` is allowed only for
@@ -820,7 +1059,29 @@ Acceptance (each a test):
 - API: permission matrix (below) for `subflow-targets`, the flow detail
   fields and the run detail fields; another workspace's run or flow → 404.
 - D8: the constant-query test; warning codes unchanged.
-- `flows_subflows` rows: PASS/WARN/FAIL fixtures for each case above.
+- Publish guard: the full tree runs with `proactive`'s publish/prerun guard
+  connected and zero `celery_dispatch` denials; a publish from inside the
+  context is denied (pinned); a `queued` child whose publish was lost is
+  published by the tick's sweep; a terminal child whose `resume_parent`
+  publish was lost is resumed by the sweep.
+- Wait-path holes: a waiting parent whose child row is gone ends
+  `subflow_failed` via the sweep; with 60 waiting runs the sweep handles the
+  oldest 50 first; a child reaped `timeout` (no `budget_out`) resumes its
+  parent without error; cancel order (parent first) leaves no resumed
+  parent; a callee re-approved with a changed definition while its child
+  waits on a card → child `failed`/`not_approved`, parent
+  `failed`/`allowlist_drift` with the step row `subflow_failed`/
+  `subflow_error_code=not_approved`, exactly one root error row for an
+  unattended root and none for a manual root; a parent disabled while
+  waiting ends `failed`/`flow_disabled` and its child still completes.
+- Loop shape and `self_card` through callees (D3), and the concurrent
+  approval race (D3) on real Postgres.
+- Input/output: an omitted declared input is `null` in the child; an
+  `output` pointing at a `read` step returns its data to the parent as
+  derived data (an `approval` step in the parent cannot use it in a
+  destination field: `unpinned_destination`).
+- `flows_subflows` rows: PASS/WARN/FAIL fixtures for each case above,
+  including transitive drift and a now-refused loop shape.
 
 ### 2. `feat/p21-subflow-ui` — D6 UI (frontend only)
 Scope: `frontend/src/lib/api/flows.ts` types and calls
@@ -850,9 +1111,12 @@ Scope: `ToolPolicy.reduce` and `ToolPolicy.classify_error` (fields,
 `list_pull_requests`, `GithubIssuesArgs`, `GithubPullRequestsArgs`, the two
 `ToolPolicy`s with `poll_items`, `version = 2`); `deploy/docker/compose.yml`
 `--tools=`/`BRIDGE_ALLOWED_TOOLS`; the fake server (`fakes.py`) serving the
-two tools with recorded fixtures; `flows/polling.py` (`rate_limited` →
-`poll_rate_limited`; the claim's rate-limit deferral; `extract_items`: no
-structure and not truncated → `poll_shape`); settings; preflight
+two tools with recorded fixtures; `tools.registry.PollItems.created_field`
+(+ its `spec_fingerprint` material only when set); `flows/polling.py`
+(`rate_limited` → `poll_rate_limited` in `DEFERRED_OUTCOMES`; the claim's
+`max(...)` deferral; the `created_field` skew guard; `extract_items`: no
+structure and not truncated → `poll_shape`, with the Phase 20 test at
+`flows/tests/test_poll_triggers.py:335` updated); settings; preflight
 `connectors_github_polls`, the `flows_polls` WARN and `--github-probe`;
 `docs/mcp/github.md`, `docs/mcp/allowlist.md`,
 `docs/runbooks/connectors-catalogue.md`; ADR-025 decisions 4–5 "As landed".
@@ -874,14 +1138,30 @@ Acceptance (each a test; fake server and `httpx.MockTransport` only):
 - Flow read: over the `flow` channel `structured` is the reduced object;
   `steps.<id>.data.items` is addressable by templates; over web the text is
   the reduced JSON (no raw server text).
+- Ordering: `SERVER_SCHEMAS` for both tools contain the ordering
+  properties, and every call the fake records carries `orderBy=CREATED_AT,
+  direction=DESC` (issues) / `sort=created, direction=desc` (PRs); the
+  ordering test, run over a schema fixture without those properties,
+  fails (so a pin update that loses them cannot keep `poll_items`).
 - Poll: baseline → no run; one new issue number → one run with only that
   item; an edited/relabelled/closed issue (same number, new `updated_at`)
   → no run; a new PR on `github_pull_requests` → one run; an unregistered
   repo → `read_refused` before any server call (the fake records none).
+- **Window slide:** baseline sees issues 30..11 (perPage 20, open); issue
+  30 is closed and issue 10 (created before the baseline) slides into the
+  window → no run, 10 is marked seen; issue 31 (created after) → one run
+  with 31 only. **Overflow:** 25 new issues between two polls → one run
+  with the newest 20 (in `FLOWS_POLL_MAX_ITEMS`), the other 5 never fire
+  (pinned as the documented behaviour). Phase 20 sources (no
+  `created_field`) keep their old behaviour (pinned).
 - Rate limits: an `isError` result with GitHub's rate-limit text →
-  `ReadToolError("rate_limited")` → poll outcome `poll_rate_limited` → the
-  next claim before 60 min dispatches nothing and sets `next_run_at =
-  last_polled_at + 60 min`; any other error text → `tool_error`; a flow
+  `ReadToolError("rate_limited")` → poll outcome `poll_rate_limited`
+  (`failures` unchanged) → the next claim before 60 min dispatches nothing
+  and sets `next_run_at = last_polled_at + 60 min`; a stale
+  `poll_rate_limited` (last poll 2 h ago) polls on the next claim and is
+  not re-claimed every tick; an error text that merely contains `429`
+  (e.g. "issue #429 not found") is `tool_error`; any other error text →
+  `tool_error`; a flow
   `read` step getting `rate_limited` ends `read_refused` and is **not**
   retried even with a `retry` policy; an HTTP-bridge 429 (e.g. Hacker News
   fake) now also ends `poll_rate_limited`.
@@ -947,9 +1227,10 @@ every doc link resolves; full gate green.
    permissions; replace the value in `deploy/docker/.env`, rebuild/restart
    the `github-mcp` sidecar (the new `--tools` list ships with branch 3).
 2. **Pin check:** on `/connectors`, re-check the GitHub binding; if
-   `github_issues` or `github_pull_requests` is `mismatch`, record the live
-   `tools/list` schema in a reviewed commit (Phase 5 "Pin provenance") —
-   until then the tools stay disabled (fail closed).
+   `github_issues` or `github_pull_requests` is `mismatch` (expected, D7),
+   hand the live `tools/list` schema to a reviewed commit that records it
+   and bumps the manifest to version 3 (Phase 5 "Pin provenance") — until
+   then the tools stay disabled (fail closed).
 3. **Optional live probe:** `FRIDAY_OWNER_PROBE=1 docker compose exec web
    uv run python manage.py preflight --github-probe` (answers `yes` on the
    TTY): one `perPage=1` issue read.
@@ -984,5 +1265,11 @@ re-approving a callee; zero cards decided by anything but the owner; at
 least one GitHub poll flow started a run on a new issue or pull request;
 `poll_rate_limited` at most occasionally (`flows_polls`); zero issue or PR
 text in a notice, an audit row or a log line; `flows_subflows` and
-`connectors_github_polls` PASS in `make preflight`. The PAT change, the pin
-check and the probe remain the owner's steps.
+`connectors_github_polls` PASS in `make preflight`. **Expected follow-up:**
+the reconstructed `list_issues` / `list_pull_requests` schemas will very
+likely differ from the live v1.12.2 server, so after the owner's first pin
+check branch 3 is followed by a second reviewed commit that records the
+live schemas, adjusts the serializers/reducer fixtures and bumps
+`MANIFEST.version` to **3** (a `mismatch` is sticky per manifest version);
+GitHub polls count toward this go/no-go only from that commit on. The PAT
+change, the pin check and the probe remain the owner's steps.

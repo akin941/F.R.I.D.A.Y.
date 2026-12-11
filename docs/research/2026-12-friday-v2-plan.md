@@ -555,8 +555,9 @@ on the audit view.
   parent waiting on it like on a card -- no approval inheritance, one depth
   cap of 3 shared with event links, shared step/output/time budgets, the
   error flow fired once for the root; GitHub `list_issues` /
-  `list_pull_requests` as pollable reads over the existing MCP sidecar (new
-  items only, keyed by number, titles and metadata only, a Friday-owned
+  `list_pull_requests` as pollable reads over the existing MCP sidecar (items
+  newly visible in the newest-20 window, keyed by number, a created-at guard
+  against window slides, titles and metadata only, a Friday-owned
   reducer, `poll_rate_limited` with a one-hour backoff, the PAT gaining
   `issues: read` and staying in the sidecar); the flow list's error-flow
   warning in one query. ADR-025 (Proposed) amends ADR-019, ADR-024 and

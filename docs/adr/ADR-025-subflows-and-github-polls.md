@@ -3,7 +3,8 @@
 ## Status
 Proposed 2026-12-11 — written with the Phase 21 brief
 (`docs/prompts/phase-21-subflows-github/brief.md`) and committed with it on
-`docs/p21-brief`. Each implementing branch adds an "As landed" note to the
+`docs/p21-brief`; revised the same day after the brief's independent
+review (REVISE). Each implementing branch adds an "As landed" note to the
 decision it implements. Becomes Accepted on the owner's review after the
 Phase 21 closeout. **Amends ADR-019** decision 6 (the subflow rule made
 concrete; one exception to "a run cannot start a run"), **ADR-024**
@@ -40,8 +41,15 @@ it carries, never which effects any run has.**
    inside its **own** `flowrun:<child>` unattended context. When the child
    ends, the parent resumes at its next top-level step with the child's
    bounded, scrubbed output (`{"run_id", "status", "output",
-   "output_truncated"}`), which is untrusted, derived data. No nested resume
-   position exists: each run keeps its own top-level one.
+   "output_truncated"}`), which is untrusted, derived data (also when the
+   callee's `output` is a `read` step); a declared input the caller omits
+   is `null`. No nested resume position exists: each run keeps its own
+   top-level one. **No task is published from inside a run:** the Celery
+   publish guard denies every task outside `PROACTIVE_UNATTENDED_TASKS`
+   while a context is open, and that list is not widened. Creating the
+   child only writes rows; the child's `execute_run` and the parent's
+   `resume_parent` are published by the flows task after the engine has
+   left its context, with the tick's sweep as the backstop.
 2. **Pin, review, drift — but never fold into the context.** Approving a
    caller stores, per callee, an allowlist entry `subflow:<callee id>` whose
    fingerprint is the callee's approved version sha256 and its stored
@@ -49,9 +57,14 @@ it carries, never which effects any run has.**
    `("subflow", <callee id>)`; the callee's reads, purposes and cards stay in
    the child's context. The version review shows the callee trees' effects
    (folded for the owner's eyes), and the echoed allowlist hash covers the
-   pins. A re-approved, retired, trashed or purged callee — or a callee whose
-   own allowlist changed — drifts every approved caller (`allowlist_drift`,
-   fail closed) until the owner re-approves it; re-approval is bottom-up.
+   pins. A callee approved with a different definition or allowlist, or
+   retired, trashed or purged, drifts every approved caller
+   (`allowlist_drift`, fail closed) until the owner re-approves it;
+   re-approval is bottom-up. The pin is content-addressed: re-approving a
+   byte-identical callee is not drift. Drift is **transitive**: the
+   caller's drift check also verifies each callee's own allowlist
+   recursively, so a changed read-tool spec or a re-approved grandchild
+   drifts every ancestor.
    **No approval is inherited:** a caller's approval approves nothing in a
    callee (whose version the owner approved separately) and a callee's
    `approval` steps create their own cards, decided on the web like any
@@ -61,8 +74,12 @@ it carries, never which effects any run has.**
 3. **One depth, shared budgets, one error flow.** A child's depth is its
    parent's + 1 and the existing cap of 3 (ADR-024 decision 2) bounds event
    and subflow links together; cycles and over-deep chains are refused at
-   save and approval over the graph of approved versions, and refused again
-   at run time by walking the parent chain. A call tree shares the parent's
+   save and approval over the graph of approved versions (under a
+   per-workspace advisory lock, so two concurrent approvals cannot each
+   close half a cycle), and refused again at run time by walking the parent
+   chain. The Phase 20 `loop_shape` rule follows the call graph (a flow
+   watching expired cards may not call a callee tree that makes cards), and
+   the drain's `self_card` drop follows a card's run up the parent chain. A call tree shares the parent's
    executed-step, stored-output and retry-sleep budgets, and the child's
    first segment gets only the parent's remaining wall time (later segments,
    after a card or a return, get a fresh one, as every resume does). A child
@@ -70,8 +87,11 @@ it carries, never which effects any run has.**
    trigger rows and no error row; its failure fails the parent's step
    (`subflow_failed`), its cancellation (including a rejected or expired
    card inside it) cancels the parent (`subflow_cancelled`), and only the
-   root fires its error flow, once. The `subflow` step is never retried.
-   Cancelling a parent cancels its child and withdraws the child's card.
+   root fires its error flow, once, with the deepest child's code carried up
+   level by level. A child's `step_count` is cumulative over the tree (the
+   counter is shared). The `subflow` step is never retried. Cancelling a
+   parent cancels the parent first, then its child, and withdraws the
+   child's card.
 4. **MCP reads may declare a Friday-owned reducer and error classifier
    (amends ADR-010 decision 4).** A sync read of an MCP manifest may
    declare `reduce(result) -> structure | None`: applied in the read
@@ -80,21 +100,30 @@ it carries, never which effects any run has.**
    a log for that tool. Any read may declare `classify_error(result)`,
    which maps an `isError` result to `rate_limited` or `tool_error` only
    (server text is inspected in memory, never stored). A poll whose read is
-   `rate_limited` ends `poll_rate_limited` and is not polled again for
-   `FLOWS_POLL_RATE_LIMIT_BACKOFF_MINUTES` (60). In a flow step a
-   rate limit stays a non-retried refusal (ADR-024 decision 1 unchanged).
+   `rate_limited` ends `poll_rate_limited` — not a failure (no failure
+   count, no doubling) — and is not polled again until
+   `last_polled_at + FLOWS_POLL_RATE_LIMIT_BACKOFF_MINUTES` (60); a stale
+   one polls normally. In a flow step a rate limit stays a non-retried
+   refusal (ADR-024 decision 1 unchanged).
 5. **GitHub issues and pull requests are poll sources over the existing MCP
    connector.** Two new reads, `github_issues` (`list_issues`) and
    `github_pull_requests` (`list_pull_requests`), are added to the server's
    `--tools`, the bridge's `BRIDGE_ALLOWED_TOOLS` and the manifest (version
-   2) with reconstructed schema pins that the owner's first pin check
-   confirms or disables (fail closed). Both are `flow_read` and pollable
-   (`items`, key `number`, at most 20). Their reducer keeps only number,
+   2) with reconstructed schema pins (GraphQL `list_issues`, REST
+   `list_pull_requests`) that the owner's first pin check confirms or
+   disables (fail closed; a mismatch is sticky per manifest version, so the
+   expected follow-up commit recording the live schemas bumps the manifest
+   to version 3). Both are `flow_read` and pollable (`items`, key `number`,
+   at most 20) only because Friday always requests newest-created-first
+   order; a tool whose schema cannot express that is not pollable. Their reducer keeps only number,
    cleaned title, state, author login, a few labels, timestamps, comment
    count and (for PRs) draft/base/head — **no body, no URL**; the result
-   always fits the connector's text cap, so a poll is never truncated. Only
-   **new** items fire (a number already seen never fires again, whatever is
-   edited). The repository allowlist is the workspace's registered
+   always fits the connector's text cap, so a poll is never truncated. An
+   item fires when it **first becomes visible in the newest-N window** and
+   its number is unseen; a seen number never fires again, whatever is
+   edited. An unseen item created before the baseline (minus a 300 s skew)
+   that slides into the window is marked seen without firing; more than N
+   arrivals between two polls are partly never seen (documented). The repository allowlist is the workspace's registered
    `HarnessRepo`s (the existing scope check, before any network call); the
    arguments are literal. The PAT stays in the sidecar (now with
    `issues: read`); Friday gains no secret, no native client and no
@@ -108,7 +137,8 @@ it carries, never which effects any run has.**
   probe `--github-probe`; new `ToolPolicy` hooks `reduce` and
   `classify_error`; two GitHub reads; settings `FLOWS_SUBFLOW_STEPS_MAX`,
   `FLOWS_SUBFLOW_INPUT_MAX_BYTES`, `FLOWS_SUBFLOW_OUTPUT_MAX_BYTES`,
-  `FLOWS_POLL_RATE_LIMIT_BACKOFF_MINUTES`. No new app, import edge,
+  `FLOWS_POLL_RATE_LIMIT_BACKOFF_MINUTES`, `FLOWS_POLL_CREATED_SKEW_S`;
+  `PollItems.created_field`. No new app, import edge,
   dependency, listener, secret or LLM purpose.
 - Threat model (summary). Attacker-controlled data — an issue or PR title on
   a public repository, a webhook body or connector item mapped into a
@@ -128,6 +158,9 @@ it carries, never which effects any run has.**
   (bounded by the pending-card caps); the rate-limit classifier is a text
   heuristic (fails safe both ways); the GitHub schemas are reconstructions
   until the owner's pin check; a spammed public repository still costs one
-  run per poll and whatever model budget the flow spends on it; the
-  ADR-024 card-sweep loop is unchanged (children never enqueue trigger
-  rows, so subflows add no loop shape).
+  run per poll and whatever model budget the flow spends on it, and a burst
+  beyond the window is partly missed; the loop a subflow would add (a
+  caller watching expired cards calling a card-making callee) is refused by
+  the call-graph `loop_shape` and the parent-chain `self_card`, while the
+  ADR-024 card-sweep loop between independent flows is unchanged (and a
+  callee may now sit on either side of it, under the same caps).
