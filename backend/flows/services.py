@@ -510,6 +510,8 @@ def record_finished(run):
             "error_code": run.error_code,
             "executed_steps": run.step_count,
             "recorded_steps": run.steps.count(),
+            # Phase 20 D2: retry attempts (step rows past a first try).
+            "retries": run.steps.filter(attempt__gt=1).count(),
         },
     )
 

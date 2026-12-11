@@ -26,7 +26,15 @@ MAX_DEFINITION_BYTES = 32 * 1024
 MAX_NOTIFY_CHARS = 500
 MAX_FOREACH_DEPTH = 2
 RESERVED_NAMES = templates.ROOTS
+# Phase 20 D2 (ADR-024 decision 1): an optional `retry` policy, only on the
+# step kinds that read or call a model -- never on a write or a card.
+RETRY_STEP_KINDS = frozenset({"read", "llm"})
+RETRY_KEYS = frozenset({"attempts", "backoff_seconds"})
+RETRY_ATTEMPTS = (2, 3)
+RETRY_BACKOFF_SECONDS = (1, 30)
 
+# `retry` is accepted as a key on every kind so that a misplaced policy is
+# reported as `retry_not_allowed` rather than `unknown_keys`.
 _STEP_KEYS = {
     "read": {"id", "kind", "when", "tool", "args"},
     "transform": {"id", "kind", "when", "set"},
@@ -94,7 +102,7 @@ class _Checker:
         if kind not in STEP_KINDS:
             self.problem(f"{path}.kind", "unknown_kind")
             return
-        unknown = set(step) - _STEP_KEYS[kind]
+        unknown = set(step) - _STEP_KEYS[kind] - {"retry"}
         if unknown:
             self.problem(path, "unknown_keys")
         step_id = step.get("id")
@@ -106,7 +114,30 @@ class _Checker:
             self.ids.add(step_id)
         if "when" in step:
             self.condition(f"{path}.when", step["when"], roots)
+        if "retry" in step:
+            self.retry(f"{path}.retry", step["retry"], kind)
         getattr(self, f"kind_{kind}")(path, step, roots, depth)
+
+    def retry(self, path, retry, kind):
+        """`{"attempts": 2..3, "backoff_seconds": 1..30}`; `attempts` is the
+        total number of tries. Allowed on `read` and `llm` steps only."""
+        if kind not in RETRY_STEP_KINDS:
+            self.problem(path, "retry_not_allowed")
+            return
+        if not isinstance(retry, dict):
+            self.problem(path, "not_an_object")
+            return
+        if set(retry) - RETRY_KEYS:
+            self.problem(path, "unknown_keys")
+        for key, (low, high) in (
+            ("attempts", RETRY_ATTEMPTS),
+            ("backoff_seconds", RETRY_BACKOFF_SECONDS),
+        ):
+            value = retry.get(key)
+            if value is None:
+                self.problem(f"{path}.{key}", "required")
+            elif not isinstance(value, int) or isinstance(value, bool) or not low <= value <= high:
+                self.problem(f"{path}.{key}", "out_of_range")
 
     def kind_read(self, path, step, roots, depth):
         if step.get("tool") not in self.read_tools:

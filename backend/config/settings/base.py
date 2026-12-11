@@ -1784,6 +1784,10 @@ FLOWS_RUN_RETENTION_DAYS = env.int("FLOWS_RUN_RETENTION_DAYS", default=30)
 FLOWS_WEBHOOK_MAX_BYTES = env.int("FLOWS_WEBHOOK_MAX_BYTES", default=65536)
 FLOWS_WEBHOOK_REPLAY_SECONDS = env.int("FLOWS_WEBHOOK_REPLAY_SECONDS", default=300)
 FLOWS_WEBHOOK_PER_MINUTE = env.int("FLOWS_WEBHOOK_PER_MINUTE", default=30)
+# Phase 20 D2 (ADR-024 decision 1): step retries (reads and model calls
+# only) -- the longest single backoff and the total backoff of one run.
+FLOWS_RETRY_MAX_DELAY_S = env.int("FLOWS_RETRY_MAX_DELAY_S", default=30)
+FLOWS_RETRY_MAX_TOTAL_S = env.int("FLOWS_RETRY_MAX_TOTAL_S", default=60)
 # The Fernet key (urlsafe base64, 32 bytes) that encrypts stored credentials
 # such as flow webhook secrets. Never in the database; back it up with the
 # age key. Empty = webhook secrets cannot be created.
