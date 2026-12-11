@@ -172,6 +172,24 @@ it carries, never which effects any run has.**
    `--github-probe` row `github_probe` (joins the existing
    `FRIDAY_OWNER_PROBE` prompt; not a model call, so it also runs with
    `--no-model-calls`). No migration.
+   Review follow-ups (same branch): the classifier also matches GraphQL's
+   primary-limit text ("rate limit already exceeded") and its error type
+   `RATE_LIMITED` (a whole, case-sensitive token). Only a limit the
+   *provider* answered defers a poll for 60 minutes: `ConnectorError` /
+   `ReadToolError` carry `upstream` (set for a classified rate-limit text
+   and an HTTP 429 in the HTTP, web-search and web-fetch bridges), and
+   `flows.polling._read` maps only `rate_limited` + `upstream` to
+   `poll_rate_limited`. Friday's own local limiters
+   (`CONNECTOR_HTTP_PER_MINUTE`, the web search/fetch hourly caps, a cache
+   outage) keep the Phase 20 outcome `read_refused` (a failure, normal
+   interval and doubling) -- the brief mandates the deferral for the
+   provider's limits ("the HTTP bridges' 429 included"), not for
+   Friday's own short windows, where an hour's wait would be out of
+   proportion. A rate-limited *first* poll (no state yet) creates an
+   unbaselined `FlowPollState` (`source_sha256=""`, nothing seen,
+   `baselined_at` null) recording only the deferral, so the claim defers
+   it too; the next good read baselines it. Preflight `flows_polls`
+   measures a stale rate limit's lateness from `last_polled_at` again.
 
 ## Consequences
 - New `flows` fields (`FlowRun.parent_run`, `FlowRun.subflow`), trigger kind

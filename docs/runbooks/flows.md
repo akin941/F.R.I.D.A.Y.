@@ -221,7 +221,9 @@ may watch `approvals.decided` only with `decision=approved` or
   interval doubles each time, up to 24 h, until a poll succeeds; preflight
   warns from `FLOWS_POLL_FAILURE_WARN` (3). Since Phase 21 a read the
   provider rate-limited (GitHub's rate-limit text, an HTTP connector's 429)
-  ends `poll_rate_limited`: it neither counts as a failure nor resets the
+  ends `poll_rate_limited` (also on a first poll, which then records an
+  unbaselined state); Friday's own per-minute/per-hour connector limiter
+  still ends `read_refused`. `poll_rate_limited` neither counts as a failure nor resets the
   count, and the next poll waits until `last_polled_at +
   FLOWS_POLL_RATE_LIMIT_BACKOFF_MINUTES` (60) — claimed once then, never
   every tick; preflight `flows_polls` warns with the next allowed time. A

@@ -183,6 +183,30 @@ def test_flows_polls_warns_on_a_rate_limited_poll_with_its_next_allowed_time(
     assert "not polled within" not in result.detail  # waiting is not "late"
 
 
+def test_flows_polls_measures_a_stale_rate_limit_from_the_real_last_poll(
+    gh, owner, workspace, settings
+):
+    """Once the next allowed poll has passed, lateness counts from
+    `last_polled_at` (65 min ago), not from `until` (5 min ago, within
+    2 x the 5-minute interval, which would hide a stuck beat)."""
+    settings.FLOWS_POLL_RATE_LIMIT_BACKOFF_MINUTES = 60
+    flow = approved_poll(owner, workspace)
+    polled = timezone.now() - timedelta(minutes=65)
+    FlowPollState.objects.create(
+        workspace=workspace,
+        flow=flow,
+        source_sha256="0" * 64,
+        seen=[],
+        baselined_at=polled,
+        last_polled_at=polled,
+        last_outcome="poll_rate_limited",
+    )
+    result = {r.name: r for r in preflight.check_flows()}["flows_polls"]
+    assert result.status == WARN, result.detail
+    assert "rate-limited" in result.detail
+    assert "not polled within" in result.detail
+
+
 # --- --github-probe ---------------------------------------------------------------
 
 

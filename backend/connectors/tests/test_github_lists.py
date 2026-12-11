@@ -470,6 +470,13 @@ def test_a_reducer_failure_is_a_tool_error():
         ("API rate limit exceeded for user ID 1.", "rate_limited"),
         ("You have exceeded a SECONDARY RATE LIMIT. Please wait.", "rate_limited"),
         ("You have triggered an abuse detection mechanism.", "rate_limited"),
+        # GraphQL's primary limit (`list_issues` is GraphQL) and its error type.
+        ("API rate limit already exceeded for user ID 1.", "rate_limited"),
+        ('{"errors": [{"type": "RATE_LIMITED", "message": "x"}]}', "rate_limited"),
+        ("RATE_LIMITED", "rate_limited"),
+        # Only the whole token, as GitHub sends it.
+        ("NOT_RATE_LIMITED_YET", "tool_error"),
+        ("rate_limited", "tool_error"),
         ("issue #429 not found", "tool_error"),
         ("HTTP 429", "tool_error"),
         ("Bad credentials", "tool_error"),
@@ -484,6 +491,8 @@ def test_the_error_classifier(text, code):
     ("text", "code"),
     [
         ("API rate limit exceeded for user ID 1. BODY-CANARY", "rate_limited"),
+        ("API rate limit already exceeded for user ID 1. BODY-CANARY", "rate_limited"),
+        ('{"type": "RATE_LIMITED", "message": "BODY-CANARY"}', "rate_limited"),
         ("issue #429 not found BODY-CANARY", "tool_error"),
     ],
 )
@@ -495,6 +504,8 @@ def test_a_list_read_error_is_classified_and_its_text_never_stored(
     with pytest.raises(ReadToolError) as exc:
         _read(workspace, owner, "github_issues", {"owner": "acme", "repo": "app"})
     assert exc.value.code == code
+    # Only the provider's own limit is `upstream` (it defers a poll).
+    assert exc.value.upstream is (code == "rate_limited")
     log = AuditLog.objects.filter(action="connector.read").latest("created_at")
     assert log.metadata["outcome"] == code and log.metadata["tool"] == "github_issues"
     assert "BODY-CANARY" not in json.dumps(log.metadata) and "BODY-CANARY" not in caplog.text

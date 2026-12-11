@@ -353,8 +353,16 @@ def test_an_undated_issue_never_fires_and_is_counted(owner, workspace, gh, commi
 # --- rate limits ----------------------------------------------------------------
 
 
+@pytest.mark.parametrize(
+    "text",
+    [
+        RATE_TEXT,
+        "API rate limit already exceeded for user ID 1. BODY-CANARY",
+        '{"errors": [{"type": "RATE_LIMITED", "message": "BODY-CANARY"}]}',
+    ],
+)
 def test_a_github_rate_limit_defers_the_poll_for_an_hour(
-    owner, workspace, gh, committed, monkeypatch, caplog
+    owner, workspace, gh, committed, monkeypatch, caplog, text
 ):
     from flows import tasks
 
@@ -362,7 +370,7 @@ def test_a_github_rate_limit_defers_the_poll_for_an_hour(
     flow = poll_flow(owner, workspace)
     with committed():
         assert polling.poll(flow.pk) == "baseline"
-    gh.list_error_text = RATE_TEXT
+    gh.list_error_text = text
     polled_at = timezone.now()
     with committed():
         assert polling.poll(flow.pk, now=polled_at) == "poll_rate_limited"
@@ -451,6 +459,17 @@ def test_an_http_bridge_429_also_ends_poll_rate_limited(
     with committed():
         assert polling.poll(flow.pk) == "poll_rate_limited"
     assert FlowPollState.objects.get(flow=flow).failures == 0
+    # Friday's own per-minute limiter is not the provider asking to wait:
+    # the Phase 20 outcome (`read_refused`, a failure), no hour-long wait.
+    settings.CONNECTOR_HTTP_PER_MINUTE = 0
+    answer["status"] = 200
+    cache.clear()
+    with committed():
+        assert polling.poll(flow.pk) == "read_refused"
+    state = FlowPollState.objects.get(flow=flow)
+    assert (state.last_outcome, state.failures) == ("read_refused", 1)
+    read = AuditLog.objects.filter(action="connector.read").latest("created_at")
+    assert read.metadata["outcome"] == "rate_limited"
 
 
 # --- flow reads -------------------------------------------------------------------

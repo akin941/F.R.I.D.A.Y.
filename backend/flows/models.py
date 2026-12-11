@@ -266,8 +266,10 @@ class FlowTriggerQueue(WorkspaceScopedModel, TimestampedModel):
 
 class FlowPollState(WorkspaceScopedModel, TimestampedModel):
     """Phase 20 D5 (ADR-024 decision 5): what a poll-triggered flow has
-    already seen. One row per flow, created only by a successful baseline;
-    a failed first poll leaves none. `seen` holds item-key **digests**
+    already seen. One row per flow, created by a successful baseline; a
+    failed first poll leaves none, except a rate-limited one (Phase 21 D7),
+    which leaves an unbaselined row (`source_sha256=""`, nothing seen) that
+    only records the deferral. `seen` holds item-key **digests**
     (`sha256(source_sha256 + key)[:32]`), oldest first, capped at
     `FLOWS_POLL_SEEN_MAX` -- never item content. `source_sha256` is the
     sha256 of the canonical `{tool, args}`: a change re-baselines. Read and

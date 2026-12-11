@@ -263,6 +263,7 @@ export const CODE_LABELS: Record<string, string> = {
   poll_busy: "Önceki yoklama sürüyordu",
   poll_truncated: "Sonuç çok uzundu; sınırı düşür",
   poll_shape: "Sonucun biçimi beklenen gibi değil",
+  poll_rate_limited: "Sağlayıcı istek sınırına ulaştı; yoklama bir saat sonra yeniden denenecek",
 };
 
 export function codeLabel(code: string): string {

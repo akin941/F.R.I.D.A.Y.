@@ -102,7 +102,7 @@ class ConnectorError(Exception):
         }
     )
 
-    def __init__(self, code, *, listing=None):
+    def __init__(self, code, *, listing=None, upstream=False):
         if code not in self.CODES:
             raise ValueError(f"unknown connector error code {code!r}")
         self.code = code
@@ -114,6 +114,10 @@ class ConnectorError(Exception):
         # server may have acted -- a write then ends `unknown_outcome`,
         # never `failed`, and is never re-sent (D6).
         self.sent = False
+        # Phase 21 D7: a `rate_limited` the upstream provider answered (an
+        # HTTP 429), as opposed to Friday's own per-minute/per-hour
+        # limiter. Only an upstream limit defers a poll for an hour.
+        self.upstream = bool(upstream)
         super().__init__(code)
 
 

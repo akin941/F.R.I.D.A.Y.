@@ -304,9 +304,13 @@ class ReadToolError(Exception):
     bilgisayar: MacBook mu, Masaüstü mü?") or a refusal naming the PC. Never
     server, node or model text."""
 
-    def __init__(self, code, *, reply=""):
+    def __init__(self, code, *, reply="", upstream=False):
         self.code = code
         self.reply = reply
+        # Phase 21 D7: a `rate_limited` the provider itself answered (a
+        # classified rate-limit text, an HTTP 429) -- never Friday's own
+        # local limiter. `flows.polling` defers only these.
+        self.upstream = bool(upstream)
         super().__init__(code)
 
 

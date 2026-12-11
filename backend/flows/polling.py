@@ -314,8 +314,10 @@ def _read(flow, spec, args):
                 code = getattr(exc, "code", None)
                 if code in _TRANSIENT_READ_CODES:
                     return None, "read_unavailable"
-                if code == "rate_limited":
-                    # Phase 21 D7: deferred, not a failure.
+                if code == "rate_limited" and getattr(exc, "upstream", False):
+                    # Phase 21 D7: the provider asked us to wait -- deferred,
+                    # not a failure. Friday's own local limiter keeps the
+                    # Phase 20 outcome (`read_refused`) below.
                     return None, POLL_RATE_LIMITED
                 return None, "read_refused"
             except UnattendedDenied:
@@ -471,8 +473,24 @@ def _finish(flow, state, now, outcome, *, tool="", run=None, items=0, skipped_un
     shape. Without a state (a failed first poll) the change is tracked by
     a cache key, once per flow, outcome and day. A deferred outcome
     (`poll_rate_limited`) neither counts as a failure nor resets the
-    count."""
-    if state is not None:
+    count.
+
+    A rate-limited *first* poll (no state yet) creates a state row that
+    only records the deferral (`source_sha256=""`, nothing seen, never
+    baselined), so `run_due_polls` defers it like any other; the next
+    successful read baselines it (its source differs)."""
+    if state is None and outcome == POLL_RATE_LIMITED:
+        state = FlowPollState.objects.create(
+            workspace=flow.workspace,
+            flow=flow,
+            source_sha256="",
+            seen=[],
+            baselined_at=None,
+            last_polled_at=now,
+            last_outcome=outcome,
+        )
+        changed = True
+    elif state is not None:
         changed = state.last_outcome != outcome
         state.last_polled_at = now
         state.last_outcome = outcome

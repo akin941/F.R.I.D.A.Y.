@@ -370,6 +370,8 @@ def test_an_item_with_an_empty_key_is_skipped(owner, workspace, feed):
     [
         (registry.ReadToolError("timeout"), "read_unavailable"),
         (registry.ReadToolError("transport_error"), "read_unavailable"),
+        # Friday's own limiter (not the provider's): unchanged since Phase 20.
+        (registry.ReadToolError("rate_limited"), "read_refused"),
         (registry.ReadToolError("not_configured"), "read_refused"),
         (RuntimeError("boom"), "read_failed"),
     ],

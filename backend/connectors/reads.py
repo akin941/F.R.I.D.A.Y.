@@ -269,9 +269,10 @@ def perform_read(manifest, policy, *, workspace, actor, args, channel, as_data=F
         except mcp_client.ConnectorError as exc:
             if exc.listing is not None:
                 record_listing(binding, manifest, exc.listing, only_tool=policy.name)
-            raise ReadToolError(exc.code) from None
+            raise ReadToolError(exc.code, upstream=exc.upstream) from None
         if result.is_error:
-            raise ReadToolError(classified_error(policy, result))
+            code = classified_error(policy, result)
+            raise ReadToolError(code, upstream=code == "rate_limited")
         if policy.reduce is not None and not as_data:
             result = reduced_result(policy, result)
         if policy.annotate is not None and result.structured is not None:

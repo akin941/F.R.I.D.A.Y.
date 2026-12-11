@@ -4992,11 +4992,14 @@ def _check_flows_polls(approved, now):
         failures = state.failures if state is not None else 0
         last = (state.last_polled_at if state is not None else None) or version.approved_at
         # Phase 21 D7: the provider asked us to wait (not a failure); the
-        # deferred claim is not "late" before its next allowed poll.
+        # deferred claim is not "late" before its next allowed poll. Once
+        # that time has passed, lateness is measured from the real last
+        # poll again.
         until = rate_limit_until(state.last_outcome, state.last_polled_at) if state else None
         if until is not None:
             limited.append(f"{_flow_label(flow)} (next allowed poll {until.isoformat()})")
-            last = until
+            if until > now:
+                last = until
         if last is not None and now - last > 2 * poll_interval(trigger, failures):
             late.append(_flow_label(flow) + ("" if state is not None else " (never baselined)"))
         if state is not None and failures >= settings.FLOWS_POLL_FAILURE_WARN:

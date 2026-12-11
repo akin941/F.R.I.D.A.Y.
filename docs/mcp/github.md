@@ -73,8 +73,10 @@ and its number is unseen; an unseen item created before the poll's baseline
 marked seen without firing. Their **error classifier**
 (`ToolPolicy.classify_error`, `connectors.github.classify_error`) maps an
 `isError` answer containing GitHub's own rate-limit texts ("rate limit
-exceeded", "secondary rate limit", "abuse detection mechanism",
-case-insensitive; never a bare `429`) to `rate_limited`, anything else to
+exceeded", GraphQL's "rate limit already exceeded", "secondary rate
+limit", "abuse detection mechanism", case-insensitive; or the GraphQL
+error type `RATE_LIMITED` as a whole token; never a bare `429`) to
+`rate_limited`, anything else to
 `tool_error`; the text is inspected in memory only — never stored, logged
 or returned. A rate-limited poll ends `poll_rate_limited` and waits
 `FLOWS_POLL_RATE_LIMIT_BACKOFF_MINUTES` (60). GitHub's HTTP status,

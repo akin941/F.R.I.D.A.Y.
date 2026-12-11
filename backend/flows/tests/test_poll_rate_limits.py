@@ -21,6 +21,11 @@ pytestmark = pytest.mark.django_db
 ITEMS = registry.PollItems(list_path="items", key="id", max_items=5)
 
 
+def LIMITED():  # noqa: N802 -- reads like the constant it stands for
+    """The provider's own rate limit (a classified text, an HTTP 429)."""
+    return registry.ReadToolError("rate_limited", upstream=True)
+
+
 def approved(owner, workspace, *steps):
     flow = services.create_flow(
         actor=owner,
@@ -66,7 +71,7 @@ def test_a_rate_limited_read_is_deferred_not_failed(owner, workspace, feed, sett
     flow = approved(owner, workspace)
     assert polling.poll(flow.pk) == "baseline"
     FlowPollState.objects.filter(flow=flow).update(failures=2)
-    feed.error = registry.ReadToolError("rate_limited")
+    feed.error = LIMITED()
     assert polling.poll(flow.pk) == "poll_rate_limited"
     assert polling.poll(flow.pk) == "poll_rate_limited"
     state = FlowPollState.objects.get(flow=flow)
@@ -83,12 +88,60 @@ def test_a_rate_limited_read_is_deferred_not_failed(owner, workspace, feed, sett
     assert FlowPollState.objects.get(flow=flow).failures == 0
 
 
-def test_a_rate_limited_first_poll_leaves_no_state(owner, workspace, feed):
+def test_a_rate_limited_first_poll_records_an_unbaselined_deferral(
+    owner, workspace, feed, dispatched, settings
+):
+    settings.FLOWS_POLL_RATE_LIMIT_BACKOFF_MINUTES = 60
+    flow = approved(owner, workspace)
+    feed.error = LIMITED()
+    polled_at = timezone.now() - timedelta(minutes=10)
+    assert polling.poll(flow.pk, now=polled_at) == "poll_rate_limited"
+    state = FlowPollState.objects.get(flow=flow)
+    assert (state.source_sha256, state.seen, state.baselined_at) == ("", [], None)
+    assert (state.last_outcome, state.last_polled_at, state.failures) == (
+        "poll_rate_limited",
+        polled_at,
+        0,
+    )
+    assert polling.last_stateless_failure(flow) == ""  # not a failure code
+    # The claim defers it like any other rate-limited poll ...
+    now = timezone.now()
+    until = polled_at + timedelta(minutes=60)
+    Flow.objects.filter(pk=flow.pk).update(next_run_at=now - timedelta(seconds=1))
+    assert polling.run_due_polls(now) == 0
+    flow.refresh_from_db()
+    assert flow.next_run_at == until
+    assert dispatched == []
+    assert polling.run_due_polls(until) == 1
+    # ... and the next good read baselines (no run, nothing fired).
+    feed.error = None
+    assert polling.poll(flow.pk) == "baseline"
+    state.refresh_from_db()
+    assert state.source_sha256 and state.baselined_at is not None
+    assert not FlowRun.objects.filter(flow=flow).exists()
+
+
+def test_a_local_limiter_keeps_the_phase_20_outcome(owner, workspace, feed, dispatched):
+    """Friday's own per-minute/per-hour limiter (no `upstream`) is not the
+    provider asking to wait: `read_refused`, a failure, no 60-minute wait."""
+    flow = approved(owner, workspace)
+    assert polling.poll(flow.pk) == "baseline"
+    feed.error = registry.ReadToolError("rate_limited")
+    now = timezone.now()
+    assert polling.poll(flow.pk, now=now) == "read_refused"
+    state = FlowPollState.objects.get(flow=flow)
+    assert (state.last_outcome, state.failures) == ("read_refused", 1)
+    Flow.objects.filter(pk=flow.pk).update(next_run_at=now - timedelta(seconds=1))
+    assert polling.run_due_polls(now) == 1
+    flow.refresh_from_db()
+    assert flow.next_run_at == now + timedelta(minutes=5)
+
+
+def test_a_local_limiter_on_a_first_poll_leaves_no_state(owner, workspace, feed):
     flow = approved(owner, workspace)
     feed.error = registry.ReadToolError("rate_limited")
-    assert polling.poll(flow.pk) == "poll_rate_limited"
+    assert polling.poll(flow.pk) == "read_refused"
     assert not FlowPollState.objects.exists()
-    assert polling.last_stateless_failure(flow) == ""  # not a failure code
 
 
 def test_the_claim_defers_a_fresh_rate_limit_once_until_the_backoff_ends(
@@ -97,7 +150,7 @@ def test_the_claim_defers_a_fresh_rate_limit_once_until_the_backoff_ends(
     settings.FLOWS_POLL_RATE_LIMIT_BACKOFF_MINUTES = 60
     flow = approved(owner, workspace)
     polling.poll(flow.pk)
-    feed.error = registry.ReadToolError("rate_limited")
+    feed.error = LIMITED()
     polled_at = timezone.now() - timedelta(minutes=10)
     assert polling.poll(flow.pk, now=polled_at) == "poll_rate_limited"
     until = polled_at + timedelta(minutes=60)
@@ -121,7 +174,7 @@ def test_the_claim_defers_a_fresh_rate_limit_once_until_the_backoff_ends(
 def test_a_stale_rate_limit_polls_on_the_next_claim(owner, workspace, feed, dispatched):
     flow = approved(owner, workspace)
     polling.poll(flow.pk)
-    feed.error = registry.ReadToolError("rate_limited")
+    feed.error = LIMITED()
     now = timezone.now()
     polling.poll(flow.pk, now=now - timedelta(hours=2))
     Flow.objects.filter(pk=flow.pk).update(next_run_at=now - timedelta(seconds=1))
@@ -151,7 +204,7 @@ def test_a_read_step_rate_limit_ends_read_refused_and_is_never_retried(
 ):
     settings.FLOWS_RETRY_MAX_DELAY_S = 0
     limited = fake_reads("fake_limited")
-    limited.error = registry.ReadToolError("rate_limited")
+    limited.error = LIMITED()
     flow = approved(
         owner,
         workspace,

@@ -202,11 +202,19 @@ _DROPPED_CATEGORIES = frozenset({"Cc", "Cf", "Zl", "Zp", "Cs", "Co", "Cn"})
 # GitHub's own rate-limit error texts (primary, secondary, abuse), matched
 # case-insensitively in memory. Never a bare `429`: it would match an issue
 # number or any other digits in an error text.
+# Closed, case-insensitive phrases. GraphQL (`list_issues`) answers a
+# primary limit with "API rate limit already exceeded for user ID ..." and
+# an error of type `RATE_LIMITED`; REST with "API rate limit exceeded".
+# Never a bare `429` (an issue number would match).
 RATE_LIMIT_PATTERNS = (
     "rate limit exceeded",
+    "rate limit already exceeded",
     "secondary rate limit",
     "abuse detection mechanism",
 )
+# The GraphQL error type, matched as a whole token (`"type": "RATE_LIMITED"`
+# or a bare `RATE_LIMITED`), case-sensitive as GitHub sends it.
+RATE_LIMIT_TYPE_RE = re.compile(r"(?<![A-Za-z0-9_])RATE_LIMITED(?![A-Za-z0-9_])")
 
 
 def clean_text(value, limit):
@@ -381,8 +389,11 @@ def classify_error(result):
     """`ToolPolicy.classify_error` of the list reads: `rate_limited` when the
     error text carries one of GitHub's rate-limit messages, else
     `tool_error`. The text is read in memory only."""
-    text = " ".join(t for t in (result.texts or ()) if isinstance(t, str)).lower()
+    raw = " ".join(t for t in (result.texts or ()) if isinstance(t, str))
+    text = raw.lower()
     if any(pattern in text for pattern in RATE_LIMIT_PATTERNS):
+        return "rate_limited"
+    if RATE_LIMIT_TYPE_RE.search(raw):
         return "rate_limited"
     return "tool_error"
 
