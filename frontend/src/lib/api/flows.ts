@@ -20,7 +20,7 @@ import {
 
 export type VersionStatus = "draft" | "approved" | "retired";
 export type RunStatus = "queued" | "running" | "waiting" | "succeeded" | "failed" | "cancelled";
-export type TriggerKind = "manual" | "schedule" | "webhook" | "event" | "error";
+export type TriggerKind = "manual" | "schedule" | "webhook" | "event" | "error" | "poll";
 export type StepStatus = "succeeded" | "failed" | "skipped";
 
 /** A version's trigger (Phase 20 D3 adds `event`: a registered
@@ -35,6 +35,9 @@ export interface FlowTrigger {
   event?: string;
   subject?: string;
   condition?: string;
+  /** Phase 20 D5 `poll`: a pollable read and its literal arguments. */
+  tool?: string;
+  args?: Record<string, unknown>;
 }
 
 /** One watchable event kind for the editor (`GET /api/flows/event-kinds`). */
@@ -73,6 +76,16 @@ export interface FlowSummary {
    * (`not_error_flow`, `error_flow_disabled`; "" when it would). */
   error_flow?: string | null;
   error_flow_warning?: string;
+  /** Phase 20 D5: a poll trigger's state (never the seen digests); null
+   * before the first successful (baseline) poll. */
+  poll_state?: PollState | null;
+}
+
+export interface PollState {
+  baselined_at: string | null;
+  last_polled_at: string | null;
+  last_outcome: string;
+  failures: number;
 }
 
 export interface AllowlistEntry {
@@ -174,6 +187,7 @@ export const TRIGGER_LABELS: Record<TriggerKind, string> = {
   webhook: "Webhook",
   event: "Olay",
   error: "Hata akışı",
+  poll: "Yoklama",
 };
 
 export const EFFECT_LABELS: Record<string, string> = {
@@ -237,6 +251,15 @@ export const CODE_LABELS: Record<string, string> = {
   subject_invalid: "İzlenen öğe bulunamadı",
   self_trigger: "Bir akış kendi çalışmalarını izleyemez",
   loop_shape: "Onay adımı olan bir akış yalnızca onaylanan ya da reddedilen kararları izleyebilir",
+  not_pollable: "Bu okuma aracı yoklanamaz",
+  invalid_arguments: "Araç bu argümanları kabul etmiyor",
+  trigger_changed: "Tetikleyici değişti",
+  baseline: "Başlangıç alındı (çalışma yok)",
+  no_new: "Yeni öğe yok",
+  started: "Yeni öğelerle çalışma başladı",
+  poll_busy: "Önceki yoklama sürüyordu",
+  poll_truncated: "Sonuç çok uzundu; sınırı düşür",
+  poll_shape: "Sonucun biçimi beklenen gibi değil",
 };
 
 export function codeLabel(code: string): string {
@@ -260,6 +283,9 @@ export function describeTrigger(trigger: FlowTrigger | null | undefined): string
   if (!trigger || trigger.kind === "manual") return "Elle";
   if (trigger.kind === "webhook") return "Webhook";
   if (trigger.kind === "error") return "Hata akışı (başka bir akış başarısız olunca)";
+  if (trigger.kind === "poll") {
+    return `Yoklama: ${trigger.tool ?? "?"}, her ${trigger.every_minutes ?? "?"} dakikada`;
+  }
   if (trigger.kind === "event") {
     const name = EVENT_KIND_LABELS[trigger.event ?? ""] ?? trigger.event ?? "?";
     return trigger.condition ? `Olay: ${name} (${trigger.condition})` : `Olay: ${name}`;
@@ -402,6 +428,11 @@ export function cancelRun(runId: string): Promise<FlowRun> {
 
 export function rotateWebhookSecret(flowId: string): Promise<WebhookSecret> {
   return apiPostJson(`/api/flows/${id(flowId)}/webhook-secret`);
+}
+
+/** Forget a poll trigger's seen items; the next poll (due now) baselines. */
+export function resetPoll(flowId: string): Promise<FlowSummary> {
+  return apiPostJson(`/api/flows/${id(flowId)}/poll/reset`);
 }
 
 export function clearWebhookSecret(flowId: string): Promise<void> {
