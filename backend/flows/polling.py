@@ -508,7 +508,8 @@ def last_stateless_failure(flow) -> str:
     audit row, or "" when that row is not a failure or a reset came after
     it. State-less outcomes are audited once per flow, outcome and day, so
     this is the latest *new* failure code that day. The flow detail view
-    only (one indexed query), never the list."""
+    only (one query, walking the audit's `(action, created_at)` index
+    newest first), never the list."""
     row = (
         AuditLog.objects.filter(
             workspace_id=flow.workspace_id,
