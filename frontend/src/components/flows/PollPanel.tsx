@@ -9,7 +9,7 @@ import { formatDateTime, formatRelativeTime } from "@/lib/format/relative-time";
 /**
  * A poll trigger's state (Phase 20 D5, ADR-024 decision 5): when it last
  * polled, its closed outcome code and consecutive failures -- never an
- * item. "Sıfırla" forgets the seen items; the next poll (due at once)
+ * item; before the first baseline, the last failed poll's code. "Sıfırla" forgets the seen items; the next poll (due at once)
  * records a new baseline and starts no run.
  */
 export function PollPanel({
@@ -55,6 +55,7 @@ export function PollPanel({
       ) : (
         <p className="text-muted-foreground" data-testid="flow-poll-state">
           Henüz başlangıç alınmadı: ilk yoklama mevcut öğeleri kaydeder, çalışma başlatmaz.
+          {flow.poll_failure ? ` Son yoklama başarısız: ${codeLabel(flow.poll_failure)}.` : null}
         </p>
       )}
       <p className="text-muted-foreground">

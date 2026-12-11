@@ -524,3 +524,26 @@ on the audit view.
   ADR-024 (Proposed) amends ADR-019, ADR-020 and ADR-022; revised after an independent review (REVISE: 3 major, 8 minor). Subflows, the
   OAuth2 helper, WhatsApp, Workshop and live-account work stay deferred.
   Next: `feat/p20-step-retries`.
+- 2026-12-11: **Phase 20 (Flows and channels v2.1) complete** on
+  `integ/phase-13` (ADR-024, Proposed until the owner's review):
+  `feat/p20-step-retries` (merge `ff354c89`: bounded retries of `read` and
+  `llm` steps only, the kept `read_unavailable` code, one step row and --
+  for `llm` -- one `ModelUsage` row per attempt), `feat/p20-email-send`
+  (`d0b9cd8a`: gated email `channel_send`, a new `Auto-Submitted:
+  auto-generated` message to the paired address only, per-account cap),
+  `feat/p20-event-triggers` (`a79da318`: internal-event triggers on
+  `core.events`, depth captured at emit time and capped at 3, the
+  tick-drained `FlowTriggerQueue`), `feat/p20-imap-idle` (`2b91604f`: IMAP
+  IDLE on `imaplib`'s documented API with poll fallback, no new
+  dependency), `feat/p20-error-flows` (`7a22da39`: error flows and the
+  `flows.notified` notices bridge, never a notify text in a notice),
+  `feat/p20-poll-triggers` (`adb52877`: poll triggers over opted-in flow
+  reads in their own `flowpoll:` context, baseline and digest seen set,
+  one run per poll); closeout `chore/p20-closeout` (the cross-app e2e
+  `ops/tests/test_flows_channels_v21_e2e.py` with fakes only, the
+  branch-4 review minors, runbook `docs/runbooks/flows-channels-v2-1.md`
+  and the flows/channels "Known limits"). Deferred: subflows, the OAuth2
+  helper, new keyed connectors, WhatsApp, Workshop, channel event kinds,
+  provider webhooks, Sent-folder copies, HTML mail and attachments. The
+  two-week go/no-go, the heartbeat, pairing an email contact and every
+  live server check are the owner's steps.

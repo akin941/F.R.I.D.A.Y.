@@ -79,6 +79,9 @@ export interface FlowSummary {
   /** Phase 20 D5: a poll trigger's state (never the seen digests); null
    * before the first successful (baseline) poll. */
   poll_state?: PollState | null;
+  /** Phase 20 closeout: for a poll flow that never baselined, the closed
+   * code of its last failed poll ("" otherwise; always "" in lists). */
+  poll_failure?: string;
 }
 
 export interface PollState {
