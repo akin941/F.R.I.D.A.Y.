@@ -83,6 +83,7 @@ def test_a_seeded_install_passes_ai_and_beat():
         "flows_triggers",
         "flows_error_flows",
         "flows_polls",
+        "flows_subflows",
         "flows_recent_runs",
     }
 

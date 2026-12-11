@@ -16,8 +16,8 @@ from flows import templates
 
 SCHEMA_VERSION = 1
 STEP_ID_RE = re.compile(r"^[a-z][a-z0-9_]{0,31}$")
-TRIGGER_KINDS = frozenset({"manual", "schedule", "webhook", "event", "error", "poll"})
-STEP_KINDS = frozenset({"read", "transform", "foreach", "notify", "llm", "approval"})
+TRIGGER_KINDS = frozenset({"manual", "schedule", "webhook", "event", "error", "poll", "subflow"})
+STEP_KINDS = frozenset({"read", "transform", "foreach", "notify", "llm", "approval", "subflow"})
 MAX_INSTRUCTION_CHARS = 2000
 LLM_MAX_TOKENS = 800
 CONDITION_OPS = frozenset({"eq", "ne", "gt", "ge", "lt", "le", "contains", "empty", "not_empty"})
@@ -42,7 +42,12 @@ _STEP_KEYS = {
     "notify": {"id", "kind", "when", "text"},
     "llm": {"id", "kind", "when", "instruction", "data", "max_tokens"},
     "approval": {"id", "kind", "when", "tool", "args"},
+    # Phase 21 D2 (ADR-025 decision 1): a child run of a pinned callee.
+    "subflow": {"id", "kind", "when", "flow", "input"},
 }
+# Phase 21 D2: a callee trigger declares at most this many input names.
+SUBFLOW_MAX_INPUTS = 10
+SUBFLOW_TRIGGER_KEYS = frozenset({"kind", "inputs", "output"})
 
 
 class DefinitionError(ValueError):
@@ -60,6 +65,7 @@ class _Checker:
         self.problems: list[tuple[str, str]] = []
         self.ids: set[str] = set()
         self.count = 0
+        self.subflows = 0
 
     def problem(self, path, code):
         self.problems.append((path, code))
@@ -211,6 +217,29 @@ class _Checker:
         else:
             self.template(f"{path}.args", args, roots)
 
+    def kind_subflow(self, path, step, roots, depth):
+        """Phase 21 D2: run another flow of the workspace as a child run.
+        `flow` is a literal flow id (never a template: the callee is chosen
+        by the owner, not by data); `input` maps the callee's declared
+        input names to literals or templates. Top level only: a run resumes
+        after it by position, as after an approval step."""
+        self.subflows += 1
+        if depth > 0:
+            self.problem(path, "subflow_in_loop")
+        target = step.get("flow")
+        if isinstance(target, str) and ("{{" in target or "}}" in target):
+            self.problem(f"{path}.flow", "templates_not_allowed")
+        elif not isinstance(target, str) or _uuid(target) is None:
+            self.problem(f"{path}.flow", "subflow_invalid")
+        mapping = step.get("input", {})
+        if not isinstance(mapping, dict):
+            self.problem(f"{path}.input", "not_an_object")
+            return
+        for key in mapping:
+            if not isinstance(key, str) or not STEP_ID_RE.match(key):
+                self.problem(f"{path}.input", "bad_field_name")
+        self.template(f"{path}.input", mapping, roots)
+
     def kind_notify(self, path, step, roots, depth):
         text = step.get("text")
         if not isinstance(text, str) or not text.strip():
@@ -254,9 +283,92 @@ def validate_definition(definition, *, read_tools, gated_tools=()) -> dict:
     checker.steps("steps", definition.get("steps"), frozenset(), 0)
     if checker.count > settings.FLOWS_MAX_STEPS:
         checker.problem("steps", "too_many_steps")
+    if checker.subflows > settings.FLOWS_SUBFLOW_STEPS_MAX:
+        checker.problem("steps", "too_many_subflows")
+    if isinstance(trigger, dict) and trigger.get("kind") == "subflow":
+        for path, code in _subflow_output_problems(trigger, definition.get("steps")):
+            checker.problem(path, code)
     if checker.problems:
         raise DefinitionError(checker.problems)
     return json.loads(json.dumps(definition))
+
+
+def _uuid(value):
+    import uuid
+
+    try:
+        return uuid.UUID(value)
+    except (TypeError, ValueError, AttributeError):
+        return None
+
+
+def subflow_trigger_problems(trigger: dict) -> list[tuple[str, str]]:
+    """Phase 21 D2: `{"kind": "subflow", "inputs": [...], "output": ""}` --
+    0..10 distinct input names (step-id shaped, not a reserved root) and
+    the id of the top-level step whose output the child returns ("" =
+    null). The output step itself is checked against the steps by
+    `validate_definition`."""
+    problems = []
+    if set(trigger) - SUBFLOW_TRIGGER_KEYS:
+        problems.append(("trigger", "unknown_keys"))
+    inputs = trigger.get("inputs", [])
+    if (
+        not isinstance(inputs, list)
+        or len(inputs) > SUBFLOW_MAX_INPUTS
+        or any(
+            not isinstance(name, str) or not STEP_ID_RE.match(name) or name in RESERVED_NAMES
+            for name in inputs
+        )
+        or len(set(inputs)) != len(inputs)
+    ):
+        problems.append(("trigger.inputs", "bad_inputs"))
+    if not isinstance(trigger.get("output", ""), str):
+        problems.append(("trigger.output", "subflow_output_invalid"))
+    return problems
+
+
+def _subflow_output_problems(trigger, steps) -> list[tuple[str, str]]:
+    output = trigger.get("output", "")
+    if not isinstance(output, str) or output == "":
+        return []
+    top = {
+        step.get("id"): step.get("kind")
+        for step in (steps if isinstance(steps, list) else [])
+        if isinstance(step, dict)
+    }
+    if top.get(output) in (None, "approval"):
+        # Missing, nested in a loop (not a top-level id), or a card.
+        return [("trigger.output", "subflow_output_invalid")]
+    return []
+
+
+def subflow_steps(definition: dict) -> list[tuple[int, dict]]:
+    """The (index, step) pairs of a definition's top-level `subflow` steps."""
+    steps = definition.get("steps") if isinstance(definition, dict) else None
+    return [
+        (index, step)
+        for index, step in enumerate(steps or [])
+        if isinstance(step, dict) and step.get("kind") == "subflow"
+    ]
+
+
+def subflow_callees(definition: dict) -> list[str]:
+    """The distinct callee flow ids a definition names, sorted (canonical
+    UUID strings; a malformed id is left out -- the schema refuses it)."""
+    found = set()
+    for _, step in subflow_steps(definition):
+        target = _uuid(step.get("flow"))
+        if target is not None:
+            found.add(str(target))
+    return sorted(found)
+
+
+def subflow_trigger(definition: dict) -> dict | None:
+    """The definition's `subflow` trigger (a callable flow), else None."""
+    trigger = definition.get("trigger") if isinstance(definition, dict) else None
+    if isinstance(trigger, dict) and trigger.get("kind") == "subflow":
+        return trigger
+    return None
 
 
 def canonical_json(definition: dict) -> str:

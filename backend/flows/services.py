@@ -188,19 +188,40 @@ def _error_flow_target(flow, *, actor, value):
 def error_flow_warning(flow) -> str:
     """ "" when the flow's error flow (if any) would run today; otherwise a
     closed code the flow page shows: `error_flow_disabled` (off or
-    trashed) or `not_error_flow` (no approved `error`-trigger version)."""
+    trashed) or `not_error_flow` (no approved `error`-trigger version).
+
+    Phase 21 D8: the list views load the target (`select_related`) and its
+    approved versions (`approved_versions_list`), so a list costs no query
+    per row; without them (detail, preflight) two queries as before."""
     if flow.error_flow_id is None:
         return ""
-    target = Flow.objects.filter(pk=flow.error_flow_id).first()
+    if Flow.error_flow.is_cached(flow):
+        target = flow.error_flow
+        if target is not None and target.deleted_at is not None:
+            target = None
+    else:
+        target = Flow.objects.filter(pk=flow.error_flow_id).first()
     if target is None or not target.enabled:
         return "error_flow_disabled"
-    trigger = triggers.approved_trigger(target)
+    approved = getattr(target, "approved_versions_list", None)
+    if approved is not None:
+        version = max(approved, key=lambda v: v.number, default=None)
+        definition = version.definition if version is not None else None
+        trigger = definition.get("trigger") if isinstance(definition, dict) else None
+        trigger = trigger if isinstance(trigger, dict) else None
+    else:
+        trigger = triggers.approved_trigger(target)
     if not trigger or trigger.get("kind") != triggers.ERROR:
         return "not_error_flow"
     return ""
 
 
 def _create_version(flow, *, actor, definition):
+    from flows import subflows
+
+    # Phase 21 D3: first, inside the caller's transaction -- the graph of
+    # approved versions is read under the per-workspace advisory lock.
+    subflows.graph_lock(flow.workspace_id)
     try:
         normalized = schema.validate_definition(
             definition,
@@ -210,6 +231,10 @@ def _create_version(flow, *, actor, definition):
     except schema.DefinitionError as exc:
         raise FlowsError("Invalid flow definition.", problems=exc.problems) from None
     event_problems = triggers.event_trigger_problems(normalized, flow=flow, actor=actor)
+    # Phase 21 D2/D3: the callee checks a save can make (`subflow_invalid`,
+    # `subflow_cycle`, `subflow_too_deep`); the callable/input checks block
+    # approval only, so the owner can save a caller before its callee.
+    event_problems += subflows.subflow_problems(normalized, flow=flow, actor=actor)
     if event_problems:
         raise FlowsError("Invalid flow definition.", problems=event_problems)
     locked = Flow.objects.select_for_update().filter(pk=flow.pk).first()
@@ -243,10 +268,14 @@ def create_version(flow, *, actor, channel, definition):
 def preview_version(version, *, actor=None):
     """What the owner sees before approving (ADR-019 decisions 1-3). With
     the owner as `actor`, an event trigger is re-checked too (its subject
-    still exists, not the flow itself, the loop shape -- Phase 20 D3)."""
-    from flows import approval
+    still exists, not the flow itself, the loop shape -- Phase 20 D3), and
+    so are the subflow steps (Phase 21 D2/D3: callable callees, declared
+    inputs, the call graph). `subflows` folds the callee trees' effects for
+    the owner's eyes (D4); the allowlist hash covers the callee pins."""
+    from flows import approval, subflows
 
-    allowlist = approval.effect_allowlist(version.definition)
+    workspace_id = version.flow.workspace_id
+    allowlist = approval.effect_allowlist(version.definition, workspace_id=workspace_id)
     problems = approval.pinning_problems(version.definition) + approval.unavailable_tools(
         version.definition, readable_tools(version.flow.workspace)
     )
@@ -254,12 +283,16 @@ def preview_version(version, *, actor=None):
         problems += triggers.event_trigger_problems(
             version.definition, flow=version.flow, actor=actor
         )
+        problems += subflows.subflow_problems(
+            version.definition, flow=version.flow, actor=actor, review=True
+        )
     return {
         "sha256": version.sha256,
         "allowlist": allowlist,
         "allowlist_hash": approval.allowlist_hash(allowlist),
         "problems": [{"path": path, "code": code} for path, code in problems],
         "approvable": version.status == FlowVersion.Status.DRAFT and not problems,
+        "subflows": subflows.review_tree(version.definition, workspace_id=workspace_id),
     }
 
 
@@ -268,9 +301,15 @@ def approve_version(version, *, actor, channel, sha256, allowlist_hash):
     the allowlist hash they were shown. Any other approved version of the
     flow is retired in the same transaction."""
 
+    from flows import subflows
+
     flow = version.flow
     _require_owner(actor=actor, workspace=flow.workspace, channel=channel)
     with transaction.atomic():
+        # Phase 21 D3: the graph lock first, then the flow row (the order
+        # `create_version` uses too), so two approvals cannot each close
+        # half a cycle.
+        subflows.graph_lock(flow.workspace_id)
         Flow.objects.select_for_update().filter(pk=flow.pk).first()
         version = FlowVersion.objects.get(pk=version.pk)
         if version.status != FlowVersion.Status.DRAFT:
@@ -341,20 +380,38 @@ def retire_version(version, *, actor, channel):
 
 
 def _resume_decided(workspace):
-    """Waiting runs whose card is already decided (a lost dispatch)."""
+    """Waiting runs whose card is already decided (a lost dispatch) or,
+    Phase 21 D5, whose child ended (or is gone) without resuming them.
+    Oldest first, so a backlog never starves the oldest waits."""
+    from flows import subflows
     from flows.engine import redispatch_if_decided
 
-    for run_id in FlowRun.objects.filter(
-        workspace=workspace, status=FlowRun.Status.WAITING
-    ).values_list("pk", flat=True)[:50]:
-        redispatch_if_decided(run_id)
+    waiting = (
+        FlowRun.objects.filter(workspace=workspace, status=FlowRun.Status.WAITING)
+        .order_by("updated_at")
+        .values_list("pk", "state")[:50]
+    )
+    for run_id, state in waiting:
+        if isinstance(state, dict) and "subflow_step" in state:
+            subflows.redispatch_if_child_done(run_id)
+        else:
+            redispatch_if_decided(run_id)
 
 
 def _stuck_filter(cutoff):
     """Runs left `running` by a dead worker, or `queued` with a lost
-    dispatch, past twice the timeout."""
-    return models.Q(status=FlowRun.Status.RUNNING, started_at__lt=cutoff) | models.Q(
-        status=FlowRun.Status.QUEUED, created_at__lt=cutoff
+    dispatch, past twice the timeout. A running run is measured from its
+    current segment (Phase 21: a resume after a long card or child wait is
+    not reaped mid-segment); rows from before the column fall back to
+    `started_at`."""
+    return (
+        models.Q(status=FlowRun.Status.RUNNING, segment_started_at__lt=cutoff)
+        | models.Q(
+            status=FlowRun.Status.RUNNING,
+            segment_started_at__isnull=True,
+            started_at__lt=cutoff,
+        )
+        | models.Q(status=FlowRun.Status.QUEUED, created_at__lt=cutoff)
     )
 
 
@@ -463,6 +520,9 @@ def start_unattended_run(flow, *, trigger_kind, run_input=None, trigger_depth=0)
     deny_if_unattended("flow_run_start")
     if trigger_kind in FlowRun.ATTENDED_TRIGGERS:
         raise FlowsError("An attended trigger needs the owner.")
+    if trigger_kind == FlowRun.TriggerKind.SUBFLOW:
+        # Phase 21 D2: only `flows.subflows.start_child` creates such runs.
+        raise FlowsError("A subflow runs only from its caller.", code="trigger_changed")
     if trigger_kind not in FlowRun.TriggerKind.values:
         raise FlowsError("Unknown trigger.")
     if not flow.enabled:
@@ -532,7 +592,10 @@ def _dispatch(run_id):
             record_finished(FlowRun.objects.get(pk=run_id))
 
 
-def cancel_run(run, *, actor, channel):
+def cancel_run(run, *, actor, channel, _cascade=False):
+    """Cancel a live run (owner, web). Phase 21 D5: the run first, then its
+    live child, recursively (which withdraws the child's card); cancelling
+    a child directly resumes its parent, which ends `subflow_cancelled`."""
     _require_owner(actor=actor, workspace=run.workspace, channel=channel)
     waiting_on = run.waiting_request_id
     with transaction.atomic():
@@ -555,7 +618,21 @@ def cancel_run(run, *, actor, channel):
         FlowRun.objects.filter(pk=run.pk).update(finished_at=timezone.now(), state={})
     FlowRun.objects.filter(pk=run.pk, started_at__isnull=True).update(finished_at=timezone.now())
     _audit("flow.run_cancelled", actor=actor, workspace=run.workspace, resource=run)
+    for child in FlowRun.objects.filter(
+        parent_run=run,
+        workspace_id=run.workspace_id,
+        status__in=[FlowRun.Status.QUEUED, FlowRun.Status.RUNNING, FlowRun.Status.WAITING],
+    ):
+        try:
+            cancel_run(child, actor=actor, channel=channel, _cascade=True)
+        except FlowsError:
+            pass  # it finished meanwhile
     run.refresh_from_db()
+    if not _cascade and run.parent_run_id is not None:
+        from flows import subflows
+
+        # An owner path, outside any context: publishing is allowed here.
+        subflows.publish_resume_for(run)
     return run
 
 
@@ -572,6 +649,8 @@ def record_finished(run):
             "recorded_steps": run.steps.count(),
             # Phase 20 D2: retry attempts (step rows past a first try).
             "retries": run.steps.filter(attempt__gt=1).count(),
+            # Phase 21 D6: a subflow child names its caller run.
+            **({"parent_run": str(run.parent_run_id)} if run.parent_run_id else {}),
         },
     )
 

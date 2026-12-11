@@ -105,6 +105,16 @@ class Paused(Exception):
         super().__init__("paused")
 
 
+class WaitingOnChild(Exception):
+    """Phase 21 D5: a `subflow` step created its child run; the run waits on
+    it like on a card (handled like `Paused`)."""
+
+    def __init__(self, child_id, output):
+        self.child_id = child_id
+        self.output = output
+        super().__init__("waiting_on_child")
+
+
 @contextmanager
 def _workspace_lock(workspace_id):
     """A session-level Postgres advisory lock per workspace (no-op on other
@@ -409,6 +419,17 @@ class Engine:
                 attempt=attempt,
             )
             raise StepFailed("unattended_denied") from None
+        except WaitingOnChild as waiting:
+            context["steps"][step["id"]] = waiting.output
+            self._record(
+                step,
+                path,
+                FlowStepRun.Status.SUCCEEDED,
+                output=waiting.output,
+                started=started,
+                attempt=attempt,
+            )
+            raise
         except Paused as paused:
             output = {"request_id": str(paused.request_id), "decision": "pending"}
             context["steps"][step["id"]] = output
@@ -620,6 +641,47 @@ class Engine:
             raise RunCancelled()
         raise Paused(request.pk, self.top_index)
 
+    def step_subflow(self, step, context, path, extra):
+        """Phase 21 D5 (ADR-025 decision 1): start the pinned callee as a
+        child run and wait on it. The rendered input is scrubbed and
+        bounded; `flows.subflows.start_child` creates the child and parks
+        this run in one transaction and dispatches nothing (the task does,
+        after this engine has left its unattended context). The child shares
+        the tree's executed-step, stored-output and retry-sleep budgets and
+        gets this segment's remaining wall time."""
+        from datetime import timedelta
+
+        from flows import subflows
+
+        child_input = _scrubbed(templates.render(step.get("input", {}), context, extra_roots=extra))
+        if _size(child_input) > settings.FLOWS_SUBFLOW_INPUT_MAX_BYTES:
+            raise StepFailed("limit_exceeded")
+        remaining = max(0.0, self.state.deadline - _monotonic())
+        budget = {
+            "executed": self.state.executed,
+            "stored_bytes": self.state.stored_bytes,
+            "retry_slept": self.state.retry_slept,
+            "deadline_at": (timezone.now() + timedelta(seconds=remaining)).isoformat(),
+        }
+        parent_state = {
+            "steps": context["steps"],
+            "next": self.top_index + 1,
+            "executed": self.state.executed,
+            "position": self.state.position + 1,
+            "stored_bytes": self.state.stored_bytes,
+            "retry_slept": self.state.retry_slept,
+            "messages": self.state.messages,
+        }
+        try:
+            child = subflows.start_child(
+                self.run, step, child_input, budget=budget, parent_state=parent_state
+            )
+        except subflows.SubflowRefused as exc:
+            raise StepFailed(exc.code) from None
+        except subflows.ParentGone:
+            raise RunCancelled() from None
+        raise WaitingOnChild(child.pk, {"run_id": str(child.pk), "status": "running"})
+
     def step_notify(self, step, context, path, extra):
         rendered = templates.render(step["text"], context, extra_roots=extra)
         text = _scrubbed(templates._to_text(rendered).strip())[:500]
@@ -672,7 +734,12 @@ def verified_allowlist(version_id):
     if schema.definition_sha256(version.definition) != version.sha256:
         raise _VersionRefused("allowlist_drift")
     stored = version.effect_allowlist or []
-    if approval.effect_allowlist(version.definition) != stored or approval.drifted(stored):
+    # Phase 21 D4: the subflow pins resolve in the version's own workspace,
+    # and drift is transitive over the pinned callee trees.
+    workspace_id = version.flow.workspace_id
+    if approval.effect_allowlist(
+        version.definition, workspace_id=workspace_id
+    ) != stored or approval.drifted(stored, workspace_id=workspace_id):
         raise _VersionRefused("allowlist_drift")
     return stored
 
@@ -768,17 +835,29 @@ def _execute(run: FlowRun, *, unattended, allowed_tools=None, resume=None) -> Fl
 
 
 def _execute_run(run: FlowRun, *, unattended, allowed_tools=None, resume=None) -> FlowRun:
+    now = timezone.now()
     if resume is None:
         claimed = FlowRun.objects.filter(pk=run.pk, status=FlowRun.Status.QUEUED).update(
-            status=FlowRun.Status.RUNNING, started_at=timezone.now()
+            status=FlowRun.Status.RUNNING, started_at=now, segment_started_at=now
         )
+    elif "child_run" in resume:
+        # Phase 21 D5: a returned child (`flows.subflows.resume_parent`).
+        # Every resume claim starts a new segment (`segment_started_at`, what
+        # the reaper measures); `started_at` -- the `now` template root --
+        # stays the first start.
+        claimed = FlowRun.objects.filter(
+            pk=run.pk,
+            status=FlowRun.Status.WAITING,
+            state__child_run=resume["child_run"],
+            state__has_key="subflow_step",
+        ).update(status=FlowRun.Status.RUNNING, segment_started_at=now)
     else:
         claimed = FlowRun.objects.filter(
             pk=run.pk,
             status=FlowRun.Status.WAITING,
             waiting_request_id=resume["request_id"],
             state__has_key="approval_step",
-        ).update(status=FlowRun.Status.RUNNING, waiting_request_id=None)
+        ).update(status=FlowRun.Status.RUNNING, waiting_request_id=None, segment_started_at=now)
     run.refresh_from_db()
     if not claimed:
         return run
@@ -796,7 +875,11 @@ def _execute_run(run: FlowRun, *, unattended, allowed_tools=None, resume=None) -
             "now": timezone.localtime(run.started_at).isoformat(),
         }
         start = 0
-        if resume is not None:
+        if resume is None and run.trigger_kind == FlowRun.TriggerKind.SUBFLOW:
+            _inherit_budget(engine, run)
+        elif resume is not None and "child_run" in resume:
+            start = _resume_after_child(engine, state, context, resume)
+        elif resume is not None:
             engine.state.executed = state.get("executed", 0)
             engine.state.position = state.get("position", 0)
             engine.state.stored_bytes = state.get("stored_bytes", 0)
@@ -816,6 +899,8 @@ def _execute_run(run: FlowRun, *, unattended, allowed_tools=None, resume=None) -
         engine.run_top(run.version.definition["steps"], context, start=start)
     except Paused as exc:
         paused = exc
+    except WaitingOnChild as exc:
+        paused = exc
     except StepFailed as exc:
         status, error = FlowRun.Status.FAILED, exc.code
     except RunCancelled as exc:
@@ -828,10 +913,17 @@ def _execute_run(run: FlowRun, *, unattended, allowed_tools=None, resume=None) -
         request_id_var.reset(token)
     if paused is not None:
         # The waiting state was written by the step itself; a card decided
-        # in the meantime is picked up here rather than lost.
-        redispatch_if_decided(run.pk)
+        # in the meantime is picked up here rather than lost. A run waiting
+        # on a child is dispatched by its task (`subflows.dispatch_after`).
+        if isinstance(paused, Paused):
+            redispatch_if_decided(run.pk)
         run.refresh_from_db()
         return run
+    extra = {}
+    if run.trigger_kind == FlowRun.TriggerKind.SUBFLOW:
+        # Phase 21 D5: the child's result and the tree's counters, in the
+        # same UPDATE as its terminal status, merged into `subflow`.
+        extra["subflow"] = _child_terminal_patch(run, status, engine, context)
     with transaction.atomic():
         finished = (
             FlowRun.objects.filter(pk=run.pk)
@@ -843,6 +935,7 @@ def _execute_run(run: FlowRun, *, unattended, allowed_tools=None, resume=None) -
                 messages=engine.state.messages if engine else [],
                 step_count=engine.state.executed if engine else 0,
                 state={},
+                **extra,
             )
         )
         if finished:
@@ -854,3 +947,63 @@ def _execute_run(run: FlowRun, *, unattended, allowed_tools=None, resume=None) -
     )
     run.refresh_from_db()
     return run
+
+
+# --- Phase 21 D5: subflow budgets and returns -----------------------------------
+
+
+def _inherit_budget(engine, run):
+    """A child's first segment starts with the tree's counters (`budget_in`)
+    and only the parent's remaining wall time (`deadline_at`)."""
+    from django.utils.dateparse import parse_datetime
+
+    budget = (run.subflow or {}).get("budget_in") or {}
+    engine.state.executed = int(budget.get("executed", 0) or 0)
+    engine.state.stored_bytes = int(budget.get("stored_bytes", 0) or 0)
+    engine.state.retry_slept = float(budget.get("retry_slept", 0.0) or 0.0)
+    deadline_at = budget.get("deadline_at")
+    parsed = parse_datetime(deadline_at) if isinstance(deadline_at, str) else None
+    if parsed is not None:
+        remaining = (parsed - timezone.now()).total_seconds()
+        engine.state.deadline = _monotonic() + max(
+            0.0, min(float(settings.FLOWS_RUN_TIMEOUT_S), remaining)
+        )
+
+
+def _resume_after_child(engine, state, context, resume) -> int:
+    """The parent continues with the tree's counters from its child: at its
+    next top-level step when the child succeeded; `subflow_failed` /
+    `subflow_cancelled` otherwise (the step row was updated by
+    `flows.subflows.resume_parent`)."""
+    budget = resume.get("budget") or {}
+    engine.state.executed = int(budget.get("executed", state.get("executed", 0)) or 0)
+    engine.state.stored_bytes = int(budget.get("stored_bytes", state.get("stored_bytes", 0)) or 0)
+    engine.state.retry_slept = float(
+        budget.get("retry_slept", state.get("retry_slept", 0.0)) or 0.0
+    )
+    engine.state.position = state.get("position", 0)
+    engine.state.messages = list(state.get("messages") or [])
+    context["steps"][state["subflow_step"]] = resume.get("output")
+    outcome = resume.get("outcome")
+    if outcome == "cancelled":
+        raise RunCancelled("subflow_cancelled")
+    if outcome != "succeeded":
+        raise StepFailed("subflow_failed")
+    return state["next"]
+
+
+def _child_terminal_patch(run, status, engine, context):
+    from flows import subflows
+
+    patch = {
+        "budget_out": {
+            "executed": engine.state.executed if engine else 0,
+            "stored_bytes": engine.state.stored_bytes if engine else 0,
+            "retry_slept": engine.state.retry_slept if engine else 0.0,
+        },
+        "result": None,
+        "result_truncated": False,
+    }
+    if status == FlowRun.Status.SUCCEEDED:
+        patch["result"], patch["result_truncated"] = subflows.child_result(run, context)
+    return subflows.merge_subflow(patch)

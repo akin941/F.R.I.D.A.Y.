@@ -1813,6 +1813,12 @@ FLOWS_POLL_INPUT_MAX_BYTES = env.int("FLOWS_POLL_INPUT_MAX_BYTES", default=16384
 FLOWS_POLL_SEEN_MAX = env.int("FLOWS_POLL_SEEN_MAX", default=1000)
 FLOWS_POLL_FAILURE_WARN = env.int("FLOWS_POLL_FAILURE_WARN", default=3)
 FLOWS_POLL_FAILURE_BACKOFF = env.int("FLOWS_POLL_FAILURE_BACKOFF", default=10)
+# Phase 21 D2/D5 (ADR-025 decisions 1-3): subflows -- `subflow` steps per
+# definition, and the scrubbed size of a child's input and of the output it
+# returns to its parent (a larger output returns null + output_truncated).
+FLOWS_SUBFLOW_STEPS_MAX = env.int("FLOWS_SUBFLOW_STEPS_MAX", default=5)
+FLOWS_SUBFLOW_INPUT_MAX_BYTES = env.int("FLOWS_SUBFLOW_INPUT_MAX_BYTES", default=8192)
+FLOWS_SUBFLOW_OUTPUT_MAX_BYTES = env.int("FLOWS_SUBFLOW_OUTPUT_MAX_BYTES", default=8192)
 # The Fernet key (urlsafe base64, 32 bytes) that encrypts stored credentials
 # such as flow webhook secrets. Never in the database; back it up with the
 # age key. Empty = webhook secrets cannot be created.

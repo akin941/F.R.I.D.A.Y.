@@ -138,9 +138,12 @@ def event_trigger_problems(definition: dict, *, flow, actor) -> list[tuple[str, 
     elif subject and not events.validate_subject(kind, flow.workspace, actor, subject):
         problems.append(("trigger.subject", "subject_invalid"))
     if kind == APPROVALS_DECIDED and condition not in OWNER_DECISIONS:
-        from flows.schema import uses_kind
+        # Phase 21 D3: the loop shape follows the call graph -- the flow's
+        # own steps or any callee's approved version (recursively) making a
+        # card is the same loop.
+        from flows.subflows import tree_uses_kind
 
-        if uses_kind(definition, "approval"):
+        if tree_uses_kind(definition, "approval", workspace_id=flow.workspace_id):
             problems.append(("trigger.condition", "loop_shape"))
     return problems
 
@@ -419,6 +422,11 @@ def enqueue_for_terminal(run_id, status) -> int:
     )
     if row is None:
         return 0
+    if row["trigger_kind"] == FlowRun.TriggerKind.SUBFLOW:
+        # Phase 21 D5: a subflow child enqueues no `flows.run_finished` rows
+        # and no error row; its outcome reaches its parent, and only the
+        # root fires its error flow (once). The event itself is emitted.
+        return 0
     status = str(status)
     subject = str(row["flow_id"])
     matched = list(
@@ -458,11 +466,19 @@ def failed_input(run_id) -> dict:
         .values("flow_id", "flow__name", "trigger_kind", "error_code", "finished_at")
         .first()
     )
-    step_id = (
+    failed_step = (
         FlowStepRun.objects.filter(run_id=run_id, status=FlowStepRun.Status.FAILED)
         .order_by("-position")
-        .values_list("step_id", flat=True)
+        .values_list("step_id", "kind", "output")
         .first()
+    )
+    step_id, kind, output = failed_step or ("", "", None)
+    # Phase 21 D5: the deepest failed child's closed code, carried up one
+    # level per return onto the root's own failed `subflow` step row.
+    subflow_code = (
+        str(output.get("subflow_error_code") or "")[:32]
+        if kind == "subflow" and isinstance(output, dict)
+        else ""
     )
     finished_at = run["finished_at"] or timezone.now()
     return {
@@ -473,6 +489,7 @@ def failed_input(run_id) -> dict:
             "trigger": str(run["trigger_kind"]),
             "error_code": str(run["error_code"] or "")[:32],
             "step_id": str(step_id or "")[:32],
+            "subflow_error_code": subflow_code,
             "finished_at": finished_at.isoformat(),
         }
     }
@@ -545,7 +562,9 @@ def _trigger_still_matches(trigger, event) -> bool:
 
 def _is_self_card(row, event) -> bool:
     """An expired card that a run of the same flow created (defence in depth
-    behind `loop_shape`). An owner's approve/reject is not dropped."""
+    behind `loop_shape`). An owner's approve/reject is not dropped. Phase 21
+    D3: the card's run is followed up its `parent_run` chain, so a card a
+    subflow child (or grandchild) made counts as its root's own."""
     if event.get("kind") != APPROVALS_DECIDED:
         return False
     if (event.get("attrs") or {}).get("decision") != "expired":
@@ -553,7 +572,20 @@ def _is_self_card(row, event) -> bool:
     request_id = _uuid(event.get("subject"))
     if request_id is None:
         return False
-    return FlowStepRun.objects.filter(request_id=request_id, run__flow_id=row.flow_id).exists()
+    run_ids = list(
+        FlowStepRun.objects.filter(request_id=request_id).values_list("run_id", flat=True)[:5]
+    )
+    for run_id in run_ids:
+        for _ in range(settings.FLOWS_EVENT_MAX_DEPTH + 1):
+            found = FlowRun.objects.filter(pk=run_id).values("flow_id", "parent_run_id").first()
+            if found is None:
+                break
+            if found["flow_id"] == row.flow_id:
+                return True
+            run_id = found["parent_run_id"]
+            if run_id is None:
+                break
+    return False
 
 
 def _cap_code(flow, now, trigger_kind=EVENT):

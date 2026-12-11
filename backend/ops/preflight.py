@@ -4787,8 +4787,9 @@ def _check_flows_allowlists(approved):
         _flow_label(flow)
         for flow, version in approved
         if definition_sha256(version.definition) != version.sha256
-        or approval.effect_allowlist(version.definition) != (version.effect_allowlist or [])
-        or approval.drifted(version.effect_allowlist or [])
+        or approval.effect_allowlist(version.definition, workspace_id=flow.workspace_id)
+        != (version.effect_allowlist or [])
+        or approval.drifted(version.effect_allowlist or [], workspace_id=flow.workspace_id)
     ]
     if drifted:
         return CheckResult(
@@ -5003,12 +5004,76 @@ def _check_flows_polls(approved, now):
     return CheckResult("flows_polls", PASS, f"{len(polled)} poll-triggered flow(s) polling")
 
 
+def _check_flows_subflows(approved, now):
+    """Phase 21 D10 (ADR-025 decisions 2-3): per approved caller, every
+    `subflow` pin still resolves and, recursively, each callee's own
+    allowlist holds (`fail`: the run refuses `allowlist_drift`; names the
+    deepest drifted flow), its call tree is not now a `loop_shape` (`fail`)
+    and the static graph of approved versions is acyclic and within the
+    depth cap (`fail`); a callee turned off at any depth (`warn`: its
+    caller's step fails `subflow_unavailable`); waiting parents whose child
+    has been terminal for more than 5 min (`warn`: a lost resume, the tick
+    re-dispatches). Flow id prefixes and closed codes only."""
+    from flows import approval, subflows, triggers
+
+    callers = [
+        (flow, version)
+        for flow, version in approved
+        if any(e.get("effect") == approval.SUBFLOW_EFFECT for e in version.effect_allowlist or [])
+    ]
+    lost = subflows.lost_resumes(now)
+    if not callers and not lost:
+        return CheckResult("flows_subflows", PASS, "no subflow")
+    broken, warned = [], []
+    for flow, version in callers:
+        stored = version.effect_allowlist or []
+        chain = approval.drift_chain(stored, workspace_id=flow.workspace_id)
+        if chain is not None:
+            deepest = f"flow:{chain[-1][:8]}" if chain else _flow_label(flow)
+            broken.append(
+                f"re-approve {_flow_label(flow)}; a callee or a callee's tool changed "
+                f"(deepest: {deepest})"
+            )
+            continue
+        codes = {
+            code
+            for _, code in triggers.event_trigger_problems(
+                version.definition, flow=flow, actor=flow.workspace.owner
+            )
+        }
+        codes |= {code for _, code in subflows.graph_problems(version.definition, flow=flow)}
+        codes &= {"loop_shape", "subflow_cycle", "subflow_too_deep"}
+        if codes:
+            broken.append(f"{_flow_label(flow)} ({', '.join(sorted(codes))})")
+        off = subflows.disabled_callees(version.definition, workspace_id=flow.workspace_id)
+        if off:
+            warned.append(
+                f"{_flow_label(flow)} -> "
+                + ", ".join(f"flow:{callee[:8]}" for callee in sorted(set(off)))
+                + " (off: subflow_unavailable)"
+            )
+    if broken:
+        return CheckResult(
+            "flows_subflows", FAIL, "subflow caller(s) that refuse to run: " + "; ".join(broken)
+        )
+    if lost:
+        warned.append(
+            "resume lost; the tick re-dispatches: "
+            + ", ".join(f"run:{run_id[:8]}" for run_id in lost)
+        )
+    if warned:
+        return CheckResult("flows_subflows", WARN, "; ".join(warned))
+    return CheckResult(
+        "flows_subflows", PASS, f"{len(callers)} subflow caller(s); every pin resolves"
+    )
+
+
 def check_flows():
     """Phase 14 (ADR-019), read-only (no model call, no run started, nothing
     written): `flows_ai`, `flows_beat`, `flows_credential_key`,
     `flows_schedules`, `flows_allowlists` (step and poll-trigger reads),
-    `flows_triggers`, `flows_error_flows`, `flows_polls` (Phase 20) and
-    `flows_recent_runs`. Details
+    `flows_triggers`, `flows_error_flows`, `flows_polls` (Phase 20),
+    `flows_subflows` (Phase 21) and `flows_recent_runs`. Details
     carry purposes, closed codes, counts and flow id prefixes -- never a
     flow name, definition, input or output."""
     from django.utils import timezone
@@ -5030,6 +5095,7 @@ def check_flows():
             CheckResult("flows_allowlists", FAIL, crashed),
             CheckResult("flows_triggers", FAIL, crashed),
             CheckResult("flows_polls", FAIL, crashed),
+            CheckResult("flows_subflows", FAIL, crashed),
         ]
     else:
         rows += [
@@ -5037,6 +5103,7 @@ def check_flows():
             _guarded("flows_allowlists", lambda: _check_flows_allowlists(approved)),
             _guarded("flows_triggers", lambda: _check_flows_triggers(approved, now)),
             _guarded("flows_polls", lambda: _check_flows_polls(approved, now)),
+            _guarded("flows_subflows", lambda: _check_flows_subflows(approved, now)),
         ]
     rows.append(_guarded("flows_error_flows", _check_flows_error_flows))
     rows.append(_guarded("flows_recent_runs", lambda: _check_flows_recent_runs(now)))

@@ -514,7 +514,9 @@ def test_a_failed_unattended_run_fires_its_error_flow_and_one_notice(
         "error_code",
         "step_id",
         "finished_at",
+        "subflow_error_code",  # Phase 21: "" unless a subflow step failed
     }
+    assert failure["subflow_error_code"] == ""
     assert (failure["flow_id"], failure["run_id"]) == (str(watcher.pk), str(failed.pk))
     assert (failure["trigger"], failure["error_code"], failure["step_id"]) == (
         "event",

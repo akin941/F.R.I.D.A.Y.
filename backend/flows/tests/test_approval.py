@@ -192,12 +192,12 @@ def test_drift_detects_a_changed_tool(owner, workspace, fake_reads):
     allowlist = approval.effect_allowlist(
         definition({"id": "a", "kind": "read", "tool": "fake_drift", "args": {"r": "x"}})
     )
-    assert approval.drifted(allowlist) is False
+    assert approval.drifted(allowlist, workspace_id=workspace.pk) is False
     registry.unregister_read_tool("fake_drift")
     registry.register_read_tool(dataclasses.replace(fake.spec, scope_fields=frozenset({"r"})))
-    assert approval.drifted(allowlist) is True
+    assert approval.drifted(allowlist, workspace_id=workspace.pk) is True
     registry.unregister_read_tool("fake_drift")
-    assert approval.drifted(allowlist) is True
+    assert approval.drifted(allowlist, workspace_id=workspace.pk) is True
 
 
 def test_the_allowlist_is_set_only_with_the_approval_transition(owner, workspace):

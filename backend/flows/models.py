@@ -153,6 +153,9 @@ class FlowRun(WorkspaceScopedModel, TimestampedModel):
         ERROR = "error"
         # Phase 20 D5: new items seen by a poll of a flow read.
         POLL = "poll"
+        # Phase 21 D2/D5 (ADR-025 decision 1): a child run of a caller's
+        # `subflow` step. Created only by `flows.subflows.start_child`.
+        SUBFLOW = "subflow"
 
     ATTENDED_TRIGGERS = frozenset({TriggerKind.MANUAL})
 
@@ -181,6 +184,27 @@ class FlowRun(WorkspaceScopedModel, TimestampedModel):
     # never above FLOWS_EVENT_MAX_DEPTH; an error run may be one above it,
     # since error rows are exempt from the depth cap and never chain).
     trigger_depth = models.PositiveSmallIntegerField(default=0)
+    # Phase 21 D5 (ADR-025 decision 1): a subflow child's caller run (same
+    # workspace, enforced by `flows.subflows.start_child`). `subflow` holds
+    # the child's `{parent_step, budget_in, budget_out, result,
+    # result_truncated}`; the terminal write merges into it, never replaces.
+    parent_run = models.ForeignKey(
+        "self",
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="subflow_runs",
+    )
+    subflow = models.JSONField(default=dict, blank=True)
+    # When the current segment started: set by the first claim and by every
+    # resume claim (a card or a returned child), so the stuck-run reaper
+    # measures the segment, not the wait. `started_at` stays the first
+    # start (the trusted `now` template root is built from it).
+    segment_started_at = models.DateTimeField(null=True, blank=True)
+    # The tick's last re-publish of this run's lost dispatch (a queued
+    # child's `execute_run`, a waiting parent's `resume_parent`): claimed
+    # with a conditional UPDATE, at most once per 5 minutes per run.
+    republished_at = models.DateTimeField(null=True, blank=True)
 
     class Meta:
         indexes = [
