@@ -22,6 +22,28 @@ the real semantics of a windowed GitHub list, transitive drift, the
 wait-path holes, the concurrent-approval lock, and the GraphQL/REST shapes
 of the two GitHub tools with the expected version-3 follow-up.
 
+Status (2026-12-11): **Complete.** All branches are merged (or, for the
+closeout, proposed for merge) on `integ/phase-13` after independent
+review: the brief `docs/p21-brief` (merge `3ef0b928`), 1
+`feat/p21-subflow-steps` (`2d7baf10`: the `subflow` trigger and step,
+`flows.subflows`, pins and transitive drift, child runs in their own
+context, shared budgets, the root's error flow with `subflow_error_code`,
+D8's one-query list, `flows_subflows`), 3 `feat/p21-github-polls`
+(`7ca25d59`: `github_issues` / `github_pull_requests` with reconstructed
+pins in manifest version 2, the Friday-owned reducer and error classifier,
+`poll_rate_limited`, the created-at guard, `connectors_github_polls`, the
+`flows_polls` rate-limit WARN, `--github-probe`), 2 `feat/p21-subflow-ui`
+(`ec10b44a`: the callee picker, called-by, the nested review, run links;
+the wait-staleness, targets-filter and run-finished-once follow-ups) and 4
+`chore/p21-closeout` (the e2e `ops/tests/test_subflows_github_e2e.py`; the
+review minors -- the tick backfills a missing `flow.run_finished` row,
+both parks stamp the park time, a reaped run's `timeout` stands over a
+late worker; runbook `docs/runbooks/flows-subflows-github.md`; the "Known
+limits" of `docs/runbooks/flows.md`). Deferred: unchanged (see Deferred
+below). The PAT permission, the sidecar rebuild, the pin check and the
+expected version-3 schema commit, the probe and the two-week go/no-go
+remain the owner's steps.
+
 **Implementation policy (as Phases 19 and 20).** Implementing agents make
 **no real network call** — no real GitHub, no owner PAT, no sidecar. The
 GitHub tools are exercised against the existing in-process fake
