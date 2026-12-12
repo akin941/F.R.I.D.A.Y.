@@ -165,6 +165,26 @@ export interface WorkshopCall {
   created_at: string;
   started_at: string | null;
   finished_at: string | null;
+  /** Phase 7b D4: the voice draft this call came from, if any. */
+  draft?: string | null;
+}
+
+/**
+ * Phase 7b D4: a live voice draft. `text` is a transcript (untrusted): it
+ * is shown as plain text and becomes the prompt box's value, never sent
+ * until the owner presses "Gönder".
+ */
+export interface WorkshopDraft {
+  id: string;
+  text: string;
+  source: "voice" | "node_voice";
+  created_at: string;
+  expires_at: string;
+  opened_at: string | null;
+}
+
+export interface WorkshopDraftList {
+  drafts: WorkshopDraft[];
 }
 
 export interface WorkshopReceiptLine {

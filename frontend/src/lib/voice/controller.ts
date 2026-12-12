@@ -578,7 +578,8 @@ export class VoiceController implements WakeTurnTarget {
           if (event.type !== "draft" || this.turnAbort !== controller) return;
           // A proposal card on screen; never confirmed from here (D8).
           this.deps.onDraft?.(event);
-          if (this.speakReply) this.speaker.speak(DRAFT_NOTICE[event.kind]);
+          // Phase 7b D3: a handoff's fixed reply already says where to go.
+          if (this.speakReply && event.kind !== "handoff") this.speaker.speak(DRAFT_NOTICE[event.kind]);
         },
       },
       controller.signal,

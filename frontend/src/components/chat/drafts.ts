@@ -1,4 +1,5 @@
 import type { ChatMessageView } from "@/components/chat/types";
+import { type Handoff, validHandoff } from "@/components/chat/HandoffCard";
 import { migrateLegacyStorageKey } from "@/lib/legacy-storage";
 
 export interface TaskDraft {
@@ -94,6 +95,17 @@ export function intentDraftFromMessage(message: ChatMessageView): IntentDraft | 
     ttlHours: typeof ttl === "number" ? ttl : 168,
     noticesEnabled: null,
   };
+}
+
+/**
+ * Phase 7b D3: a `handoff` card rebuilt from the persisted voice turn's
+ * stored payload (web voice and node voice turns). Validated by the card.
+ */
+export function handoffFromMessage(message: ChatMessageView): Handoff | null {
+  if (!draftable(message)) return null;
+  if (message.intent !== "handoff") return null;
+  const payload = message.intentPayload ?? {};
+  return validHandoff({ page: payload.page, draftId: payload.draft_id, label: payload.label });
 }
 
 /**

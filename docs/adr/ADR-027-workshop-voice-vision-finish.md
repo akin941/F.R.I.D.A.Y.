@@ -256,3 +256,52 @@ Four facts shape the decisions:
 
 ## As landed
 (Each implementing branch adds its note here.)
+
+### Decision 2 — `feat/p7b-pack-routes` (2026-12-12)
+- **Registration point.** `assistant/extensions.py` (`register_wake_route`,
+  like `ops/extensions.py`); the kernel never names a pack. Refusals raise
+  `ImproperlyConfigured`: reserved/kernel pack labels, a name outside
+  `pack.<name>`, a kernel or duplicate name, an effect other than
+  read/proposal, extra effects, phrases (pack routes are code-matched only),
+  a non-callable handler, half-declared or malformed handoff pages/labels,
+  and anything `validate_routes` refuses over kernel + registered routes.
+- **Order.** `home.control` → registered pack routes (registration order) →
+  `skill.*`; kernel phrase routes still match first. Voice-only, owner-only,
+  ADR-015 cap unchanged.
+- **Failure handling.** A raising handler is a miss (warning names the route
+  and the exception class only); a slow handler logs over
+  `ASSISTANT_PACK_ROUTE_SLOW_MS` (default 200). A pack result may be only
+  `chat` or `handoff`, never provenance; anything else, a handoff without a
+  reply or with an invalid payload, or a commit that raises (run in a
+  savepoint, rolled back) degrades to a plain chat answer.
+- **`handoff`.** A code-only intent (effect proposal; the classifier can't
+  emit it) with the closed payload `{route, page, draft_id, label}`; the
+  page and label must be ones the route declared, the id a canonical UUID.
+  The chat view re-checks against the live registry
+  (`extensions.registered_handoff_ok`) and emits the SSE `draft` event
+  `kind:"handoff"` with exactly `page`, `draft_id`, `label` — only on the web
+  channel; a node turn gets the fixed reply only. The registry lookup lives
+  in `extensions`, not `services`, so `services` gains no import path to
+  `wake_routes` (import-linter's proactive contract).
+- **`workshop.design`.** `apps/modules/workshop/voice_route.py`, registered
+  from `WorkshopConfig.ready()` iff `WORKSHOP_VOICE_ROUTE` (default on).
+  Matcher: a *leading* place word ("atölyede …", "in the workshop …") with at
+  least two following words, or a design verb plus an object from a closed
+  list (Turkish stems by prefix, English words exact or plural only, so
+  "party" never matches "part"). No model call, no task, no `POST calls` —
+  pinned by an AST drill. Too long → fixed chat reply; 20 live drafts →
+  fixed chat reply; otherwise a `WorkshopDraft` (TTL
+  `WORKSHOP_DRAFT_TTL_HOURS`, default 24; cap `WORKSHOP_MAX_LIVE_DRAFTS`,
+  rechecked under a row lock) and the "Atölyede aç" card.
+- **Drafts.** `GET drafts`, `GET drafts/<id>` (records the first open),
+  `POST drafts/<id>/dismiss`; missing/expired/used/dismissed/foreign → plain
+  404. `POST calls` takes an optional `draft` (claimed at most once inside the
+  call's transaction; a non-live draft → `invalid`). `sweep_calls` also
+  hard-deletes drafts one day after they stop being live. Audits carry the
+  id, source and length — never the text.
+- **Frontend.** `HandoffCard` re-validates (page pattern *and* a nav href,
+  UUID id, label length) or renders nothing; `/workshop?draft=<uuid>` fetches
+  the draft once and makes its text the prompt box's controlled value (mode
+  "Yeni yapı", focused, "Sesli taslak — göndermeden önce kontrol et"); nothing
+  is sent until "Gönder", which names the draft. A "Sesli taslaklar" strip
+  lists live drafts (open / dismiss).
