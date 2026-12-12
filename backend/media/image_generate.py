@@ -43,9 +43,27 @@ The card's life:
    mid-run is `unknown_outcome` (`recover_jobs`).
 
 The image reaches the owner on the card (`describe_execution`) and `/media`
-only -- never a model (there is no vision path), never a channel. Audit:
+only -- never a model, never a channel. Audit:
 `media.image_requested/generated/failed` with job id, size, sha256, provider
-name, cost and closed outcome codes -- never the prompt or the bytes.
+name, cost, `reference_sha256` and closed outcome codes -- never the prompt
+or the bytes.
+
+**Reference picture** (Phase 7b D10, ADR-027 decision 6): an optional
+`reference_image` argument (a live `media.ImageReference` id of the same
+workspace, stored by `services.store_reference`). `clean_arguments` OMITS
+the key when it is absent, so the cleaned arguments of every card made
+before it existed are unchanged and still pass `snapshot_refusal`. The
+snapshot binds it by id (`arguments_sha256`) and by `reference_sha256` (the
+payload); a reference that is gone, trashed or whose sha256 differs ends the
+job `snapshot_changed`. Only the human web path may name one:
+`ImageDraftArgs` (the chat router, and so a flow step's declared surface)
+never offers it, and a card prepared inside an unattended context (a flow's
+approval step) naming it is refused `reference_not_allowed`. A missing,
+trashed or foreign reference is refused `reference_unavailable` before a
+card exists; with no reference-capable row for the class, `no_provider`.
+The job keeps the reference by `SET_NULL` plus its sha256, and `run()`
+hands the picture to `generate_image(reference_image=...)` (the gateway
+picks only `supports_image_reference` rows).
 """
 
 import hashlib
@@ -60,9 +78,11 @@ from django.utils import timezone
 from rest_framework import serializers
 
 from ai_core import images as image_checks
+from ai_core import vision
 from ai_core.exceptions import BudgetExceeded, GatewayError, NoProviderAvailable
 from audit.models import AuditLog
 from audit.services import record_audit
+from core import unattended
 from core.unattended import deny_if_unattended
 from media import services
 from media.models import GeneratedImage, ImageJob
@@ -101,6 +121,10 @@ INVALID_OUTPUT = "invalid_output"
 PROVIDER_ERROR = "provider_error"
 WORKER_LOST = "worker_lost"
 UNKNOWN = "unknown"
+# Phase 7b D10: closed refusal codes of a card naming a reference picture
+# (raised before a card exists, never a job outcome).
+REFERENCE_UNAVAILABLE = "reference_unavailable"
+REFERENCE_NOT_ALLOWED = "reference_not_allowed"
 OUTCOMES = frozenset(
     {
         DONE,
@@ -141,6 +165,10 @@ class ImageGenerateArgs(serializers.Serializer):
     size = serializers.ChoiceField(choices=[], required=False, help_text="WIDTHxHEIGHT.")
     provider_class = serializers.ChoiceField(
         choices=[LOCAL, ANY], required=False, help_text="`local` (default) or `any`."
+    )
+    # Phase 7b D10: the human web path only (never in `ImageDraftArgs`).
+    reference_image = serializers.UUIDField(
+        required=False, help_text="A live reference image id of this workspace."
     )
 
     def __init__(self, *args, **kwargs):
@@ -205,16 +233,22 @@ def prompt_refusal(prompt):
     return None
 
 
+_ARGUMENTS = ("prompt", "size", "provider_class", "reference_image")
+
+
 def clean_arguments(payload):
-    """`{"prompt", "size", "provider_class"}`, or `ImageRefused(code)` /
-    `ToolValidationError` (field names only -- the values are the owner's)."""
+    """`{"prompt", "size", "provider_class"}` plus `reference_image` (a
+    canonical UUID string) only when given -- never `"reference_image":
+    None`, so a card made before the key existed cleans to exactly its
+    stored arguments -- or `ImageRefused(code)` / `ToolValidationError`
+    (field names only -- the values are the owner's)."""
     arguments = (payload or {}).get("arguments")
     if not isinstance(arguments, dict):
         raise ToolValidationError("payload.arguments must be an object.")
-    unknown = set(arguments) - {"prompt", "size", "provider_class"}
+    unknown = set(arguments) - set(_ARGUMENTS)
     if unknown:
         raise ToolValidationError(f"Unknown arguments: {', '.join(sorted(unknown))}.")
-    for name in ("prompt", "size", "provider_class"):
+    for name in _ARGUMENTS:
         if name in arguments and not isinstance(arguments[name], str):
             raise ToolValidationError(f"Invalid arguments: {name}.")
     serializer = ImageGenerateArgs(data=arguments)
@@ -224,11 +258,29 @@ def clean_arguments(payload):
     refusal = prompt_refusal(data["prompt"])
     if refusal is not None:
         raise ImageRefused(refusal)
-    return {
+    clean = {
         "prompt": data["prompt"],
         "size": data.get("size") or _default_size(),
         "provider_class": data.get("provider_class") or LOCAL,
     }
+    if data.get("reference_image") is not None:
+        clean["reference_image"] = str(data["reference_image"])
+    return clean
+
+
+def _reference_of(workspace, arguments):
+    """The live reference the cleaned `arguments` name (bytes deferred), or
+    None when they name none; `ImageRefused(reference_not_allowed)` inside
+    an unattended context, `ImageRefused(reference_unavailable)` for a
+    missing, trashed or foreign one."""
+    if "reference_image" not in arguments:
+        return None
+    if unattended.current() is not None:
+        raise ImageRefused(REFERENCE_NOT_ALLOWED)
+    reference = services.live_reference(workspace, arguments["reference_image"])
+    if reference is None:
+        raise ImageRefused(REFERENCE_UNAVAILABLE)
+    return reference
 
 
 def _check_workspace(workspace, actor=None):
@@ -246,7 +298,8 @@ def _check_capacity(workspace):
 
 
 def _check_provider(arguments):
-    if not services.candidates(arguments["provider_class"]):
+    reference = "reference_image" in arguments
+    if not services.candidates(arguments["provider_class"], reference=reference):
         raise ImageRefused(NO_PROVIDER)
 
 
@@ -256,6 +309,7 @@ def _check_provider(arguments):
 def precheck_request(workspace, actor, payload):
     _check_workspace(workspace, actor)
     arguments = clean_arguments(payload)
+    _reference_of(workspace, arguments)
     _check_provider(arguments)
     _check_capacity(workspace)
     return arguments_sha256(arguments)
@@ -270,13 +324,19 @@ def prepare_payload(workspace, payload, *, precheck):
     digest = arguments_sha256(arguments)
     if digest != precheck:
         raise ImageRefused(SNAPSHOT_CHANGED)
+    # Phase 7b D10: a flow's approval step (the only unattended caller)
+    # never names a reference; the human web path binds its sha256.
+    reference = _reference_of(workspace, arguments)
     _check_capacity(workspace)
-    return {
+    snapshot = {
         "tool": TOOL_NAME,
         "arguments": arguments,
         "arguments_sha256": digest,
         "prompt_sha256": sha256_text(arguments["prompt"]),
     }
+    if reference is not None:
+        snapshot["reference_sha256"] = reference.sha256
+    return snapshot
 
 
 def describe_request(approval_request):
@@ -287,7 +347,20 @@ def describe_request(approval_request):
     arguments = payload.get("arguments") or {}
     prompt = str(arguments.get("prompt", ""))
     provider_class = str(arguments.get("provider_class", LOCAL))
-    rows = services.candidates(provider_class)
+    reference_id = arguments.get("reference_image")
+    rows = services.candidates(provider_class, reference=reference_id is not None)
+    reference = None
+    if reference_id is not None:
+        row = services.live_reference(approval_request.workspace, reference_id)
+        live = row is not None and row.sha256 == payload.get("reference_sha256")
+        reference = {
+            "id": str(reference_id),
+            "available": live,
+            "content_type": row.content_type if live else "",
+            "width": row.width if live else None,
+            "height": row.height if live else None,
+            "size": row.size if live else None,
+        }
     return {
         "kind": TOOL_NAME,
         "tool": TOOL_NAME,
@@ -307,6 +380,10 @@ def describe_request(approval_request):
         "estimated_cost_usd": str(services.estimate(rows)),
         "budget": services.budget_summary(),
         "storage": services.storage_summary(approval_request.workspace),
+        # Phase 7b D10: the reference picture the owner approves with the
+        # prompt (shown on the card through the owner-only reference route).
+        "reference_image_id": str(reference_id) if reference_id is not None else None,
+        "reference_image": reference,
     }
 
 
@@ -354,6 +431,14 @@ def snapshot_refusal(payload, workspace):
         return SNAPSHOT_CHANGED
     if workspace.type != Workspace.Type.PERSONAL:
         return SNAPSHOT_CHANGED
+    # Phase 7b D10: the reference is bound by id and sha256; one that is
+    # gone, trashed or changed -- or a sha256 with no reference -- refuses.
+    if "reference_image" in clean:
+        reference = services.live_reference(workspace, clean["reference_image"])
+        if reference is None or reference.sha256 != payload.get("reference_sha256"):
+            return SNAPSHOT_CHANGED
+    elif "reference_sha256" in payload:
+        return SNAPSHOT_CHANGED
     return None
 
 
@@ -361,12 +446,19 @@ def create_execution(approval_request):
     payload = approval_request.payload or {}
     arguments = payload.get("arguments") or {}
     provider_class = arguments.get("provider_class")
+    reference = None
+    if "reference_image" in arguments:
+        reference = services.live_reference(
+            approval_request.workspace, arguments["reference_image"]
+        )
     job = ImageJob.objects.create(
         workspace=approval_request.workspace,
         approval_request=approval_request,
         size=str(arguments.get("size", ""))[:16],
         provider_class=provider_class if provider_class in (LOCAL, ANY) else LOCAL,
         prompt_sha256=str(payload.get("prompt_sha256", ""))[:64],
+        reference=reference,
+        reference_sha256=str(payload.get("reference_sha256", "") or "")[:64],
     )
     _audit(job, "media.image_requested", outcome="queued")
     refusal = snapshot_refusal(payload, approval_request.workspace)
@@ -412,13 +504,35 @@ def _claim(job_id):
             settings.IMAGE_MAX_PER_DAY
         ):
             refusal = DAILY_LIMIT
+        attachment = None
+        if refusal is None:
+            attachment, refusal = _reference_attachment(job.workspace, payload)
         if refusal is not None:
             _finalize(job, status=Status.FAILED, outcome=refusal)
             return None
         job.status = Status.RUNNING
         job.started_at = timezone.now()
         job.save(update_fields=["status", "started_at", "updated_at"])
-        return job, payload["arguments"]
+        return job, payload["arguments"], attachment
+
+
+def _reference_attachment(workspace, payload):
+    """`(ImageAttachment | None, refusal | None)`: the bound reference's
+    bytes, re-checked (`ai_core.vision.attachment_from_bytes`) and matched
+    to the snapshot's sha256 -- anything else is `snapshot_changed`."""
+    arguments = payload.get("arguments") or {}
+    if "reference_image" not in arguments:
+        return None, None
+    row = services.live_reference(workspace, arguments["reference_image"], with_bytes=True)
+    if row is None:
+        return None, SNAPSHOT_CHANGED
+    try:
+        attachment = vision.attachment_from_bytes(bytes(row.image))
+    except image_checks.InvalidImage:
+        return None, SNAPSHOT_CHANGED
+    if attachment.sha256 != payload.get("reference_sha256"):
+        return None, SNAPSHOT_CHANGED
+    return attachment, None
 
 
 def run(job_id, *, gateway=None):
@@ -428,12 +542,15 @@ def run(job_id, *, gateway=None):
     claimed = _claim(job_id)
     if claimed is None:
         return None
-    job, arguments = claimed
+    job, arguments, attachment = claimed
     local = arguments["provider_class"] == LOCAL
     if gateway is None:
         from ai_core.gateway import InferenceGateway
 
         gateway = InferenceGateway()
+    # Passed only when set, so a gateway double without the keyword keeps
+    # working for a card without a reference.
+    extra = {"reference_image": attachment} if attachment is not None else {}
     try:
         result = gateway.generate_image(
             PURPOSE,
@@ -444,6 +561,7 @@ def run(job_id, *, gateway=None):
             personal_data=local,
             local_only=local,
             context_report={"image_job": str(job.pk)},
+            **extra,
         )
     except BudgetExceeded:
         return _finalize_running(job, status=Status.FAILED, outcome=BUDGET_EXCEEDED)
@@ -534,6 +652,8 @@ def _audit(job, action, *, outcome, image=None):
         "outcome": outcome,
         "provider": job.provider,
         "cost": str(job.cost),
+        # Phase 7b D17: the reference picture's sha256 ("" without one).
+        "reference_sha256": job.reference_sha256,
     }
     if image is not None:
         metadata.update(

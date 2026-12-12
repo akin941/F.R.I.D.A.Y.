@@ -64,6 +64,11 @@ export function imageUrl(imageId: string | null | undefined): string | null {
   return imageId && UUID.test(imageId) ? `/api/media/images/${imageId}` : null;
 }
 
+/** Phase 7b D10: the BFF URL of a card's reference picture, or null for a malformed id. */
+export function referenceUrl(referenceId: string | null | undefined): string | null {
+  return referenceId && UUID.test(referenceId) ? `/api/media/references/${referenceId}` : null;
+}
+
 /** "12,3 MB" style, Turkish decimal comma. */
 export function formatBytes(bytes: number): string {
   if (bytes < 1024) return `${bytes} B`;

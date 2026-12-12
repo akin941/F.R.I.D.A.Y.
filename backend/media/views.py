@@ -18,6 +18,10 @@ workspace's image is a 404.
 - `POST /api/v1/media/images/<id>/restore`
 - `GET  /api/v1/media/options[?workspace=]` -- sizes, provider classes on
   offer, budget and storage (the `/media` form)
+- `GET  /api/v1/media/references/<id>` -- a live reference picture's bytes
+  for the `image_generate` card (Phase 7b D10), re-checked by
+  `inspect_input`, with the image headers above; a company workspace's is a
+  403 `personal_only`. References are never listed.
 
 There is no delete: permanent purge is the gate-class `purge_trash`
 (`image_ids`). Cards are created through `POST /api/v1/approvals/requests`.
@@ -38,7 +42,7 @@ from core.channels import request_channel
 from core.permissions import IsOwner, IsWebChannel
 from media import services
 from media.image_generate import MAX_PROMPT_CHARS, TOOL_NAME
-from media.models import GeneratedImage
+from media.models import GeneratedImage, ImageReference
 from workspaces.models import Workspace
 
 _PERMISSIONS = [IsAuthenticated, IsWebChannel, IsOwner]
@@ -186,6 +190,17 @@ def _image(request, image_id, *, with_bytes=False):
     return queryset.select_related("workspace", "job__approval_request").first()
 
 
+def _image_response(data, content_type, filename):
+    response = HttpResponse(data, content_type=content_type)
+    response["Content-Length"] = str(len(data))
+    response["Cache-Control"] = "private, no-store"
+    response["X-Content-Type-Options"] = "nosniff"
+    response["Content-Security-Policy"] = "default-src 'none'; sandbox"
+    extension = content_type.split("/", 1)[1]
+    response["Content-Disposition"] = f'inline; filename="{filename}.{extension}"'
+    return response
+
+
 class ImageDetailView(APIView):
     """The bytes, for the workspace owner over the web only. The stored
     bytes are re-checked by signature before they are served; anything that
@@ -202,14 +217,35 @@ class ImageDetailView(APIView):
             info = image_checks.inspect(data)
         except image_checks.InvalidImage:
             return _not_found()
-        response = HttpResponse(data, content_type=info.content_type)
-        response["Content-Length"] = str(len(data))
-        response["Cache-Control"] = "private, no-store"
-        response["X-Content-Type-Options"] = "nosniff"
-        response["Content-Security-Policy"] = "default-src 'none'; sandbox"
-        extension = info.content_type.split("/", 1)[1]
-        response["Content-Disposition"] = f'inline; filename="friday-image.{extension}"'
-        return response
+        return _image_response(data, info.content_type, "friday-image")
+
+
+class ReferenceDetailView(APIView):
+    """A live reference picture's bytes (Phase 7b D10), for the workspace
+    owner over the web only -- the card shows it. Re-checked by
+    `inspect_input` (exactly what the sanitiser keeps) before it is served;
+    a picture that no longer passes, a trashed reference or another owner's
+    is a 404."""
+
+    permission_classes = _PERMISSIONS
+
+    def get(self, request, reference_id):
+        reference = (
+            ImageReference.objects.for_actor(request.user)
+            .filter(pk=reference_id, workspace__owner=request.user)
+            .select_related("workspace")
+            .first()
+        )
+        if reference is None:
+            return _not_found()
+        if reference.workspace.type != Workspace.Type.PERSONAL:
+            return _personal_only()
+        data = bytes(reference.image)
+        try:
+            info = image_checks.inspect_input(data)
+        except image_checks.InvalidImage:
+            return _not_found()
+        return _image_response(data, info.content_type, "reference")
 
 
 class KeepSerializer(serializers.Serializer):
