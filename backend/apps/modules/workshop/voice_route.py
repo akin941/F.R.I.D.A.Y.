@@ -13,15 +13,23 @@ routed), after every kernel route and before `skill.*` aliases.
 normalized utterance (`normalize_utterance`: one leading wake phrase and
 trailing fillers stripped) compared with `match_key`:
 
-- (a) a leading place word -- `atölyede`, `atölyeye`, `atölye`,
+- (a) a *leading* place word -- `atölyede`, `atölyeye`, `atölye`,
   `workshop ta` / `workshop da` (the normalizer splits `workshop'ta`),
-  `in the workshop` -- followed by at least two words;
+  `in the workshop` -- followed by at least two words, among them a
+  make/design verb from a closed list (`yap`, `çiz`, `kur`, `tasarla`,
+  `make`, `build`, `design`, ...) or a Workshop object word, so "atölyede
+  ne var" or "atölye toplantısını takvime ekle" stay ordinary turns;
 - (b) a design verb -- a trailing Turkish `tasarla`, `tasarlar mısın`,
   `tasarlayabilir misin`, `tasarlasana`, `tasarlayalım`, `tasarlayın`, or a
   leading English `design me` / `design a` / `design an` -- only together
-  with a word from the closed Workshop object list (Turkish stems matched
-  as word prefixes, so suffixes pass; English words exactly or plural), so
-  "bana bir logo tasarla" stays an ordinary turn.
+  with a word from the closed Workshop object list *of the same language*,
+  so "bana bir logo tasarla" stays an ordinary turn.
+
+Object words: a few long Turkish stems (`mekanizma`, `makine`, `tutucu`)
+match as word prefixes; every other Turkish stem matches exactly or with
+one suffix from a small closed list (so "saati", "kutusu", "dişliler" pass
+and "standart", "kutup", "kasaba" do not); English words match exactly or
+with a plural -s / -es ("robotics", "standard", "party" do not).
 
 **Handler** (pure computation plus a couple of indexed queries; the pack's
 drill keeps any network, model, task or build-run import out of this
@@ -89,11 +97,43 @@ ENGLISH_LEADING_VERBS = (
     ("design", "an"),
 )
 
-# The closed Workshop object list. Turkish stems match as word prefixes
-# (suffixes pass: "mekanizması", "dişliler", "saati"); English words match
-# exactly or with a plural -s / -es.
-WORKSHOP_OBJECT_STEMS = (
+# Make/design verbs that, after a leading place word, mark a Workshop
+# request (exact `match_key` words).
+PLACE_VERBS = frozenset(
+    {
+        "yap",
+        "yapar",
+        "yapsana",
+        "yapalim",
+        "yapin",
+        "çiz",
+        "çizer",
+        "çizsene",
+        "kur",
+        "kurar",
+        "kursana",
+        "üret",
+        "tasarla",
+        "tasarlar",
+        "tasarlasana",
+        "tasarlayalim",
+        "tasarlayin",
+        "make",
+        "build",
+        "design",
+    }
+)
+
+# The closed Workshop object list. Long Turkish stems match as word
+# prefixes ("mekanizması", "makineler", "tutucusu"); the other Turkish
+# stems match exactly or with one suffix from TURKISH_SUFFIXES; English
+# words match exactly or with a plural -s / -es.
+WORKSHOP_PREFIX_STEMS = (
     "mekanizma",
+    "makine",
+    "tutucu",
+)
+WORKSHOP_OBJECT_STEMS = (
     "dişli",
     "çark",
     "saat",
@@ -102,13 +142,12 @@ WORKSHOP_OBJECT_STEMS = (
     "parça",
     "kutu",
     "kasa",
-    "makine",
     "robot",
     "araba",
     "köprü",
     "kule",
     "vinç",
-    "tutucu",
+    "vinc",
     "stand",
     "raf",
 )
@@ -128,19 +167,71 @@ WORKSHOP_OBJECT_WORDS = (
     "crane",
 )
 
-_STEM_KEYS = tuple(match_key(stem) for stem in WORKSHOP_OBJECT_STEMS)
+# Closed Turkish suffixes (`match_key`-folded: ı -> i): possessive,
+# accusative, dative, locative, plural, "-li" and "-ci".
+TURKISH_SUFFIXES = (
+    "",
+    "i",
+    "u",
+    "ü",
+    "si",
+    "su",
+    "sü",
+    "yi",
+    "yu",
+    "yü",
+    "ni",
+    "nu",
+    "nü",
+    "ini",
+    "unu",
+    "ünü",
+    "sini",
+    "sunu",
+    "sünü",
+    "a",
+    "e",
+    "ya",
+    "ye",
+    "da",
+    "de",
+    "ta",
+    "te",
+    "lar",
+    "ler",
+    "lari",
+    "leri",
+    "li",
+    "lu",
+    "lü",
+    "ci",
+    "cu",
+    "cü",
+)
+
+_PREFIX_STEM_KEYS = tuple(match_key(stem) for stem in WORKSHOP_PREFIX_STEMS)
+_TURKISH_OBJECT_KEYS = frozenset(
+    match_key(stem + suffix) for stem in WORKSHOP_OBJECT_STEMS for suffix in TURKISH_SUFFIXES
+)
 _WORD_KEYS = frozenset(match_key(word) for word in WORKSHOP_OBJECT_WORDS)
+_PLACE_VERB_KEYS = frozenset(match_key(verb) for verb in PLACE_VERBS)
 # One leading wake phrase (and the punctuation after it) on the original
 # words -- the prefill keeps the owner's casing and punctuation otherwise.
 _LEADING_WAKE = re.compile(r"^\s*(?:hey\s+friday|friday)(?![^\W_])[\s,.;:!?\-–—]*", re.IGNORECASE)
 
 
-def _is_object_word(key):
+def _is_turkish_object(key):
+    return key in _TURKISH_OBJECT_KEYS or any(key.startswith(stem) for stem in _PREFIX_STEM_KEYS)
+
+
+def _is_english_object(key):
     if key in _WORD_KEYS or (key.endswith("s") and key[:-1] in _WORD_KEYS):
         return True
-    if key.endswith("es") and key[:-2] in _WORD_KEYS:
-        return True
-    return any(key.startswith(stem) for stem in _STEM_KEYS)
+    return key.endswith("es") and key[:-2] in _WORD_KEYS
+
+
+def _is_object_word(key):
+    return _is_turkish_object(key) or _is_english_object(key)
 
 
 def utterance_keys(text):
@@ -154,17 +245,17 @@ def matches(text):
     if not keys:
         return False
     for prefix in PLACE_PREFIXES:
-        size = len(prefix)
-        if tuple(keys[:size]) == prefix and len(keys) - size >= PLACE_MIN_FOLLOWING_WORDS:
-            return True
+        rest = keys[len(prefix) :]
+        if tuple(keys[: len(prefix)]) == prefix and len(rest) >= PLACE_MIN_FOLLOWING_WORDS:
+            return any(key in _PLACE_VERB_KEYS or _is_object_word(key) for key in rest)
     for verb in TURKISH_TRAILING_VERBS:
         size = len(verb)
         if len(keys) > size and tuple(keys[-size:]) == verb:
-            return any(_is_object_word(key) for key in keys[:-size])
+            return any(_is_turkish_object(key) for key in keys[:-size])
     for verb in ENGLISH_LEADING_VERBS:
         size = len(verb)
         if len(keys) > size and tuple(keys[:size]) == verb:
-            return any(_is_object_word(key) for key in keys[size:])
+            return any(_is_english_object(key) for key in keys[size:])
     return False
 
 

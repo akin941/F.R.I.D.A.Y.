@@ -40,6 +40,19 @@
     {"input": "design a party invitation", "hit": false},
     {"input": "design", "hit": false},
     {"input": "the design of a clock", "hit": false},
-    {"input": "", "hit": false}
+    {"input": "", "hit": false},
+    {"input": "bana standart bir logo tasarla", "hit": false},
+    {"input": "design a standard email template", "hit": false},
+    {"input": "design a robotics logo", "hit": false},
+    {"input": "bana bir kutup ayısı posteri tasarla", "hit": false},
+    {"input": "bana bir kasaba haritası tasarla", "hit": false},
+    {"input": "atölyede ne var", "hit": false},
+    {"input": "atölye açık mı", "hit": false},
+    {"input": "atölye toplantısını takvime ekle", "hit": false},
+    {"input": "in the workshop what is new", "hit": false},
+    {"input": "bana bir kutusu olan saati tasarla", "hit": true},
+    {"input": "iki dişliler ile bir saat kulesi tasarla", "hit": true},
+    {"input": "atölyede bir şey çiz", "hit": true},
+    {"input": "design a robot arm", "hit": true}
   ]
 }

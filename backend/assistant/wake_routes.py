@@ -740,10 +740,13 @@ def _run_pack_handler(route, turn):
     is a miss, logged by route name and exception class only (never the
     utterance); a handler slower than ASSISTANT_PACK_ROUTE_SLOW_MS is
     logged by name and milliseconds only (it is not interrupted: the pack's
-    drill keeps network, model and task work out of a handler)."""
+    drill keeps network, model and task work out of a handler). The call
+    runs in its own savepoint, so a database error inside a handler is
+    rolled back there and cannot poison an enclosing transaction."""
     started = time.monotonic()
     try:
-        result = route.handler(turn)
+        with transaction.atomic():
+            result = route.handler(turn)
     except Exception as exc:
         logger.warning(
             "pack wake route %s raised %s; treated as a miss", route.name, type(exc).__name__

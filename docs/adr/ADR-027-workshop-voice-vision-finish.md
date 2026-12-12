@@ -95,8 +95,8 @@ Four facts shape the decisions:
    `kind: "handoff"` and rendered as a card linking `page?draft=<uuid>`.
    The owner's words never travel in the payload, the event or a URL.
    Workshop registers `workshop.design` — a closed list of Turkish and
-   English triggers, no model call: an explicit "atölye"/"workshop" place
-   word, or a design verb ("tasarla", "design a") **together with** a
+   English triggers, no model call: a leading "atölye"/"workshop" place
+   word with a make verb or object word, or a design verb ("tasarla", "design a") **together with** a
    word from a closed list of Workshop objects (mechanism, gear, clock,
    box …), so "bana bir logo tasarla" stays an ordinary turn; a company
    workspace is a miss. It stores the cleaned transcript as a
@@ -286,9 +286,14 @@ Four facts shape the decisions:
 - **`workshop.design`.** `apps/modules/workshop/voice_route.py`, registered
   from `WorkshopConfig.ready()` iff `WORKSHOP_VOICE_ROUTE` (default on).
   Matcher: a *leading* place word ("atölyede …", "in the workshop …") with at
-  least two following words, or a design verb plus an object from a closed
-  list (Turkish stems by prefix, English words exact or plural only, so
-  "party" never matches "part"). No model call, no task, no `POST calls` —
+  least two following words, among them a make/design verb (`yap`, `çiz`,
+  `kur`, `make`, `build` …) or an object word ("atölyede ne var" is a
+  miss); or a design verb plus an object of the same language from a closed
+  list. Three long Turkish stems (`mekanizma`, `makine`, `tutucu`) match as
+  prefixes; the other stems exactly or with one closed suffix ("saati",
+  "kutusu" hit; "standart", "kutup", "kasaba" miss); English words exactly
+  or plural only ("party", "robotics", "standard" miss). The handler runs in
+  its own savepoint. No model call, no task, no `POST calls` —
   pinned by an AST drill. Too long → fixed chat reply; 20 live drafts →
   fixed chat reply; otherwise a `WorkshopDraft` (TTL
   `WORKSHOP_DRAFT_TTL_HOURS`, default 24; cap `WORKSHOP_MAX_LIVE_DRAFTS`,

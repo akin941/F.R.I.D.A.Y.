@@ -314,6 +314,24 @@ def test_a_raising_handler_is_a_miss(pack, chat_setup, owner, web_client, web_co
     assert "secret" not in logged and "gizli" not in logged
 
 
+def test_a_database_error_in_a_handler_does_not_poison_the_request(
+    pack, chat_setup, owner, personal, web_client, web_conversation
+):
+    """The handler runs in its own savepoint: a failed query there is a
+    miss, and the turn (and its enclosing transaction) carries on."""
+    from django.db import connection
+
+    def broken(turn):
+        with connection.cursor() as cursor:
+            cursor.execute("SELECT * FROM zzpack_no_such_table")
+
+    pack["result"] = broken
+    _voice(web_client(owner), web_conversation, "Friday, zzpack kutu")
+    assert "router.intent" in _purposes()
+    assert _user_message(web_conversation).route is None
+    assert Conversation.objects.filter(workspace=personal).exists()
+
+
 def test_a_raising_commit_rolls_back_and_degrades(
     pack, chat_setup, owner, personal, web_client, web_conversation, caplog
 ):

@@ -345,10 +345,12 @@ without the pack.
 - **Matcher** (`apps/modules/workshop/voice_route.py`, pure; the
   normalized utterance from `normalize_utterance`, compared with
   `match_key`):
-  - **(a) an explicit place word anywhere decides:** a leading
+  - **(a) a leading place word decides:** a leading (only leading)
     `atölyede`, `atölyeye`, `atölye`, `workshop ta` / `workshop da` (the
     normalizer turns `workshop'ta` into two words) or `in the workshop`,
-    followed by at least two words — "atölyede bir kutu yap" hits;
+    followed by at least two words, among them a make/design verb or a
+    Workshop object word — "atölyede bir kutu yap" hits, "atölyede ne var"
+    does not (as landed, branch 1 review);
   - **(b) a design verb alone is not enough:** a Turkish trailing verb
     (`tasarla`, `tasarlar mısın`, `tasarlayabilir misin`, `tasarlasana`,
     `tasarlayalım`, `tasarlayın`) or an English leading `design me` /
