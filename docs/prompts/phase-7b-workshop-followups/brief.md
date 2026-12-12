@@ -15,8 +15,21 @@ binary download, and **no new Python or npm dependency** (Pillow is
 considered and rejected, D7). **ADR-027** (Proposed) is written with this
 brief and lands with this docs change (`docs/p7b-brief`); each implementing
 branch adds an "As landed" note to the decision it implements. ADR-026 stays
-as it is, except that ADR-027 decision 6 amends its decision 3 (the
+as it is, except that ADR-027 decision 7 amends its decision 3 (the
 frontend drill gains exactly one exact-path exception; D12 below).
+Revised 2026-12-12 after an independent Sonnet 5 review (REVISE: no
+blocker, 5 major, 10 minor, 8 nits; each finding re-checked against the
+code): the JPEG/PNG input rewrite walks to the **first** EOI and refuses
+duplicate frames, unknown markers and trailing bytes (D7; today's
+`images._jpeg` checks only the last two bytes); the fake rows are flagged
+in `seed_ai_defaults` (D5/D6); `ImageJob.reference` is `SET_NULL` (D10);
+the audited command's `ignore_imports` entries (D5, branch 2); "from
+media" moved to branch 5 through a new `media.services.read_owned_image`
+(D8, D10); narrower voice triggers, a guarded pack `commit()`,
+`handoff_labels`, `kind: "handoff"`, `routing_reason` on
+`NoProviderAvailable`, the per-image token estimate, the snapshot
+argument rule for old cards, orphan references, streamed uploads, the
+cloud-vision wording, the `0005` dependency and the drill tokens.
 
 ## Goal
 1. **"Friday, bana bir saat mekanizması tasarla"** spoken to the web voice
@@ -109,8 +122,17 @@ deletes are trash moves (ADR-009); the kernel still never imports the pack.
   (`assistant/views.py:375`); a `node_voice` turn is forced to
   `input_mode=voice` (`:340-341`); a routed reply is streamed with no
   gateway call (`static_reply_stream`); cards reach the client as the
-  `draft` SSE event (`assistant/views.py:618-650`), rendered by
-  `frontend/src/components/chat/ChatView.tsx` (and the voice view).
+  `draft` SSE event (`assistant/views.py:618-650`), discriminated by
+  `kind` (`task`, `intent`, `tool`), parsed by `frontend/src/lib/sse.ts`
+  (typed in `frontend/src/types/api.ts`) and rendered by
+  `frontend/src/components/chat/ChatView.tsx` (and the voice view through
+  `frontend/src/lib/voice/`).
+- `_finish` calls a route's `commit()` unguarded (`wake_routes.py:725`).
+  `WakeTurn` (`:111-126`) carries no message id (the user message row is
+  saved after routing).
+- The pack's `workshop.tasks.sweep_calls` runs every 60 s
+  (`config/celery.py:344-347`, beat entry `workshop-sweep-calls`, mounted
+  only when the pack is installed).
 - There is **no** extension point for routes: Phase 7 deferred the voice
   route for exactly this reason (Phase 7 brief, Deferred).
 
@@ -135,13 +157,38 @@ deletes are trash moves (ADR-009); the kernel still never imports the pack.
   `images/generations` (or `IMAGE_ENDPOINT_PATHS[row]`,
   `openai_compat.py:405-470`) and refuses URL-only answers; every output is
   checked by `ai_core.images.inspect` (`ai_core/images.py:90`: PNG/JPEG/WebP
-  by signature, truncation, trailing bytes, `IMAGE_MIN_SIDE`..
-  `IMAGE_MAX_SIDE`), **standard library only** (`images.py:1-2`, "no
-  Pillow, no new dependency"). `images.make_png` builds test PNGs.
+  by signature, truncation, `IMAGE_MIN_SIDE`..`IMAGE_MAX_SIDE`),
+  **standard library only** (`images.py:1-2`, "no Pillow, no new
+  dependency"). `images.make_png` builds test PNGs. The PNG walk
+  (`_png`, `:114`) checks every CRC and refuses bytes after `IEND`; the
+  JPEG walk (`_jpeg`, `:154`) is **weaker**: it only requires the last two
+  bytes to be `FFD9`, stops at the first `SOS` (never walks the
+  entropy-coded data, so bytes after an earlier `EOI` pass), and keeps the
+  last `SOFn` it saw (a second frame header is not refused). Good enough
+  for provider output it never forwards; not for input Friday forwards
+  (D7).
 - `backend/pyproject.toml` dependencies: no Pillow, no image library.
 - The FakeAdapter answers per purpose (`ai_core/adapters/fake.py:455-461`,
   hand-written `workshop.*` literals) and generates images
-  (`fake.py:513`).
+  (`fake.py:513`). The fake rows `fake-local` (chat) and
+  `fake-image-local` (image) are created by `seed_ai_defaults` with
+  `get_or_create` (`ai_core/management/commands/seed_ai_defaults.py:1116-1129`,
+  `:1815-1825`; "flags and prices are set on creation only"), not by a
+  migration.
+- Audited operator commands in `ai_core` (`set_provider_personal_data`,
+  `set_provider_locality`, `set_provider_key_pool`) import
+  `audit.services` through named `ignore_imports` entries of the
+  "ai_core must not import business apps" contract
+  (`backend/pyproject.toml:232-256`), each with its test's `audit.models`
+  entry.
+- `NoProviderAvailable()` (`ai_core/exceptions.py:37`) carries no reason;
+  the reason is only on the final row (`_no_provider_error`,
+  `gateway.py:1907-1929`: `all_cooling`, then `local_only_required`, then
+  `personal_data_required`).
+- Uploads: `voice/views.py:128-141` checks `Content-Length` first, then
+  streams through `core.uploads.MaxSizeUploadHandler` before parsing
+  (413 above the cap); its cap sits below Django's 2.5 MB in-memory
+  threshold.
 
 ### Media and the card flow
 - `media` (Phase 19 D7, ADR-023 decision 7): `ImageJob` (one approved
@@ -152,7 +199,14 @@ deletes are trash moves (ADR-009); the kernel still never imports the pack.
   `ImageDraftArgs` for the chat router (`:151`), `request_origins =
   {human, flow}`, `request_channels = {web, system}` (`:620-621`), the
   job's `run()` (`:424`) calls `generate_image` with `personal_data` and
-  `local_only` for a `local` card.
+  `local_only` for a `local` card. `GeneratedImage.job` is `PROTECT` and
+  `ImageJob` rows are never deleted (`media/models.py`), so anything an
+  `ImageJob` protects is kept forever. There is no service that returns a
+  generated image's bytes to another app: only `media/views.py::_image`
+  (`:180`) reads them, for the HTTP view.
+- A pending card's snapshot is re-checked by `snapshot_refusal`
+  (`media/image_generate.py:343`): `clean_arguments(arguments) !=
+  arguments` → `snapshot_changed`.
 - Cards are created through `approvals.services.create_request(*,
   workspace, actor, tool_name, payload, origin, channel)`
   (`approvals/services.py:324`); the `/media` form posts to
@@ -187,12 +241,20 @@ deletes are trash moves (ADR-009); the kernel still never imports the pack.
 | The `workshop.design` route, drafts | pack | Workshop text and tables stay in the pack |
 | Image inputs to `complete()` (vision) and to `generate_image()` (reference) | kernel `ai_core` | ADR-003: one door; every provider call and its metering is ai_core's |
 | Input image sanitising (`sanitize_input`) | kernel `ai_core.images` (stdlib) | next to the existing output checks; reused by media and the pack |
-| Reference images for `image_generate` | kernel `media` | the card, the job and the gateway call are media's; the pack cannot extend a kernel tool |
-| Workshop references, `workshop.build_from_image`, the finish | pack | |
+| Reference images for `image_generate`; `read_owned_image` (a generated image's bytes for another app) | kernel `media` | the card, the job and the gateway call are media's; the pack cannot extend a kernel tool or read media's tables |
+| Workshop references, `workshop.build_from_image`, the finish, "from the media library" | pack | |
 
-No new import-linter contract and no `ignore_imports`: the pack imports
-`assistant.extensions`, `assistant.wake_routes` (the dataclasses),
-`ai_core`, `media.services` and `approvals.services` — all pack → kernel.
+No new import-linter **contract**. One pair of new `ignore_imports`
+entries, in the existing "ai_core must not import business apps" contract
+and owned by branch 2 (which therefore also edits `backend/pyproject.toml`):
+`ai_core.management.commands.set_provider_image_inputs -> audit.services`
+and its test's `ai_core.tests.test_image_inputs -> audit.models` — the
+same narrow operator-command exception as `set_provider_locality`
+(`pyproject.toml:242-246`). The pack's new edges are `assistant.extensions`,
+`assistant.wake_routes` (the dataclasses), `assistant.models` (the intent
+value), `ai_core`, `media.services`, `media.image_generate`
+(`describe_execution`) and `approvals.services` — all pack → kernel, which
+no contract restricts. The pack never queries a `media` model directly.
 The kernel-only CI job (Phase 7 D1, `rm -rf backend/apps`) must stay green
 on every branch: the registries are empty and every kernel feature here
 (handoff intent, image inputs, media references) works and is tested
@@ -213,8 +275,12 @@ without the pack.
   `default_phrases` (a pack route is a code matcher, so it can never clash
   with or shadow a kernel phrase); `handoff_pages` (new optional
   `WakeRoute` field, default `()`) is a tuple of shell paths matching
-  `^/[a-z][a-z0-9-]{0,31}$`. Then `validate_routes` is re-run over the
-  kernel table plus every registered route.
+  `^/[a-z][a-z0-9-]{0,31}$`; `handoff_labels` (new optional `WakeRoute`
+  field, default `()`) is a tuple of Friday-authored labels, each 1..40
+  characters, no control or format characters; a route that declares one
+  of the two must declare both. Kernel routes keep both empty. Then
+  `validate_routes` is re-run over the kernel table plus every registered
+  route.
 - **Order in `route_voice_turn`:** phrase routes → `tool.*` aliases →
   `CODE_ROUTES` (`home.control`) → **registered pack routes, in
   registration order** → `skill.*` aliases. Kernel routes always win.
@@ -222,9 +288,24 @@ without the pack.
   exception class only, never the utterance) and treated as a miss; the
   turn continues to the next route and the normal router. A pack handler
   receives the same `WakeTurn` as a kernel route (never the request).
+  **Time:** a pack handler must be pure computation plus at most a few
+  indexed queries — no network, no gateway, no task dispatch; the kernel
+  measures it and logs (route name and milliseconds only) any handler over
+  `ASSISTANT_PACK_ROUTE_SLOW_MS` (200); a handler is not interrupted (a
+  synchronous Django view has no safe way to), so the drill below forbids
+  the slow things statically: the pack's backend drill gains a rule that
+  `voice_route.py` imports nothing from `ai_core.gateway`, `httpx`,
+  `requests`, `celery` or the pack's `tasks`/`builder` run path.
 - `_finish` gains one check for pack routes: the result's intent is `chat`
   (a reply only) or `handoff` (D3); any other intent → plain chat, no
   reply, no commit (the `home_direct` lock pattern).
+- **A pack route's `commit()` is guarded** (today `_finish` calls
+  `commit()` unguarded, `wake_routes.py:725`): it runs inside
+  `transaction.atomic()` (a savepoint); if it raises, the error is logged
+  (route name, exception class), the savepoint rolls back and the turn
+  is degraded to plain chat with no reply and no `handoff` classification
+  — no card pointing at a draft that does not exist. Kernel routes' commits
+  are unchanged.
 - Typed turns are still never routed (the `input_mode` guard stays first);
   a pack cannot change that.
 
@@ -236,11 +317,17 @@ without the pack.
 - Payload (closed; `assistant.services.validate_handoff_payload`, checked
   in `_finish` and again before the SSE event is built):
   `{"route": <the pack route name>, "page": <one of that route's
-  handoff_pages>, "draft_id": <UUID string>, "label": <one of the route's
-  Friday-authored labels, ≤ 40 chars>}`. No free text: the owner's words
-  never travel in the payload, the event or a URL.
-- SSE: the existing `draft` event with `intent: "handoff"` and exactly
-  `page`, `draft_id`, `label`. Chat and voice views render a
+  handoff_pages>, "draft_id": <UUID string>, "label": <one of that route's
+  handoff_labels>}`. No free text: the owner's words never travel in the
+  payload, the event or a URL.
+- SSE: the existing `draft` event with **`kind: "handoff"`** (the event's
+  discriminator, next to `task`, `intent`, `tool`) and exactly `page`,
+  `draft_id`, `label`. Branch 1 therefore also edits
+  `frontend/src/lib/sse.ts` (the parser's new `kind` branch; anything
+  malformed is dropped as today), `frontend/src/types/api.ts` (the event
+  and stored-payload types) and the voice stream handling in
+  `frontend/src/lib/voice/` (`controller.ts`) and
+  `frontend/src/components/voice/`. Chat and voice views render a
   `HandoffCard` (`frontend/src/components/chat/HandoffCard.tsx`): the
   label as text and a Next `<Link>` to `` `${page}?draft=${draft_id}` ``;
   the client re-checks `page` against the same pattern and the shell's
@@ -258,16 +345,26 @@ without the pack.
 - **Matcher** (`apps/modules/workshop/voice_route.py`, pure; the
   normalized utterance from `normalize_utterance`, compared with
   `match_key`):
-  - Turkish leading trigger: `atölyede`, `atölyeye`, `atölye`, or
-    `workshop ta` / `workshop da` (the normalizer turns `workshop'ta` into
-    two words) — followed by at least two words;
-  - Turkish trailing verb (the whole last word or words): `tasarla`,
-    `tasarlar mısın`, `tasarlayabilir misin`, `tasarlasana`,
-    `tasarlayalım`, `tasarlayın` — preceded by at least two words;
-  - English leading trigger: `in the workshop`, `workshop`, `design me`,
-    `design a`, `design an` — followed by at least two words.
+  - **(a) an explicit place word anywhere decides:** a leading
+    `atölyede`, `atölyeye`, `atölye`, `workshop ta` / `workshop da` (the
+    normalizer turns `workshop'ta` into two words) or `in the workshop`,
+    followed by at least two words — "atölyede bir kutu yap" hits;
+  - **(b) a design verb alone is not enough:** a Turkish trailing verb
+    (`tasarla`, `tasarlar mısın`, `tasarlayabilir misin`, `tasarlasana`,
+    `tasarlayalım`, `tasarlayın`) or an English leading `design me` /
+    `design a` / `design an` hits **only when** the rest of the utterance
+    contains a word from the closed **Workshop object list**
+    (`WORKSHOP_OBJECT_STEMS`, matched as word prefixes so Turkish suffixes
+    pass: `mekanizma`, `dişli`, `çark`, `saat`, `maket`, `model`, `parça`,
+    `kutu`, `kasa`, `makine`, `robot`, `araba`, `köprü`, `kule`, `vinç`,
+    `tutucu`, `stand`, `raf`, `mechanism`, `gear`, `clock`, `model`,
+    `part`, `box`, `machine`, `robot`, `bracket`, `holder`, `bridge`,
+    `tower`, `crane`) — "bana bir saat mekanizması tasarla" hits; "bana bir
+    logo tasarla", "bir sunum tasarla", "design a logo", "design an email"
+    miss and go to the normal router as today.
   A closed list, no model call, no fuzzy match. Vectors (Turkish and
-  English, hits and misses, wake prefix and fillers) live in
+  English, hits and misses — including the unrelated "tasarla" / "design"
+  turns above — with wake prefix and fillers) live in
   `apps/modules/workshop/tests/fixtures/voice_route_vectors.json`.
 - **Prefill text:** the turn's original `content` with one leading wake
   phrase (`hey friday` / `friday` plus following punctuation,
@@ -283,19 +380,33 @@ without the pack.
   intent_payload={route, page: "/workshop", draft_id: <new UUID>, label:
   "Atölyede aç"}, reply_text="Atölye için bir taslak hazırladım. Göndermek
   için Atölye sayfasında Gönder'e bas.", commit=<create the draft>)`. The
-  draft row is created only in `commit()` (after the cap keeps the route).
-  A non-personal workspace or `WORKSHOP_MAX_LIVE_DRAFTS` (20) live drafts
-  → a fixed read reply, no draft, no card.
+  draft row is created only in `commit()` (after the cap keeps the route;
+  guarded, D2). In a non-personal workspace the handler returns **None**
+  (a miss: the turn goes on to `skill.*` and the normal router as if the
+  pack were off). At `WORKSHOP_MAX_LIVE_DRAFTS` (20) live drafts → a fixed
+  read reply ("Atölyede bekleyen çok taslak var; önce birkaçını kapat."),
+  no draft, no card: a television that keeps triggering the route can fill
+  the list but never more than 20 rows, never spends, and each row expires
+  on its own within `WORKSHOP_DRAFT_TTL_HOURS`; the owner can dismiss them
+  in one place.
 - **Model `WorkshopDraft`** (migration `0003_workshopdraft`;
   `WorkspaceScopedModel` + `TimestampedModel`): `id` (UUID, the handler's),
   `created_by` (FK user), `text` (≤ `WORKSHOP_MAX_PROMPT_CHARS`),
-  `source` (`voice` | `node_voice`), `source_message_id` (UUID string, no
-  FK: the pack does not FK the kernel conversation tables),
+  `source` (`voice` | `node_voice`, from `WakeTurn.channel`),
   `expires_at` (`created_at + WORKSHOP_DRAFT_TTL_HOURS`, default 24),
   `opened_at`, `used_at` (set when a `POST calls` names it), `dismissed_at`.
-  Expired, used or dismissed drafts are deleted by the pack's existing
-  minute sweep after a further day (they are Friday's proposals, not owner
-  documents; nothing else references them).
+  No message id: `WakeTurn` has none (the user message row is saved after
+  routing) and the kernel is not changed to carry one; the link back is
+  the other direction — the assistant message's stored `intent_payload`
+  holds the `draft_id`.
+  Expired, used or dismissed drafts are hard-deleted by the pack's minute
+  sweep (`workshop.tasks.sweep_calls`, beat `workshop-sweep-calls`, every
+  60 s, `config/celery.py:344-347`) one day after they stopped being live.
+  **ADR-009 note:** this is retention of Friday's own short-lived
+  proposals, not an owner delete of owner content — "dismiss" only hides
+  the draft (reversible for that day; no restore UI in 7b) and nothing
+  else references a draft; the owner's text survives in the conversation
+  message regardless. Stated in ADR-027 decision 2.
 - **API** (owner-web only, D13): `GET drafts` (live: not expired, used or
   dismissed; newest first), `GET drafts/<id>` (sets `opened_at`),
   `POST drafts/<id>/dismiss`. `POST calls` accepts an optional `draft`
@@ -315,10 +426,22 @@ without the pack.
   `chat` rows) — migration `ai_core/0025_provider_image_inputs.py` (with
   D6's field). Read-only in the admin; changed only by the audited
   `manage.py set_provider_image_inputs <row> --vision on|off`
-  (`ai_core.provider_image_inputs_changed` audit). The migration sets it
-  true on `fake` rows only (still selectable only behind
-  `AI_FAKE_PROVIDER`); every real row starts false — **turning a row on is
-  an owner step** (the owner checks the model really accepts images).
+  (`ai_core.provider_image_inputs_changed` audit). The command imports
+  `audit.services`, so branch 2 adds the two `ignore_imports` entries named
+  in D1 to `backend/pyproject.toml` (the `set_provider_locality`
+  precedent). **Fake rows:** the fake rows are not created by a migration
+  but by `seed_ai_defaults` (`get_or_create`, flags on creation only), so
+  branch 2 (a) adds `supports_vision=True` to `fake-local`'s defaults and
+  `supports_image_reference=True` to `fake-image-local`'s defaults, (b)
+  adds an update path in the same command that sets the flag on an
+  **existing** row named `fake-local` / `fake-image-local` whose
+  `provider_type` is `fake` (a fake row is in-process and cannot leak; no
+  other existing row is ever touched), and (c) gives `0025` a data step
+  doing (b) for installs that already have the rows (a fresh test DB has
+  none: tests create or flag their rows directly). Fake rows stay
+  selectable only behind `AI_FAKE_PROVIDER`. Every real row starts false
+  — **turning a row on is an owner step** (the owner checks the model
+  really accepts images).
 - `ai_core/vision.py` (stdlib): `ImageAttachment` (frozen: `content_type`
   ∈ {`image/png`, `image/jpeg`}, `data` bytes, `width`, `height`, `size`,
   `sha256`) and `attachment_from_bytes(data)`, which runs
@@ -335,11 +458,28 @@ without the pack.
     row, `routing_reason="vision_required"` — **never** a silent
     text-only call; `personal_data` and `local_only` (L1–L3) still apply,
     on top;
-  - metering: the call's worst-case input tokens are the text estimate
-    plus `AI_VISION_TOKENS_PER_IMAGE` (1 600) per image — a conservative
-    ceiling of what hosted providers bill for an image they downscale
-    (verify against the provider; local rows are unmetered); reservations
-    and budget checks use it as for any chat call (ADR-023);
+  - **the no-provider reason** (today only on the row,
+    `_no_provider_error`): `NoProviderAvailable` gains a
+    `routing_reason` attribute (default `""`, so every existing raise is
+    unchanged) set to the same value as the final row's, so callers (the
+    pack's D9 mapping, media's D10 mapping) can tell why without reading
+    rows. When several filters together empty the set, the **first** that
+    applies in this order wins: `all_cooling` → `vision_required` /
+    `image_reference_required` → `local_only_required` →
+    `personal_data_required`. Rationale: the image filters are the most
+    specific (a capability the call cannot do without), so a call refused
+    because no local row can see pictures says `vision_required`, and the
+    owner's fix ("flag a vision row") is the actionable one; a test pins
+    the order with all four combinations;
+  - metering: each image adds an **estimate** — not a guaranteed ceiling —
+    of `min(AI_VISION_TOKENS_PER_IMAGE_MAX, max(AI_VISION_TOKENS_PER_IMAGE,
+    ceil(width × height / 750)))` input tokens (defaults 1 600 and 8 000;
+    `w × h / 750` is the common hosted rule of thumb for an image sent at
+    its own size, and the page sends at most 2 048 px on the long side,
+    D12, i.e. ≤ ≈ 5 600 tokens). Providers that downscale bill less;
+    some providers bill differently — the owner verifies (runbook), local
+    rows are unmetered. Reservations and budget checks use the estimate as
+    for any chat call (ADR-023);
   - `context_report["vision"] = {"images": [{"content_type", "width",
     "height", "size", "sha256"}], "estimated_image_tokens": n}` on every
     attempt row and the final row — **never the bytes**, never base64.
@@ -355,9 +495,10 @@ without the pack.
   - Anthropic: content `[{"type": "image", "source": {"type": "base64",
     "media_type": ct, "data": b64}}, …, {"type": "text", "text": …}]`;
   - OpenAI-compatible (a cloud row or a local vision server on
-    127.0.0.1): `[{"type": "text", "text": …}, {"type": "image_url",
-    "image_url": {"url": "data:<ct>;base64,<b64>"}}]` — an inline data
-    URL, never a URL Friday or the provider would fetch.
+    127.0.0.1): `[{"type": "image_url", "image_url": {"url":
+    "data:<ct>;base64,<b64>"}}, …, {"type": "text", "text": …}]` — images
+    first here too; an inline data URL, never a URL Friday or the provider
+    would fetch.
   A row whose server rejects the image fails that attempt normally
   (`AdapterError`; the next vision row is tried). Request shapes are
   pinned by fixtures with doc URLs and dates in their headers (the Phase
@@ -366,8 +507,9 @@ without the pack.
 - FakeAdapter: accepts `images`, records nothing of the bytes, and answers
   per purpose as today (branch 3 adds the `workshop.build_from_image`
   literal).
-- `has_eligible_provider(..., vision=False)` gains the flag (the pack's
-  status probe and preflight use it). A kernel preflight row
+- `has_eligible_provider(..., vision=False, reference=False)` gains both
+  flags (`reference` with `capability=image`; the pack's status probe, the
+  finish pre-check and preflight use them; no row written). A kernel preflight row
   `ai_image_inputs` lists the active, keyed rows with `supports_vision` /
   `supports_image_reference`, WARNs for a vision row that is metered
   without a price or ceiling, and is PASS with none (nothing uses them
@@ -376,7 +518,8 @@ without the pack.
 ### D6 — A reference image to `generate_image()` (branch 2; ADR-027 decision 3)
 - `ModelProvider.supports_image_reference` (bool, default False;
   meaningful on `image` rows), same migration and command
-  (`--reference on|off`), true on `fake` rows only.
+  (`--reference on|off`); set on `fake-image-local` only, through
+  `seed_ai_defaults` and the `0025` data step exactly as D5 describes.
 - `generate_image(..., reference_image=None)`: an `ImageAttachment`. When
   set: selection keeps only `supports_image_reference=True` rows
   (`NoProviderAvailable`, `routing_reason="image_reference_required"`, no
@@ -409,24 +552,70 @@ without the pack.
   `AI_VISION_MAX_BYTES` (4 MiB; boot range 64 KiB–5 MiB, the common hosted
   per-image limit is 5 MB), sides within `AI_VISION_MIN_SIDE` (32) ..
   `AI_VISION_MAX_SIDE` (8 000), width × height ≤ `AI_VISION_MAX_PIXELS`
-  (40 000 000); the existing truncation and trailing-bytes rules (a
-  polyglot with bytes after `IEND` / `FFD9` is refused); an animated PNG
-  (`acTL`) → `animated`.
+  (40 000 000); an animated PNG (`acTL`) → `animated`. It does **not**
+  reuse `_jpeg`: today's JPEG check only looks at the last two bytes and
+  stops at the first `SOS` (Baseline), so bytes after an earlier `EOI`
+  would pass. `inspect_input` runs the same full walk as `sanitize_input`
+  below (in verify mode: it refuses where the rewrite would drop), so a
+  stored input image is always exactly what the walk accepts. The output
+  check `inspect` is left as it is (out of 7b's scope; noted for a later
+  hardening).
 - `ai_core.images.sanitize_input(data) -> (bytes, ImageInfo)`: a
-  **whitelist** rewrite, then `inspect_input` on the result.
-  - PNG: keep `IHDR`, `PLTE`, `tRNS`, `gAMA`, `cHRM`, `sRGB`, `IDAT`,
-    `IEND` byte-for-byte (their CRCs stay valid); drop every other chunk
-    (`tEXt`, `zTXt`, `iTXt`, `eXIf`, `tIME`, `iCCP`, `pHYs`, private
-    chunks …).
-  - JPEG: keep `SOI`, `APP0` only when it carries the `JFIF\0`
-    identifier, `APP14` only with `Adobe`, `DQT`, `DHT`, `DRI`, `SOFn`,
-    `SOS` + entropy-coded data (with `RSTn`), `EOI`; drop `APP1`–`APP13`,
-    `APP15` (EXIF with GPS, XMP, ICC, Photoshop) and `COM`.
+  **whitelist rewrite with a closed grammar**, then `inspect_input` on
+  the result. Anything not named below is refused, never silently passed.
+  - **PNG.** Signature; `IHDR` first (length 13; width/height > 0;
+    bit depth and colour type a valid PNG pair; compression 0, filter 0,
+    interlace 0 or 1); every chunk's length bounded and CRC checked.
+    Kept byte-for-byte (CRCs stay valid), each **at most once**, with its
+    length checked: `PLTE` (a multiple of 3, ≤ 768, before the first
+    `IDAT`), `tRNS` (≤ 256 for colour type 3, exactly 2 for 0, exactly 6
+    for 2; refused for 4 and 6), `gAMA` (exactly 4), `cHRM` (exactly 32),
+    `sRGB` (exactly 1, value 0–3); `IDAT` (consecutive, at least one
+    non-empty); `IEND` (length 0, the last byte of the file — bytes after
+    it are refused `malformed`). `acTL`/`fcTL`/`fdAT` → `animated`.
+    Any other **critical** chunk (upper-case first letter) → `malformed`;
+    every other **ancillary** chunk (`tEXt`, `zTXt`, `iTXt`, `eXIf`,
+    `tIME`, `iCCP`, `pHYs`, `sPLT`, private chunks …) is dropped.
+  - **JPEG.** `SOI`, then a marker walk with a closed set:
+    - `APP0` with the `JFIF\0` identifier is **rewritten** to the 16-byte
+      minimal form (`FFE0 0010 'JFIF\0'`, the original version, units and
+      densities, thumbnail width and height **0**, no thumbnail bytes);
+      `APP0` `JFXX` (an extension thumbnail) and every other `APP0` are
+      dropped; at most one JFIF `APP0`;
+    - `APP14` kept only when its length is exactly 14 and it carries
+      `Adobe` (the colour-transform flag decoders need); otherwise dropped;
+    - `APP1`–`APP13`, `APP15` (EXIF with GPS and thumbnails, XMP, ICC,
+      Photoshop/IPTC) and `COM` are dropped;
+    - `DQT`, `DHT` (bounded lengths), `DRI` (length exactly 4) kept;
+    - exactly **one** frame header, one of `SOF0`, `SOF1`, `SOF2`
+      (baseline, extended, progressive Huffman), before the first `SOS`; a
+      second `SOFn` → `malformed`; `SOF3`, `SOF5`–`SOF7`, `SOF9`–`SOF11`,
+      `SOF13`–`SOF15` (lossless, hierarchical, arithmetic) → `unknown_type`;
+    - `SOS` + its entropy-coded data, **walked byte by byte**: inside a
+      scan only `FF00` (stuffing), `FFD0`–`FFD7` (`RSTn`) and fill
+      `FF` bytes are allowed; any other `FFxx` ends the scan and must be a
+      marker allowed between scans (`DHT`, `DQT`, `DRI`, `SOS`, a dropped
+      `APPn`/`COM`) or `EOI`;
+    - the **first** `EOI` ends the image: any byte after it → `malformed`
+      (no "last two bytes" rule);
+    - every other marker → `malformed`, including `DNL` (`FFDC`), `DHP`
+      (`FFDE`), `EXP` (`FFDF`), `DAC` (`FFCC`), `JPG` (`FFC8`), `JPGn`
+      (`FFF0`–`FFFD`), `TEM` (`FF01`) and a `RSTn` outside a scan;
+    - a scan header with no entropy data, or the end of data before
+      `EOI` → `truncated`.
   - Refusals use the closed `images.REASONS`; a test corpus (built with
-    `make_png` and hand-written JPEG segment fixtures) covers each kept and
-    dropped chunk/segment, a GPS EXIF block, an XMP packet, a `COM` holding
-    `<script>`, a trailing ZIP, a truncated scan, a 1×1 and a 9 000 px
-    side, an APNG, and idempotence (`sanitize(sanitize(x)) == sanitize(x)`).
+    `make_png` and hand-written JPEG segment fixtures) covers each kept,
+    rewritten, dropped and refused chunk/segment: a GPS EXIF block, an XMP
+    packet, an ICC `APP2`, a `COM` holding `<script>`, a JFIF `APP0` with a
+    thumbnail (rewritten to 16 bytes, thumbnail gone), a `JFXX` thumbnail,
+    **bytes after the first `EOI`** (a second image or a ZIP), **a double
+    `SOF`**, `DNL`/`DHP`/`EXP` markers, an arithmetic `SOF9`, an `APP14`
+    and a `gAMA` of the wrong length, two `gAMA` chunks, a trailing ZIP
+    after `IEND`, an unknown critical PNG chunk, a truncated scan, a 1×1
+    and a 9 000 px side, an APNG, and idempotence
+    (`sanitize(sanitize(x)) == sanitize(x)`). A tiny real baseline and a
+    real progressive JPEG fixture (hand-made, committed bytes, no
+    download) must round-trip with only metadata removed.
 - A JPEG whose EXIF orientation was not applied (an upload that bypassed
   the page) keeps its stored pixel orientation once EXIF is dropped; the
   runbook says so (the page re-encodes upright, D12).
@@ -443,19 +632,36 @@ without the pack.
   nullable, `SET_NULL`) and `WorkshopCall.reference_sha256` (kept after a
   purge, for the receipt).
 - **Upload:** `POST references` (`multipart/form-data`, one `image` file
-  part and `provider_class`; `MultiPartParser` only) → read at most
-  `AI_VISION_MAX_BYTES + 1` bytes, `sanitize_input`, store. Caps checked
+  part and `provider_class`; `MultiPartParser` only). **Streamed size
+  guard, the `voice/views.py:128-141` pattern:** `Content-Length` above
+  `AI_VISION_MAX_BYTES` + 64 KiB → 413 before parsing; then
+  `request.upload_handlers = [MaxSizeUploadHandler(request,
+  max_size=AI_VISION_MAX_BYTES), MemoryFileUploadHandler(request),
+  TemporaryFileUploadHandler(request)]` (4 MiB is above Django's 2.5 MB
+  in-memory threshold, so a large part spills to a temporary file, read
+  once and closed; nothing is ever written under `MEDIA_ROOT`); an aborted
+  guard → 413 `workshop_reference_too_large` (new code, D14; the voice
+  app's `voice.upload_too_large` is not reused across apps). Then
+  `sanitize_input`, store. Caps checked
   before storing: `WORKSHOP_REFERENCES_PER_DAY` (30) →
   `workshop_reference_daily_cap`; the workspace's live + trashed
   references' total `size` + this one ≤ `WORKSHOP_REFERENCE_STORAGE_MAX_MB`
   (200) → `workshop_reference_storage_full` (Friday never deletes to make
   room). The original filename and the client's content type are ignored.
-- **From the media library:** `POST references/from-media {image_id}`
-  copies one live `media.GeneratedImage` of the same owner and personal
-  workspace (through `media`'s own scoped queryset), runs
+- **From the media library — branch 5, not branch 3.** There is no media
+  service that hands a generated image's bytes to another app today
+  (Baseline), and branch 3 must not touch `media` (it runs in parallel with
+  branch 4, which owns `media/**`), nor query `media`'s models directly
+  (the pack never reads a kernel app's tables behind its service). So:
+  branch 4 adds `media.services.read_owned_image(*, actor, workspace,
+  image_id) -> (bytes, ImageInfo) | None` (the `_image` view's scoping:
+  `for_actor`, the owner, a personal workspace, live rows only;
+  re-inspected; `None` for anything else), and branch 5 adds
+  `POST references/from-media {image_id}`, which calls it, runs
   `sanitize_input` (a WebP generated image is refused `unknown_type` —
   stated in the UI) and stores a new row with `source=media`. The media
-  row is untouched.
+  row is untouched. Branch 3's `source` field already has the `media`
+  value so `0004` needs no change later.
 - **Serving:** `GET references/<id>/image` re-runs `inspect_input` before
   serving and answers with the media headers (`nosniff`, `default-src
   'none'; sandbox`, `private, no-store`, `inline; filename="reference.<ext>"`).
@@ -471,7 +677,10 @@ without the pack.
 ### D9 — `workshop.build_from_image` (branch 3; ADR-027 decision 5)
 - New purpose `workshop.build_from_image` → tier `strong`
   (`AI_PURPOSE_TIERS`, kernel settings, strings only). The pack's
-  migration `0005_build_from_image` (depends on `ai_core` `0025`) creates
+  migration `0005_build_from_image` (depends on `workshop` `0004` only —
+  `AIBudget` and `PromptTemplate` exist since `ai_core` `0007`/`0001`, and
+  `0002` already depends on `ai_core` `0024`; it does **not** depend on
+  `0025`, so it never waits for the vision fields) creates
   the prompt `friday_workshop_build_from_image` (version 1 from
   `prompts/friday_workshop_build_from_image.md`, `model_params
   {"max_tokens": 24000, "temperature": 0.2}`) and **appends** the purpose
@@ -495,10 +704,16 @@ without the pack.
   `local_only=True`) if the build **or** the reference says `local`; it is
   `any` only when both say `any`. A reference defaults to `local`; `any` is
   the owner's explicit per-picture choice at upload ("Bu görsel bulut
-  modeline gidebilir"), recorded in the audit row. Floor plans and photos
-  of a home are personal: the default keeps them on the Mac.
+  modeline gidebilir"), recorded in the audit row and shown on the
+  receipt line of every call that used the picture ("görsel: bulut
+  izinli"). Floor plans and photos of a home are personal: the default
+  keeps them on the Mac. A cloud vision call is a **model call** under
+  ADR-026's owner-click model (the same door, budget and receipt as a text
+  build), **not** an external send in ADR-004/ADR-010's sense: the bytes
+  go to the configured model provider as the call's input, nothing is
+  delivered to a third party on the owner's behalf.
 - With no eligible vision row for the class, the gateway's
-  `NoProviderAvailable` (`vision_required`) maps to
+  `NoProviderAvailable` (`routing_reason == "vision_required"`, D5) maps to
   **`workshop_vision_unavailable`** (one final `ModelUsage` row, the
   gateway's own); the status endpoint reports `vision: {local: bool, any:
   bool}` (`has_eligible_provider(vision=True, …)`, no row written) so the
@@ -506,7 +721,8 @@ without the pack.
 - Output: validated exactly as a `build` (Phase 7 D3); `origin=build`;
   `context_report["workshop"]["op"] = "build_from_image"`. Unattended:
   denied by the gateway and the service (no context allows the purpose).
-  The worst-case reservation grows by 1 600 input tokens (≈ 0.005 USD at
+  The reservation grows by the D5 image estimate — at most 8 000 input
+  tokens by default, ≈ 5 600 for a 2 048 × 2 048 upload (≈ 0.017 USD at
   3 USD / Mtok); the Phase 7 build cap (1.50 USD) still fits.
 
 ### D10 — Media reference images and the `image_generate` card (branch 4; ADR-027 decision 6)
@@ -514,7 +730,12 @@ without the pack.
   workspace-scoped + timestamped; `created_by`; `image` (`BinaryField`),
   `content_type`, `width`, `height`, `size`, `sha256`; `source` (closed
   label, e.g. `workshop`); `deleted_at`. `ImageJob.reference` (FK,
-  nullable, `PROTECT` while the job exists). Not listed in the media
+  nullable, **`on_delete=SET_NULL`**) plus `ImageJob.reference_sha256`
+  (copied when the job is created, kept for the audit trail and the card
+  after the reference is purged). Not `PROTECT`: `ImageJob` rows are never
+  deleted and `GeneratedImage.job` is itself `PROTECT` (Baseline), so a
+  protecting FK would make every used reference permanent and the 30-day
+  purge would fail. Not listed in the media
   library; served by `GET /api/v1/media/references/<id>` (owner-web, the
   `ImageDetailView` headers) for the card.
 - `media.services.store_reference(*, workspace, actor, data, source)`:
@@ -523,9 +744,20 @@ without the pack.
   never deletes to make room → `storage_full`). Retention: a reference no
   card points to, or whose card is decided and whose job finished, moves
   to the trash after `IMAGE_REFERENCE_RETENTION_DAYS` (30) and is purged
-  with the existing media trash purge.
+  with the existing media trash purge (the job keeps its
+  `reference_sha256`; a test purges a used reference and checks the job and
+  its generated image survive).
+- `media.services.read_owned_image(*, actor, workspace, image_id)` (for
+  branch 5's "from the media library", D8): the bytes and checked info of
+  one live generated image the actor owns in a personal workspace, or
+  `None`; read-only, no audit row (the caller audits its own copy).
 - `image_generate` arguments gain optional **`reference_image`** (UUID
-  string): `clean_arguments` accepts it; `precheck_request` /
+  string): `clean_arguments` accepts it and **omits the key entirely when
+  it is absent** (never `"reference_image": None`), so the cleaned
+  arguments of every card created before branch 4 are byte-identical and
+  `snapshot_refusal`'s `clean != arguments` check (Baseline) still passes
+  for pending cards — a test approves a pre-existing pending card fixture
+  after the upgrade; `precheck_request` /
   `prepare_payload` require a live `ImageReference` of the same workspace,
   and the snapshot binds it: `arguments_sha256` covers the id and the
   payload stores `reference_sha256`; `snapshot_refusal` refuses
@@ -553,7 +785,11 @@ without the pack.
 - **Snapshot (client, D12):** the page renders the stage once more at a
   fixed 1024 × 1024 with the labels off (they are an HTML overlay, so model
   text is never in the pixels) and encodes the canvas to PNG with the one
-  allowed encoder helper; it posts `multipart` `POST
+  allowed encoder helper. The stage canvas is `alpha: true`
+  (`StageGL.tsx:71`), so the helper first fills a 2D canvas with the
+  solid neutral grey (`#8a8f98`) the style template names ("nötr gri
+  fon") and draws the WebGL canvas over it — the PNG has no transparency
+  and the background in the pixels matches the prompt. It posts `multipart` `POST
   builds/<id>/versions/<n>/finish` (`snapshot` file part + the fields).
 - **Server:** owner-web, personal, not unattended; the version is live;
   one finish in progress per build (`workshop_finish_pending`); then
@@ -566,7 +802,15 @@ without the pack.
   payload={"arguments": {prompt, size, provider_class, reference_image}},
   origin=human, channel=web)` — the same card a person makes on `/media`
   (the owner's click on the Workshop is the human request; the approval
-  on `/approvals` is the second, ADR-023 click).
+  on `/approvals` is the second, ADR-023 click). **Order and orphans:**
+  the provider check runs first (`has_eligible_provider(capability=image,
+  reference=True, …)` for the class → `workshop_finish_unavailable` before
+  anything is stored); then `store_reference` and `create_request` run in
+  **one transaction**, so a refusal from `create_request` (`no_provider`
+  after a race, `storage_full`, `daily_limit`, any `ToolValidationError`)
+  rolls the reference row back with it — no orphan reference and no
+  `WorkshopFinish` row. A test forces each refusal and counts
+  `ImageReference` rows before and after.
 - **Model `WorkshopFinish`** (migration `0006_workshopfinish`, depends on
   `media` `0002`): workspace-scoped; `build`, `version` (FKs, CASCADE with
   the build), `style`, `approval_request` (string FK
@@ -592,9 +836,12 @@ without the pack.
   routes `src/app/api/workshop/drafts/…`; `HandoffCard` in the chat and
   voice views.
 - **Picture (branch 3):** "Görsel ekle" (file input accepting
-  `image/png,image/jpeg,image/webp,image/heic`; or "Görseller'den seç"
-  listing the media library through the existing `/api/media/images`);
-  the chosen file is **re-encoded in the browser** by
+  `image/png,image/jpeg,image/webp` — **not** HEIC: `createImageBitmap`
+  cannot decode HEIC in Chrome or Firefox; any file the browser cannot
+  decode shows "Bu görsel biçimi açılamadı; PNG veya JPEG olarak kaydedip
+  tekrar dene." and nothing is uploaded). "Görseller'den seç" (listing
+  the media library through the existing `/api/media/images`) arrives
+  with branch 5 (D8). The chosen file is **re-encoded in the browser** by
   `src/lib/workshop/encode-image.ts`: `createImageBitmap(file,
   {imageOrientation: "from-image"})` → a canvas scaled to a long side ≤
   2 048 → `canvas.toBlob(…, "image/jpeg", 0.9)` (PNG for a PNG source) →
@@ -604,15 +851,24 @@ without the pack.
   switch, default off.
 - **Finish (branch 5):** `FinishPanel.tsx`; `StageGL` exposes a
   `snapshot()` through a ref that renders one frame at 1024 × 1024 with
-  labels off and calls the same helper's `encodeCanvas(canvas)` in the
-  same task (no `preserveDrawingBuffer`).
+  labels off and calls the same helper's `encodeCanvas(canvas,
+  {background})` in the same task (no `preserveDrawingBuffer`).
 - **Drill amendment (branch 3; ADR-027 decision 7 amends ADR-026
-  decision 3):** new banned tokens everywhere in the Workshop tree:
-  `toDataURL`, `toBlob`, `createImageBitmap`, `FileReader`,
-  `readAsDataURL`, a `data:` URL literal, `.src =` assignment, and
-  `getContext(` — **except** in the one exact path
-  `src/lib/workshop/encode-image.ts`, which may use `createImageBitmap(`,
-  `getContext("2d")` and `.toBlob(` and nothing else from the list.
+  decision 3):** new banned patterns everywhere in the Workshop tree:
+  `/\btoDataURL\b/`, `/\btoBlob\b/`, `/\bconvertToBlob\b/`,
+  `/\bcreateImageBitmap\b/`, `/\bOffscreenCanvas\b/`,
+  `/\bFileReader(Sync)?\b/`, `/\breadAsDataURL\b/`,
+  `/\bnew\s+Image\s*\(/`, `/\.src\s*=(?!=)/`, `/\bgetContext\s*\(/`, and
+  a **data URL in a string** — `` /["'`]\s*data:[a-z]+\/[a-z0-9.+-]*[;,]/i ``
+  (a quote or backtick, optional space, `data:`, a MIME type, then `;` or `,`), which
+  matches `"data:image/png;base64,…"` but not an object key such as
+  `{ data: … }` or a `data:` label — **except** in the one exact path
+  `src/lib/workshop/encode-image.ts`, which may use
+  `createImageBitmap(`, `getContext("2d")` and `.toBlob(` and nothing
+  else from the list (no `toDataURL`, no `convertToBlob`, no
+  `OffscreenCanvas`, no `new Image(`, no data URL). Each new pattern gets
+  a self-test line (it fires on a snippet; the data-URL rule does **not**
+  fire on `{ data: x }`).
   `Blob(` (the constructor) and `URL.createObjectURL` stay banned with no
   exception, including in that file. The helper's only output is a
   `Blob` handed to `FormData.append` (a request body); a vitest pins that
@@ -633,7 +889,7 @@ without the pack.
 | `POST calls` | + optional `draft` (1), + optional `reference` (3) | 1, 3 |
 | `GET status` | + `vision {local, any}` (3), + `finish {local, any}` (5) | 3, 5 |
 | `POST references` | multipart upload | 3 |
-| `POST references/from-media` | copy a media image | 3 |
+| `POST references/from-media` | copy a media image (through `media.services.read_owned_image`, branch 4) | 5 |
 | `GET references` / `GET references/trash` | list (no bytes) | 3 |
 | `GET references/<id>/image` | the bytes | 3 |
 | `POST references/<id>/trash` / `restore` | ADR-009 | 3 |
@@ -648,16 +904,19 @@ firm member, agent → 403; anonymous → 401; another workspace's row → 404;
 company workspace → 403 (`permission_denied`, reason `personal_only`).
 Writes are confirm-class in-app rows (no `ApprovalRequest`) except the
 finish, which **creates** the gated `image_generate` card. Uploads are
-`MultiPartParser` only; the BFF upload routes stream the body through with
-a length check (≤ `AI_VISION_MAX_BYTES` + 64 KiB) and 413 above it.
+`MultiPartParser` only, with the backend's streamed size guard (D8:
+`Content-Length` check, then `MaxSizeUploadHandler` ahead of Django's
+memory and temporary-file handlers, the `voice/views.py:128-141`
+pattern); the BFF upload routes stream the body through with the same
+length check (≤ `AI_VISION_MAX_BYTES` + 64 KiB) and 413 above it.
 
 ### D14 — Error codes (each lands with the branch that raises it; Turkish text in `tr.ts`)
 | branch | codes |
 |---|---|
 | 1 | none (a missing, expired or foreign draft is a plain 404; `POST calls` with a non-live draft → `invalid`) |
 | 2 | none (gateway exceptions; `routing_reason` values `vision_required`, `image_reference_required`) |
-| 3 | `workshop_reference_invalid` (reason: one of `images.REASONS`), `workshop_reference_daily_cap`, `workshop_reference_storage_full`, `workshop_vision_unavailable` |
-| 4 | `image_generate` closed refusal codes `reference_unavailable`, `reference_not_allowed` (with their card texts) |
+| 3 | `workshop_reference_invalid` (reason: one of `images.REASONS`), `workshop_reference_too_large`, `workshop_reference_daily_cap`, `workshop_reference_storage_full`, `workshop_vision_unavailable` |
+| 4 | `image_generate` closed refusal codes `reference_unavailable`, `reference_not_allowed` (with their card texts); `NoProviderAvailable.routing_reason == "image_reference_required"` maps to the existing `no_provider` |
 | 5 | `workshop_finish_pending`, `workshop_finish_unavailable` (no reference-capable image row for the class; mapped from media's `no_provider`) |
 
 ### D15 — Preflight
@@ -681,7 +940,8 @@ a length check (≤ `AI_VISION_MAX_BYTES` + 64 KiB) and 413 above it.
 | `WORKSHOP_DRAFT_TTL_HOURS` | 24 (1–168) | 1 |
 | `WORKSHOP_MAX_LIVE_DRAFTS` | 20 (1–100) | 1 |
 | `AI_VISION_MAX_IMAGES` | 4 (1–8) | 2 |
-| `AI_VISION_TOKENS_PER_IMAGE` | 1 600 (256–10 000) | 2 |
+| `AI_VISION_TOKENS_PER_IMAGE` (estimate floor) / `AI_VISION_TOKENS_PER_IMAGE_MAX` (estimate cap) | 1 600 (256–10 000) / 8 000 (1 600–50 000, ≥ the floor) | 2 |
+| `ASSISTANT_PACK_ROUTE_SLOW_MS` | 200 (10–5 000; log threshold only) | 1 |
 | `AI_VISION_MAX_BYTES` | 4 MiB (64 KiB–5 MiB) | 2 |
 | `AI_VISION_MIN_SIDE` / `AI_VISION_MAX_SIDE` / `AI_VISION_MAX_PIXELS` | 32 / 8 000 / 40 000 000 | 2 |
 | `IMAGE_EDIT_ENDPOINT_PATHS` | `{}` (paths only, on the row's own `base_url`) | 2 |
@@ -745,8 +1005,8 @@ media: `media.image_requested|generated|failed` gain `reference_sha256`.
   owner reverts or trashes; capped). (4) The browser decodes untrusted
   images in `<img>` and `createImageBitmap` (the browser's own sandboxed
   decoders, the same as any web page). (5) Hosted vision billing per image
-  may exceed the 1 600-token ceiling for some providers (owner verifies;
-  `AI_VISION_TOKENS_PER_IMAGE` is configurable). (6) A JPEG uploaded
+  may exceed the D5 estimate for some providers (it is an estimate, not a
+  guaranteed ceiling; owner verifies; both bounds are configurable). (6) A JPEG uploaded
   outside the page may appear rotated (EXIF dropped). (7) Reference-image
   generation quality varies by provider; Workshop's finish is a picture,
   not a render.
@@ -756,19 +1016,22 @@ media: `media.image_requested|generated|failed` gain `reference_sha256`.
 | # | Branch | Scope | Depends on |
 |---|---|---|---|
 | 0 | `docs/p7b-brief` | this brief, ADR-027 (Proposed), MASTER_PLAN Phase 7 row/backlog pointer, v2-plan §G entry, regenerated `assistant/self_sources.json` | — |
-| 1 | `feat/p7b-pack-routes` | D2, D3 (kernel: `assistant/extensions.py`, `wake_routes.py`, `models.py` + `0020`, `intent.py`, `services.py`, `views.py`; chat/voice `HandoffCard`), D4 (pack: `voice_route.py`, `WorkshopDraft` + `0003`, `views_drafts.py`, `apps.py`, `tasks.py` sweep, `POST calls` `draft`), D12 prefill, D13/D16 rows of branch 1 | 0 |
-| 2 | `feat/p7b-vision-gateway` | D5, D6, D7 (ai_core only: `models.py` + `0025`, `vision.py`, `images.py`, `gateway.py`, `adapters/*`, `metering.py`, the command, admin; `ops/preflight.py` `ai_image_inputs`), settings | 0 (**parallel with 1**) |
-| 3 | `feat/p7b-workshop-picture-in` | D8, D9, D12 picture + drill amendment (pack: `WorkshopReference` + `0004`, `0005_build_from_image`, `references.py`, `views_references.py`, `builder.py`, `tasks.py`, `preflight.py`, prompt; `ai_core/adapters/fake.py` literal; `AI_PURPOSE_TIERS`; frontend `ReferencePicker.tsx`, `encode-image.ts`, BFF routes, drill), D14 branch 3 codes | 1, 2 |
-| 4 | `feat/p7b-media-reference` | D10 (media only: `ImageReference` + `media/0002`, `services.py`, `image_generate.py`, `views.py`/`urls.py`, `tasks.py` retention; frontend card renderer + `src/app/api/media/references/…`), D14 branch 4 codes | 2 (**parallel with 3**) |
-| 5 | `feat/p7b-studio-finish` | D11, D12 finish (pack: `WorkshopFinish` + `0006`, `finish.py`, `views_finish.py`; frontend `FinishPanel.tsx`, `StageGL` snapshot), D14 branch 5 codes | 3, 4 |
+| 1 | `feat/p7b-pack-routes` | D2, D3 (kernel: `assistant/extensions.py`, `wake_routes.py` (`handoff_pages`/`handoff_labels`, order, guarded commit), `models.py` + `0020`, `intent.py`, `services.py`, `views.py`; frontend `components/chat/HandoffCard.tsx`, `ChatView.tsx`, `components/voice/**`, `lib/voice/controller.ts`, `lib/sse.ts`, `types/api.ts` (handoff types)), D4 (pack: `voice_route.py`, `WorkshopDraft` + `0003`, `views_drafts.py`, `apps.py`, `tasks.py` sweep, `POST calls` `draft`, backend drill rule for `voice_route.py`), D12 prefill, D13/D16 rows of branch 1 | 0 |
+| 2 | `feat/p7b-vision-gateway` | D5, D6, D7 (ai_core only: `models.py` + `0025`, `exceptions.py` (`routing_reason`), `vision.py`, `images.py`, `gateway.py`, `adapters/*`, `metering.py`, the command, `seed_ai_defaults.py` (fake rows), admin; `ops/preflight.py` `ai_image_inputs`; `backend/pyproject.toml` (the two `ignore_imports` entries)), settings | 0 (**parallel with 1**) |
+| 3 | `feat/p7b-workshop-picture-in` | D8 (upload, serving, trash, retention — **not** from-media), D9, D12 picture + drill amendment (pack: `WorkshopReference` + `0004`, `0005_build_from_image`, `references.py`, `views_references.py`, `builder.py`, `tasks.py`, `preflight.py`, prompt; `ai_core/adapters/fake.py` literal; `AI_PURPOSE_TIERS`; frontend `ReferencePicker.tsx`, `encode-image.ts`, BFF routes, drill), D14 branch 3 codes | 1, 2 |
+| 4 | `feat/p7b-media-reference` | D10 (media only: `ImageReference` + `media/0002` (`ImageJob.reference` `SET_NULL` + `reference_sha256`), `services.py` (`store_reference`, `read_owned_image`), `image_generate.py`, `views.py`/`urls.py`, `tasks.py` retention; frontend card renderer + `src/app/api/media/references/…`), D14 branch 4 codes | 2 (**parallel with 3**) |
+| 5 | `feat/p7b-studio-finish` | D11, D8 from-media, D12 finish (pack: `WorkshopFinish` + `0006`, `finish.py`, `views_finish.py`, `views_references.py` (from-media); frontend `FinishPanel.tsx`, `StageGL` snapshot, the media picker in `ReferencePicker.tsx`), D14 branch 5 codes | 3, 4 |
 | 6 | `chore/p7b-closeout` | e2e, runbook, ADR-027 closeout, MASTER_PLAN/§G | 5 |
 
 **Parallelism and file ownership.**
 - **1 ∥ 2.** 1 touches `backend/assistant/**`, `backend/apps/modules/workshop/**`,
   `frontend/src/components/chat/**`, `frontend/src/components/voice/**`,
+  `frontend/src/lib/voice/controller.ts`, `frontend/src/lib/sse.ts`,
+  `frontend/src/types/api.ts` (handoff types),
   `frontend/src/components/workshop/**`, `frontend/src/lib/workshop/**`,
   `frontend/src/app/api/workshop/drafts/**`; 2 touches
-  `backend/ai_core/**` and `backend/ops/preflight.py` only. Shared:
+  `backend/ai_core/**`, `backend/ops/preflight.py` and
+  `backend/pyproject.toml` (its two `ignore_imports` lines) only. Shared:
   `config/settings/base.py` and `.env.example` (each in its own new
   section), the ADR-027 "As landed" notes (separate sections). Migrations:
   1 adds `assistant/0020` and `workshop/0003`; 2 adds `ai_core/0025` —
@@ -781,7 +1044,11 @@ media: `media.image_requested|generated|failed` gain `reference_sha256`.
   types only), `frontend/src/app/api/media/references/**`. Shared:
   `core/error_codes.py` + `frontend/src/lib/i18n/tr.ts` (separate blocks),
   settings/.env sections. Migrations `workshop/0004`, `0005` vs
-  `media/0002` — different apps.
+  `media/0002` — different apps. **3 never touches `backend/media/**`**:
+  "from the media library" needs a media service that 4 adds, so it moves
+  to 5 (D8). 4 may also overlap with a still-open 1 (4 waits only for 2):
+  their one shared file, `frontend/src/types/api.ts`, is edited in
+  separate sections (handoff types vs image types).
 - **Pack migrations are sequential** (`0003` in 1, `0004`/`0005` in 3,
   `0006` in 5): never two pack branches in parallel, so the chain has one
   leaf. 5 waits for 3 and 4 (its `0006` depends on `media/0002`).
@@ -795,24 +1062,33 @@ Acceptance:
   kernel-only job too): a fake pack route registers and is tried after
   `home.control` and before `skill.*`; each registration rule refuses
   (bad name prefix, kernel name, duplicate, effect `write`, any
-  `extra_effects`, phrases on a pack route, bad `handoff_pages`); a
-  raising handler is a miss (the turn reaches the router mock); a pack
+  `extra_effects`, phrases on a pack route, bad `handoff_pages`, a bad or
+  missing `handoff_labels`); a raising handler is a miss (the turn
+  reaches the router mock); a raising pack `commit()` rolls back its
+  writes and degrades the turn to plain chat with no reply and no
+  `handoff` message (no card); a slow handler is logged with its name and
+  milliseconds only; a pack
   result with `tool_request` / `home_direct` / `connector_read` intent is
   degraded to chat with no commit; a handoff payload with an extra key, a
   page not declared, a non-UUID draft id or a free-text label is degraded;
   the router can never return `handoff` (`CODE_ONLY_INTENTS`); the empty
   registry changes nothing (the shared wake-route vectors unchanged).
 - Pack (`apps/modules/workshop/tests/test_voice_route.py`): the vectors
-  file (≥ 30 hits and misses, Turkish and English); through the chat view
+  file (≥ 30 hits and misses, Turkish and English, including "bana bir
+  logo tasarla", "bir sunum tasarla", "design a logo", "design an email"
+  as misses and "atölyede bir kutu yap" as a hit); the SSE event carries
+  `kind: "handoff"`; through the chat view
   with a mocked gateway: a web `voice` turn and a `node_voice` turn (node
   voice token) saying "Friday, bana bir saat mekanizması tasarla" →
   the fixed reply, a `handoff` message, one `WorkshopDraft`, **zero
   `ModelUsage` rows and zero `WorkshopCall` rows**; the same words typed →
   not routed (the router mock is called; no draft); a non-owner's voice
-  turn → not routed; a company workspace → fixed reply, no draft; the cap
-  degrading the route → no draft (commit not run); `WORKSHOP_VOICE_ROUTE
-  = false` → not registered; the kernel-only job: not registered (the pack
-  is gone) and the utterance goes to the router.
+  turn → not routed; a company workspace → a miss (the router mock is
+  called; no draft, no Workshop reply); the 21st live draft → the fixed
+  "too many drafts" reply, no draft; the cap degrading the route → no
+  draft (commit not run); `WORKSHOP_VOICE_ROUTE = false` → not
+  registered; the kernel-only job: not registered (the pack is gone) and
+  the utterance goes to the router.
 - Drafts API matrix (`tests/test_permissions_drafts.py`); expiry and the
   sweep; `POST calls` with a live draft marks it used, with an expired /
   foreign / used one → `invalid`; the draft text never appears in an
@@ -828,39 +1104,56 @@ Acceptance (`ai_core/tests/test_vision.py`, `test_image_reference.py`,
 `httpx.MockTransport` / a mocked Anthropic client):
 - a call with one image selects only `supports_vision` rows (a cheaper
   non-vision primary is skipped), with `personal_data` only allowed rows,
-  with `local_only` only local rows; none → `NoProviderAvailable`
-  (`vision_required`, one final row); `stream=True` + images →
+  with `local_only` only local rows; none → `NoProviderAvailable` whose
+  `routing_reason` is `vision_required` (the exception attribute and the
+  one final row agree); the reason order of D5 pinned with every
+  combination of cooling / vision / local-only / personal-data filters;
+  existing raises keep `routing_reason == ""`; `stream=True` + images →
   `ValueError`, zero rows; > `AI_VISION_MAX_IMAGES` → `ValueError`;
-- reservations include 1 600 tokens per image (a budget test where the
-  text alone fits and the image does not: the row is skipped / the call
-  refused with one `budget_exceeded` row);
+- reservations include the D5 per-image estimate (floor 1 600, `w × h /
+  750` above it, capped at 8 000; a table test of sizes) — a budget test
+  where the text alone fits and the image does not: the row is skipped /
+  the call refused with one `budget_exceeded` row;
 - every attempt and the final row carry `context_report["vision"]` with
   no bytes and no base64 (a test greps the JSON for the base64 prefix);
   provider-reported input tokens and cost recorded;
-- request-shape fixtures: Anthropic image block before the text on the
-  last user message; OpenAI-compatible `image_url` data URL; earlier
+- request-shape fixtures: on the last user message, the image parts
+  before the text for both adapters (Anthropic `image` block,
+  OpenAI-compatible `image_url` data URL); earlier
   messages untouched; no image → requests byte-identical to today
   (snapshot);
 - `generate_image(reference_image=…)`: only `supports_image_reference`
   rows; multipart body to `images/edits` (or the configured path) on the
   row's own host; output checks unchanged; the fake's colour follows the
   reference sha256;
-- `sanitize_input` / `inspect_input` corpus (D7) and idempotence;
-- the command and its audit row; admin read-only fields; migration sets
-  only fake rows; `ai_image_inputs` preflight rows; purpose-coverage and
-  ai_core import contracts green; the kernel-only job green.
+- `sanitize_input` / `inspect_input` corpus (D7) and idempotence,
+  including bytes after the first `EOI`, a double `SOF`, a JFIF thumbnail
+  rewritten to 16 bytes, `DNL`/`DHP`/`EXP` refused, wrong-length
+  `APP14`/`gAMA`/`cHRM`/`sRGB`/`tRNS` refused;
+- the command and its audit row (`ai_core.tests.test_image_inputs` reads
+  it back); admin read-only fields; `seed_ai_defaults` flags new and
+  existing `fake-local` / `fake-image-local` rows and never another row
+  (a test with a real-looking row named differently); the `0025` data
+  step does the same for existing rows only; `ai_image_inputs` preflight
+  rows; purpose-coverage and ai_core import contracts green with exactly
+  the two new `ignore_imports` entries; the kernel-only job green.
 
 ### 3. `feat/p7b-workshop-picture-in`
-Acceptance: upload (multipart only; JSON → 415), the sanitiser applied
-(stored bytes have no `tEXt`/`APP1`), each refusal code, the per-day and
-storage caps before storing, from-media copy (WebP refused; another
-owner's image 404); serving headers and the re-inspect; trash/restore with
+Acceptance: upload (multipart only; JSON → 415), the streamed guard (a
+`Content-Length` over the cap → 413 before parsing; a chunked body over
+the cap → 413 `workshop_reference_too_large` with nothing stored; a
+3.5 MiB file spills to a temporary file and is stored), the sanitiser
+applied (stored bytes have no `tEXt`/`APP1`), each refusal code, the
+per-day and storage caps before storing; serving headers and the
+re-inspect; trash/restore with
 the build and alone; unattached retention; a `build_from_image` call with
 a mocked gateway: one final `ModelUsage` row with
 `purpose=workshop.build_from_image`, the `vision` block, the prompt
 version, `context_report["workshop"]`, a version 1; the class rule (build
 `any` + reference `local` → `local_only`/`personal_data` true; both `any`
-→ false); no vision row → `workshop_vision_unavailable`; an image whose
+→ false; the receipt line says "görsel: bulut izinli" only in the
+second case); no vision row → `workshop_vision_unavailable` (mapped from
+`routing_reason`, not from row inspection); an image whose
 "text" is an instruction cannot change anything but the (validated)
 output — the drill feeds a mocked output that tries to add unknown keys /
 code strings → `workshop_invalid_output`, and the fence neutralises
@@ -868,19 +1161,30 @@ code strings → `workshop_invalid_output`, and the fence neutralises
 with a reference → `invalid`; receipt shows the call; status `vision`
 flags; preflight rows; `tests/test_permissions_references.py`. Frontend:
 the encoder helper (mocked `createImageBitmap`/canvas) scales to ≤ 2 048
-and returns a JPEG/PNG blob that is only appended to `FormData`; no
-`<img>` of a data/object URL; the drill's new rules and their self-tests,
-and the exact-path exception proven to cover only `encode-image.ts`.
+and returns a JPEG/PNG blob that is only appended to `FormData`; an
+undecodable file (HEIC on a mocked failing `createImageBitmap`) shows the
+fixed message and uploads nothing; no `<img>` of a data/object URL; the
+drill's new rules and their self-tests (the data-URL rule fires on
+`"data:image/png;base64,"` and not on `{ data: x }`), and the exact-path
+exception proven to cover only `encode-image.ts`. No `media` file is
+touched.
 
 ### 4. `feat/p7b-media-reference`
 Acceptance: `store_reference` (owner, personal, sanitised, storage cap);
 `image_generate` with `reference_image` from the web human path: card
 created, `describe_request` shows it, approval runs the job once with
 `reference_image` reaching the (fake) adapter, the image stored; a
-changed/trashed/foreign reference → `snapshot_changed`; the chat draft
-cannot carry it (`ImageDraftArgs` unchanged, test); a flow approval step
-naming it → `reference_not_allowed`; no reference-capable row for the
-class → `no_provider` before a card; retention and purge; the reference
+changed/trashed/foreign reference → `snapshot_changed`; a card created
+before the upgrade (no `reference_image` key) still approves and runs
+(`clean_arguments` omits the absent key); the chat draft
+cannot carry it (`ImageDraftArgs` unchanged, test); a card prepared in an
+unattended context naming it → `reference_not_allowed`; no
+reference-capable row for the class → `no_provider` before a card;
+retention and purge — a **used** reference is purged after the window
+while its `ImageJob` (now `reference=NULL`, `reference_sha256` kept) and
+`GeneratedImage` survive; `read_owned_image` returns bytes only for the
+owner's live personal image (another owner's, a trashed one, a company
+workspace's → `None`); the reference
 route's permission matrix; card renderer vitest (reference `<img>` from the
 BFF route, text-only labels); media's import contract unchanged.
 
@@ -890,12 +1194,18 @@ one `image_generate` card (`origin=human`, `channel=web`) whose prompt is
 the style template + note and contains **no** build title or label text
 (hostile title/label fixtures from the Phase 7 drill); a second request
 while the first card is pending → `workshop_finish_pending`; no
-reference-capable row → `workshop_finish_unavailable`, no card; after
+reference-capable row → `workshop_finish_unavailable`, no card, no
+reference stored; `create_request` refusing after the reference was
+stored (forced `storage_full`, `daily_limit`, validation error) → the
+transaction rolls back: zero new `ImageReference` and `WorkshopFinish`
+rows; from-media (`read_owned_image` copy; WebP refused; another owner's
+image 404; `source=media`); after
 approval (driven through `approvals.services` in the test) and the eager
 job, `GET finishes` shows `done` with the media `image_id`; a rejected
 card shows `rejected`; zero `ModelUsage` rows before approval;
 `tests/test_permissions_finish.py`. Frontend: `snapshot()` renders with
-labels hidden and calls `encodeCanvas` once; the panel never posts
+labels hidden and calls `encodeCanvas` once with the solid background
+(the 2D canvas is filled before the WebGL canvas is drawn); the panel never posts
 without a click; the drill green.
 
 ### 6. `chore/p7b-closeout`
@@ -906,7 +1216,7 @@ a `tEXt` chunk and a JPEG with GPS EXIF (both stripped) → build from
 image (v1 of a second build, `vision` block) → studio finish → card →
 approve → image stored and shown in `finishes`. Playwright
 `frontend/e2e/workshop-7b.e2e.ts` against the dev stack with the fake
-provider (fake rows flagged by the migration). Runbook
+provider (the fake rows flagged by `seed_ai_defaults`, D5). Runbook
 `docs/runbooks/workshop.md` gains §§ voice drafts, pictures, studio finish,
 the owner steps below and the new preflight rows; ADR-027 "Closeout";
 MASTER_PLAN and §G. Acceptance: e2e green with the `connect` guard on;

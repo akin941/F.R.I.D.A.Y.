@@ -4,7 +4,15 @@
 Proposed 2026-12-12 — written with the Phase 7b brief
 (`docs/prompts/phase-7b-workshop-followups/brief.md`) and committed with it
 on `docs/p7b-brief`. Each implementing branch adds an "As landed" note to
-the decision it implements. Becomes Accepted on the owner's review after
+the decision it implements. Revised the same day after the brief's
+independent review (REVISE, no blocker): decision 4's JPEG/PNG grammar
+(first `EOI`, one frame header, entropy data walked, unknown markers
+refused, JFIF thumbnails removed), decision 3's fake-row seeding,
+`routing_reason` on `NoProviderAvailable` and the per-image estimate,
+decision 1's audited-command exemption, decision 2's narrower triggers,
+guarded commit and labels, decision 5's model-call wording, decision 6's
+`SET_NULL` job link, `read_owned_image` and orphan-free card creation,
+decision 7's extra drill tokens. Becomes Accepted on the owner's review after
 the Phase 7b closeout. **Builds on** ADR-026 (Workshop, the first module
 pack) and **amends** its decision 3 in one place (decision 7 below: the
 frontend drill's single exact-path exception). **Implements the parts of
@@ -54,8 +62,15 @@ Four facts shape the decisions:
    gateway and input sanitising are kernel (`ai_core`); reference images
    for `image_generate` are kernel (`media`). The Workshop route, drafts,
    references, the `workshop.build_from_image` purpose and the finish are
-   the pack's. No new import-linter contract and no `ignore_imports`: every
-   new edge is pack → kernel. Every kernel piece is tested in the
+   the pack's. No new import-linter contract. Every new pack edge is pack →
+   kernel (no contract restricts that direction), and the pack reads
+   `media` only through `media.services` (`store_reference`,
+   `read_owned_image`), never its models. The one new exemption is
+   kernel-internal: the audited `set_provider_image_inputs` command imports
+   `audit.services`, so the "ai_core must not import business apps"
+   contract gains `ai_core.management.commands.set_provider_image_inputs
+   -> audit.services` and its test's `audit.models` entry — the same
+   narrow operator-command exception as `set_provider_locality`. Every kernel piece is tested in the
    kernel-only CI job (pack physically removed), where the registries are
    empty and nothing changes.
 
@@ -68,34 +83,56 @@ Four facts shape the decisions:
    is a code matcher with no phrases (it can never clash with or shadow a
    kernel phrase); is tried after every kernel route (phrase, `tool.*`,
    `home.control`) and before `skill.*` aliases; may return only a `chat`
-   reply or a `handoff`; and is isolated (a raising handler is a miss).
+   reply or a `handoff`; declares its `handoff_pages` and
+   `handoff_labels`; and is isolated (a raising handler is a miss; its
+   `commit()` runs in a savepoint and a failure degrades the turn to plain
+   chat with no card; a slow handler is logged — pack handlers do no
+   network or model work, which the pack's drill checks statically).
    Typed turns are still never routed. A new **code-only** intent
    `handoff` (effect `proposal`; never a router result) carries a closed
-   payload — route, a page the route declared, a draft UUID, a
-   Friday-authored label — and is rendered as a card linking
-   `page?draft=<uuid>`. The owner's words never travel in the payload, the
-   event or a URL. Workshop registers `workshop.design` (Turkish and
-   English trigger words, a closed list, no model call), which stores the
-   cleaned transcript as a `WorkshopDraft` (24 h TTL) in the route's
-   `commit()` — after ADR-015's cap keeps the route — and replies with a
-   fixed sentence. `/workshop?draft=<uuid>` fills the prompt box and
-   **never submits**. With the pack off, or `WORKSHOP_VOICE_ROUTE=false`,
-   the route does not exist.
+   payload — route, a page the route declared, a draft UUID, one of the
+   route's declared labels — sent as the `draft` event with
+   `kind: "handoff"` and rendered as a card linking `page?draft=<uuid>`.
+   The owner's words never travel in the payload, the event or a URL.
+   Workshop registers `workshop.design` — a closed list of Turkish and
+   English triggers, no model call: an explicit "atölye"/"workshop" place
+   word, or a design verb ("tasarla", "design a") **together with** a
+   word from a closed list of Workshop objects (mechanism, gear, clock,
+   box …), so "bana bir logo tasarla" stays an ordinary turn; a company
+   workspace is a miss. It stores the cleaned transcript as a
+   `WorkshopDraft` (24 h TTL, at most 20 live) in the route's `commit()` —
+   after ADR-015's cap keeps the route — and replies with a fixed
+   sentence. `/workshop?draft=<uuid>` fills the prompt box and **never
+   submits**. Drafts are Friday's own short-lived proposals, not owner
+   content: "dismiss" hides one, and the pack's sweep hard-deletes
+   expired, used or dismissed drafts a day later — retention, not an
+   ADR-009 owner delete (the words also stay in the conversation). With
+   the pack off, or `WORKSHOP_VOICE_ROUTE=false`, the route does not
+   exist.
 
 3. **Gateway image inputs, per-row opt-in.** Two provider-row flags,
    `supports_vision` (chat rows) and `supports_image_reference` (image
    rows), default false, read-only in the admin, changed only by the
-   audited `manage.py set_provider_image_inputs`; the migration sets them
-   only on fake rows. `complete(..., images=(ImageAttachment, …))` (≤ 4,
+   audited `manage.py set_provider_image_inputs`. Only the fake rows are
+   flagged, and since those rows are created by `seed_ai_defaults` (not by
+   a migration), the flags are set there — in the creation defaults of
+   `fake-local` / `fake-image-local` and by an update path for existing
+   fake rows of those names — with the `ai_core` migration's data step
+   doing the same for rows that already exist; no real row is ever
+   flagged automatically. `complete(..., images=(ImageAttachment, …))` (≤ 4,
    no streaming) selects **only** vision rows — primary and fallback —
    with `personal_data` and `local_only` still applied; with none it fails
-   closed (`NoProviderAvailable`, `routing_reason="vision_required"`,
-   one final row), never as a silent text-only call.
-   `generate_image(..., reference_image=…)` does the same with
-   `supports_image_reference` (`image_reference_required`). Metering: each
-   image adds a configurable worst-case `AI_VISION_TOKENS_PER_IMAGE`
-   (1 600) to the input estimate for reservations and budgets (ADR-023);
-   a reference row's per-image ceiling must cover its input image. Every
+   closed (`NoProviderAvailable`, whose new `routing_reason` attribute and
+   the one final row both say `vision_required`; the image filters'
+   reasons take precedence over `local_only_required` /
+   `personal_data_required` when several apply), never as a silent
+   text-only call. `generate_image(..., reference_image=…)` does the same
+   with `supports_image_reference` (`image_reference_required`).
+   Metering: each image adds an **estimate** — `max(1 600, w × h / 750)`
+   tokens, capped at 8 000, both bounds configurable — to the input
+   estimate for reservations and budgets (ADR-023); it is an estimate, not
+   a guaranteed ceiling, and the owner verifies it per provider. A
+   reference row's per-image ceiling must cover its input image. Every
    attempt row and the final row record a `vision` / `reference_image`
    block (type, dimensions, size, sha256) — never bytes; actual tokens and
    cost come from the provider's usage as for any call. Adapters place
@@ -106,11 +143,21 @@ Four facts shape the decisions:
 
 4. **Input images: PNG/JPEG, stdlib, metadata stripped, never decoded.**
    `ai_core.images.inspect_input` (PNG/JPEG only, byte, side and pixel
-   caps, truncation and trailing-byte refusal, no APNG) and
-   `sanitize_input` (a whitelist rewrite: PNG keeps `IHDR PLTE tRNS gAMA
-   cHRM sRGB IDAT IEND`; JPEG keeps `SOI`, JFIF `APP0`, Adobe `APP14`,
-   tables, frame, scans, `EOI` — EXIF/GPS, XMP, ICC, comments and every
-   other chunk or segment are dropped). Pillow is rejected: it would decode
+   caps, no APNG) and `sanitize_input`, a **whitelist rewrite over a
+   closed grammar** that refuses whatever it does not name. PNG: every CRC
+   checked; `IHDR PLTE tRNS gAMA cHRM sRGB IDAT IEND` kept, each at most
+   once and length-checked; other ancillary chunks dropped; an unknown
+   critical chunk refused; nothing after `IEND`. JPEG: the marker stream
+   **and the entropy-coded data** are walked (inside a scan only `FF00`,
+   `RSTn` and fill bytes); exactly one baseline/extended/progressive
+   Huffman frame header (a second `SOF` is refused); the image ends at the
+   **first** `EOI` and any byte after it is refused; a JFIF `APP0` is
+   rewritten to its 16-byte form with no thumbnail; an `APP14` Adobe
+   segment of the exact length is kept; `APP1`–`APP13`, `APP15` (EXIF/GPS,
+   XMP, ICC, IPTC) and `COM` are dropped; every other marker (`DNL`,
+   `DHP`, `EXP`, `DAC`, `JPGn`, arithmetic or lossless frames …) is
+   refused. The existing output check `inspect` (which only checks a
+   JPEG's last two bytes) is not used for inputs. Pillow is rejected: it would decode
    untrusted pixels on the server (decoder CVE history, native wheels, a
    new dependency) for jobs that need no decoding; orientation and
    downscaling happen in the owner's browser before upload, and the server
@@ -128,26 +175,41 @@ Four facts shape the decisions:
    build (capped, on the receipt). A picture is personal by default: the
    call is `local_only` + `personal_data` unless **both** the build and the
    picture were explicitly set to "any" by the owner (per picture, at
-   upload, audited). No vision row for the class → the gateway's refusal,
-   surfaced as `workshop_vision_unavailable`, and the page says so up
-   front.
+   upload; audited and shown on the receipt line of every call that used
+   it). A cloud vision call is a **model call** under ADR-026's
+   owner-click model — the same door, budgets, caps and receipt as a text
+   build — **not** an external send in ADR-004/ADR-010's sense: the image
+   is the call's input to the configured model provider, not a delivery
+   to a third party on the owner's behalf. No vision row for the class →
+   the gateway's refusal, surfaced as `workshop_vision_unavailable`, and
+   the page says so up front.
 
 6. **Studio finish through the existing card.** `media` gains
    `ImageReference` (sanitised, storage-capped with the generated images,
-   retention) and `image_generate` gains an optional `reference_image`
-   argument, bound into the card's snapshot by id and sha256, shown on the
-   card, refused from the chat draft and from any unattended (flow)
-   context. Workshop's "Stüdyo fotoğrafı" uploads a snapshot of the stage
+   retention; the job's link to it is `SET_NULL` with the sha256 kept on
+   the job, because jobs are never deleted and a protecting link would
+   make every used reference permanent) and `image_generate` gains an
+   optional `reference_image` argument, bound into the card's snapshot by
+   id and sha256, shown on the card, refused from the chat draft and from
+   any unattended (flow) context, and omitted when absent so cards made
+   before the change still pass their snapshot check. `media` also offers
+   `read_owned_image`, the one service through which another app (the
+   Workshop's "from the media library") may read a generated image's
+   bytes. Workshop's "Stüdyo fotoğrafı" uploads a snapshot of the stage
    (rendered with labels off, so model-written text is never in the
-   pixels) and creates that card as a human web request; the prompt is
+   pixels, and composited onto a solid background) and, in one
+   transaction with storing the reference (so a refusal leaves no orphan),
+   creates that card as a human web request; the prompt is
    Friday's style template plus the owner's note, never the build's
    model-written title or labels. The owner approves on `/approvals` as for
    any image (ADR-023 decision 7); the result is a normal media image the
    Workshop links to. No card, no call.
 
 7. **The drill's one exception (amends ADR-026 decision 3).** The Workshop
-   frontend drill gains bans on `toDataURL`, `toBlob`, `createImageBitmap`,
-   `FileReader`/`readAsDataURL`, `data:` URL literals, `.src =` and
+   frontend drill gains bans on `toDataURL`, `toBlob`, `convertToBlob`,
+   `createImageBitmap`, `OffscreenCanvas`, `FileReader`/`FileReaderSync`/
+   `readAsDataURL`, `new Image(`, data URLs inside string literals (a
+   precise regex that does not fire on a `data:` object key), `.src =` and
    `getContext(` everywhere in the Workshop tree, **except** one exact path,
    `src/lib/workshop/encode-image.ts`, which may use `createImageBitmap(`,
    `getContext("2d")` and `.toBlob(`. `Blob(` and `URL.createObjectURL`
