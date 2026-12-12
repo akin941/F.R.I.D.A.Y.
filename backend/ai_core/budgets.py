@@ -13,10 +13,16 @@ provider is unpriced (local Whisper/Piper/Ollama, the fake) is never
 refused -- local cost-0 calls never trip a cap (A3), even in an exhausted
 window.
 
-Known residual: two concurrent calls can both pass the check and together
-overshoot a cap by at most one call's cost. Friday has one owner and the
-voice endpoints are throttled; a row lock per budget would serialize every
-audio call for no practical gain.
+Phase 19 D4 (ADR-023) closes the former residual ("two concurrent calls can
+both pass"): this entry check stays, and every METERED attempt is checked
+again at its own worst-case estimate inside `ai_core.reservations.reserve`
+(advisory lock per covering budget, spend re-read on the reservation alias,
+the attempt row inserted `in_flight` at that estimate and committed before
+the provider call), so `spent()` -- which sums every row, `in_flight`
+reservations included -- can no longer be overtaken by a concurrent call or
+by the later attempts of the same call. What remains is a reported or
+lookup-corrected cost above the estimate (preflight `ai_budget_overrun`
+grades it as a "correction").
 
 The same primitive later carries ADR-012's learning caps: add an
 `AIBudget` row covering those purposes.
@@ -55,11 +61,13 @@ class BudgetRefusal:
         }
 
 
-def budgets_for(purpose):
+def budgets_for(purpose, using=None):
     """Active budgets whose `purposes` list contains `purpose`."""
     return [
         budget
-        for budget in AIBudget.objects.filter(is_active=True)
+        for budget in (AIBudget.objects.using(using) if using else AIBudget.objects).filter(
+            is_active=True
+        )
         if purpose in (budget.purposes or [])
     ]
 
@@ -74,12 +82,13 @@ def window_start(window, now=None):
     raise ValueError(window)
 
 
-def spent(budget, window, *, session="", now=None):
+def spent(budget, window, *, session="", now=None, using=None):
     """Sum of `ModelUsage.estimated_cost` over the budget's purposes in the
     window. The session window counts rows tagged with `session` (the
     gateway stores it as `context_report["budget_session"]`), at most 1 day
     back so the lookup stays index-bounded."""
-    rows = ModelUsage.objects.filter(purpose__in=list(budget.purposes or []))
+    manager = ModelUsage.objects.using(using) if using else ModelUsage.objects
+    rows = manager.filter(purpose__in=list(budget.purposes or []))
     if window == "session":
         rows = rows.filter(
             created_at__gte=(now or timezone.now()) - timedelta(days=1),
@@ -97,6 +106,29 @@ def _windows(budget, session):
         yield "daily", budget.daily_limit_usd
     if budget.monthly_limit_usd is not None:
         yield "monthly", budget.monthly_limit_usd
+
+
+def windows(budget, session=""):
+    """`(window, limit)` pairs this budget caps (session only with a key)."""
+    return list(_windows(budget, session))
+
+
+def refusal_for(budget_rows, *, estimate, session="", using=None):
+    """The first window of `budget_rows` that `estimate` would break given
+    the spend on `using` (the reservation alias), or None. Shared by the
+    entry check's semantics and the per-attempt reservation."""
+    for budget in budget_rows:
+        for window, limit in _windows(budget, session):
+            already = spent(budget, window, session=session, using=using)
+            if already >= limit or already + estimate > limit:
+                return BudgetRefusal(
+                    budget=budget.name,
+                    window=window,
+                    limit=limit,
+                    spent=already,
+                    estimate=estimate,
+                )
+    return None
 
 
 def find_refusal(purpose, *, estimate=ZERO, priced=False, session=""):

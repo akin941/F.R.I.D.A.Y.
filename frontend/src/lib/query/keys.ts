@@ -35,9 +35,40 @@ export const queryKeys = {
     [workspaceId, "deploys", "runs", runId] as const,
   trashTasks: (workspaceId: string) => [workspaceId, "trash", "tasks"] as const,
   trashDocuments: (workspaceId: string) => [workspaceId, "trash", "documents"] as const,
+  trashFlows: (workspaceId: string) => [workspaceId, "trash", "flows"] as const,
+  trashCredentials: (workspaceId: string) => [workspaceId, "trash", "credentials"] as const,
+  trashFeeds: (workspaceId: string) => [workspaceId, "trash", "feeds"] as const,
+  trashIntents: (workspaceId: string) => [workspaceId, "trash", "intents"] as const,
+  trashBrowserHosts: (workspaceId: string) => [workspaceId, "trash", "browser-hosts"] as const,
+  // Phase 19 D7: generated images (`trashed` = the trash view) and the form's options.
+  mediaImages: (workspaceId: string, trashed: boolean) =>
+    [workspaceId, "media", "images", trashed ? "trash" : "live"] as const,
+  mediaOptions: (workspaceId: string) => [workspaceId, "media", "options"] as const,
+  // Phase 7 D12: the Workshop pack (the nav probe is cross-workspace: the
+  // pack is on or off for the whole installation).
+  workshopProbe: () => [ALL_WORKSPACES, "workshop", "probe"] as const,
+  workshop: (workspaceId: string) => [workspaceId, "workshop"] as const,
+  workshopStatus: (workspaceId: string) => [workspaceId, "workshop", "status"] as const,
+  workshopBuilds: (workspaceId: string, kind: string) =>
+    [workspaceId, "workshop", "builds", "list", kind] as const,
+  workshopBuild: (workspaceId: string, buildId: string) =>
+    [workspaceId, "workshop", "builds", buildId] as const,
+  workshopVersions: (workspaceId: string, buildId: string) =>
+    [workspaceId, "workshop", "builds", buildId, "versions"] as const,
+  workshopVersion: (workspaceId: string, buildId: string, number: number) =>
+    [workspaceId, "workshop", "builds", buildId, "versions", number] as const,
+  workshopMesh: (workspaceId: string, buildId: string, number: number) =>
+    [workspaceId, "workshop", "builds", buildId, "versions", number, "mesh"] as const,
+  workshopReceipt: (workspaceId: string, buildId: string) =>
+    [workspaceId, "workshop", "builds", buildId, "receipt"] as const,
+  workshopCall: (workspaceId: string, callId: string) =>
+    [workspaceId, "workshop", "calls", callId] as const,
   conversations: (workspaceId: string) => [workspaceId, "conversations"] as const,
   messages: (workspaceId: string, conversationId: string) =>
     [workspaceId, "conversations", conversationId, "messages"] as const,
+  // Phase 17 D6: the /chat search box (the caller's own conversations).
+  conversationSearch: (workspaceId: string, q: string) =>
+    [workspaceId, "conversations", "search", q] as const,
   telegramLinkStatus: (workspaceId: string) =>
     [workspaceId, "integrations", "telegram", "link-status"] as const,
   activitySummary: () => [ALL_WORKSPACES, "activity", "summary"] as const,

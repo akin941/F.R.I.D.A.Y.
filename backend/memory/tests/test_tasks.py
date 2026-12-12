@@ -195,7 +195,9 @@ class TestRunExtractionJobGatewayFailures:
         self, conversation, fake_provider, extraction_prompt
     ):
         """Each redelivery that actually reaches the gateway records its own
-        ModelUsage row (the gateway's own one-row-per-call guarantee) — a
+        FINAL ModelUsage row (the gateway's one-final-row-per-call guarantee;
+        since Phase 19 D2 every retry inside a call is an extra, non-final
+        attempt row) — a
         redelivery of an already-succeeded job is the only case that
         records nothing (covered by test_redelivery_of_a_succeeded_job_is_a_noop).
         Patches the ADAPTER, not InferenceGateway.complete itself, so the
@@ -208,7 +210,9 @@ class TestRunExtractionJobGatewayFailures:
         with mock.patch("ai_core.gateway.get_adapter", return_value=adapter):
             for attempt in range(1, MAX_EXTRACTION_RETRIES + 1):
                 run_extraction_job(job.id)
-                assert ModelUsage.objects.filter(purpose="memory.extraction").count() == attempt
+                rows = ModelUsage.objects.filter(purpose="memory.extraction")
+                assert rows.filter(is_final=True).count() == attempt
+                assert len({row.call_id for row in rows}) == attempt
         job.refresh_from_db()
         assert job.status == MemoryExtractionJob.Status.FAILED
 

@@ -92,6 +92,7 @@ class MessageSerializer(serializers.ModelSerializer):
             "route",
             "followup_of",
             "confirmed_task",
+            "confirmed_intent",
         ]
         read_only_fields = fields
 
@@ -105,6 +106,21 @@ class MessageSerializer(serializers.ModelSerializer):
     def get_confirmed_task(self, obj):
         task_id = getattr(obj, "confirmed_task_ref", None)
         return str(task_id) if task_id else None
+
+    # Phase 18 D6: the standing intent confirmed from this draft message
+    # (`StandingIntent.draft_ref`), read from the `confirmed_intent_ref`
+    # annotation; null when unannotated or unconfirmed.
+    confirmed_intent = serializers.SerializerMethodField()
+
+    def get_confirmed_intent(self, obj):
+        intent_id = getattr(obj, "confirmed_intent_ref", None)
+        if intent_id:
+            return str(intent_id)
+        # The consumed-draft marker (kept after the intent was purged), so a
+        # reloaded chat never offers a second confirm.
+        payload = obj.intent_payload if isinstance(obj.intent_payload, dict) else {}
+        consumed = payload.get("confirmed_intent")
+        return str(consumed) if consumed and obj.intent == "standing_intent" else None
 
 
 class MessageCreateSerializer(serializers.Serializer):

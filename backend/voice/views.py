@@ -10,6 +10,15 @@ to be refused with a deliberate 403 (`channel_forbidden`, or
 `token_kind_forbidden` for an `openai` token) instead of an incidental 401
 -- the deploys/approvals pattern. The facade and Telegram never reach them.
 
+Phase 19 D8 adds the owner's voice settings -- `GET /voice/voices`,
+`PUT /voice/preferences`, `POST /voice/voices/preview` -- on the WEB
+session only: routed with the default (web session) authentication, so a
+PAT or the node voice token is refused by authentication (401), and
+`IsWebChannel` + `IsOwner` refuse every other principal (403). A spoken
+utterance or a channel never changes a voice (ADR-015). Personal workspace
+only (`?workspace=` resolved through `for_actor()`; another person's
+workspace is a 404, a company one a 403 `personal_only`).
+
 The conversation is looked up through `scoped_for_actor` (`for_actor()`):
 another workspace's conversation is a 404 before any audio is read or any
 model is called. Over the node voice channel, a conversation not opened via
@@ -37,15 +46,19 @@ from rest_framework.views import APIView
 from assistant.models import Conversation, Message
 from assistant.services import create_conversation
 from core.channels import CHANNEL_NODE_VOICE, request_channel, scoped_for_actor
-from core.permissions import IsNodeVoiceChannel, IsOwner, IsWebOrNodeVoiceChannel
+from core.owner_web import OwnerWebRequired
+from core.permissions import IsNodeVoiceChannel, IsOwner, IsWebChannel, IsWebOrNodeVoiceChannel
 from core.throttling import ScopedRateThrottle
 from core.tracing import request_trace_id
 from core.uploads import MaxSizeUploadHandler
+from voice import preferences
 from voice.models import SOURCE_NODE, SOURCE_WEB
 from voice.serializers import (
     ReceiptQuerySerializer,
     SpeechCreateSerializer,
     TranscriptionCreateSerializer,
+    VoicePreferenceSerializer,
+    VoicePreviewSerializer,
 )
 from voice.services import (
     UploadTooLarge,
@@ -105,10 +118,16 @@ class TranscriptionCreateView(_VoiceView):
     language}` (D1). The upload never touches disk (D2): only an in-memory
     handler is installed -- no `TemporaryFileUploadHandler` -- behind the
     streaming size guard, and the cap sits below Django's in-memory
-    threshold. Over the cap -> 413 before parsing completes."""
+    threshold. Over the cap -> 413 before parsing completes.
+
+    Phase 13 D6: a `node_voice` request (once its conversation is found)
+    marks the token's node as the owner's last active PC through
+    `on_node_activity(device_id)`, a callable the composition root injects
+    (`voice` may not import `nodes`); unset = nothing happens."""
 
     parser_classes = [MultiPartParser]
     throttle_scope = "voice_stt"
+    on_node_activity = None
 
     def post(self, request):
         if _content_length(request) > max_request_bytes():
@@ -123,6 +142,7 @@ class TranscriptionCreateView(_VoiceView):
         conversation = _conversation(request, serializer.validated_data["conversation"])
         if conversation is None:
             return Response(status=status.HTTP_404_NOT_FOUND)
+        self._note_node_activity(request)
         audio = serializer.validated_data["audio"].read()
         try:
             body = transcribe_utterance(
@@ -139,6 +159,16 @@ class TranscriptionCreateView(_VoiceView):
         response = Response(body, status=status.HTTP_200_OK)
         response["Cache-Control"] = "no-store"
         return response
+
+    def _note_node_activity(self, request):
+        device_id = getattr(request.auth, "node_device_id", None)
+        hook = self.on_node_activity
+        if hook is None or device_id is None or request_channel(request) != CHANNEL_NODE_VOICE:
+            return
+        try:
+            hook(device_id)
+        except Exception:  # noqa: BLE001 -- bookkeeping never fails a transcription
+            pass
 
 
 class SpeechCreateView(_VoiceView):
@@ -248,4 +278,140 @@ class LiveSessionCreateView(_VoiceView):
             status=status.HTTP_201_CREATED,
         )
         response["Cache-Control"] = "no-store"
+        return response
+
+
+# --- Phase 19 D8: the voice catalogue, the owner's choice, the preview ---
+
+
+def _settings_workspace(request):
+    """The workspace the voice settings apply to: `?workspace=<id>` through
+    `for_actor()`, else the actor's personal workspace. None = 404 (absent,
+    malformed, or not the actor's own)."""
+    raw = request.query_params.get("workspace")
+    workspaces = Workspace.objects.for_actor(request.user)
+    if raw:
+        try:
+            uuid.UUID(str(raw))
+        except ValueError:
+            return None
+        workspace = workspaces.filter(pk=raw).first()
+    else:
+        workspace = (
+            workspaces.filter(type=Workspace.Type.PERSONAL, owner=request.user)
+            .order_by("created_at")
+            .first()
+        )
+    if workspace is None or str(workspace.owner_id) != str(request.user.pk):
+        return None
+    return workspace
+
+
+def _refused(exc):
+    if isinstance(exc, OwnerWebRequired):
+        return Response({"detail": str(exc), "code": exc.code}, status=status.HTTP_403_FORBIDDEN)
+    forbidden = exc.reason == "personal_only"
+    return Response(
+        {
+            "detail": str(exc),
+            "code": "permission_denied" if forbidden else "invalid",
+            "reason": exc.reason,
+        },
+        status=status.HTTP_403_FORBIDDEN if forbidden else status.HTTP_400_BAD_REQUEST,
+    )
+
+
+class _VoiceSettingsView(APIView):
+    permission_classes = [IsAuthenticated, IsWebChannel, IsOwner]
+    throttle_classes = [ScopedRateThrottle]
+    throttle_scope = "voice_settings"
+    parser_classes = [JSONParser]
+
+    def perform_content_negotiation(self, request, force=False):
+        return (JSONRenderer(), "application/json")
+
+
+def _catalogue_response(workspace):
+    response = Response(
+        {"workspace": str(workspace.pk), "languages": preferences.catalogue(workspace)}
+    )
+    response["Cache-Control"] = "no-store"
+    return response
+
+
+class VoiceCatalogueView(_VoiceSettingsView):
+    """`GET /api/v1/voice/voices[?workspace=]` -> per language: the
+    eligible TTS rows (label, locality, price, voice ids, routed) and the
+    current preference. Reads only; no model call."""
+
+    def get(self, request):
+        workspace = _settings_workspace(request)
+        if workspace is None:
+            return Response(status=status.HTTP_404_NOT_FOUND)
+        if workspace.type != Workspace.Type.PERSONAL:
+            return _refused(
+                preferences.PreferenceRefused(
+                    "personal_only", "Voice choices live in the personal workspace."
+                )
+            )
+        return _catalogue_response(workspace)
+
+
+class VoicePreferenceView(_VoiceSettingsView):
+    """`PUT /api/v1/voice/preferences[?workspace=]` `{language, provider,
+    voice}` -> the catalogue. Owner, web only; audited
+    (`voice.preference_changed`) when it changes something."""
+
+    def put(self, request):
+        workspace = _settings_workspace(request)
+        if workspace is None:
+            return Response(status=status.HTTP_404_NOT_FOUND)
+        serializer = VoicePreferenceSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        data = serializer.validated_data
+        try:
+            preferences.set_preference(
+                actor=request.user,
+                workspace=workspace,
+                channel=request_channel(request),
+                language=data["language"],
+                provider=data["provider"],
+                voice=data["voice"],
+            )
+        except (OwnerWebRequired, preferences.PreferenceRefused) as exc:
+            return _refused(exc)
+        return _catalogue_response(workspace)
+
+
+class VoicePreviewView(_VoiceSettingsView):
+    """`POST /api/v1/voice/voices/preview[?workspace=]` `{language,
+    provider?, voice?}` -> `audio/wav`: the language's fixed sentence. One
+    `voice.tts` call (budgeted, a ModelUsage row), throttled
+    (`voice_preview`)."""
+
+    throttle_scope = "voice_preview"
+
+    def post(self, request):
+        workspace = _settings_workspace(request)
+        if workspace is None:
+            return Response(status=status.HTTP_404_NOT_FOUND)
+        serializer = VoicePreviewSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        data = serializer.validated_data
+        try:
+            wav = preferences.preview(
+                actor=request.user,
+                workspace=workspace,
+                channel=request_channel(request),
+                language=data["language"],
+                provider=data["provider"],
+                voice=data["voice"],
+            )
+        except (OwnerWebRequired, preferences.PreferenceRefused) as exc:
+            return _refused(exc)
+        except VoiceServiceError as exc:
+            return _error(exc)
+        response = HttpResponse(wav, content_type="audio/wav")
+        response["Cache-Control"] = "no-store"
+        response["Content-Length"] = str(len(wav))
         return response

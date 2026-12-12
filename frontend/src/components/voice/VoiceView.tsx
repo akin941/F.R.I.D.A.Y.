@@ -198,7 +198,9 @@ export function VoiceView({
             ...prev.filter((d) => d.sourceMessageId !== event.source_message_id),
             { sourceMessageId: event.source_message_id, title: event.title, dueDate: event.due_date },
           ]);
-        } else {
+        } else if (event.kind === "tool") {
+          // Phase 18 D6: a standing-intent draft is confirmed on the chat
+          // page's card (rebuilt from the persisted message), not here.
           setToolDrafts((prev) => ({
             ...prev,
             [event.source_message_id]: {
@@ -206,6 +208,7 @@ export function VoiceView({
                 sourceMessageId: event.source_message_id,
                 toolName: event.tool_name,
                 payload: event.payload,
+                ...(event.direct_reason ? { directReason: event.direct_reason } : {}),
               },
               created: null,
             },
@@ -549,6 +552,10 @@ export function VoiceView({
         &quot;Hey Friday, günaydın&quot; gibi sesli komutlar ve takma adları:{" "}
         <Link href="/settings/wake-routes" className="underline underline-offset-2">
           Sesli komutlar
+        </Link>
+        {" · "}
+        <Link href="/settings/voice" className="underline underline-offset-2">
+          Konuşma sesi
         </Link>
       </p>
 

@@ -99,6 +99,43 @@ describe("skills BFF routes", () => {
     expect(fetchMock.mock.calls[0]![0].endsWith(`/skills/curator?workspace=${WS}`)).toBe(true);
   });
 
+  it("learn (Phase 18 D4): GET needs a workspace UUID; POST is multipart, same-origin, forwarded", async () => {
+    const { GET, POST } = (await import("@/app/api/skills/learn/route")) as { GET: Handler; POST: Handler };
+    cookiesMock.mockResolvedValue(cookieStore("token"));
+    let fetchMock = stubBackend();
+    expect((await GET(get("/api/skills/learn"), p({}))).status).toBe(400);
+    expect((await GET(get("/api/skills/learn?workspace=nope"), p({}))).status).toBe(400);
+    expect(fetchMock).not.toHaveBeenCalled();
+    fetchMock = stubBackend(200, { jobs: [] });
+    expect((await GET(get(`/api/skills/learn?workspace=${WS}`), p({}))).status).toBe(200);
+    expect(fetchMock.mock.calls[0]![0].endsWith(`/skills/learn?workspace=${WS}`)).toBe(true);
+
+    fetchMock = stubBackend();
+    expect((await POST(mutate(`/api/skills/learn?workspace=${WS}`, {}), p({}))).status).toBe(403);
+    const form = new FormData();
+    form.set("file", new Blob(["# Başlık\nmetin"], { type: "text/markdown" }), "notlar.md");
+    const foreign = new NextRequest(`http://localhost:3001/api/skills/learn?workspace=${WS}`, {
+      method: "POST",
+      headers: { origin: "https://evil.example", "content-type": "multipart/form-data; boundary=x" },
+      body: "x",
+    });
+    expect((await POST(foreign, p({}))).status).toBe(403);
+    expect(fetchMock).not.toHaveBeenCalled();
+
+    const request = new NextRequest(`http://localhost:3001/api/skills/learn?workspace=${WS}`, {
+      method: "POST",
+      headers: { origin: "http://localhost:3001", "content-type": "multipart/form-data; boundary=x" },
+      body: "x",
+    });
+    request.formData = async () => form;
+    fetchMock = stubBackend(202, { id: "j1" });
+    const ok = await POST(request, p({}));
+    expect(ok.status).toBe(202);
+    const [url, init] = fetchMock.mock.calls[0]!;
+    expect(url.endsWith(`/skills/learn?workspace=${WS}`)).toBe(true);
+    expect(init?.body).toBeInstanceOf(FormData);
+  });
+
   it.each(cases)("%s: cross-origin refused, then forwarded", async (mod, path, params, body, backend) => {
     const handler = ((await import(mod)) as Record<string, Handler>).POST!;
     cookiesMock.mockResolvedValue(cookieStore("token"));

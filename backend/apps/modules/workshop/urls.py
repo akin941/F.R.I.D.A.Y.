@@ -1,0 +1,75 @@
+"""Mounted by the composition root under `/api/v1/workshop/` only while the
+pack is installed (`config/urls.py`)."""
+
+from django.urls import path
+
+from apps.modules.workshop.views import (
+    BuildDetailView,
+    BuildListView,
+    BuildRestoreView,
+    BuildTrashView,
+    StatusView,
+    TrashListView,
+    VersionDetailView,
+    VersionListView,
+    VersionRevertView,
+)
+from apps.modules.workshop.views_calls import CallDetailView, CallListView, ReceiptView
+
+urlpatterns = [
+    path("status", StatusView.as_view(), name="workshop-status"),
+    path("builds", BuildListView.as_view(), name="workshop-build-list"),
+    path("builds/trash", TrashListView.as_view(), name="workshop-build-trash-list"),
+    path("builds/<uuid:build_id>", BuildDetailView.as_view(), name="workshop-build-detail"),
+    path("builds/<uuid:build_id>/trash", BuildTrashView.as_view(), name="workshop-build-trash"),
+    path(
+        "builds/<uuid:build_id>/restore", BuildRestoreView.as_view(), name="workshop-build-restore"
+    ),
+    path(
+        "builds/<uuid:build_id>/versions",
+        VersionListView.as_view(),
+        name="workshop-version-list",
+    ),
+    path(
+        "builds/<uuid:build_id>/versions/<int:number>",
+        VersionDetailView.as_view(),
+        name="workshop-version-detail",
+    ),
+    path(
+        "builds/<uuid:build_id>/versions/<int:number>/revert",
+        VersionRevertView.as_view(),
+        name="workshop-version-revert",
+    ),
+    path("calls", CallListView.as_view(), name="workshop-call-list"),
+    path("calls/<uuid:call_id>", CallDetailView.as_view(), name="workshop-call-detail"),
+    path(
+        "builds/<uuid:build_id>/receipt",
+        ReceiptView.as_view(),
+        name="workshop-build-receipt",
+    ),
+]
+
+# Branch 2b: the mesh and the exports (views_export.py).
+from apps.modules.workshop.views_export import (  # noqa: E402
+    VersionJsonView,
+    VersionMeshView,
+    VersionStlView,
+)
+
+urlpatterns += [
+    path(
+        "builds/<uuid:build_id>/versions/<int:number>/mesh",
+        VersionMeshView.as_view(),
+        name="workshop-version-mesh",
+    ),
+    path(
+        "builds/<uuid:build_id>/versions/<int:number>/export.stl",
+        VersionStlView.as_view(),
+        name="workshop-version-export-stl",
+    ),
+    path(
+        "builds/<uuid:build_id>/versions/<int:number>/export.json",
+        VersionJsonView.as_view(),
+        name="workshop-version-export-json",
+    ),
+]

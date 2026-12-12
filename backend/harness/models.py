@@ -331,6 +331,8 @@ class HarnessImplementationJob(WorkspaceScopedModel, TimestampedModel):
         # skills' `.claude/skills/` prefix -- fails before review, nothing
         # is bundled or pushed.
         SKILL_VERSION_UNAVAILABLE = "skill_version_unavailable"
+        # Phase 18 D4: an attached version is a learned (knowledge) skill.
+        KNOWLEDGE_SKILL_REFUSED = "knowledge_skill_refused"
         SKILL_PATH_IN_COMMIT = "skill_path_in_commit"
 
     repo = models.ForeignKey(

@@ -11,6 +11,23 @@ export interface ToolRequestDraft {
   sourceMessageId: string;
   toolName: string;
   payload: Record<string, unknown>;
+  /** Phase 13b D7: the closed reason a `home.control` card is not direct. */
+  directReason?: string;
+}
+
+/** Phase 18 D6: a standing-intent draft ("X olunca haber ver"). */
+export interface IntentDraft {
+  sourceMessageId: string;
+  eventKind: string;
+  /** Data only: may be a device's self-chosen name. Rendered as plain text. */
+  subjectLabel: string;
+  condition: string;
+  /** The Turkish phrase of `condition` (from the backend), "" for none. */
+  conditionLabel: string;
+  label: string;
+  ttlHours: number;
+  /** Whether the heartbeat delivers the notice now (live drafts only). */
+  noticesEnabled: boolean | null;
 }
 
 /**
@@ -46,13 +63,36 @@ export function toolDraftFromMessage(message: ChatMessageView): ToolRequestDraft
   const toolName = message.intentPayload?.tool_name;
   if (typeof toolName !== "string" || !toolName) return null;
   const payload = message.intentPayload?.payload;
+  const directReason = message.intentPayload?.direct_reason;
   return {
     sourceMessageId: message.id,
     toolName,
+    ...(typeof directReason === "string" ? { directReason } : {}),
     payload:
       payload && typeof payload === "object" && !Array.isArray(payload)
         ? (payload as Record<string, unknown>)
         : {},
+  };
+}
+
+export function intentDraftFromMessage(message: ChatMessageView): IntentDraft | null {
+  if (!draftable(message)) return null;
+  if (message.intent !== "standing_intent") return null;
+  const payload = message.intentPayload ?? {};
+  const eventKind = payload.event_kind;
+  const label = payload.label;
+  const ttl = payload.ttl_hours;
+  if (typeof eventKind !== "string" || typeof label !== "string") return null;
+  return {
+    sourceMessageId: message.id,
+    eventKind,
+    subjectLabel: typeof payload.subject_label === "string" ? payload.subject_label : "",
+    condition: typeof payload.condition === "string" ? payload.condition : "",
+    conditionLabel:
+      typeof payload.condition_label === "string" ? payload.condition_label : "",
+    label,
+    ttlHours: typeof ttl === "number" ? ttl : 168,
+    noticesEnabled: null,
   };
 }
 

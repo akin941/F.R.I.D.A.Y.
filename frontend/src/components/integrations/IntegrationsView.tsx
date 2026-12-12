@@ -9,6 +9,7 @@ import { CreateTokenForm } from "@/components/integrations/CreateTokenForm";
 import { RevealedTokenBanner } from "@/components/integrations/RevealedTokenBanner";
 import { TokenList } from "@/components/integrations/TokenList";
 import { TelegramLinkPanel } from "@/components/integrations/TelegramLinkPanel";
+import { ChannelsPanel } from "@/components/integrations/ChannelsPanel";
 import { useWorkspace } from "@/contexts/workspace-context";
 import { apiGetJson } from "@/lib/api-client";
 import type { ApiPersonalAccessToken, ApiPersonalAccessTokenCreated, PatKind } from "@/types/api";
@@ -17,6 +18,8 @@ import { cn } from "@/lib/utils";
 
 export function IntegrationsView() {
   const { workspaces } = useWorkspace();
+  // Phase 16 D8: channels live in the owner's personal workspace only.
+  const personalWorkspace = workspaces.find((w) => w.type === "personal" && w.role === "owner");
 
   const [tokens, setTokens] = useState<ApiPersonalAccessToken[]>([]);
   const [loading, setLoading] = useState(false);
@@ -125,6 +128,13 @@ export function IntegrationsView() {
         <h2 className="text-lg font-medium tracking-tight">Telegram</h2>
         <TelegramLinkPanel />
       </section>
+
+      {personalWorkspace ? (
+        <>
+          <Separator />
+          <ChannelsPanel workspaceId={personalWorkspace.id} />
+        </>
+      ) : null}
     </div>
   );
 }

@@ -1,0 +1,168 @@
+"use client";
+
+import { ApiError, apiGetJson, apiPatchJson, apiPostJson } from "@/lib/api-client";
+import type {
+  WorkshopBuild,
+  WorkshopBuildPage,
+  WorkshopCall,
+  WorkshopMesh,
+  WorkshopMode,
+  WorkshopProviderClass,
+  WorkshopReceipt,
+  WorkshopRevertResult,
+  WorkshopStatus,
+  WorkshopVersionDetail,
+  WorkshopVersionList,
+} from "@/lib/workshop/types";
+
+/**
+ * The Workshop client over `/api/workshop/*` (Phase 7 brief D7, D12). Only
+ * `startCall` spends money, and only the prompt box's send button calls it
+ * (the owner's click is the confirm). Revert, shelf, rename, trash and
+ * restore never make a model call. Downloads are not fetched here at all:
+ * they are plain `<a download>` links to `exportUrl` (brief D9).
+ */
+
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+
+export function isUuid(value: unknown): value is string {
+  return typeof value === "string" && UUID.test(value);
+}
+
+function id(value: string): string {
+  if (!isUuid(value)) throw new Error("invalid id");
+  return value;
+}
+
+function versionNumber(value: number): number {
+  if (!Number.isSafeInteger(value) || value < 1) throw new Error("invalid version number");
+  return value;
+}
+
+const ws = (workspaceId?: string) =>
+  workspaceId && isUuid(workspaceId) ? `workspace=${workspaceId}` : "";
+
+function withQuery(path: string, ...parts: string[]): string {
+  const query = parts.filter(Boolean).join("&");
+  return query ? `${path}?${query}` : path;
+}
+
+export const STATUS_PATH = "/api/workshop/status";
+
+export function fetchStatus(workspaceId?: string): Promise<WorkshopStatus> {
+  return apiGetJson(withQuery(STATUS_PATH, ws(workspaceId)));
+}
+
+export type BuildListKind = "shelf" | "recent" | "trash";
+
+export function fetchBuilds(kind: BuildListKind, workspaceId?: string, page = 1): Promise<WorkshopBuildPage> {
+  const pageQuery = page > 1 ? `page=${versionNumber(page)}` : "";
+  if (kind === "trash") return apiGetJson(withQuery("/api/workshop/builds/trash", ws(workspaceId), pageQuery));
+  return apiGetJson(
+    withQuery("/api/workshop/builds", ws(workspaceId), kind === "shelf" ? "shelf=1" : "", pageQuery),
+  );
+}
+
+export function fetchBuild(buildId: string): Promise<WorkshopBuild> {
+  return apiGetJson(`/api/workshop/builds/${id(buildId)}`);
+}
+
+export function updateBuild(
+  buildId: string,
+  changes: Partial<Pick<WorkshopBuild, "title" | "on_shelf" | "provider_class">>,
+): Promise<WorkshopBuild> {
+  return apiPatchJson(`/api/workshop/builds/${id(buildId)}`, changes);
+}
+
+export function trashBuild(buildId: string): Promise<WorkshopBuild> {
+  return apiPostJson(`/api/workshop/builds/${id(buildId)}/trash`);
+}
+
+export function restoreBuild(buildId: string): Promise<WorkshopBuild> {
+  return apiPostJson(`/api/workshop/builds/${id(buildId)}/restore`);
+}
+
+export function fetchVersions(buildId: string): Promise<WorkshopVersionList> {
+  return apiGetJson(`/api/workshop/builds/${id(buildId)}/versions`);
+}
+
+export function fetchVersion(buildId: string, number: number): Promise<WorkshopVersionDetail> {
+  return apiGetJson(`/api/workshop/builds/${id(buildId)}/versions/${versionNumber(number)}`);
+}
+
+/** A new version copying `number` -- zero model calls (brief D10). */
+export function revertTo(buildId: string, number: number): Promise<WorkshopRevertResult> {
+  return apiPostJson(`/api/workshop/builds/${id(buildId)}/versions/${versionNumber(number)}/revert`);
+}
+
+export function fetchMesh(buildId: string, number: number): Promise<WorkshopMesh> {
+  return apiGetJson(`/api/workshop/builds/${id(buildId)}/versions/${versionNumber(number)}/mesh`);
+}
+
+export function fetchReceipt(buildId: string): Promise<WorkshopReceipt> {
+  return apiGetJson(`/api/workshop/builds/${id(buildId)}/receipt`);
+}
+
+export function fetchCall(callId: string): Promise<WorkshopCall> {
+  return apiGetJson(`/api/workshop/calls/${id(callId)}`);
+}
+
+/** `POST calls` -- the only request that spends money (brief D6). */
+export async function startCall(
+  args: { text: string; mode: WorkshopMode; build?: string | null; provider_class?: WorkshopProviderClass },
+  workspaceId?: string,
+): Promise<WorkshopCall> {
+  const body: Record<string, unknown> = { text: args.text, mode: args.mode };
+  if (args.build) body.build = id(args.build);
+  if (args.provider_class) body.provider_class = args.provider_class;
+  const response = await apiPostJson<{ call: WorkshopCall }>(
+    withQuery("/api/workshop/calls", ws(workspaceId)),
+    body,
+  );
+  return response.call;
+}
+
+/** The BFF download URL (a plain `<a href download>`), or null for a bad id. */
+export function exportUrl(buildId: string, number: number, format: "stl" | "json"): string | null {
+  if (!isUuid(buildId) || !Number.isSafeInteger(number) || number < 1) return null;
+  return `/api/workshop/builds/${buildId}/versions/${number}/export.${format}`;
+}
+
+/**
+ * An API error that asking again will not fix: a 4xx other than a timeout
+ * or a rate limit (e.g. 404 -- the pack is off, the call or its build is
+ * gone). A network error, a 5xx, a 408 or a 429 is transient.
+ */
+export function isPermanentApiError(error: unknown): boolean {
+  return (
+    error instanceof ApiError &&
+    error.status >= 400 &&
+    error.status < 500 &&
+    error.status !== 408 &&
+    error.status !== 429
+  );
+}
+
+/** Final call states: nothing more will change on the server. */
+export function isFinalStatus(status: WorkshopCall["status"]): boolean {
+  return status !== "pending" && status !== "running";
+}
+
+/**
+ * The poll delay after `attempt` polls: 1.5 s, growing by half each time,
+ * never above 5 s (brief D12).
+ */
+export function pollDelay(attempt: number): number {
+  return Math.min(5000, Math.round(1500 * Math.pow(1.5, Math.max(0, attempt))));
+}
+
+/** A backend decimal USD string ("0.040000") shown as "$0.04"; "—" when absent. */
+export function formatUsd(value: string | null | undefined): string {
+  const number = Number(value);
+  if (value === null || value === undefined || value === "" || !Number.isFinite(number)) return "—";
+  return `$${number.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 4 })}`;
+}
+
+export function formatCount(value: number): string {
+  return Number.isFinite(value) ? value.toLocaleString("tr-TR") : "—";
+}

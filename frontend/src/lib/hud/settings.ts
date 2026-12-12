@@ -5,13 +5,21 @@
  * earcons on (they are silent anyway while voice is muted).
  */
 
+export type HudOrbStyle = "core" | "classic";
+
 export interface HudSettings {
   animateOnBattery: boolean;
   earcons: boolean;
+  /** Friday's animated core (default) or the classic orb. */
+  orbStyle: HudOrbStyle;
 }
 
 export const HUD_SETTINGS_KEY = "friday:hud:settings";
-export const DEFAULT_HUD_SETTINGS: HudSettings = { animateOnBattery: false, earcons: true };
+export const DEFAULT_HUD_SETTINGS: HudSettings = {
+  animateOnBattery: false,
+  earcons: true,
+  orbStyle: "core",
+};
 
 export function loadHudSettings(): HudSettings {
   try {
@@ -21,6 +29,7 @@ export function loadHudSettings(): HudSettings {
     return {
       animateOnBattery: parsed.animateOnBattery === true,
       earcons: parsed.earcons !== false,
+      orbStyle: parsed.orbStyle === "classic" ? "classic" : "core",
     };
   } catch {
     return DEFAULT_HUD_SETTINGS;

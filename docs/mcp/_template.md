@@ -21,10 +21,10 @@ not pass review.
 - MCP protocol version negotiated (from the binding's health report)
 
 ## Tools
-| Friday name | Server tool | Kind | Schema pin (sha256) | Scope check | Gate / user-invocable | work_log |
-|---|---|---|---|---|---|---|
-| `<name>_...` | `...` | read | `...` | ... | — | — |
-| `<name>_...` | `...` | write | `...` | ... | `mcp_<name>_...` / yes | yes |
+| Friday name | Server tool | Kind | Schema pin (sha256) | Scope check | Gate / user-invocable | work_log | Poll |
+|---|---|---|---|---|---|---|---|
+| `<name>_...` | `...` | read | `...` | ... | — | — | — or `list[].key`, ≤ max |
+| `<name>_...` | `...` | write | `...` | ... | `mcp_<name>_...` / yes | yes | — |
 
 Tools the server offers that are deliberately NOT listed (and why):
 
@@ -37,6 +37,15 @@ Tools the server offers that are deliberately NOT listed (and why):
 ## Sandbox and network
 - Sidecar hardening (inherits `x-connector-sidecar`); egress needed? to where?
 - stdio bridge? `BRIDGE_ALLOWED_TOOLS`, `BRIDGE_ENV_PASSTHROUGH`
+
+## Declarative HTTP bridge (Phase 15 D3; delete for MCP/native bridges)
+- Hosts (each fixed name, or the template and its closed enum values)
+- Per operation: method, path template, query parameters, the projected
+  fields kept, list cap, byte cap, cache TTL, same-host redirects
+- User-Agent sent (`FRIDAY_HTTP_USER_AGENT`), rate limit
+  (`CONNECTOR_HTTP_PER_MINUTE`), the API's licence / terms of use and any
+  attribution the results must carry
+- Credential names in the vault, if any, and how each is sent (header)
 
 ## Outbound data
 - What Friday sends (arguments), what the server may send elsewhere

@@ -10,11 +10,17 @@ _after_step_resolved`'s own `transaction.on_commit` dispatch)."""
 import logging
 
 from celery import shared_task
+from celery.exceptions import SoftTimeLimitExceeded
 from django.conf import settings
 
 from agents import execution
 
 logger = logging.getLogger(__name__)
+
+# Mirrors `agents.delegate.SUMMARY_MARGIN_SECONDS` (a test keeps them equal;
+# importing `agents.delegate` here would load the read registry at Celery
+# autodiscovery time).
+_DELEGATE_SUMMARY_MARGIN_SECONDS = 90
 
 # The recovery scan (execution.recover_stale_agent_execution) only reclaims a
 # `running` AgentStep once it's older than AGENT_STEP_RECOVERY_GRACE_SECONDS
@@ -64,5 +70,31 @@ def recover_stale_agents():
     Also runnable manually via `manage.py recover_agents` (calls
     `execution.recover_stale_agent_execution` directly, not `.delay()` --
     no broker/worker required)."""
+    from agents.delegate import recover_stale_delegates
+
     result = execution.recover_stale_agent_execution()
+    # Phase 17 D7: delegate children have their own recovery -- the step
+    # engine's scan above touches `standard` agents only.
+    result.update(recover_stale_delegates())
     return result
+
+
+@shared_task(
+    soft_time_limit=settings.AGENT_DELEGATE_WALL_SECONDS + _DELEGATE_SUMMARY_MARGIN_SECONDS,
+    time_limit=settings.AGENT_DELEGATE_WALL_SECONDS + _DELEGATE_SUMMARY_MARGIN_SECONDS + 10,
+)
+def run_delegate_task(agent_id):
+    """Phase 17 D7: one delegate child's whole run (`agents.delegate.
+    run_delegate`). The soft limit is the child's wall clock plus room for
+    its one summary call: past it the child fails `timed_out`; anything
+    unexpected fails it `delegate_error`. Either way its follow-up wakes."""
+    from agents import delegate
+    from agents.models import Agent
+
+    try:
+        delegate.run_delegate(agent_id)
+    except SoftTimeLimitExceeded:
+        delegate.fail_delegate(agent_id, Agent.FailureReason.TIMED_OUT)
+    except Exception:
+        logger.exception("Unexpected failure running delegate %s", agent_id)
+        delegate.fail_delegate(agent_id, Agent.FailureReason.DELEGATE_ERROR)

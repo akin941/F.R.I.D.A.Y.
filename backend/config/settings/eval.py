@@ -23,7 +23,7 @@ Usage (docs/runbooks/memory-eval.md):
 from django.core.exceptions import ImproperlyConfigured
 
 from .dev import *  # noqa: F403
-from .dev import DATABASES, env
+from .dev import AI_RESERVATION_DB_ALIAS, DATABASES, env, with_reservation_alias
 
 MEMORY_EVAL_MODE = True
 
@@ -34,6 +34,9 @@ if not MEMORY_EVAL_DATABASE_NAME or MEMORY_EVAL_DATABASE_NAME == _LIVE_DATABASE_
         "MEMORY_EVAL_DATABASE_NAME must name a database other than the live one."
     )
 DATABASES["default"]["NAME"] = MEMORY_EVAL_DATABASE_NAME
+# Phase 19 D4: the reservation alias is a copy of `default`; rebuild it so it
+# follows the eval database, never the live one.
+DATABASES = with_reservation_alias(DATABASES, AI_RESERVATION_DB_ALIAS)
 
 # The eval spend cap's purposes (D9, D11). `chat` is here for the
 # compression compare (`memory_eval compare --compression chat`): both arms

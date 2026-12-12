@@ -57,11 +57,50 @@ def get_bridge(manifest):
     return getattr(module, "BRIDGE", None)
 
 
-def call_tool(manifest, *, server_tool, arguments, schema_sha256, timeout):
+def call_tool(
+    manifest,
+    *,
+    server_tool,
+    arguments,
+    schema_sha256,
+    timeout,
+    workspace=None,
+    write=False,
+    context=None,
+):
+    """`context` (Phase 18 D4, a `tools.registry.ToolCallContext` or None)
+    reaches only a bridge that declares `accepts_context` (the `web`
+    bridge, for `web_fetch`'s `result_max_chars`); every other bridge and
+    every MCP call is called exactly as before."""
     if manifest.kind == KIND_NATIVE:
         bridge = get_bridge(manifest)
         if bridge is None:
             raise mcp_client.ConnectorError("not_configured")
+        if getattr(bridge, "accepts_context", False):
+            return bridge.call_tool(
+                manifest,
+                server_tool=server_tool,
+                arguments=arguments,
+                schema_sha256=schema_sha256,
+                timeout=timeout,
+                workspace=workspace,
+                write=write,
+                context=context,
+            )
+        if getattr(bridge, "needs_workspace", False):
+            # Phase 15 D3: a declarative HTTP bridge reads the workspace's
+            # vault credential bound to this manifest (never another's).
+            return bridge.call_tool(
+                manifest,
+                server_tool=server_tool,
+                arguments=arguments,
+                schema_sha256=schema_sha256,
+                timeout=timeout,
+                workspace=workspace,
+                # Only `connectors.writes` passes write=True: a declarative
+                # POST refuses any other caller (CLAUDE.md rule 4).
+                write=write,
+            )
         return bridge.call_tool(
             manifest,
             server_tool=server_tool,

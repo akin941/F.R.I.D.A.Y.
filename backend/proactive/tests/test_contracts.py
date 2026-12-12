@@ -78,9 +78,12 @@ def test_assistant_and_hud_only_through_the_api():
     [contract] = [
         c
         for c in config["tool"]["importlinter"]["contracts"]
-        if c["name"].startswith("assistant and hud reach proactive only through proactive.api")
+        if c["name"].startswith(
+            "assistant, hud and mcp_server reach proactive only through proactive.api"
+        )
     ]
-    assert set(contract["source_modules"]) == {"assistant", "hud"}
+    # Phase 17 D9: the MCP server's `notices_list` reads `proactive.api` too.
+    assert set(contract["source_modules"]) == {"assistant", "hud", "mcp_server"}
     forbidden = set(contract["forbidden_modules"])
     assert {"proactive.services", "proactive.tasks", "proactive.views"} <= forbidden
     assert "proactive.api" not in forbidden

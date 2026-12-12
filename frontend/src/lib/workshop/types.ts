@@ -1,0 +1,201 @@
+/**
+ * Workshop API shapes (Phase 7 brief D7, ADR-026), mirrored from the pack's
+ * views (`backend/apps/modules/workshop/views*.py`). Every string that came
+ * from a model (titles, labels) is data: it is rendered as React text only.
+ */
+
+export type WorkshopProviderClass = "any" | "local";
+export type WorkshopMode = "auto" | "new" | "change";
+export type WorkshopOrigin = "build" | "change" | "revert";
+export type WorkshopCallKind = "classify" | "build" | "change";
+export type WorkshopCallStatus =
+  | "pending"
+  | "running"
+  | "succeeded"
+  | "invalid_output"
+  | "refused"
+  | "failed";
+
+export interface WorkshopCaps {
+  build_usd: string;
+  daily_usd: string;
+  calls_per_day: number;
+  max_parts: number;
+  max_triangles: number;
+  max_prompt_chars: number;
+  max_versions_per_build: number;
+  unsaved_retention_days: number;
+  trash_retention_days: number;
+  /** Receipt only: the lower of the pack's daily cap and the budget's daily window. */
+  effective_daily_usd?: string;
+}
+
+export interface WorkshopInFlightCall {
+  id: string;
+  build: string;
+  kind: WorkshopCallKind;
+  status: WorkshopCallStatus;
+}
+
+export interface WorkshopStatus {
+  enabled: boolean;
+  workspace: string;
+  caps: WorkshopCaps;
+  today_spent_usd: string;
+  calls_today: number;
+  in_flight_call: WorkshopInFlightCall | null;
+}
+
+export interface WorkshopVersionSummary {
+  id: string;
+  number: number;
+  origin: WorkshopOrigin;
+  parent_number: number | null;
+  created_at: string;
+  part_count: number;
+  triangle_count: number;
+  spec_sha256: string;
+}
+
+export interface WorkshopVersion extends WorkshopVersionSummary {
+  instruction: string;
+}
+
+export interface WorkshopBuild {
+  id: string;
+  title: string;
+  on_shelf: boolean;
+  provider_class: WorkshopProviderClass;
+  unfinished: boolean;
+  current_version: WorkshopVersionSummary | null;
+  version_count: number;
+  call_in_flight: boolean;
+  created_at: string;
+  updated_at: string;
+  deleted_at: string | null;
+  purge_at: string | null;
+}
+
+export interface WorkshopBuildPage {
+  builds: WorkshopBuild[];
+  page: number;
+  has_next: boolean;
+}
+
+export interface WorkshopVersionList {
+  build: string;
+  current_number: number | null;
+  versions: WorkshopVersion[];
+}
+
+export interface WorkshopRevertResult {
+  build: WorkshopBuild;
+  version: WorkshopVersion;
+}
+
+// --- the part stream `friday.workshop/v1` (brief D3) ---
+
+export type WorkshopKind = "box" | "cylinder" | "sphere" | "cone" | "torus" | "gear" | "extrusion";
+export type WorkshopAnchor = "center" | "top" | "bottom" | "left" | "right" | "front" | "back";
+export type WorkshopAxis = "x" | "y" | "z";
+
+export type WorkshopAnimation =
+  | { kind: "rotate"; axis: WorkshopAxis; rpm: number }
+  | { kind: "oscillate"; axis: WorkshopAxis; amplitude_deg: number; period_s: number };
+
+export type Vec3 = [number, number, number];
+
+export interface WorkshopPart {
+  id: string;
+  kind: WorkshopKind;
+  params: Record<string, unknown>;
+  parent: string | null;
+  transform: { position: Vec3; rotation: Vec3; scale: Vec3 };
+  material: string;
+  label: { text: string; anchor: WorkshopAnchor } | null;
+  animation: WorkshopAnimation | null;
+}
+
+export interface WorkshopSpec {
+  schema: "friday.workshop/v1";
+  title: string;
+  units: "mm";
+  parts: WorkshopPart[];
+}
+
+export interface WorkshopVersionDetail extends WorkshopVersion {
+  spec: WorkshopSpec;
+}
+
+// --- the mesh endpoint (brief D7/D11) ---
+
+export interface WorkshopMeshPart {
+  id: string;
+  /** base64, little-endian Float32, local space (mm). */
+  positions: string;
+  /** base64, little-endian Uint32. */
+  indices: string;
+  vertex_count: number;
+  triangle_count: number;
+  label_anchor: Vec3 | null;
+  bbox: [Vec3, Vec3];
+}
+
+export interface WorkshopMesh {
+  geometry_version: number;
+  parts: WorkshopMeshPart[];
+  totals: { parts: number; vertices: number; triangles: number };
+}
+
+// --- calls and the receipt (brief D5, D7) ---
+
+export interface WorkshopCall {
+  id: string;
+  build: string;
+  kind: WorkshopCallKind;
+  status: WorkshopCallStatus;
+  error_code: string;
+  error_reason: string;
+  error_path: string;
+  classified_as: "" | "new" | "change";
+  base_version: number | null;
+  result_version: number | null;
+  routed_by: string | null;
+  follow_up: string | null;
+  created_at: string;
+  started_at: string | null;
+  finished_at: string | null;
+}
+
+export interface WorkshopReceiptLine {
+  provider: string;
+  attempts: number;
+  input_tokens: number;
+  output_tokens: number;
+  latency_ms: number;
+  estimated_cost: string;
+  error_types: string[];
+}
+
+export interface WorkshopReceiptCall {
+  call: string | null;
+  kind: WorkshopCallKind | "";
+  status: WorkshopCallStatus | "";
+  error_code: string;
+  prompt_version: string;
+  attempts: number;
+  input_tokens: number;
+  output_tokens: number;
+  latency_ms: number;
+  estimated_cost: string;
+  lines: WorkshopReceiptLine[];
+}
+
+export interface WorkshopReceipt {
+  build: string;
+  calls: WorkshopReceiptCall[];
+  total_usd: string;
+  today_workspace_usd: string;
+  calls_today: number;
+  caps: WorkshopCaps;
+}

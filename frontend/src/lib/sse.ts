@@ -69,6 +69,35 @@ function parseFrame(frame: string): ChatStreamEvent | { type: "protocol_error" }
           source_message_id: payload.source_message_id,
           tool_name: payload.tool_name,
           payload: payload.payload,
+          // Phase 13b D7: a closed reason code; anything else is dropped.
+          ...(typeof payload.direct_reason === "string" && /^[a-z_]{1,40}$/.test(payload.direct_reason)
+            ? { direct_reason: payload.direct_reason }
+            : {}),
+        };
+      }
+      if (
+        payload.type === "draft" &&
+        payload.kind === "intent" &&
+        typeof payload.source_message_id === "string" &&
+        typeof payload.event_kind === "string" &&
+        typeof payload.subject_label === "string" &&
+        typeof payload.condition === "string" &&
+        typeof payload.label === "string" &&
+        typeof payload.ttl_hours === "number"
+      ) {
+        return {
+          type: "draft",
+          kind: "intent",
+          source_message_id: payload.source_message_id,
+          event_kind: payload.event_kind,
+          subject_label: payload.subject_label,
+          condition: payload.condition,
+          condition_label:
+            typeof payload.condition_label === "string" ? payload.condition_label : "",
+          label: payload.label,
+          ttl_hours: payload.ttl_hours,
+          notices_enabled:
+            typeof payload.notices_enabled === "boolean" ? payload.notices_enabled : null,
         };
       }
       // Unknown event type: ignore without crashing.

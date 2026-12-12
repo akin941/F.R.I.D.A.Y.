@@ -9,10 +9,13 @@ import { Sheet, SheetContent, SheetTitle } from "@/components/ui/sheet";
 import { Skeleton } from "@/components/ui/skeleton";
 import { ConversationHeader } from "@/components/chat/ConversationHeader";
 import { ConversationList } from "@/components/chat/ConversationList";
+import { ConversationSearch } from "@/components/chat/ConversationSearch";
 import { MessageList } from "@/components/chat/MessageList";
 import { Composer } from "@/components/chat/Composer";
 import {
   dismissDraft,
+  intentDraftFromMessage,
+  type IntentDraft,
   loadDismissedDrafts,
   taskDraftFromMessage,
   toolDraftFromMessage,
@@ -22,6 +25,7 @@ import {
 import { mapErrorType } from "@/components/chat/errors";
 import { isTurnSettled, mergeTurn, type LiveTurn } from "@/components/chat/reconcile";
 import { TaskDraftCard } from "@/components/chat/TaskDraftCard";
+import { IntentDraftCard } from "@/components/chat/IntentDraftCard";
 import { ToolRequestCard, ToolRequestNotice } from "@/components/chat/ToolRequestCard";
 import type { ChatMessageView } from "@/components/chat/types";
 import { localDateString } from "@/components/tasks/TodayView";
@@ -85,6 +89,9 @@ function ChatWorkspace({ workspaceId }: { workspaceId: string }) {
   // end until its persisted message is in the history (which then renders
   // it); a tool draft stays interactive for this session only.
   const [liveTaskDraft, setLiveTaskDraft] = useState<TaskDraft | null>(null);
+  // Phase 18 D6: a standing-intent draft from this tab's stream.
+  const [liveIntentDraft, setLiveIntentDraft] = useState<IntentDraft | null>(null);
+  const [confirmedIntents, setConfirmedIntents] = useState<Record<string, string>>({});
   const [liveToolDrafts, setLiveToolDrafts] = useState<Record<string, LiveToolDraft>>({});
   const [confirmedDrafts, setConfirmedDrafts] = useState<Record<string, string>>({});
   const [dismissed, setDismissed] = useState<ReadonlySet<string>>(loadDismissedDrafts);
@@ -124,6 +131,7 @@ function ChatWorkspace({ workspaceId }: { workspaceId: string }) {
     setTurn(null);
     turnIdRef.current = null;
     setLiveTaskDraft(null);
+    setLiveIntentDraft(null);
     setLiveToolDrafts({});
     setBannerError(null);
     setDisconnected(false);
@@ -200,6 +208,7 @@ function ChatWorkspace({ workspaceId }: { workspaceId: string }) {
     setDisconnected(false);
     // A new turn supersedes the previous turn's live drafts; persisted
     // drafts keep rendering from the history.
+    setLiveIntentDraft(null);
     setLiveTaskDraft(null);
     turnIdRef.current = turnId;
     setTurn({
@@ -277,11 +286,23 @@ function ChatWorkspace({ workspaceId }: { workspaceId: string }) {
               title: event.title,
               dueDate: event.due_date,
             });
+          } else if (event.type === "draft" && event.kind === "intent") {
+            setLiveIntentDraft({
+              sourceMessageId: event.source_message_id,
+              eventKind: event.event_kind,
+              subjectLabel: event.subject_label,
+              condition: event.condition,
+              conditionLabel: event.condition_label,
+              label: event.label,
+              ttlHours: event.ttl_hours,
+              noticesEnabled: event.notices_enabled,
+            });
           } else if (event.type === "draft" && event.kind === "tool") {
             const draft: ToolRequestDraft = {
               sourceMessageId: event.source_message_id,
               toolName: event.tool_name,
               payload: event.payload,
+              ...(event.direct_reason ? { directReason: event.direct_reason } : {}),
             };
             setLiveToolDrafts((prev) => ({
               ...prev,
@@ -332,6 +353,7 @@ function ChatWorkspace({ workspaceId }: { workspaceId: string }) {
       return next;
     });
     setLiveTaskDraft((prev) => (prev?.sourceMessageId === messageId ? null : prev));
+    setLiveIntentDraft((prev) => (prev?.sourceMessageId === messageId ? null : prev));
   }
 
   function handleTaskConfirmed(messageId: string, task: ApiTask) {
@@ -357,6 +379,22 @@ function ChatWorkspace({ workspaceId }: { workspaceId: string }) {
         workspaceId={workspaceId}
         confirmedTaskId={confirmedTaskId}
         onConfirmed={(task) => handleTaskConfirmed(draft.sourceMessageId, task)}
+        onAlreadyConfirmed={refreshHistory}
+        onDiscard={() => handleDismiss(draft.sourceMessageId)}
+      />
+    );
+  }
+
+  function renderIntentDraft(draft: IntentDraft, confirmedIntentId: string | null) {
+    return (
+      <IntentDraftCard
+        key={`intent-${draft.sourceMessageId}`}
+        draft={draft}
+        confirmedIntentId={confirmedIntentId}
+        onConfirmed={(intent) => {
+          setConfirmedIntents((prev) => ({ ...prev, [draft.sourceMessageId]: intent.id }));
+          refreshHistory();
+        }}
         onAlreadyConfirmed={refreshHistory}
         onDiscard={() => handleDismiss(draft.sourceMessageId)}
       />
@@ -399,9 +437,19 @@ function ChatWorkspace({ workspaceId }: { workspaceId: string }) {
     if (dismissed.has(message.id)) return;
     const taskDraft = taskDraftFromMessage(message);
     const toolDraft = taskDraft ? null : toolDraftFromMessage(message);
-    if (!taskDraft && !toolDraft) return;
+    const intentDraft = taskDraft || toolDraft ? null : intentDraftFromMessage(message);
     const next = visible[index + 1];
     const anchor = next && next.role === "assistant" ? next.id : message.id;
+    if (intentDraft) {
+      const live =
+        liveIntentDraft?.sourceMessageId === intentDraft.sourceMessageId ? liveIntentDraft : null;
+      const confirmedIntentId =
+        message.confirmedIntent ?? confirmedIntents[message.id] ?? null;
+      extrasAfter.set(anchor, renderIntentDraft(live ?? intentDraft, confirmedIntentId));
+      extraKeys.push(`${message.id}:intent:${confirmedIntentId ?? ""}`);
+      return;
+    }
+    if (!taskDraft && !toolDraft) return;
     const confirmedTaskId = taskDraft
       ? (message.confirmedTask ?? confirmedDrafts[message.id] ?? null)
       : null;
@@ -423,6 +471,19 @@ function ChatWorkspace({ workspaceId }: { workspaceId: string }) {
       renderTaskDraft(liveTaskDraft, confirmedDrafts[liveTaskDraft.sourceMessageId] ?? null),
     );
     extraKeys.push(`live-task:${liveTaskDraft.sourceMessageId}`);
+  }
+  if (
+    liveIntentDraft &&
+    !persistedIds.has(liveIntentDraft.sourceMessageId) &&
+    !dismissed.has(liveIntentDraft.sourceMessageId)
+  ) {
+    footer.push(
+      renderIntentDraft(
+        liveIntentDraft,
+        confirmedIntents[liveIntentDraft.sourceMessageId] ?? null,
+      ),
+    );
+    extraKeys.push(`live-intent:${liveIntentDraft.sourceMessageId}`);
   }
   for (const [messageId, live] of Object.entries(liveToolDrafts)) {
     if (persistedIds.has(messageId) || dismissed.has(messageId)) continue;
@@ -453,6 +514,13 @@ function ChatWorkspace({ workspaceId }: { workspaceId: string }) {
       error={conversations.error}
       onRetry={() => void conversations.refetch()}
       disabled={isStreaming || creatingChat}
+      search={
+        <ConversationSearch
+          workspaceId={workspaceId}
+          onSelect={handleSelect}
+          disabled={isStreaming || creatingChat}
+        />
+      }
     />
   );
 

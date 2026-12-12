@@ -98,10 +98,34 @@ services:
       VOICE_BASE_URL: "${VOICE_BASE_URL:-http://host.docker.internal:8000/v1}"
       VOICE_STT_MODEL_ID: "${VOICE_STT_MODEL_ID:-}"
       VOICE_TTS_MODEL_ID: "${VOICE_TTS_MODEL_ID:-}"
+      VOICE_TTS_EN_MODEL_ID: "${VOICE_TTS_EN_MODEL_ID:-}"
       VOICE_STT_LANGUAGE: "${VOICE_STT_LANGUAGE:-tr}"
       VOICE_TTS_VOICE: "${VOICE_TTS_VOICE:-tr_TR-dfki-medium}"
       AI_BUDGET_AUDIO_MONTHLY_USD: "${AI_BUDGET_AUDIO_MONTHLY_USD:-20}"
       AI_BUDGET_AUDIO_SESSION_USD: "${AI_BUDGET_AUDIO_SESSION_USD:-1}"
+      # Images (Phase 19 D7): a local OpenAI-compatible image server runs
+      # natively on the host (an owner step); IMAGE_LOCAL_API_KEY is a
+      # placeholder opt-in like VOICE_API_KEY. `openrouter-image` is seeded
+      # disabled. See docs/runbooks/providers-media-images.md.
+      IMAGE_LOCAL_API_KEY: "${IMAGE_LOCAL_API_KEY:-}"
+      IMAGE_LOCAL_BASE_URL: "${IMAGE_LOCAL_BASE_URL:-http://host.docker.internal:8090/v1}"
+      IMAGE_LOCAL_MODEL_ID: "${IMAGE_LOCAL_MODEL_ID:-}"
+      OPENROUTER_IMAGE_MODEL_ID: "${OPENROUTER_IMAGE_MODEL_ID:-}"
+      AI_BUDGET_IMAGE_MONTHLY_USD: "${AI_BUDGET_IMAGE_MONTHLY_USD:-3}"
+      AI_BUDGET_IMAGE_DAILY_USD: "${AI_BUDGET_IMAGE_DAILY_USD:-0.5}"
+      IMAGE_RETENTION_DAYS: "${IMAGE_RETENTION_DAYS:-90}"
+      IMAGE_STORAGE_MAX_MB: "${IMAGE_STORAGE_MAX_MB:-512}"
+      IMAGE_MAX_PER_DAY: "${IMAGE_MAX_PER_DAY:-20}"
+      # Workshop module pack (Phase 7, ADR-026; docs/runbooks/workshop.md
+      # §2.2-§3): off unless the owner sets WORKSHOP_ENABLED=true in
+      # deploy/docker/.env. The caps below are the owner-tunable ones; the
+      # validator limits keep their settings defaults.
+      WORKSHOP_ENABLED: "${WORKSHOP_ENABLED:-false}"
+      WORKSHOP_BUILD_CAP_USD: "${WORKSHOP_BUILD_CAP_USD:-1.50}"
+      WORKSHOP_DAILY_CAP_USD: "${WORKSHOP_DAILY_CAP_USD:-3.00}"
+      WORKSHOP_CALLS_PER_DAY: "${WORKSHOP_CALLS_PER_DAY:-60}"
+      AI_BUDGET_WORKSHOP_MONTHLY_USD: "${AI_BUDGET_WORKSHOP_MONTHLY_USD:-15}"
+      AI_BUDGET_WORKSHOP_DAILY_USD: "${AI_BUDGET_WORKSHOP_DAILY_USD:-3}"
       # Obsidian vault export (MVP 5 §3): the STRING value is shared by both
       # containers (web validates it, tier 1, with zero filesystem access at
       # request time) but only `worker` actually has anything bind-mounted
@@ -123,6 +147,14 @@ services:
       # updates.
       TELEGRAM_BOT_TOKEN: "${TELEGRAM_BOT_TOKEN:-}"
       TELEGRAM_WEBHOOK_SECRET: "${TELEGRAM_WEBHOOK_SECRET:-}"
+      # Phase 16 D3: `poll` (default) -- the `channels` service long-polls and
+      # the webhook answers 404; `webhook` only for a future VPS (and e2e).
+      TELEGRAM_MODE: "${TELEGRAM_MODE:-poll}"
+      # Phase 16 D5: the signal-cli sidecar's internal URL (empty = Signal
+      # off; the adapter accepts only loopback or `signal-cli`) and Friday's
+      # own number it is linked as. No Signal key lives in Friday.
+      SIGNAL_CLI_URL: "${SIGNAL_CLI_URL:-}"
+      SIGNAL_ACCOUNT: "${SIGNAL_ACCOUNT:-}"
       # Connector sidecar URLs (Phase 5, ADR-010): only the URL -- each
       # credential lives in its sidecar's own environment, never here.
       GITHUB_MCP_URL: "${GITHUB_MCP_URL:-}"
@@ -155,10 +187,28 @@ services:
       AI_COMPRESSION_PURPOSES: "${AI_COMPRESSION_PURPOSES:-}"
       AI_COMPRESSION_URL: "${AI_COMPRESSION_URL:-http://compressor:8080/compress}"
       AI_COMPRESSION_TIMEOUT_MS: "${AI_COMPRESSION_TIMEOUT_MS:-300}"
+      # Web search (Phase 17 D2, ADR-021, docs/mcp/web.md): the SearXNG
+      # sidecar's internal URL (settings accept only loopback or `searxng`).
+      # Used only while a `web` binding is on and the `search` profile runs.
+      WEB_SEARCH_URL: "${WEB_SEARCH_URL:-http://searxng:8080}"
+      WEB_SEARCH_PER_HOUR: "${WEB_SEARCH_PER_HOUR:-60}"
+      # Web fetch (Phase 17 D3): pages are fetched from web/worker over the
+      # default network through the SSRF guard (public addresses only, no
+      # proxy env); per-workspace hourly cap.
+      WEB_FETCH_PER_HOUR: "${WEB_FETCH_PER_HOUR:-60}"
+      # Friday as an MCP server (Phase 17 D9, ADR-021 decision 10,
+      # docs/mcp/friday-server.md): `POST /api/v1/mcp` on this service's
+      # existing 127.0.0.1:8001 port, `mcp` tokens only. Off by default.
+      MCP_SERVER_ENABLED: "${MCP_SERVER_ENABLED:-false}"
+      MCP_RATE: "${MCP_RATE:-60/min}"
+      MCP_TOKEN_MAX_TTL_DAYS: "${MCP_TOKEN_MAX_TTL_DAYS:-90}"
+      MCP_RESULT_MAX_CHARS: "${MCP_RESULT_MAX_CHARS:-16000}"
+      MCP_MAX_PENDING_CARDS: "${MCP_MAX_PENDING_CARDS:-10}"
     # `connectors`: the internal network the MCP sidecars listen on (web
     # runs connector reads in the chat request thread). `compression`: the
     # internal network of the `compressor` sidecar (gateway stage, D11).
-    networks: ["default", "connectors", "compression"]
+    # `search`: the internal network of the SearXNG sidecar (P17 D2).
+    networks: ["default", "connectors", "compression", "search"]
     depends_on:
       postgres:
         condition: service_healthy
@@ -194,10 +244,32 @@ services:
       # the host side via OBSIDIAN_VAULT_HOST_PATH in a `deploy/docker/.env`
       # file; defaults to a repo-local, gitignored dev data directory.
       - ${OBSIDIAN_VAULT_HOST_PATH:-../../.devdata/obsidian-vault}:/vault
-    environment: *backend_env
+    environment:
+      <<: *backend_env
+      # Browser (Phase 17 D4, ADR-021, docs/mcp/browser.md): the async
+      # browser reads run here only, so only the worker holds the two
+      # sidecar bearers (`make secrets`). URLs: loopback or their own
+      # service only (settings refuse anything else).
+      BROWSER_URL: "${BROWSER_URL:-http://browser:8080}"
+      BROWSER_PROXY_URL: "${BROWSER_PROXY_URL:-http://egress-proxy:3128}"
+      BROWSER_SERVICE_TOKEN: "${BROWSER_SERVICE_TOKEN:-}"
+      BROWSER_PROXY_TOKEN: "${BROWSER_PROXY_TOKEN:-}"
+      BROWSER_TIMEOUT_SECONDS: "${BROWSER_TIMEOUT_SECONDS:-30}"
+      BROWSER_PER_HOUR: "${BROWSER_PER_HOUR:-30}"
+      # Code sandbox (Phase 17 D8, ADR-021 decision 9, docs/mcp/
+      # code-sandbox.md): only the worker runs an approved `code_run`, so
+      # only it holds the runner's bearer (`make secrets`). URL: loopback or
+      # the `code-runner` service only (settings refuse anything else).
+      CODE_RUNNER_URL: "${CODE_RUNNER_URL:-http://code-runner:8080}"
+      CODE_RUNNER_TOKEN: "${CODE_RUNNER_TOKEN:-}"
     # Connector writes, pin checks and health checks run here (Celery);
-    # background gateway calls may use the compression stage too.
-    networks: ["default", "connectors", "compression"]
+    # background gateway calls may use the compression stage too. Signal
+    # replies (Phase 16 D5) go to the signal-cli sidecar over `signal`.
+    # Web searches from flows (Phase 17 D2) reach SearXNG over `search`.
+    # Browser reads (Phase 17 D4) reach the `browser` and `egress-proxy`
+    # sidecars over `browser`. Approved `code_run` jobs (Phase 17 D8) reach
+    # the `code-runner` sidecar over `sandbox`.
+    networks: ["default", "connectors", "compression", "signal", "search", "browser", "sandbox"]
     depends_on:
       postgres:
         condition: service_healthy
@@ -209,6 +281,36 @@ services:
       timeout: 15s
       retries: 3
       start_period: 40s
+
+  # Channels poller (Phase 16 D3, ADR-020): `manage.py run_channels` dials
+  # out to the chat providers (Telegram getUpdates long polling) and only
+  # stores + enqueues each message; the worker runs the turn. It listens on
+  # nothing and publishes no port. One process; a second one would skip
+  # every account (Postgres advisory lock per account). Kept small for the
+  # 8 GB Mac: no beat, no Celery worker, just the poll loop. The grace
+  # period covers one 25 s long poll.
+  channels:
+    build:
+      context: ../..
+      dockerfile: deploy/docker/Dockerfile.dev
+    command: uv run python manage.py run_channels
+    volumes:
+      - ../../backend:/app
+    environment: *backend_env
+    mem_limit: 256m
+    # `signal`: reaches the signal-cli sidecar (D5); nothing else is on it.
+    networks: ["default", "signal"]
+    stop_grace_period: 35s
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      # web runs the migrations the poller's tables need (it crashed once
+      # on a fresh `up` before they existed).
+      web:
+        condition: service_healthy
 
   # Friday Node gateway (Phase 9 branch 4, brief D3): the WebSocket server
   # a paired Mac node connects to (`/ws/node/v1`), in its own process --
@@ -249,7 +351,8 @@ services:
   # in STDIO mode behind the stdio<->HTTP bridge, so the PAT stays in this
   # container: its HTTP mode would take the token from each request's
   # Authorization header, i.e. Friday would hold it. `--tools=` registers
-  # only the four pinned tools; BRIDGE_ALLOWED_TOOLS repeats the ceiling.
+  # only the six pinned tools (Phase 21 D7 added list_issues and
+  # list_pull_requests, read-only); BRIDGE_ALLOWED_TOOLS repeats the ceiling.
   # Needs the internet (api.github.com) -> also joins `connectors-egress`.
   github-mcp:
     <<: *connector-sidecar
@@ -257,8 +360,8 @@ services:
       context: ../..
       dockerfile: backend/connectors/docker/Dockerfile.github
     environment:
-      BRIDGE_COMMAND: '["/server/github-mcp-server", "stdio", "--tools=pull_request_read,actions_list,get_commit,create_pull_request"]'
-      BRIDGE_ALLOWED_TOOLS: "pull_request_read,actions_list,get_commit,create_pull_request"
+      BRIDGE_COMMAND: '["/server/github-mcp-server", "stdio", "--tools=pull_request_read,actions_list,get_commit,create_pull_request,list_issues,list_pull_requests"]'
+      BRIDGE_ALLOWED_TOOLS: "pull_request_read,actions_list,get_commit,create_pull_request,list_issues,list_pull_requests"
       BRIDGE_ENV_PASSTHROUGH: "GITHUB_PERSONAL_ACCESS_TOKEN"
       # Env-only, from deploy/docker/.env; this service only.
       GITHUB_PERSONAL_ACCESS_TOKEN: "${GITHUB_PERSONAL_ACCESS_TOKEN:-}"
@@ -304,6 +407,212 @@ services:
     networks: ["compression"]
     restart: unless-stopped
 
+  # Signal daemon (Phase 16 D5, ADR-020, docs/runbooks/channels.md):
+  # `signal-cli` linked as a secondary device of Friday's own Signal account,
+  # in JSON-RPC HTTP mode with manual receive (Friday's `channels` poller
+  # asks for messages; the worker sends replies). Off by default -- a JVM
+  # of ~300-500 MB on the 8 GB Mac: `docker compose --profile signal up -d
+  # signal-cli`. NO published port: only the `channels` and `worker`
+  # services reach it, over the internal `signal` network (no route out);
+  # `signal-egress` is its own way to Signal's servers. Its data (the
+  # linked device's keys) stays in the `signal-cli-data` volume, mounted
+  # here only -- never into a Friday service. The image is the owner's
+  # reviewed, digest-pinned choice (SIGNAL_CLI_IMAGE=repo@sha256:..., set in
+  # deploy/docker/.env); unset, the service has no image and the profile
+  # refuses to start. The image's entrypoint must be `signal-cli`.
+  signal-cli:
+    profiles: ["signal"]
+    image: "${SIGNAL_CLI_IMAGE:-}"
+    command:
+      - "--config"
+      - "/var/lib/signal-cli"
+      - "daemon"
+      - "--http"
+      - "0.0.0.0:8080"
+      - "--receive-mode"
+      - "manual"
+      - "--ignore-attachments"
+      - "--ignore-stories"
+    environment:
+      JAVA_OPTS: "-Xmx256m"
+    volumes:
+      - signal-cli-data:/var/lib/signal-cli
+    read_only: true
+    cap_drop: ["ALL"]
+    security_opt: ["no-new-privileges:true"]
+    # libsignal's native library is unpacked into /tmp and loaded from
+    # there, so this tmpfs (unlike the connector sidecars') allows exec.
+    tmpfs: ["/tmp:rw,exec,nosuid,nodev,size=64m"]
+    mem_limit: 512m
+    networks: ["signal", "signal-egress"]
+    restart: unless-stopped
+
+  # Web search (Phase 17 D2, ADR-021, docs/mcp/web.md): a SearXNG metasearch
+  # instance answering only Friday's `web_search` read (JSON format). Off by
+  # default -- `docker compose --profile search up -d searxng` (~256 MB; not
+  # run together with the voice or `signal` profiles on the 8 GB Mac). NO
+  # published port: only `web` and `worker` reach it, over the internal
+  # `search` network (no route out); `search-egress` is its own way to the
+  # search engines. Settings come read-only from deploy/searxng/settings.yml
+  # (JSON on, limiter and image proxy off, a short engine list). The image
+  # is the owner's reviewed, digest-pinned choice
+  # (SEARXNG_IMAGE=repo@sha256:..., set in deploy/docker/.env); unset, the
+  # service has no image and the profile refuses to start. It must run as
+  # its own unprivileged user (every capability is dropped). SEARXNG_SECRET
+  # (`make secrets`) replaces the settings file's placeholder key, which
+  # SearXNG refuses to start with.
+  searxng:
+    profiles: ["search"]
+    image: "${SEARXNG_IMAGE:-}"
+    environment:
+      SEARXNG_SECRET: "${SEARXNG_SECRET:-}"
+      SEARXNG_BASE_URL: "http://searxng:8080/"
+      SEARXNG_PORT: "8080"
+      SEARXNG_BIND_ADDRESS: "0.0.0.0"
+    volumes:
+      - ../searxng/settings.yml:/etc/searxng/settings.yml:ro
+    read_only: true
+    cap_drop: ["ALL"]
+    security_opt: ["no-new-privileges:true"]
+    # The entrypoint writes its generated files next to settings.yml, so
+    # /etc/searxng is a small tmpfs with the read-only settings file on top.
+    tmpfs:
+      - "/tmp:rw,noexec,nosuid,nodev,size=32m"
+      - "/etc/searxng:rw,noexec,nosuid,nodev,size=1m"
+      - "/var/cache/searxng:rw,noexec,nosuid,nodev,size=32m"
+    mem_limit: 256m
+    networks: ["search", "search-egress"]
+    restart: unless-stopped
+
+  # Browser (Phase 17 D4, ADR-021 decision 6, docs/mcp/browser.md): the
+  # Friday-written Playwright service (backend/connectors/docker/
+  # browser_service.py), Chromium only, one fresh browser per call. Off by
+  # default -- `docker compose --profile browser up -d browser egress-proxy`
+  # (~1 GB + 256 MB shm; not run together with the voice, `signal`,
+  # `search` or `sandbox` profiles on the 8 GB Mac). NO published port and
+  # NO route out: only the internal `browser` network, shared with the
+  # worker and the egress proxy -- Chromium's only way to the internet is
+  # `egress-proxy`. The base image is the owner's digest-pinned official
+  # Playwright Python image (BROWSER_PLAYWRIGHT_IMAGE=repo@sha256:..., set
+  # in deploy/docker/.env, passed as a build arg); unset, the build fails
+  # and the profile cannot start. BROWSER_SERVICE_TOKEN (`make secrets`)
+  # is held only here and by the worker.
+  browser:
+    profiles: ["browser"]
+    build:
+      context: ../..
+      dockerfile: backend/connectors/docker/Dockerfile.browser
+      args:
+        PLAYWRIGHT_IMAGE: "${BROWSER_PLAYWRIGHT_IMAGE:-}"
+    environment:
+      BROWSER_SERVICE_TOKEN: "${BROWSER_SERVICE_TOKEN:-}"
+      BROWSER_PROXY_SERVER: "http://egress-proxy:3128"
+    read_only: true
+    cap_drop: ["ALL"]
+    security_opt: ["no-new-privileges:true"]
+    # HOME and the per-call profile live here (no persistent profile);
+    # Chromium needs exec on it for its own helpers.
+    tmpfs: ["/tmp:rw,nosuid,nodev,size=256m"]
+    shm_size: 256m
+    mem_limit: 1g
+    pids_limit: 256
+    # Reaps the per-call processes (the call's process, the Playwright
+    # driver, Chromium) a hard-capped call leaves behind.
+    init: true
+    networks: ["browser"]
+    # No DNS tunnel: Docker's embedded resolver still answers the compose
+    # service names (`egress-proxy`), but forwards every other name to this
+    # container's own loopback, where nothing listens -- so a page or a
+    # compromised renderer cannot leak data through DNS lookups of
+    # attacker-chosen names. Chromium needs no DNS of its own: the proxy
+    # resolves every host it carries.
+    dns: ["127.0.0.1"]
+    restart: unless-stopped
+
+  # The browser's egress proxy (Phase 17 D4): a Friday-written stdlib
+  # CONNECT/HTTP proxy (backend/connectors/docker/egress_proxy.py). It
+  # carries a request only for a call the worker registered (per-call
+  # allowlist from the owner's `/connectors` list, at most 60 s, its own
+  # BROWSER_PROXY_TOKEN -- not held by the browser), to a host on that
+  # list, on port 80/443, to a public address it resolved and pinned.
+  # `browser` + its own `browser-egress`; no published port. Base image:
+  # the owner's digest-pinned Python image (EGRESS_PROXY_PYTHON_IMAGE).
+  egress-proxy:
+    profiles: ["browser"]
+    build:
+      context: ../..
+      dockerfile: backend/connectors/docker/Dockerfile.egress-proxy
+      args:
+        PYTHON_IMAGE: "${EGRESS_PROXY_PYTHON_IMAGE:-}"
+    environment:
+      BROWSER_PROXY_TOKEN: "${BROWSER_PROXY_TOKEN:-}"
+    read_only: true
+    cap_drop: ["ALL"]
+    security_opt: ["no-new-privileges:true"]
+    tmpfs: ["/tmp:rw,noexec,nosuid,nodev,size=16m"]
+    mem_limit: 128m
+    pids_limit: 128
+    networks:
+      browser:
+        # The preflight's private probe (`browser_egress`): an allowlisted
+        # DNS name that resolves to this container's own private address,
+        # which the proxy must refuse as `private_address`
+        # (connectors/bridges/browser.py PROBE_PRIVATE_HOST).
+        aliases: ["egress-probe.friday.internal"]
+      browser-egress: {}
+    restart: unless-stopped
+
+  # Code sandbox (Phase 17 D8, ADR-021 decision 9, docs/mcp/code-sandbox.md):
+  # the Friday-written stdlib runner (backend/sandbox/docker/code_runner.py)
+  # that runs one owner-approved `code_run` job at a time. Off by default --
+  # `docker compose --profile sandbox up -d code-runner` (384 MB; not run
+  # together with the voice, `signal`, `search` or `browser` profiles on the
+  # 8 GB Mac). NO published port and NO route out: only the internal
+  # `sandbox` network, shared with the worker alone (no Postgres, Redis or
+  # web on it). Every capability is dropped except CAP_SETUID/CAP_SETGID,
+  # which the root runner needs to drop each job to its fixed unprivileged
+  # uid (after which the job holds none; `no-new-privileges` stops it ever
+  # regaining one). Read-only root; /tmp is the runner's own (0700), /jobs
+  # the jobs' scratch (owned by the job uid, 0700, emptied by the reaper before and after every job), both noexec; /jobs is also capped at
+  # 20 000 inodes (`nr_inodes`), so a job flooding it with empty files gets
+  # ENOSPC instead of growing tmpfs metadata until the sidecar is OOM-killed;
+  # no /dev/shm (`ipc: none`);
+  # the default seccomp profile; pids, memory and CPU capped; the runner sets
+  # each job's CPU/memory/file/process rlimits and kills it at 15 s. The
+  # base image is the owner's digest-pinned Python image
+  # (CODE_RUNNER_PYTHON_IMAGE=repo@sha256:..., set in deploy/docker/.env,
+  # passed as a build arg); unset, the build fails and the profile cannot
+  # start. CODE_RUNNER_TOKEN (`make secrets`) is held only here and by the
+  # worker; the runner reads it once and no job ever gets it.
+  code-runner:
+    profiles: ["sandbox"]
+    build:
+      context: ../..
+      dockerfile: backend/sandbox/docker/Dockerfile.code-runner
+      args:
+        PYTHON_IMAGE: "${CODE_RUNNER_PYTHON_IMAGE:-}"
+    environment:
+      CODE_RUNNER_TOKEN: "${CODE_RUNNER_TOKEN:-}"
+    read_only: true
+    cap_drop: ["ALL"]
+    cap_add: ["SETUID", "SETGID"]
+    security_opt: ["no-new-privileges:true"]
+    tmpfs:
+      - "/tmp:rw,noexec,nosuid,nodev,size=8m,mode=0700"
+      - "/jobs:rw,noexec,nosuid,nodev,size=64m,nr_inodes=20000,mode=0700,uid=10101,gid=10101"
+    ipc: "none"
+    mem_limit: 384m
+    pids_limit: 64
+    cpus: 1.0
+    # Reaps orphaned job processes (the runner's reaper kills them).
+    init: true
+    networks: ["sandbox"]
+    # No DNS: Docker's embedded resolver answers only the `sandbox` service
+    # names and forwards every other name to this container's own loopback,
+    # where nothing listens -- no lookup leaves, so no DNS tunnel.
+    dns: ["127.0.0.1"]
+    restart: unless-stopped
+
   postgres:
     image: pgvector/pgvector:pg16
     environment:
@@ -346,6 +655,8 @@ volumes:
     # Fresh installs get this legacy name too, on purpose: one fixed name
     # for every install, so no upgrade path ever has to move the volume.
     name: jarvis-os_postgres-data
+  # The signal-cli linked device (Phase 16 D5): only the sidecar mounts it.
+  signal-cli-data: {}
 
 networks:
   default: {}
@@ -357,4 +668,27 @@ networks:
   connectors-egress: {}
   # The compressor sidecar and its two clients only; no route out (D11).
   compression:
+    internal: true
+  # Signal (Phase 16 D5): signal-cli and its two clients (channels,
+  # worker) only; no route out.
+  signal:
+    internal: true
+  # signal-cli's own way out to Signal's servers; no Friday service joins.
+  signal-egress: {}
+  # Web search (Phase 17 D2): SearXNG and its two clients (web, worker)
+  # only; no route out.
+  search:
+    internal: true
+  # SearXNG's own way out to the search engines; no Friday service joins.
+  search-egress: {}
+  # Browser (Phase 17 D4): the browser, its egress proxy and the worker
+  # only; no route out.
+  browser:
+    internal: true
+  # The egress proxy's own way out; neither the browser nor any Friday
+  # service joins.
+  browser-egress: {}
+  # Code sandbox (Phase 17 D8): the code runner and the worker only; no
+  # route out, and no other network joins it.
+  sandbox:
     internal: true
