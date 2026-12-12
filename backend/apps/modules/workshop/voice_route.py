@@ -28,7 +28,8 @@ trailing fillers stripped) compared with `match_key`:
 Object words: a few long Turkish stems (`mekanizma`, `makine`, `tutucu`)
 match as word prefixes; every other Turkish stem matches exactly or with
 one suffix from a small closed list (so "saati", "kutusu", "dişliler" pass
-and "standart", "kutup", "kasaba" do not); English words match exactly or
+and "standart", "kutup", "kasaba" do not; "parça" takes no "-lı" adjective
+suffix, so "parçalı grafik" stays an ordinary turn); English words match exactly or
 with a plural -s / -es ("robotics", "standard", "party" do not).
 
 **Handler** (pure computation plus a couple of indexed queries; the pack's
@@ -209,9 +210,18 @@ TURKISH_SUFFIXES = (
     "cü",
 )
 
+# The "-li" adjective suffixes ("with ..."): stems whose "-li" form is an
+# adjective about something else ("parçalı grafik" is a segmented chart,
+# not a part) take every other suffix but not these.
+ADJECTIVE_SUFFIXES = frozenset({"li", "lu", "lü"})
+STEMS_WITHOUT_ADJECTIVE = frozenset({"parça"})
+
 _PREFIX_STEM_KEYS = tuple(match_key(stem) for stem in WORKSHOP_PREFIX_STEMS)
 _TURKISH_OBJECT_KEYS = frozenset(
-    match_key(stem + suffix) for stem in WORKSHOP_OBJECT_STEMS for suffix in TURKISH_SUFFIXES
+    match_key(stem + suffix)
+    for stem in WORKSHOP_OBJECT_STEMS
+    for suffix in TURKISH_SUFFIXES
+    if not (stem in STEMS_WITHOUT_ADJECTIVE and suffix in ADJECTIVE_SUFFIXES)
 )
 _WORD_KEYS = frozenset(match_key(word) for word in WORKSHOP_OBJECT_WORDS)
 _PLACE_VERB_KEYS = frozenset(match_key(verb) for verb in PLACE_VERBS)

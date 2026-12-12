@@ -277,3 +277,21 @@ def test_the_live_voice_gate_settings_are_checked_at_boot(name, value, ok):
     assert (result.returncode == 0) is ok, result.stderr[-500:]
     if not ok:
         assert name.split("_PER")[0][:20] in result.stderr
+
+
+@pytest.mark.parametrize(
+    "path", ["%2e%2e/edits", "images%2Fedits", "images\\edits", "a#b", "x:y", "../e", "a//b"]
+)
+def test_the_edit_path_check_refuses_encoded_and_host_paths(monkeypatch, path):
+    """Phase 7b D6: IMAGE_EDIT_ENDPOINT_PATHS holds a PATH under the row's
+    own base_url -- the boot check refuses what the adapter refuses
+    (`openai_compat.EDIT_PATH_REFUSED`), percent-encoding included."""
+    from django.core.exceptions import ImproperlyConfigured
+
+    from config.settings import base
+
+    monkeypatch.setattr(base, "IMAGE_EDIT_ENDPOINT_PATHS", {"image-local": path})
+    with pytest.raises(ImproperlyConfigured):
+        base._vision_bounds()
+    monkeypatch.setattr(base, "IMAGE_EDIT_ENDPOINT_PATHS", {"image-local": "/images/edit-v2/"})
+    base._vision_bounds()

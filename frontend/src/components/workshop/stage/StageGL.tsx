@@ -96,6 +96,12 @@ export interface StageGLProps {
   label: string;
   /** Phase 7b D12: filled with the stage's `snapshot()` while it is mounted. */
   snapshotRef?: React.RefObject<StageSnapshot | null>;
+  /**
+   * Called with `true` once the snapshot is registered and `false` when this
+   * scene removes it: the Canvas mounts its scene asynchronously (lazy
+   * module, measured size), so a request must wait for it.
+   */
+  onSnapshotReady?: (ready: boolean) => void;
 }
 
 /** Fixed lighting and exposure: nothing about them comes from a spec. */
@@ -160,6 +166,7 @@ function SceneContent({
   labelElements,
   hostRef,
   snapshotRef,
+  onSnapshotReady,
 }: StageGLProps & {
   labelElements: React.RefObject<Map<string, HTMLElement>>;
   hostRef: React.RefObject<HTMLDivElement | null>;
@@ -173,7 +180,7 @@ function SceneContent({
   // hidden, then the normal view is drawn again).
   useEffect(() => {
     if (!snapshotRef) return;
-    snapshotRef.current = async (background: string) => {
+    const snapshot: StageSnapshot = async (background: string) => {
       const { gl, scene, camera } = getState();
       try {
         return await takeSnapshot({ gl, scene, camera, labels: labelElements.current.values() }, background);
@@ -181,10 +188,17 @@ function SceneContent({
         invalidate();
       }
     };
+    snapshotRef.current = snapshot;
+    onSnapshotReady?.(true);
     return () => {
-      snapshotRef.current = null;
+      // Only our own: the Canvas reconciler may unmount a replaced scene
+      // AFTER the new scene registered its snapshot (another build opened).
+      if (snapshotRef.current === snapshot) {
+        snapshotRef.current = null;
+        onSnapshotReady?.(false);
+      }
     };
-  }, [snapshotRef, getState, invalidate, labelElements]);
+  }, [snapshotRef, onSnapshotReady, getState, invalidate, labelElements]);
 
   useEffect(() => () => disposeAssembly(assembly), [assembly]);
 

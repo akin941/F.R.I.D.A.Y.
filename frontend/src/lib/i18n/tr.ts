@@ -1539,6 +1539,8 @@ export const tr = {
         rejected: "Reddedildi",
         expired: "Süresi doldu",
         gone: "Kart yok",
+        image_gone: "Fotoğraf silinmiş",
+        stale: "Onaylandı, başlamadı",
       } as Record<string, string>,
       refused: {
         storage_full: "Görseller için ayrılan alan dolu.",

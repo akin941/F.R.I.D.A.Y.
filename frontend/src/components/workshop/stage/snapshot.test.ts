@@ -84,4 +84,34 @@ describe("takeSnapshot", () => {
     expect(camera.aspect).toBe(1.6);
     expect(label.style.visibility).toBe("");
   });
+
+  it("restores size, pixel ratio, aspect and labels after a rejected encode", async () => {
+    const { gl, state } = fakeGl();
+    const camera = new THREE.PerspectiveCamera(40, 1.6);
+    const labels = [document.createElement("span"), document.createElement("span")];
+    labels[0]!.style.visibility = "visible";
+    let during: { size: number[]; labels: string[]; aspect: number } | null = null;
+    encoder.encodeCanvas.mockImplementation(() => {
+      during = {
+        size: [state.width, state.height, state.ratio],
+        labels: labels.map((label) => label.style.visibility),
+        aspect: camera.aspect,
+      };
+      // The asynchronous path: the encoder resolved to nothing.
+      return Promise.reject(new Error("encode returned null"));
+    });
+
+    await expect(
+      takeSnapshot({ gl, scene: new THREE.Scene(), camera, labels }, "#8a8f98"),
+    ).rejects.toThrow("encode returned null");
+
+    expect(during).toEqual({ size: [1024, 1024, 1], labels: ["hidden", "hidden"], aspect: 1 });
+    expect([state.width, state.height, state.ratio]).toEqual([640, 400, 2]);
+    expect(gl.setSize).toHaveBeenLastCalledWith(640, 400, false);
+    expect(gl.setPixelRatio).toHaveBeenLastCalledWith(2);
+    expect(camera.aspect).toBe(1.6);
+    expect(camera.projectionMatrix.equals(new THREE.PerspectiveCamera(40, 1.6).projectionMatrix)).toBe(true);
+    expect(labels.map((label) => label.style.visibility)).toEqual(["visible", ""]);
+    expect(gl.render).toHaveBeenCalledTimes(1);
+  });
 });

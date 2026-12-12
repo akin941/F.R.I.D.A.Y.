@@ -19,8 +19,20 @@ import { renderWithClient } from "@/test/render";
 // scene.test.ts and its guard by mesh.test.ts.
 
 vi.mock("@/components/workshop/WorkshopStage", () => ({
-  WorkshopStage: ({ mesh }: { mesh: { parts: unknown[] } }) => (
-    <div data-testid="stage-stub">{mesh.parts.length} parts</div>
+  WorkshopStage: ({
+    mesh,
+    onSnapshotReady,
+  }: {
+    mesh: { parts: unknown[] };
+    onSnapshotReady?: (ready: boolean) => void;
+  }) => (
+    <div data-testid="stage-stub">
+      {mesh.parts.length} parts
+      {/* The real stage calls it once its (asynchronously mounted) scene registered the snapshot. */}
+      <button type="button" onClick={() => onSnapshotReady?.(true)}>
+        stub-scene-mounted
+      </button>
+    </div>
   ),
 }));
 
@@ -255,6 +267,30 @@ describe("WorkshopView", () => {
     expect(within(screen.getByTestId("workshop-part-list")).getByText(tr.workshop.parts.noLabel)).toBeInTheDocument();
     expect(posts("/api/workshop/calls")).toHaveLength(0);
     expect(fetchMock.mock.calls.every(([, init]) => ((init as RequestInit | undefined)?.method ?? "GET") === "GET")).toBe(true);
+  });
+
+  it("enables the studio finish only once the stage's scene registered its snapshot", async () => {
+    routes["GET /api/workshop/status"] = () =>
+      status({
+        finish: {
+          local: true,
+          any: false,
+          styles: ["studio", "miniature"],
+          sizes: ["1024x1024"],
+          default_size: "1024x1024",
+          note_max_chars: 300,
+          background: "#8a8f98",
+        },
+      } as Partial<WorkshopStatus>);
+    routes[`GET /api/workshop/builds/${BUILD}/finishes`] = () => ({ build: BUILD, finishes: [], options: {} });
+    const user = await openFromShelf();
+    const request = await screen.findByRole("button", { name: tr.workshop.finish.request });
+    // The stage is shown, but its scene has not mounted yet: no request.
+    expect(request).toBeDisabled();
+    expect(screen.getByText(tr.workshop.finish.noStage)).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "stub-scene-mounted" }));
+    await waitFor(() => expect(request).toBeEnabled());
+    expect(posts("/finish")).toHaveLength(0);
   });
 
   it("links the downloads straight to the BFF export routes", async () => {

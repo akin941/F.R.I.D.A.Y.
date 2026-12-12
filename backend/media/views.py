@@ -39,6 +39,7 @@ from rest_framework.views import APIView
 from ai_core import images as image_checks
 from core.api_errors import service_error_response
 from core.channels import request_channel
+from core.negotiation import BinaryContentNegotiation
 from core.permissions import IsOwner, IsWebChannel
 from media import services
 from media.image_generate import MAX_PROMPT_CHARS, TOOL_NAME
@@ -206,6 +207,7 @@ class ImageDetailView(APIView):
     bytes are re-checked by signature before they are served; anything that
     no longer passes is a 404, never served as something else."""
 
+    content_negotiation_class = BinaryContentNegotiation
     permission_classes = _PERMISSIONS
 
     def get(self, request, image_id):
@@ -227,6 +229,7 @@ class ReferenceDetailView(APIView):
     a picture that no longer passes, a trashed reference or another owner's
     is a 404."""
 
+    content_negotiation_class = BinaryContentNegotiation
     permission_classes = _PERMISSIONS
 
     def get(self, request, reference_id):

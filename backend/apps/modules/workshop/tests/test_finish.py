@@ -310,13 +310,102 @@ def test_approval_runs_the_job_and_finishes_show_the_photograph(
 
 def test_an_approved_but_running_job_still_blocks(owner, row, build, monkeypatch):
     finish_row = request(owner, build)
+    running = {"status": "running", "cost": "0"}
+    monkeypatch.setattr(image_generate, "describe_execution", lambda card: running)
     monkeypatch.setattr(
-        image_generate, "describe_execution", lambda card: {"status": "running", "cost": "0"}
+        image_generate,
+        "describe_executions",
+        lambda cards: {card.pk: running for card in cards},
     )
     ApprovalRequest.objects.filter(pk=finish_row.approval_request_id).update(status="approved")
     assert finish.live_state(WorkshopFinish.objects.get())[0] == "running"
     with pytest.raises(finish.WorkshopFinishPending):
         request(owner, build)
+
+
+def _approve(owner, committed):
+    card = ApprovalRequest.objects.order_by("-created_at").first()
+    with committed():
+        approve_request(approval_request=card, actor=owner, channel=CHANNEL_WEB)
+    return card
+
+
+def test_a_succeeded_job_whose_image_was_purged_is_image_gone(
+    owner, row, build, web_client, committed
+):
+    client = web_client(owner)
+    assert _post(client, build).status_code == 201
+    _approve(owner, committed)
+    image = GeneratedImage.objects.get()
+    GeneratedImage.all_objects.filter(pk=image.pk).delete()  # media's purge
+    [item] = client.get(f"{BASE}/builds/{build.pk}/finishes").data["finishes"]
+    assert item["state"] == finish.IMAGE_GONE != finish.FAILED
+    assert item["image_id"] is None and item["outcome"] == ""
+    receipt = client.get(f"{BASE}/builds/{build.pk}/receipt").data
+    [line] = receipt["finishes"]
+    assert line["state"] == "image_gone"
+    # Its cost stays on the receipt; it never blocks the next finish.
+    assert receipt["finishes_total_usd"] == line["cost"]
+    assert _post(client, build).status_code == 201
+
+
+def test_an_approved_card_with_no_job_goes_stale_after_the_bound(owner, row, build, settings):
+    from datetime import timedelta
+
+    from django.utils import timezone
+
+    settings.WORKSHOP_CALL_TIMEOUT_S = 300
+    first = request(owner, build)
+    card_id = first.approval_request_id
+    # Approved, no job (a crash between the decision and the job): blocks.
+    ApprovalRequest.objects.filter(pk=card_id).update(
+        status="approved", decided_at=timezone.now() - timedelta(seconds=60)
+    )
+    assert finish.live_state(WorkshopFinish.objects.get())[0] == finish.APPROVED
+    with pytest.raises(finish.WorkshopFinishPending):
+        request(owner, build)
+    # Past the bound: stale, not in progress, a new finish may start.
+    ApprovalRequest.objects.filter(pk=card_id).update(
+        decided_at=timezone.now() - timedelta(seconds=301)
+    )
+    assert finish.live_state(WorkshopFinish.objects.get())[0] == finish.STALE
+    assert finish.STALE not in finish.IN_PROGRESS
+    assert request(owner, build).pk != first.pk
+
+
+def test_the_list_and_receipt_read_jobs_in_constant_queries(
+    owner, row, build, web_client, committed
+):
+    from django.db import connection
+    from django.test.utils import CaptureQueriesContext
+
+    client = web_client(owner)
+
+    def finish_and_approve():
+        assert _post(client, build).status_code == 201
+        _approve(owner, committed)
+
+    def queries(call):
+        with CaptureQueriesContext(connection) as captured:
+            call()
+        return len(captured.captured_queries)
+
+    finish_and_approve()
+    one = (
+        queries(lambda: finish.receipt_lines(build)),
+        queries(lambda: finish._in_progress(build)),
+        queries(lambda: client.get(f"{BASE}/builds/{build.pk}/finishes")),
+    )
+    for _ in range(4):
+        finish_and_approve()
+    assert WorkshopFinish.objects.count() == 5
+    five = (
+        queries(lambda: finish.receipt_lines(build)),
+        queries(lambda: finish._in_progress(build)),
+        queries(lambda: client.get(f"{BASE}/builds/{build.pk}/finishes")),
+    )
+    assert five == one, (one, five)
+    assert five[0] <= 3 and five[1] <= 3
 
 
 def test_a_rejected_card_shows_rejected(owner, row, build, web_client):

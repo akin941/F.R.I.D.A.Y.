@@ -133,7 +133,10 @@ class FinishListView(APIView):
         return Response(
             {
                 "build": str(build.pk),
-                "finishes": [finish.finish_payload(row) for row in rows],
+                "finishes": [
+                    finish.finish_payload(row, execution)
+                    for row, _state, execution in finish.live_states(rows)
+                ],
                 "options": finish.availability(),
             }
         )

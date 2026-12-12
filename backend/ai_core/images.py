@@ -485,6 +485,7 @@ def _jpeg_input(data, *, rewrite):
     out = [b"\xff\xd8"]
     pos = 2
     frame = None
+    frame_ids = ()
     scans = 0
     seen = set()
     while True:
@@ -543,13 +544,11 @@ def _jpeg_input(data, *, rewrite):
         elif marker in _INPUT_FRAMES:
             if frame is not None:
                 raise InvalidImage(MALFORMED)  # a second frame header
-            frame = _jpeg_frame(marker, body)
+            frame, frame_ids = _jpeg_frame(marker, body)
         else:  # SOS
             if frame is None:
                 raise InvalidImage(MALFORMED)
-            components = body[0] if body else 0
-            if not 1 <= components <= 4 or len(body) != 1 + 2 * components + 3:
-                raise InvalidImage(MALFORMED)
+            _jpeg_scan_header(body, frame_ids)
             scan_end = _jpeg_scan_end(data, pos)
             out.append(raw)
             out.append(data[pos:scan_end])
@@ -625,7 +624,24 @@ def _jpeg_frame(marker, body):
     if not width or not height:
         # Height 0 defers to a DNL marker, which is refused.
         raise InvalidImage(MALFORMED)
-    return width, height
+    ids = tuple(body[6 + 3 * i] for i in range(components))
+    if len(set(ids)) != components:
+        raise InvalidImage(MALFORMED)  # two components with one id
+    return (width, height), ids
+
+
+def _jpeg_scan_header(body, frame_ids):
+    """An SOS header: 1..4 components, at most the frame's count, each a
+    distinct component the frame declared (a scan naming a component the
+    frame does not have, or more components than the frame, is refused)."""
+    components = body[0] if body else 0
+    if not 1 <= components <= 4 or len(body) != 1 + 2 * components + 3:
+        raise InvalidImage(MALFORMED)
+    if components > len(frame_ids):
+        raise InvalidImage(MALFORMED)
+    ids = [body[1 + 2 * i] for i in range(components)]
+    if len(set(ids)) != components or any(cid not in frame_ids for cid in ids):
+        raise InvalidImage(MALFORMED)
 
 
 def _jpeg_scan_end(data, start):

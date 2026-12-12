@@ -8,6 +8,7 @@ import { Button } from "@/components/ui/button";
 import { fetchImages, imageUrl } from "@/lib/api/media";
 import { errorMessage } from "@/lib/api-client";
 import { tr } from "@/lib/i18n/tr";
+import { queryKeys } from "@/lib/query/keys";
 import { referenceFromMedia, referenceImageUrl, trashReference, uploadReference } from "@/lib/workshop/api";
 import { ACCEPTED_TYPES, UndecodableImageError, encodeImage } from "@/lib/workshop/encode-image";
 import type { WorkshopReference } from "@/lib/workshop/types";
@@ -250,7 +251,7 @@ function MediaChooser({
   onClose: () => void;
 }) {
   const images = useQuery({
-    queryKey: [workspaceId, "workshop", "media-chooser"] as const,
+    queryKey: queryKeys.workshopMediaChooser(workspaceId),
     queryFn: () => fetchImages(workspaceId),
   });
   const live = images.data?.images.filter((image) => image.deleted_at === null) ?? [];

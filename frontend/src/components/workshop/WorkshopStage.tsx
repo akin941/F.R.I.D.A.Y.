@@ -65,6 +65,8 @@ export interface WorkshopStageProps {
   webglAvailable?: () => boolean;
   /** Phase 7b D12: the stage fills it with its `snapshot()` (the studio finish). */
   snapshotRef?: RefObject<StageSnapshot | null>;
+  /** `true` once the rendered scene registered its snapshot (see StageGL). */
+  onSnapshotReady?: (ready: boolean) => void;
 }
 
 export function WorkshopStage({
@@ -73,6 +75,7 @@ export function WorkshopStage({
   selected,
   webglAvailable = detectWebgl,
   snapshotRef,
+  onSnapshotReady,
 }: WorkshopStageProps) {
   const reduced = useSyncExternalStore(subscribeReduced, prefersReducedMotion, () => true);
   const [webgl] = useState(webglAvailable);
@@ -194,6 +197,7 @@ export function WorkshopStage({
               onContextLost={() => setLost(true)}
               label={copy.label}
               snapshotRef={snapshotRef}
+              onSnapshotReady={onSnapshotReady}
             />
           </StageBoundary>
         )}

@@ -167,4 +167,19 @@ describe("FinishPanel", () => {
     expect(within(items[1]!).getByRole("link", { name: copy.openCard })).toHaveAttribute("href", "/approvals");
     expect(within(items[1]!).getByTestId("workshop-finish-state")).toHaveTextContent(copy.states.pending!);
   });
+
+  it("a purged photograph and a stale card have their own labels, no photo and no failure", async () => {
+    listed = [
+      finish({ id: "33333333-3333-4333-8333-333333333333", state: "image_gone", cost: "0.04" }),
+      finish({ id: "44444444-4444-4444-8444-444444444444", state: "stale" }),
+    ];
+    panel(vi.fn());
+    const items = await screen.findAllByTestId("workshop-finish-item");
+    expect(within(items[0]!).getByTestId("workshop-finish-state")).toHaveTextContent(copy.states.image_gone!);
+    expect(within(items[1]!).getByTestId("workshop-finish-state")).toHaveTextContent(copy.states.stale!);
+    for (const item of items) {
+      expect(within(item).queryByTestId("workshop-finish-photo")).toBeNull();
+      expect(within(item).getByTestId("workshop-finish-state")).not.toHaveTextContent(copy.states.failed!);
+    }
+  });
 });

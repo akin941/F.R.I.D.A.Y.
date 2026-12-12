@@ -44,6 +44,7 @@ from apps.modules.workshop import references, services
 from apps.modules.workshop.models import ProviderClass, WorkshopReference
 from apps.modules.workshop.views import _PERMISSIONS, _error, _not_found, _owned_workspace
 from core.channels import request_channel
+from core.negotiation import BinaryContentNegotiation
 from core.uploads import MaxSizeUploadHandler
 from workspaces.models import Workspace
 
@@ -189,6 +190,7 @@ class ReferenceImageView(APIView):
     """`GET references/<id>/image`: the stored (sanitised) bytes, re-checked
     before they are served; anything that no longer passes is a 404."""
 
+    content_negotiation_class = BinaryContentNegotiation
     permission_classes = _PERMISSIONS
 
     def get(self, request, reference_id):

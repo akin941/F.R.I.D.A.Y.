@@ -311,6 +311,56 @@ Four facts shape the decisions:
   is sent until "Gönder", which names the draft. A "Sesli taslaklar" strip
   lists live drafts (open / dismiss).
 
+### Decisions 3 and 4 — `feat/p7b-vision-gateway` (2026-12-12; note written at closeout)
+Branch 2 (`01eac651`, merge `43b42915`) did not add its own note; this one
+is written from its commit and code at the Phase 7b closeout.
+- **Flags.** `ModelProvider.supports_vision` / `supports_image_reference`
+  (default false; `ai_core` migration `0025` adds them and flags only the
+  existing FAKE rows of the matching capability). Read-only in the admin;
+  changed only by the audited `manage.py set_provider_image_inputs <row>
+  --vision on|off` / `--reference on|off` (audit
+  `ai_core.provider_image_inputs_changed`; a flag on the wrong capability
+  is refused and audited). `seed_ai_defaults` flags new and existing fake
+  rows only, never a real row, even one named like a fake.
+- **Gateway.** `complete(..., images=...)` selects only vision rows
+  (primary and fallbacks; `local_only` / `personal_data` still applied),
+  refuses streaming and more than `AI_VISION_MAX_IMAGES` before any row,
+  reserves the per-image estimate `min(AI_VISION_TOKENS_PER_IMAGE_MAX,
+  max(AI_VISION_TOKENS_PER_IMAGE, ceil(w × h / 750)))` and records
+  `context_report["vision"]` (type, dimensions, size, sha256) on every
+  attempt and the final row. `generate_image(..., reference_image=...)`
+  does the same with `supports_image_reference` and
+  `context_report["reference_image"]`. With no eligible row:
+  `NoProviderAvailable.routing_reason` `vision_required` /
+  `image_reference_required` (pinned order: `all_cooling` → the image
+  reasons → `local_only_required` → `personal_data_required`).
+- **`ai_core.vision`.** `ImageAttachment` (the bytes never in a `repr`),
+  `attachment_from_bytes` (runs `inspect_input`: a picture with metadata
+  left is refused — callers sanitise first; the gateway never mutates
+  bytes), `recheck` and the estimate.
+- **Adapters.** Images go on the last user message before its text
+  (Anthropic base64 image blocks; OpenAI-compatible `image_url` data URLs).
+  The OpenAI-compatible reference path posts multipart to `images/edits`
+  or the row's `IMAGE_EDIT_ENDPOINT_PATHS` path on the row's own
+  `base_url`; a path naming a host, a parent step, a query (and, since the
+  closeout, a fragment, a backslash, `//` or any percent-encoding) is
+  refused with no request, and the boot check refuses the same values.
+  The fake's colour follows the reference's sha256 (so a test sees that
+  the reference arrived).
+- **Decision 4 grammar** (`ai_core.images.sanitize_input` /
+  `inspect_input`): as decided — the PNG chunk whitelist with length and
+  once-only checks, unknown critical chunks and bytes after `IEND`
+  refused; the JPEG walked through the entropy data to the **first**
+  `EOI`, one `SOF0/1/2` only, the closed marker list, JFIF `APP0`
+  rewritten to 16 bytes, Adobe `APP14` kept, metadata dropped. Since the
+  closeout an `SOS` must name at most the frame's component count, each a
+  distinct component the frame declared, and a frame repeating a
+  component id is refused. Fixtures: two JPEGs made on this machine with
+  macOS ImageIO (`ai_core/tests/fixtures/vision_*.jpg`; no download).
+- **Preflight.** Kernel row `ai_image_inputs` (which rows are flagged;
+  WARN for a metered vision row without a price or ceiling). Settings
+  `AI_VISION_*` and `IMAGE_EDIT_ENDPOINT_PATHS` are boot-validated.
+
 ### Decisions 5 and 7 — `feat/p7b-workshop-picture-in` (2026-12-12)
 - **Pictures.** `WorkshopReference` (pack table, migration 0004): sanitised
   bytes (`ai_core.images.sanitize_input` — PNG/JPEG re-written, metadata
@@ -484,3 +534,49 @@ Four facts shape the decisions:
   dynamic import reaches `StageGL` (the hud-scan rule).
 - **Media.** One comment only in `store_reference`: its storage cap is soft
   (a finishing image job does not take the workspace lock).
+
+## Closeout (`chore/p7b-closeout`, 2026-12-13)
+Status stays **Proposed** until the owner's review (runbook §12.4 step 1).
+- **E2e.** `backend/apps/modules/workshop/tests/test_workshop_7b_e2e.py`
+  (mocked gateway adapter and the fake image row only; the `connect` guard
+  on; on-commit dispatch executed, Celery eager): a node voice turn "Friday,
+  bana bir saat mekanizması tasarla" → one draft, zero `ModelUsage` and
+  `WorkshopCall` rows → the owner opens it (still zero) → sends it (build
+  v1, the draft used) → uploads a PNG with a `tEXt` chunk and a JPEG with
+  GPS EXIF (both stored and served without them) → builds from the PNG (v1
+  of a second build, one `workshop.build_from_image` row with a `vision`
+  block) → studio finish (one pending human/web `image_generate` card, no
+  `ModelUsage`) → approve over `/api/v1/approvals` → media's job runs once
+  with the snapshot as its reference; the image is listed `done` in
+  `finishes`, on the receipt and served by media.
+  `frontend/e2e/workshop-7b.e2e.ts` (Playwright) drives the same story in
+  the browser (a web voice turn through the chat endpoint with
+  `input_mode: "voice"`, the draft strip, "Görsel ekle", "Stüdyo fotoğrafı
+  iste", "Onayla" on `/approvals`) against an isolated backend with the
+  fake provider; Chromium runs WebGL on SwiftShader.
+- **Found by the browser e2e (fixed here).** (a) DRF answered **406** to
+  the BFF's `Accept: image/png, image/jpeg[, image/webp]` on every
+  picture-bytes route — media's generated image and reference, the
+  browser capture and the Workshop reference image — so the page's
+  `<img>` never loaded; `core.negotiation.BinaryContentNegotiation` keeps
+  the default choice when one matches and otherwise answers with the JSON
+  renderer (bytes unchanged, errors still JSON). (b) "Stüdyo fotoğrafı
+  iste" could be enabled before the Canvas had mounted its scene (lazy
+  module, measured size), and a replaced scene's late cleanup could clear
+  the new scene's snapshot; the stage now reports `onSnapshotReady`,
+  clears only its own snapshot, and the button waits for it.
+- **Review follow-ups (branches 1–5).** Voice route: "parça" takes no
+  "-lı/-li/-lu/-lü" adjective suffix ("bana bir parçalı grafik tasarla" is
+  a miss; vectors added, hits kept). Decision 4: the `SOS` component check
+  above. Decision 3: the edit-path refusals above (adapter and boot
+  check). Media: `expire_references` re-checks the in-use state inside
+  each row's transaction, under the row lock. Studio finish: a succeeded
+  job whose image was purged is `image_gone` (not `failed`); an approved
+  card with no job past `WORKSHOP_CALL_TIMEOUT_S` is `stale` and no longer
+  blocks a new finish; the list, receipt and in-progress check read jobs
+  and images in two queries (`media.image_generate.describe_executions`; a
+  query-count test). Frontend: the media chooser's key is in the central
+  `queryKeys`; labels for the two new states; a test that a rejected encode
+  restores size, pixel ratio, aspect and labels.
+- **Not changed.** Decisions 1, 2, 5, 6, 7 and 8 stand as landed. No new
+  dependency, host, port, secret or download.

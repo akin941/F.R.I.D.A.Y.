@@ -653,3 +653,26 @@ on the audit view.
   `feat/p7b-workshop-picture-in` ∥ `feat/p7b-media-reference`, then
   `feat/p7b-studio-finish`, `chore/p7b-closeout`. Next:
   `feat/p7b-pack-routes` and `feat/p7b-vision-gateway`.
+- 2026-12-13: **Phase 7b (Workshop follow-ups) complete** on
+  `integ/phase-13` (ADR-027, Proposed until the owner's review):
+  `feat/p7b-pack-routes` (merge `9e1cfedb`: `assistant/extensions.py`,
+  the `handoff` intent and card, `workshop.design` and voice drafts),
+  `feat/p7b-vision-gateway` (`43b42915`: per-row `supports_vision` /
+  `supports_image_reference`, gateway image inputs, the stdlib input
+  sanitiser, `set_provider_image_inputs`, `ai_image_inputs`),
+  `feat/p7b-media-reference` (`40c17bae`: `media.ImageReference` and the
+  card's reference picture), `feat/p7b-workshop-picture-in` (`3284e1ee`:
+  `WorkshopReference`, "Görsel ekle", `workshop.build_from_image`),
+  `feat/p7b-studio-finish` (`1f13a2d0`: "Stüdyo fotoğrafı" and
+  "Görseller'den seç"); closeout `chore/p7b-closeout` (the backend e2e
+  `test_workshop_7b_e2e.py` with a mocked gateway and the Playwright
+  `frontend/e2e/workshop-7b.e2e.ts` against the fake provider; the review
+  follow-ups of 1–5; two bugs the browser e2e found — a 406 on every
+  picture-bytes route behind the BFF and a finish request enabled before
+  the stage's scene mounted — fixed; runbook `docs/runbooks/workshop.md`
+  §12; ADR-027 "Closeout"). Reviewing ADR-027, the first voice draft,
+  choosing a vision row, the first picture build and studio finish (both
+  cost money) and the two-week go/no-go are the owner's steps. Deferred
+  (7c or later): pictures on change calls, several pictures per call,
+  PDF/SVG plans, image editing beyond one reference, hand tracking,
+  print-service sends.
