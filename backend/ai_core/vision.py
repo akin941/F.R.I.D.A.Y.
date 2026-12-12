@@ -53,9 +53,14 @@ class ImageAttachment:
 def attachment_from_bytes(data):
     """An `ImageAttachment` of `data`, or `images.InvalidImage(reason)`:
     PNG/JPEG only, within the `AI_VISION_*` limits, and exactly what
-    `images.sanitize_input` keeps (metadata left -> `malformed`)."""
+    `images.sanitize_input` keeps (metadata left -> `malformed`).
+
+    The bytes are copied FIRST and the copy is what is inspected and kept:
+    a caller's mutable `bytearray` (or a `memoryview` of one) changing
+    between the check and the copy can never smuggle unchecked bytes in."""
+    if isinstance(data, bytes | bytearray | memoryview):
+        data = bytes(data)
     info = images.inspect_input(data)
-    data = bytes(data)
     return ImageAttachment(
         content_type=info.content_type,
         data=data,

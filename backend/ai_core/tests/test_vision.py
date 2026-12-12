@@ -12,6 +12,7 @@ calls go to recording doubles, a mocked Anthropic client or an
 
 import copy
 import dataclasses
+import hashlib
 import itertools
 import json
 from decimal import Decimal
@@ -273,6 +274,36 @@ def test_an_attachment_with_metadata_left_is_refused():
     assert caught.value.reason == images.MALFORMED
     clean, _ = images.sanitize_input(with_text)
     assert vision.attachment_from_bytes(clean).size == len(clean)
+
+
+def test_attachment_from_bytes_inspects_its_own_copy(monkeypatch):
+    """Branch 2 review follow-up: the caller's buffer is copied before the
+    check, so a bytearray changed during (or after) the check cannot change
+    what the attachment holds."""
+    clean = images.make_png(64, 48, (4, 5, 6))
+    buffer = bytearray(clean)
+    real_inspect = images.inspect_input
+    seen = []
+
+    def inspect_then_mutate(data):
+        seen.append(data)
+        info = real_inspect(data)
+        buffer[-20:] = b"\x00" * 20  # the caller's buffer changes under us
+        return info
+
+    monkeypatch.setattr(images, "inspect_input", inspect_then_mutate)
+    attachment = vision.attachment_from_bytes(buffer)
+    assert type(seen[0]) is bytes and seen[0] == clean
+    assert type(attachment.data) is bytes and attachment.data == clean
+    assert attachment.sha256 == hashlib.sha256(clean).hexdigest()
+    monkeypatch.setattr(images, "inspect_input", real_inspect)
+    assert vision.recheck(attachment) is attachment
+
+
+def test_attachment_from_bytes_refuses_a_non_bytes_value():
+    with pytest.raises(images.InvalidImage) as caught:
+        vision.attachment_from_bytes("not bytes")
+    assert caught.value.reason == images.MALFORMED
 
 
 def _png_chunk(kind, body):
