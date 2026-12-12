@@ -314,6 +314,24 @@ describe("WorkshopView", () => {
     expect(JSON.parse(String((init as RequestInit).body))).toMatchObject({ mode: "auto", build: BUILD });
   });
 
+  it("stops polling on a permanent 4xx, forgets the call and says so", async () => {
+    routes["POST /api/workshop/calls"] = () => json({ call: callRow({ kind: "change" }) }, 202);
+    routes[`GET /api/workshop/calls/${CALL}`] = () => json({ detail: "Not found.", code: "not_found" }, 404);
+    const user = await openFromShelf();
+    await user.type(screen.getByLabelText(tr.workshop.prompt.label), "dişliyi büyüt");
+    await user.click(screen.getByRole("button", { name: tr.workshop.prompt.send }));
+    const alert = await screen.findByText(tr.workshop.call.pollStopped);
+    expect(alert.closest("[role=alert]")).not.toBeNull();
+    expect(screen.queryByTestId("workshop-call-progress")).not.toBeInTheDocument();
+    const polls = () => fetchMock.mock.calls.filter(([url]) => String(url) === `/api/workshop/calls/${CALL}`).length;
+    const seen = polls();
+    expect(seen).toBe(1);
+    await new Promise((resolve) => setTimeout(resolve, 1800));
+    expect(polls()).toBe(seen);
+    // The send button is usable again: the call is no longer in flight.
+    expect(screen.getByLabelText(tr.workshop.prompt.label)).not.toBeDisabled();
+  });
+
   it("shows a failed call's code and reason in Turkish", async () => {
     routes["POST /api/workshop/calls"] = () => json({ call: callRow({ kind: "change" }) }, 202);
     routes[`GET /api/workshop/calls/${CALL}`] = () =>

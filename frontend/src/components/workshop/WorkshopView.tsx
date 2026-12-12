@@ -34,6 +34,7 @@ import {
   fetchVersions,
   formatUsd,
   isFinalStatus,
+  isPermanentApiError,
   pollDelay,
   revertTo,
   startCall,
@@ -163,20 +164,31 @@ function Workshop({ workspaceId }: { workspaceId: string }) {
 
   const call = useQuery({
     queryKey: queryKeys.workshopCall(workspaceId, activeCallId ?? "-"),
-    queryFn: async () => {
-      const data = await fetchCall(activeCallId!);
-      if (isFinalStatus(data.status)) finished(data);
-      return data;
-    },
+    queryFn: () => fetchCall(activeCallId!),
     enabled: activeCallId !== null,
+    // A permanent 4xx (the call is gone, the session is not the owner's) is
+    // never retried; a network error or a 5xx is, and the poll goes on.
+    retry: (failureCount, error) => failureCount < 2 && !isPermanentApiError(error),
     refetchInterval: (query) => {
       const data = query.state.data;
       if (data && isFinalStatus(data.status)) return false;
+      if (isPermanentApiError(query.state.error)) return false;
       return pollDelay(query.state.dataUpdateCount + query.state.errorUpdateCount);
     },
     // The poll keeps going while the tab is hidden: a call's result must land.
     refetchIntervalInBackground: true,
   });
+
+  // A permanent 4xx while polling: stop, forget the call, say so.
+  const pollError = call.error;
+  useEffect(() => {
+    if (activeCallId === null || !isPermanentApiError(pollError)) return;
+    /* eslint-disable react-hooks/set-state-in-effect -- the poll's terminal error, once */
+    setActiveCallId(null);
+    setAnnouncement("");
+    setCallError(copy.call.pollStopped);
+    /* eslint-enable react-hooks/set-state-in-effect */
+  }, [pollError, activeCallId]);
 
   const inFlight = activeCallId !== null || Boolean(status.data?.in_flight_call);
 
@@ -188,7 +200,7 @@ function Workshop({ workspaceId }: { workspaceId: string }) {
     refreshLists();
   }
 
-  // A call reached a final state (seen by the poll itself, once): follow a
+  // A call reached a final state (seen by the effect below, once): follow a
   // classify call's follow-up, open the result, announce the outcome,
   // refresh the receipt.
   function finished(data: WorkshopCall) {
@@ -212,6 +224,16 @@ function Workshop({ workspaceId }: { workspaceId: string }) {
       setAnnouncement("");
     }
   }
+
+  // Handled once per call (`finished` is idempotent), in an effect keyed on
+  // the call and its status -- never inside the query function, so a fetch
+  // never sets component state.
+  const callData = call.data;
+  useEffect(() => {
+    // eslint-disable-next-line react-hooks/set-state-in-effect -- a sync from the poll's (external) query state, once per call
+    if (callData && isFinalStatus(callData.status)) finished(callData);
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- keyed on the call and its status only
+  }, [callData?.id, callData?.status]);
 
   function open(buildRow: WorkshopBuild) {
     queryClient.setQueryData(queryKeys.workshopBuild(workspaceId, buildRow.id), buildRow);
@@ -243,7 +265,7 @@ function Workshop({ workspaceId }: { workspaceId: string }) {
     setAnnouncement(copy.call.working(copy.call.kinds[started.kind] ?? started.kind));
     setActiveCallId(started.id);
     if (started.build !== openBuildId) {
-        setOpenBuildId(started.build);
+      setOpenBuildId(started.build);
       setViewingNumber(null);
       setSelected(null);
     }

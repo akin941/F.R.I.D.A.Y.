@@ -160,8 +160,18 @@ def test_the_instruction_rules(owner, workspace, cheap, settings):
     assert empty.value.code == "invalid"
     with pytest.raises(builder.WorkshopPromptTooLong):
         request(owner, workspace, text="x" * (settings.WORKSHOP_MAX_PROMPT_CHARS + 1))
-    call = request(owner, workspace, text="  a\x00b\nc​ ")
-    assert call.instruction == "ab\nc​"
+    # Invisible format characters go too: a zero-width space, a bidi
+    # override and isolate, a soft hyphen, a word joiner and tag characters
+    # (U+E0000-E007F); visible marks and line breaks stay.
+    call = request(
+        owner,
+        workspace,
+        text="  a\x00b\nc​‮d⁦­e⁠\U000e0041\U000e007f́ ",
+    )
+    assert call.instruction == "ab\ncdé"
+    with pytest.raises(services.WorkshopError) as invisible:
+        request(owner, workspace, text="​‍﻿\U000e0001")
+    assert invisible.value.code == "invalid"
     assert not ModelUsage.objects.exists()
 
 

@@ -485,3 +485,66 @@ module-pack contracts … land together with the first module pack".
   case (hostile labels are literal `textContent` in the part list and the
   label overlay, no `img`/`script`/`iframe`, `eval`/`Function` spies never
   called during the render).
+
+## Closeout (`chore/p7-closeout`)
+Status stays **Proposed** until the owner's review (runbook §2.1).
+- **E2e.** `backend/apps/modules/workshop/tests/test_workshop_e2e.py`
+  (mocked gateway adapter only; the `connect` guard on; the after-commit
+  dispatch executed with eager Celery): owner types → `auto` with no open
+  build skips classify → build v1 → change v2 → an invalid change (no v3;
+  the call `invalid_output` on the receipt) → revert to v1 (v3, zero
+  `ModelUsage` rows) → shelf → reopen (zero rows) → STL and JSON export →
+  trash → restore; a second build spending its cap, then `429
+  workshop_build_cap` with no adapter call. `frontend/e2e/workshop.e2e.ts`
+  (Playwright) drives the same story in the browser against the dev stack
+  with the fake provider; the FakeAdapter gained hand-written answers for
+  the three `workshop.*` purposes (a spec, a patch, a `change` intent;
+  `ai_core` still imports no pack) and `test_fake_fixtures.py` validates
+  them with the pack's own validator. CI's `e2e` job sets
+  `WORKSHOP_ENABLED=true`.
+- **Counting notes (decision 6).** An `auto` request on an open build
+  creates **two** `WorkshopCall` rows — the classify call and its
+  follow-up build/change — and so counts twice toward
+  `WORKSHOP_CALLS_PER_DAY`. The receipt's lookup ORs the build's `call_id`
+  set with JSON-key matches on `context_report["workshop"]` (`build`,
+  `call`); the JSON-key half cannot use the `call_id` index, so the scan
+  is bounded by the indexed `workspace` + `purpose__in` filter (the
+  workspace's `workshop.*` rows only).
+- **Review follow-ups (branches 2a, 2b, 3).** Backend: the receipt joins
+  `provider` and `prompt_version__template` (one query regardless of the
+  number of calls; a query-count test); a call's and a provider line's
+  `latency_ms` is now the **sum** of their attempts' latencies (was the
+  maximum; the page's label reads "toplam … ms"); `_deny_unattended`
+  documents why turning the `BaseException` `UnattendedDenied` into a
+  `WorkshopError` is safe only on that refuse-before-any-call path;
+  `clean_instruction` also strips invisible format characters (Unicode
+  `Cf`: zero-width spaces/joiners, bidi overrides and isolates, the soft
+  hyphen, the BOM) and the whole U+E0000–E007F tag block; `GET calls/<id>`
+  scopes through a plain `for_actor()` builds queryset (no
+  `Count`/`Exists` annotations in the `build__in` subquery); the ear
+  clipper treats a vertex as convex only above a relative epsilon
+  (`1e-12 × span²`), keeps the most-convex-vertex fallback and a test now
+  drives it (a degenerate profile still yields `n − 2` triangles).
+  Frontend: the call poll stops on a permanent 4xx (`isPermanentApiError`:
+  a 4xx other than 408/429), forgets the call and shows an alert; the
+  finished-call state updates moved out of the query function into an
+  effect keyed on the call and its status (idempotent per call); the nav
+  probe retries a transient failure once, then every minute and on
+  reconnect (a definite 4xx answer is kept for the session), so one blip
+  no longer hides "Atölye" for the session; the mesh guard checks each
+  part's buffer lengths against `vertex_count × 12` and
+  `triangle_count × 12` before decoding or allocating.
+- **Timing (decision 4).** The 150 000-triangle test at closeout: tessellate
+  0.04 s, STL 0.10 s, total 0.13 s on the owner's machine; a CI figure was
+  not measurable from the implementing session, so the owner's-machine
+  figure above stands.
+- **Build, bundle, accessibility.** `npm run build` green;
+  `check:hud-bundle` ok (three.js reachable from `/hud` and `/workshop`
+  only, lazily); an axe-core pass on `/workshop` (WCAG 2.0–2.2 A/AA tags,
+  light and dark, a build open) found 0 violations, and a keyboard pass
+  reached every control with a visible focus ring. The label overlay
+  stays `aria-hidden`: the part list carries the same labels as text.
+- **Runbook** `docs/runbooks/workshop.md`: enable/disable, settings and
+  caps, the first real build (an owner step: it costs money), reading the
+  receipt, exporting to a slicer, limits, preflight rows, error codes,
+  go/no-go, residual risks, test evidence.

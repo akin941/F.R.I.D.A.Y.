@@ -62,6 +62,26 @@ describe("the guard", () => {
     expect(decodeMesh(meshBody([part])).skipped).toEqual([{ id: "lying", reason: "count" }]);
   });
 
+  it("skips a part whose index buffer is not triangle_count * 12 bytes, before decoding it", () => {
+    const base = tetra("short");
+    // One triangle (12 bytes) more than the declared four.
+    const longer = { ...base, indices: u32([0, 1, 2, 0, 2, 3, 0, 3, 1, 1, 3, 2, 0, 1, 3]) };
+    const atob = globalThis.atob;
+    let decodes = 0;
+    globalThis.atob = (value: string) => {
+      decodes += 1;
+      return atob(value);
+    };
+    try {
+      expect(decodeMesh(meshBody([longer])).skipped).toEqual([{ id: "short", reason: "count" }]);
+      expect(decodes).toBe(0);
+    } finally {
+      globalThis.atob = atob;
+    }
+    // The untouched part still decodes.
+    expect(decodeMesh(meshBody([base])).skipped).toEqual([]);
+  });
+
   it("skips non-finite bounds or a malformed label anchor", () => {
     const bbox = { ...tetra("box"), bbox: [[0, 0, 0], [1, Number.NaN, 1]] as never };
     const anchor = { ...tetra("anchor"), label_anchor: [0, 0] as never };

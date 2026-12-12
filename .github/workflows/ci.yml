@@ -479,6 +479,9 @@ jobs:
     env:
       DATABASE_URL: postgres://friday:friday@localhost:5432/friday
       AI_FAKE_PROVIDER: "true"
+      # Phase 7 closeout: the Workshop pack is installed for e2e/workshop.e2e.ts
+      # (the FakeAdapter answers its purposes; the spec skips if it is off).
+      WORKSHOP_ENABLED: "true"
       # No Redis service in this job (MVP 2 §4/§6): eager mode runs the
       # memory-extraction task inline instead of publishing to a broker that
       # doesn't exist here.

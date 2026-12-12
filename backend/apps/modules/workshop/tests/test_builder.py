@@ -328,6 +328,46 @@ def test_the_receipt_includes_lost_calls_and_never_another_workspace(
     assert receipt["total_usd"] == str(total) and len(receipt["calls"]) == 2
 
 
+def _receipt_queries(build):
+    from django.db import connection
+    from django.test.utils import CaptureQueriesContext
+
+    with CaptureQueriesContext(connection) as captured:
+        builder.receipt(build)
+    return len(captured.captured_queries)
+
+
+def test_the_receipt_query_count_does_not_grow_with_calls(owner, workspace, cheap):
+    """Provider and prompt template are joined, not fetched per group."""
+    build = built(owner, workspace)
+    _receipt_queries(build)  # warm the per-process caches first
+    one_call = _receipt_queries(build)
+    for text in ("bir mil ekle", "bir mil daha ekle"):
+        change = request(owner, workspace, text=text, mode="change", build=build)
+        with adapters({"cheap": adapter(ok(patch_text(ops=[]), cost="0.01"))}):
+            builder.run_call(change.pk)
+        build.refresh_from_db()
+    assert len(builder.receipt(build)["calls"]) == 3
+    assert _receipt_queries(build) == one_call
+
+
+def test_the_receipt_latency_is_the_sum_of_attempts(owner, workspace, gateway_env):
+    cloud("first", priority=1)
+    cloud("second", priority=2)
+    call = request(owner, workspace)
+    fatal = AdapterError("provider_error", retryable=False)
+    with adapters({"first": adapter(fatal), "second": adapter(ok(spec_text()))}):
+        builder.run_call(call.pk)
+    rows = list(ModelUsage.objects.order_by("created_at"))
+    for index, row in enumerate(rows):
+        ModelUsage.objects.filter(pk=row.pk).update(latency_ms=100 * (index + 1))
+    build = WorkshopBuild.objects.get(pk=call.build_id)
+    [group] = builder.receipt(build)["calls"]
+    assert len(rows) == 2
+    assert group["latency_ms"] == 300
+    assert [line["latency_ms"] for line in group["lines"]] == [100, 200]
+
+
 # --- the task: CAS, lost calls, late results ----------------------------------------
 
 

@@ -78,13 +78,20 @@ def _owned_workspace(request):
     return workspace, None
 
 
-def _builds(request, *, trashed=False):
+def _scoped_builds(request, *, trashed=False):
+    """The owner's builds through `for_actor()`, nothing joined or
+    annotated: the shape for an `__in` subquery."""
     manager = WorkshopBuild.all_objects if trashed else WorkshopBuild.objects
     queryset = manager.for_actor(request.user).filter(
         workspace__owner=request.user, workspace__type=Workspace.Type.PERSONAL
     )
     if trashed:
         queryset = queryset.filter(deleted_at__isnull=False)
+    return queryset
+
+
+def _builds(request, *, trashed=False):
+    queryset = _scoped_builds(request, trashed=trashed)
     # One query per page, not three per build: the version count and the
     # in-flight flag are annotated (branch 1 review follow-up).
     in_flight = WorkshopCall.objects.filter(build=OuterRef("pk"), status__in=WorkshopCall.IN_FLIGHT)

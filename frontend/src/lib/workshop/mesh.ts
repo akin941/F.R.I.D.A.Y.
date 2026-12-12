@@ -80,10 +80,34 @@ function finiteVec3(value: unknown): value is Vec3 {
   );
 }
 
+/** The base64 length of `bytes` bytes (padded). */
+function base64Length(bytes: number): number {
+  return 4 * Math.ceil(bytes / 3);
+}
+
 function decodePart(part: WorkshopMeshPart): DecodedPart | SkipReason {
+  if (typeof part.positions !== "string" || typeof part.indices !== "string") return "buffer";
+  // The declared counts fix each buffer's size (12 bytes a vertex, 12 a
+  // triangle): a buffer of any other length is skipped before anything is
+  // decoded or allocated for it.
+  const declaredVertices = part.vertex_count;
+  const declaredTriangles = part.triangle_count;
+  if (
+    !Number.isSafeInteger(declaredVertices) ||
+    !Number.isSafeInteger(declaredTriangles) ||
+    declaredVertices <= 0 ||
+    declaredTriangles <= 0 ||
+    part.positions.length !== base64Length(declaredVertices * 12) ||
+    part.indices.length !== base64Length(declaredTriangles * 12)
+  ) {
+    return "count";
+  }
   const posBytes = decodeBase64(part.positions);
   const idxBytes = decodeBase64(part.indices);
   if (!posBytes || !idxBytes) return "buffer";
+  if (posBytes.length !== declaredVertices * 12 || idxBytes.length !== declaredTriangles * 12) {
+    return "count";
+  }
   const positions = readFloat32LE(posBytes);
   const indices = readUint32LE(idxBytes);
   if (!positions || !indices || positions.length % 3 !== 0 || indices.length % 3 !== 0) return "buffer";
