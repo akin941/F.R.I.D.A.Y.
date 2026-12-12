@@ -1,6 +1,6 @@
 "use client";
 
-import { ApiError, apiGetJson, apiPatchJson, apiPostJson } from "@/lib/api-client";
+import { ApiError, apiGetJson, apiPatchJson, apiPostForm, apiPostJson } from "@/lib/api-client";
 import type {
   WorkshopBuild,
   WorkshopBuildPage,
@@ -11,6 +11,7 @@ import type {
   WorkshopMode,
   WorkshopProviderClass,
   WorkshopReceipt,
+  WorkshopReference,
   WorkshopRevertResult,
   WorkshopStatus,
   WorkshopVersionDetail,
@@ -133,6 +134,8 @@ export async function startCall(
     provider_class?: WorkshopProviderClass;
     /** Phase 7b D4: the voice draft the text came from (marked used). */
     draft?: string | null;
+    /** Phase 7b D9: a picture for a new build (`mode` must be "new"). */
+    reference?: string | null;
   },
   workspaceId?: string,
 ): Promise<WorkshopCall> {
@@ -140,11 +143,29 @@ export async function startCall(
   if (args.build) body.build = id(args.build);
   if (args.provider_class) body.provider_class = args.provider_class;
   if (args.draft) body.draft = id(args.draft);
+  if (args.reference) body.reference = id(args.reference);
   const response = await apiPostJson<{ call: WorkshopCall }>(
     withQuery("/api/workshop/calls", ws(workspaceId)),
     body,
   );
   return response.call;
+}
+
+/**
+ * Phase 7b D8: upload one picture. `form` carries the re-encoded `image`
+ * (from `encode-image.ts`) and `provider_class`; no model call.
+ */
+export async function uploadReference(form: FormData, workspaceId?: string): Promise<WorkshopReference> {
+  const response = await apiPostForm<{ reference: WorkshopReference }>(
+    withQuery("/api/workshop/references", ws(workspaceId)),
+    form,
+  );
+  return response.reference;
+}
+
+/** The BFF URL of a picture's bytes (an `<img src>`), or null for a bad id. */
+export function referenceImageUrl(referenceId: string): string | null {
+  return isUuid(referenceId) ? `/api/workshop/references/${referenceId}/image` : null;
 }
 
 /** The BFF download URL (a plain `<a href download>`), or null for a bad id. */

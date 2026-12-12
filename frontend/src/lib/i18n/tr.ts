@@ -485,6 +485,27 @@ export const ERROR_MESSAGES = {
     message: "İstek yarıda kaldı ve yeniden çalıştırılmayacak; gerekirse yeniden gönder.",
     specific: true,
   },
+  // Phase 7b branch 3 (Workshop picture-in, brief D14).
+  workshop_reference_invalid: {
+    message: "Bu görsel kabul edilmedi; PNG veya JPEG olarak kaydedip tekrar dene.",
+    specific: true,
+  },
+  workshop_reference_too_large: {
+    message: "Görsel çok büyük; daha küçük bir görsel seç.",
+    specific: true,
+  },
+  workshop_reference_daily_cap: {
+    message: "Bugünkü görsel yükleme sınırına ulaşıldı.",
+    specific: true,
+  },
+  workshop_reference_storage_full: {
+    message: "Görseller için ayrılan alan dolu; çöp kutusundaki görseller süresi dolunca silinir.",
+    specific: true,
+  },
+  workshop_vision_unavailable: {
+    message: "Bu görseli görebilecek bir model yok; ayarlardan görsel destekli bir model aç.",
+    specific: true,
+  },
 } as const satisfies Record<string, { message: string; specific: boolean }>;
 
 export type ErrorCode = keyof typeof ERROR_MESSAGES;
@@ -1259,6 +1280,26 @@ export const tr = {
       failed: "İstek gönderilemedi.",
       inFlight: "Bir istek sürüyor; bitince yenisini gönderebilirsin.",
     },
+    // Phase 7b D8/D12: "Görsel ekle" (a picture for a new build).
+    picture: {
+      heading: "Görsel",
+      add: "Görsel ekle",
+      uploading: "Görsel hazırlanıyor…",
+      remove: "Görseli çıkar",
+      alt: "Eklenen görsel",
+      undecodable: "Bu görsel biçimi açılamadı; PNG veya JPEG olarak kaydedip tekrar dene.",
+      failed: "Görsel yüklenemedi.",
+      cloud: "Bu görsel bulut modeline gidebilir",
+      cloudHint:
+        "Kapalıyken görsel yalnızca bu makinedeki modele gider. Açıkken, yapı da yerel modelle sınırlı değilse bulut sağlayıcı görselin tamamını görür.",
+      cloudAllowed: "görsel: bulut izinli",
+      localOnly: "görsel: yalnızca yerel",
+      newOnly: "Görsel yalnızca yeni bir yapı başlatır.",
+      noVision: "Görselleri görebilecek bir model yok; görsel eklenemez.",
+      noLocalVision: "Yerel bir görsel modeli yok; bu görsel için bulut iznini açabilirsin.",
+      noCloudVision: "Bulutta görsel destekli bir model yok.",
+      dimensions: (width: number, height: number) => `${width} × ${height} piksel`,
+    },
     // Phase 7b D4/D12: voice drafts (prefill only; never sent on load).
     drafts: {
       heading: "Sesli taslaklar",
@@ -1435,6 +1476,9 @@ export const tr = {
       dailyCap: "Günlük sınır",
       callsToday: (count: number, max: number) => `Bugün ${count} / ${max} istek`,
       estimate: "Tutarlar sağlayıcı fiyatlarına göre tahmindir.",
+      // Phase 7b D9: a build started from a picture.
+      fromImage: "görselden",
+      imageCloud: "görsel: bulut izinli",
       updated: (total: string) => `Makbuz güncellendi: yapının toplamı ${total}.`,
     },
   },

@@ -11,10 +11,35 @@ import type { WorkshopPart } from "@/lib/workshop/types";
  * execution sink anywhere in the Workshop's frontend code (static scan, no
  * allowlist), and hostile model text reaches the DOM only as literal text
  * (runtime). This file is excluded from the scan by its exact path.
+ *
+ * Phase 7b D12 (ADR-027 decision 7 amends ADR-026 decision 3): the image
+ * sinks are banned everywhere in the tree too -- `toDataURL`, `toBlob`,
+ * `convertToBlob`, `createImageBitmap`, `OffscreenCanvas`,
+ * `FileReader`/`FileReaderSync`, `readAsDataURL`, `new Image(`, `.src =`,
+ * `getContext(` and a data URL inside a string -- with ONE exact-path
+ * exception: `src/lib/workshop/encode-image.ts` may use exactly
+ * `createImageBitmap(`, `getContext("2d")` and `.toBlob(` (those three
+ * forms are cut from its text before the same scan runs, so any other use
+ * still fires). Its own test, which must mock those APIs, is excluded by
+ * exact path like this file; the helper may be imported only by name and
+ * only by `ReferencePicker.tsx` (branch 3).
+ *
+ * One more exact-path cut, not in the brief's text (reported as a
+ * deviation): `WorkshopStage.tsx` has probed for WebGL since Phase 7 with
+ * `getContext("webgl2")` / `getContext("webgl")` -- a capability check
+ * that never reads pixels, which the new `getContext(` rule would
+ * otherwise catch. Only those two forms are cut there; any other
+ * `getContext(` (including "2d") still fires.
  */
 
 const SRC = path.resolve(__dirname, "../..");
 const SELF = path.join(SRC, "components/workshop/drill.test.tsx");
+const ENCODER = path.join(SRC, "lib/workshop/encode-image.ts");
+const ENCODER_TEST = path.join(SRC, "lib/workshop/encode-image.test.ts");
+/** The exact forms the encoder may use (cut before its scan). */
+const ENCODER_ALLOWED = ["createImageBitmap(", 'getContext("2d")', ".toBlob("];
+/** The only files that may import the encoder (branch 3; branch 5 adds its two). */
+const ENCODER_IMPORTERS = [path.join(SRC, "components/workshop/ReferencePicker.tsx")];
 const ROOTS = ["app/(shell)/workshop", "components/workshop", "lib/workshop", "app/api/workshop"];
 
 function files(dir: string): string[] {
@@ -41,9 +66,34 @@ const SINKS: [RegExp, string][] = [
   [/dangerouslySetInnerHTML/, "dangerouslySetInnerHTML"],
   [/srcdoc/i, "srcdoc"],
   [/<iframe/i, "<iframe"],
+  // Phase 7b D12: the image sinks.
+  [/\btoDataURL\b/, "toDataURL"],
+  [/\btoBlob\b/, "toBlob"],
+  [/\bconvertToBlob\b/, "convertToBlob"],
+  [/\bcreateImageBitmap\b/, "createImageBitmap"],
+  [/\bOffscreenCanvas\b/, "OffscreenCanvas"],
+  [/\bFileReader(Sync)?\b/, "FileReader"],
+  [/\breadAsDataURL\b/, "readAsDataURL"],
+  [/\bnew\s+Image\s*\(/, "new Image("],
+  [/\.src\s*=(?!=)/, ".src ="],
+  [/\bgetContext\s*\(/, "getContext("],
+  [/["'`]\s*data:[a-z]+\/[a-z0-9.+-]*[;,]/i, "data URL in a string"],
 ];
 
-const SCANNED = ROOTS.flatMap((root) => files(path.join(SRC, root))).filter((file) => file !== SELF);
+const STAGE = path.join(SRC, "components/workshop/WorkshopStage.tsx");
+const STAGE_ALLOWED = ['getContext("webgl2")', 'getContext("webgl")'];
+const ALLOWED: Record<string, string[]> = { [ENCODER]: ENCODER_ALLOWED, [STAGE]: STAGE_ALLOWED };
+
+/** The text the scan sees: the allowed forms cut, by exact path only. */
+function scannedText(file: string, text: string): string {
+  const forms = ALLOWED[file];
+  if (!forms) return text;
+  return forms.reduce((rest, form) => rest.split(form).join(""), text);
+}
+
+const SCANNED = ROOTS.flatMap((root) => files(path.join(SRC, root))).filter(
+  (file) => file !== SELF && file !== ENCODER_TEST,
+);
 
 describe("Workshop drill, static", () => {
   it("scans every Workshop source (pages, components, lib, BFF routes)", () => {
@@ -54,7 +104,7 @@ describe("Workshop drill, static", () => {
   });
 
   it.each(SCANNED.map((file) => [path.relative(SRC, file), file]))("%s has no execution sink", (_name, file) => {
-    const text = readFileSync(file, "utf8");
+    const text = scannedText(file, readFileSync(file, "utf8"));
     for (const [pattern, what] of SINKS) {
       expect(pattern.test(text), `${what} in ${file}`).toBe(false);
     }
@@ -78,12 +128,36 @@ describe("Workshop drill, static", () => {
     ["<div dangerouslySetInnerHTML={x} />", "dangerouslySetInnerHTML"],
     ["<iframe srcDoc={s} />", "srcdoc"],
     ["<iframe src={s} />", "<iframe"],
+    ["canvas.toDataURL()", "toDataURL"],
+    ["canvas.toBlob(cb)", "toBlob"],
+    ["offscreen.convertToBlob()", "convertToBlob"],
+    ["await createImageBitmap(file)", "createImageBitmap"],
+    ["new OffscreenCanvas(1, 1)", "OffscreenCanvas"],
+    ["new FileReader()", "FileReader"],
+    ["new FileReaderSync()", "FileReader"],
+    ["reader.readAsDataURL(f)", "readAsDataURL"],
+    ["const i = new Image()", "new Image("],
+    ["img.src = url", ".src ="],
+    ["img.src=url", ".src ="],
+    ['canvas.getContext("webgl")', "getContext("],
+    ['const u = "data:image/png;base64,AAAA"', "data URL in a string"],
+    ["const u = `data:text/html,<b>x</b>`", "data URL in a string"],
+    ["const u = ' data:image/svg+xml;utf8,<svg/>'", "data URL in a string"],
   ])("the scanner catches %s", (snippet, what) => {
     expect(SINKS.filter(([pattern]) => pattern.test(snippet)).map(([, name]) => name)).toContain(what);
   });
 
   it("allows the stage's literal dynamic import and function timers", () => {
-    for (const ok of ['import("@/components/workshop/stage/StageGL")', "setTimeout(() => go(), 5)", "typeof f === 'function'"]) {
+    for (const ok of [
+      'import("@/components/workshop/stage/StageGL")',
+      "setTimeout(() => go(), 5)",
+      "typeof f === 'function'",
+      // The data-URL rule fires on a string, not on an object key or a label.
+      "const body = { data: x }",
+      "{ data: response.data }",
+      "label: 'data: yok'",
+      "if (img.src === url) go()",
+    ]) {
       expect(SINKS.filter(([pattern]) => pattern.test(ok))).toEqual([]);
     }
   });
@@ -134,5 +208,76 @@ describe("Workshop drill, runtime", () => {
     const overlay = within(container).getByTestId("workshop-label-overlay");
     expect([...overlay.querySelectorAll("span")].map((el) => el.textContent)).toEqual(HOSTILE);
     expect(container.querySelectorAll("img, script, iframe")).toHaveLength(0);
+  });
+});
+
+describe("Workshop drill, the encoder exception (Phase 7b D12)", () => {
+  const encoderText = readFileSync(ENCODER, "utf8");
+
+  it("covers exactly one path, and that file uses only the three allowed forms", () => {
+    expect(SCANNED).toContain(ENCODER);
+    // Every other scanned file gets no exception at all.
+    for (const file of SCANNED.filter((f) => f !== ENCODER)) {
+      for (const form of ENCODER_ALLOWED) {
+        expect(scannedText(file, `x.${form}y`)).toBe(`x.${form}y`);
+      }
+    }
+    // The cut text of the encoder is clean (the per-file test above) and
+    // the encoder really uses each allowed form.
+    for (const form of ENCODER_ALLOWED) expect(encoderText).toContain(form);
+  });
+
+  it("still fires on any other image sink inside the encoder", () => {
+    for (const [snippet, what] of [
+      ["canvas.toDataURL()", "toDataURL"],
+      ["offscreen.convertToBlob()", "convertToBlob"],
+      ["new OffscreenCanvas(1, 1)", "OffscreenCanvas"],
+      ["const i = new Image()", "new Image("],
+      ['canvas.getContext("webgl2")', "getContext("],
+      ["const fn = createImageBitmap;", "createImageBitmap"],
+      ["new Blob([x])", "Blob("],
+      ["URL.createObjectURL(b)", "URL.createObjectURL"],
+      ['const u = "data:image/png;base64,AA"', "data URL in a string"],
+    ] as const) {
+      const text = scannedText(ENCODER, encoderText + "\n" + snippet);
+      expect(SINKS.filter(([pattern]) => pattern.test(text)).map(([, name]) => name)).toContain(what);
+    }
+  });
+
+  it("is imported by name only, and only by the picture picker", () => {
+    const importers = files(SRC).filter((file) => {
+      // App code only: a test may mock the module by its path.
+      if (file === ENCODER || /\.test\.tsx?$/.test(file)) return false;
+      return /lib\/workshop\/encode-image/.test(readFileSync(file, "utf8"));
+    });
+    expect(importers.sort()).toEqual([...ENCODER_IMPORTERS].sort());
+    for (const file of importers) {
+      const text = readFileSync(file, "utf8");
+      expect(text).toMatch(/import\s*\{[^}]*\bencodeImage\b[^}]*\}\s*from\s*"@\/lib\/workshop\/encode-image"/);
+      expect(text).not.toMatch(/import\s*\*\s*as/);
+      // The encoder's output is a request body only: its blob reaches
+      // `FormData.append` and is never put on a DOM property.
+      expect(text).not.toMatch(/\.(src|href|srcset|poster)\s*=(?!=)/);
+      expect(text).not.toMatch(/\b(src|href|srcSet)=\{[^}]*\b(encoded|blob)\b/);
+      const uses = text.match(/\bencoded\.blob\b/g) ?? [];
+      const appended = text.match(/\.append\("image", encoded\.blob,/g) ?? [];
+      expect(uses.length).toBeGreaterThan(0);
+      expect(appended.length).toBe(uses.length);
+    }
+  });
+});
+
+describe("Workshop drill, the stage's WebGL probe", () => {
+  it("cuts only the two WebGL forms, and only in WorkshopStage.tsx", () => {
+    const stageText = readFileSync(STAGE, "utf8");
+    for (const form of STAGE_ALLOWED) expect(stageText).toContain(form);
+    const probe = (file: string, snippet: string) =>
+      SINKS.filter(([pattern]) => pattern.test(scannedText(file, snippet))).map(([, name]) => name);
+    expect(probe(STAGE, 'canvas.getContext("webgl2")')).toEqual([]);
+    expect(probe(STAGE, 'canvas.getContext("2d")')).toContain("getContext(");
+    expect(probe(STAGE, "canvas.toBlob(cb)")).toContain("toBlob");
+    expect(probe(path.join(SRC, "components/workshop/PromptBox.tsx"), 'c.getContext("webgl")')).toContain(
+      "getContext(",
+    );
   });
 });

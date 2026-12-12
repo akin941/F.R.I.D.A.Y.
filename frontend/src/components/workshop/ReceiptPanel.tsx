@@ -56,6 +56,9 @@ export function ReceiptPanel({ receipt }: { receipt: WorkshopReceipt }) {
               ) : null}
               <p className="text-xs text-muted-foreground">
                 {[
+                  // Phase 7b D9: a build started from a picture.
+                  call.from_image ? copy.fromImage : "",
+                  call.from_image && call.image_cloud_allowed ? copy.imageCloud : "",
                   call.prompt_version,
                   copy.attempts(call.attempts),
                   copy.tokens(formatCount(call.input_tokens), formatCount(call.output_tokens)),

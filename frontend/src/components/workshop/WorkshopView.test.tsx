@@ -24,6 +24,14 @@ vi.mock("@/components/workshop/WorkshopStage", () => ({
   ),
 }));
 
+// Phase 7b D12: the picture encoder (canvas work) is mocked here; its own
+// test covers it.
+const encoder = vi.hoisted(() => ({ encodeImage: vi.fn() }));
+vi.mock("@/lib/workshop/encode-image", async (original) => ({
+  ...(await original<typeof import("@/lib/workshop/encode-image")>()),
+  encodeImage: encoder.encodeImage,
+}));
+
 const workspace = { id: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa", name: "Kişisel", type: "personal", role: "owner" };
 const ctx = vi.hoisted(() => ({ active: null as unknown }));
 vi.mock("@/contexts/workspace-context", () => ({
@@ -499,5 +507,66 @@ describe("WorkshopView voice drafts", () => {
     await user.click(within(second).getByRole("button", { name: tr.workshop.drafts.dismiss }));
     await waitFor(() => expect(posts(`/api/workshop/drafts/${DRAFT2}/dismiss`)).toHaveLength(1));
     expect(posts("/api/workshop/calls")).toHaveLength(0);
+  });
+
+  it("starts a new build from a picture: mode locked to new, reference sent, receipt marked", async () => {
+    const REF = "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee";
+    encoder.encodeImage.mockResolvedValue({
+      blob: new File(["jpeg"], "out.jpg", { type: "image/jpeg" }),
+      type: "image/jpeg",
+      width: 800,
+      height: 600,
+    });
+    routes["GET /api/workshop/status"] = () => status({ vision: { local: true, any: false } });
+    routes["GET /api/workshop/builds"] = () => ({ builds: [], page: 1, has_next: false });
+    routes["POST /api/workshop/references"] = () =>
+      json(
+        {
+          reference: {
+            id: REF,
+            content_type: "image/jpeg",
+            width: 800,
+            height: 600,
+            size: 100,
+            sha256: "0".repeat(64),
+            source: "upload",
+            provider_class: "local",
+            build: null,
+            created_at: "2026-12-12T10:00:00Z",
+            deleted_at: null,
+            image_url: `/api/workshop/references/${REF}/image`,
+          },
+        },
+        201,
+      );
+    routes["POST /api/workshop/calls"] = () => json({ call: callRow() }, 202);
+    routes[`GET /api/workshop/calls/${CALL}`] = () => callRow({ status: "succeeded", result_version: 2 });
+    routes[`GET /api/workshop/builds/${BUILD}/receipt`] = () => ({
+      ...RECEIPT,
+      calls: [{ ...RECEIPT.calls[0]!, from_image: true, image_cloud_allowed: false }],
+    });
+    const user = userEvent.setup();
+    renderWithClient(<WorkshopView />);
+    await user.type(await screen.findByLabelText(tr.workshop.prompt.label), "bu planı kur");
+    await user.upload(
+      screen.getByTestId("workshop-reference-input"),
+      new File(["raw"], "plan.jpg", { type: "image/jpeg" }),
+    );
+    const thumb = await screen.findByTestId("workshop-reference-thumbnail");
+    expect(thumb).toHaveAttribute("src", `/api/workshop/references/${REF}/image`);
+    expect(posts("/api/workshop/calls")).toHaveLength(0); // the upload starts no call
+    expect(screen.getByRole("radio", { name: tr.workshop.prompt.modes.auto })).toBeDisabled();
+    await user.click(screen.getByRole("button", { name: tr.workshop.prompt.send }));
+    await waitFor(() => expect(posts("/api/workshop/calls")).toHaveLength(1));
+    const [, init] = posts("/api/workshop/calls")[0]!;
+    expect(JSON.parse(String((init as RequestInit).body))).toEqual({
+      text: "bu planı kur",
+      mode: "new",
+      provider_class: "any",
+      reference: REF,
+    });
+    const receipt = await screen.findByTestId("workshop-receipt");
+    expect(within(receipt).getByText(new RegExp(tr.workshop.receipt.fromImage))).toBeInTheDocument();
+    expect(within(receipt).queryByText(new RegExp(tr.workshop.receipt.imageCloud))).not.toBeInTheDocument();
   });
 });

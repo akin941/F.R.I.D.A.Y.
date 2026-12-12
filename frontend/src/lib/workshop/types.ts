@@ -44,6 +44,10 @@ export interface WorkshopStatus {
   today_spent_usd: string;
   calls_today: number;
   in_flight_call: WorkshopInFlightCall | null;
+  /** Phase 7b D9: can a picture build run for each provider class? */
+  vision?: { local: boolean; any: boolean };
+  /** Phase 7b D8: the picture caps. */
+  references?: WorkshopReferenceLimits;
 }
 
 export interface WorkshopVersionSummary {
@@ -167,6 +171,43 @@ export interface WorkshopCall {
   finished_at: string | null;
   /** Phase 7b D4: the voice draft this call came from, if any. */
   draft?: string | null;
+  /** Phase 7b D9: the picture a build started from ("görselden"). */
+  reference?: string | null;
+  from_image?: boolean;
+  image_cloud_allowed?: boolean;
+}
+
+// --- Phase 7b D8: pictures ---
+
+export interface WorkshopReferenceLimits {
+  max_bytes: number;
+  per_day: number;
+  today: number;
+  storage_max_bytes: number;
+  storage_used_bytes: number;
+  unattached_hours: number;
+  trash_retention_days: number;
+}
+
+/** A stored picture (never its bytes: those are `<img>` of the BFF image URL). */
+export interface WorkshopReference {
+  id: string;
+  content_type: "image/png" | "image/jpeg";
+  width: number;
+  height: number;
+  size: number;
+  sha256: string;
+  source: "upload" | "media";
+  provider_class: WorkshopProviderClass;
+  build: string | null;
+  created_at: string;
+  deleted_at: string | null;
+  image_url: string;
+}
+
+export interface WorkshopReferenceList {
+  references: WorkshopReference[];
+  limits: WorkshopReferenceLimits;
 }
 
 /**
@@ -209,6 +250,9 @@ export interface WorkshopReceiptCall {
   latency_ms: number;
   estimated_cost: string;
   lines: WorkshopReceiptLine[];
+  /** Phase 7b D9: "görselden" / "görsel: bulut izinli". */
+  from_image?: boolean;
+  image_cloud_allowed?: boolean;
 }
 
 export interface WorkshopReceipt {

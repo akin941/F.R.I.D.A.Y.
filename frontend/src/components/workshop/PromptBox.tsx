@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useId, useRef, useState } from "react";
+import { useEffect, useId, useRef, useState, type ReactNode } from "react";
 import { Send } from "lucide-react";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
@@ -22,6 +22,10 @@ const MODES: WorkshopMode[] = ["auto", "new", "change"];
  * (the textarea's controlled value -- plain text, never markup), sets the
  * mode to "Yeni yapı" and focuses the box, once per `prefill.key`. It never
  * submits: only the owner's own click on "Gönder" does.
+ *
+ * Phase 7b D12 (picture): `picture` is the "Görsel ekle" control
+ * (`ReferencePicker`), shown under the text; while a picture is attached
+ * (`lockNew`) the mode is "Yeni yapı" only -- a picture starts a new build.
  */
 export function PromptBox({
   maxChars,
@@ -32,6 +36,8 @@ export function PromptBox({
   onLocalChange,
   onSend,
   prefill = null,
+  picture = null,
+  lockNew = false,
 }: {
   maxChars: number;
   canChange: boolean;
@@ -41,6 +47,8 @@ export function PromptBox({
   onLocalChange: (local: boolean) => void;
   onSend: (args: { text: string; mode: WorkshopMode }) => Promise<void>;
   prefill?: { key: string; text: string; notice: string } | null;
+  picture?: ReactNode;
+  lockNew?: boolean;
 }) {
   const [text, setText] = useState("");
   const [mode, setMode] = useState<WorkshopMode>("auto");
@@ -64,7 +72,7 @@ export function PromptBox({
   const countId = useId();
   const localHintId = useId();
   const length = [...text].length;
-  const effectiveMode: WorkshopMode = mode === "change" && !canChange ? "auto" : mode;
+  const effectiveMode: WorkshopMode = lockNew ? "new" : mode === "change" && !canChange ? "auto" : mode;
   const tooLong = length > maxChars;
   const disabled = inFlight || sending || text.trim() === "" || tooLong;
 
@@ -122,6 +130,8 @@ export function PromptBox({
           </p>
         </div>
 
+        {picture}
+
         <fieldset className="flex flex-col gap-1.5">
           <legend className="mb-1.5 text-sm font-medium">{copy.mode}</legend>
           <div className="flex flex-wrap gap-x-4 gap-y-1.5 text-sm">
@@ -133,7 +143,7 @@ export function PromptBox({
                   value={value}
                   className="size-4 accent-primary"
                   checked={effectiveMode === value}
-                  disabled={value === "change" && !canChange}
+                  disabled={(value === "change" && !canChange) || (lockNew && value !== "new")}
                   onChange={() => setMode(value)}
                 />
                 {copy.modes[value]}
