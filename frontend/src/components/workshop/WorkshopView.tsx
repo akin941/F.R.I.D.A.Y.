@@ -11,6 +11,7 @@ import { ErrorState } from "@/components/ui/error-state";
 import { PageHeader } from "@/components/ui/page-header";
 import { Skeleton } from "@/components/ui/skeleton";
 import { VIEW_SCROLL_ROOT } from "@/components/shell/view-scroll";
+import { DraftStrip } from "@/components/workshop/DraftStrip";
 import { PartList } from "@/components/workshop/PartList";
 import { PromptBox } from "@/components/workshop/PromptBox";
 import { ReceiptPanel } from "@/components/workshop/ReceiptPanel";
@@ -27,6 +28,7 @@ import {
   exportUrl,
   fetchBuild,
   fetchCall,
+  fetchDraft,
   fetchMesh,
   fetchReceipt,
   fetchStatus,
@@ -35,6 +37,7 @@ import {
   formatUsd,
   isFinalStatus,
   isPermanentApiError,
+  isUuid,
   pollDelay,
   revertTo,
   startCall,
@@ -45,7 +48,20 @@ import type { WorkshopBuild, WorkshopCall, WorkshopMode, WorkshopSpec } from "@/
 
 const copy = tr.workshop;
 
-export function WorkshopView() {
+/**
+ * `draftId` (Phase 7b D12): `/workshop?draft=<uuid>`, a voice draft to put
+ * in the prompt box -- fetched once, never sent (only "Gönder" sends).
+ */
+/** `POST calls` refused the named voice draft (no longer live). */
+function isDraftRefusal(error: unknown): boolean {
+  return (
+    error instanceof ApiError &&
+    error.status === 400 &&
+    (error.body as Record<string, unknown>).reason === "draft"
+  );
+}
+
+export function WorkshopView({ draftId = null }: { draftId?: string | null } = {}) {
   const { activeWorkspace } = useWorkspace();
   if (!activeWorkspace) {
     return (
@@ -62,7 +78,7 @@ export function WorkshopView() {
       </div>
     );
   }
-  return <Workshop key={activeWorkspace.id} workspaceId={activeWorkspace.id} />;
+  return <Workshop key={activeWorkspace.id} workspaceId={activeWorkspace.id} draftId={draftId} />;
 }
 
 /** A call's outcome as one Turkish sentence (code message + D3 reason). */
@@ -80,7 +96,7 @@ export function callOutcomeMessage(call: WorkshopCall): string {
  * calls`); everything else reads or makes a confirm-class in-app write.
  * A 404 from the status probe means the pack is off.
  */
-function Workshop({ workspaceId }: { workspaceId: string }) {
+function Workshop({ workspaceId, draftId }: { workspaceId: string; draftId: string | null }) {
   const queryClient = useQueryClient();
   const refreshLists = useBuildListsRefresh(workspaceId);
   const [openBuildId, setOpenBuildId] = useState<string | null>(null);
@@ -93,6 +109,15 @@ function Workshop({ workspaceId }: { workspaceId: string }) {
   const [newLocal, setNewLocal] = useState(false);
   const [localBusy, setLocalBusy] = useState(false);
   const [renaming, setRenaming] = useState(false);
+  // Phase 7b D12: the voice draft in the prompt box (from `?draft=` or the
+  // strip). Its text is only ever the box's value; sending names it.
+  const linkedDraft = isUuid(draftId) ? draftId : null;
+  const [linkedSeen, setLinkedSeen] = useState(linkedDraft);
+  const [openDraftId, setOpenDraftId] = useState<string | null>(linkedDraft);
+  if (linkedDraft !== linkedSeen) {
+    setLinkedSeen(linkedDraft);
+    if (linkedDraft) setOpenDraftId(linkedDraft);
+  }
   const resumed = useRef(false);
   const handledCalls = useRef(new Set<string>());
 
@@ -114,6 +139,23 @@ function Workshop({ workspaceId }: { workspaceId: string }) {
     }
     /* eslint-enable react-hooks/set-state-in-effect */
   }, [status.data]);
+
+  const draft = useQuery({
+    queryKey: [...queryKeys.workshopDrafts(workspaceId), openDraftId ?? "-"],
+    queryFn: () => fetchDraft(openDraftId!, workspaceId),
+    enabled: openDraftId !== null && status.isSuccess,
+    retry: false,
+    staleTime: Infinity,
+  });
+  const prefill =
+    draft.data && draft.data.id === openDraftId
+      ? { key: draft.data.id, text: draft.data.text, notice: copy.drafts.prefilled }
+      : null;
+  const draftMissing = openDraftId !== null && draft.isError;
+  // A draft that stopped being live between the prefill and "Gönder" (it
+  // expired or was dismissed elsewhere): the backend answers `invalid`
+  // with reason "draft". The text stays in the box; the next send omits it.
+  const [draftGone, setDraftGone] = useState(false);
 
   const build = useQuery({
     queryKey: queryKeys.workshopBuild(workspaceId, openBuildId ?? "-"),
@@ -252,15 +294,32 @@ function Workshop({ workspaceId }: { workspaceId: string }) {
 
   async function send({ text, mode }: { text: string; mode: WorkshopMode }) {
     const local = openBuild && mode !== "new" ? openBuild.provider_class === "local" : newLocal;
-    const started = await startCall(
-      {
-        text,
-        mode,
-        build: openBuild && !openBuild.deleted_at ? openBuild.id : null,
-        provider_class: local ? "local" : "any",
-      },
-      workspaceId,
-    );
+    let started;
+    try {
+      started = await startCall(
+        {
+          text,
+          mode,
+          build: openBuild && !openBuild.deleted_at ? openBuild.id : null,
+          provider_class: local ? "local" : "any",
+          draft: prefill ? prefill.key : null,
+        },
+        workspaceId,
+      );
+    } catch (err) {
+      if (prefill && isDraftRefusal(err)) {
+        setOpenDraftId(null);
+        setDraftGone(true);
+        void queryClient.invalidateQueries({ queryKey: queryKeys.workshopDrafts(workspaceId) });
+      }
+      throw err;
+    }
+    setDraftGone(false);
+    if (prefill) {
+      // The draft is used now; the strip drops it.
+      setOpenDraftId(null);
+      void queryClient.invalidateQueries({ queryKey: queryKeys.workshopDrafts(workspaceId) });
+    }
     setCallError(null);
     setAnnouncement(copy.call.working(copy.call.kinds[started.kind] ?? started.kind));
     setActiveCallId(started.id);
@@ -478,7 +537,17 @@ function Workshop({ workspaceId }: { workspaceId: string }) {
 
         <div className="flex min-w-0 flex-col gap-6">
           <Card>
-            <CardContent>
+            <CardContent className="flex flex-col gap-3">
+              {draftGone ? (
+                <p role="status" className="text-sm text-muted-foreground" data-testid="workshop-draft-gone">
+                  {copy.drafts.gone}
+                </p>
+              ) : null}
+              {draftMissing ? (
+                <p role="status" className="text-sm text-muted-foreground" data-testid="workshop-draft-missing">
+                  {copy.drafts.notFound}
+                </p>
+              ) : null}
               <PromptBox
                 maxChars={caps.max_prompt_chars}
                 canChange={currentNumber !== null}
@@ -487,6 +556,13 @@ function Workshop({ workspaceId }: { workspaceId: string }) {
                 localBusy={localBusy}
                 onLocalChange={(value) => void setLocal(value)}
                 onSend={send}
+                prefill={prefill}
+              />
+              <DraftStrip
+                workspaceId={workspaceId}
+                openDraftId={openDraftId}
+                onOpen={setOpenDraftId}
+                onDismissed={(id) => setOpenDraftId((current) => (current === id ? null : current))}
               />
             </CardContent>
           </Card>

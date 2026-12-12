@@ -45,6 +45,16 @@ normal router runs. Typed turns are never routed.
   marker; the chat view then runs the one call after the cap. Only
   `home.control` may return that effect (`extra_effects`, checked by
   `validate_routes` and again on every result by `_finish`).
+- **Pack routes (Phase 7b D2, ADR-027 decision 2).** A module pack registers
+  code-matched routes through `assistant.extensions` (the kernel never
+  imports a pack). They are tried after `home.control` and before `skill.*`
+  aliases, in registration order; a handler that raises is a miss (logged
+  by route name and exception class only), a slow one is logged (name and
+  milliseconds only). A pack route may answer only `chat` (a reply) or a
+  valid `handoff` (`assistant.services.validate_handoff_payload`), anything
+  else is plain chat with no reply and no commit; its `commit()` runs in a
+  savepoint, and a failure degrades the turn the same way (no card pointing
+  at a row that does not exist).
 - **Scope.** Routes answer only the owner of the conversation's workspace,
   from that workspace's rows (`for_actor()` through `proactive.api` and
   `memory.probes`): a firm digest never answers a personal conversation.
@@ -52,13 +62,16 @@ normal router runs. Typed turns are never routed.
 
 from __future__ import annotations
 
+import logging
 import re
+import time
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import Any
 
 from django.conf import settings
 from django.core.exceptions import ImproperlyConfigured
+from django.db import transaction
 from django.utils import timezone
 
 from assistant.models import Message, WakeRouteAlias
@@ -66,6 +79,8 @@ from assistant.models import Message, WakeRouteAlias
 # Phase 13 D16: the normalizer moved to `core.speech` (stdlib only) so
 # `nodes` and `connectors` share it; re-exported here for every caller.
 from core.speech import match_key, normalize_speech  # noqa: F401
+
+logger = logging.getLogger(__name__)
 
 EFFECT_READ = "read"
 EFFECT_PROPOSAL = "proposal"
@@ -146,7 +161,10 @@ class WakeRoute:
     aliases); a `matched_by_code` route (Phase 13 `home.control`) has none:
     its handler is also its matcher and returns None on a miss.
     `extra_effects` (Phase 13b D10): effects the route's results may have
-    beyond `effect` -- only `home.control`, only `direct_home`."""
+    beyond `effect` -- only `home.control`, only `direct_home`.
+    `handoff_pages` / `handoff_labels` (Phase 7b D2): the shell pages and
+    Friday-authored labels a pack route's `handoff` may name; kernel routes
+    keep both empty."""
 
     name: str
     effect: str
@@ -154,6 +172,8 @@ class WakeRoute:
     handler: Callable[[WakeTurn], RouteResult | None]
     matched_by_code: bool = False
     extra_effects: tuple = ()
+    handoff_pages: tuple = ()
+    handoff_labels: tuple = ()
 
 
 @dataclass(frozen=True)
@@ -361,8 +381,12 @@ def validate_routes(routes=None) -> None:
     every effect `read` or `proposal`, phrases already normalized,
     non-empty, and no phrase equal to or a word-prefix of another route's.
     Anything else raises `ImproperlyConfigured` -- the app refuses to
-    start."""
-    routes = (*ROUTES, *CODE_ROUTES) if routes is None else routes
+    start. By default the kernel table plus every registered pack route
+    (Phase 7b D2)."""
+    if routes is None:
+        from assistant.extensions import registered_wake_routes
+
+        routes = (*ROUTES, *CODE_ROUTES, *registered_wake_routes())
     names = set()
     owned = []
     for route in routes:
@@ -387,6 +411,13 @@ def validate_routes(routes=None) -> None:
                 raise ImproperlyConfigured(
                     f"wake route {route.name} declares an unknown extra effect {extra!r}"
                 )
+        if bool(route.handoff_pages) != bool(route.handoff_labels) or (
+            route.handoff_pages and not route.matched_by_code
+        ):
+            # Phase 7b D2: a code-matched (pack) route declares both or neither.
+            raise ImproperlyConfigured(
+                f"wake route {route.name} declares handoff pages and labels inconsistently"
+            )
         if route.matched_by_code:
             # Phase 13 D13: a code matcher, never a phrase an alias could
             # shadow or that could shadow another route.
@@ -693,18 +724,77 @@ def route_voice_turn(
             result = code_route.handler(turn)
             if result is not None:
                 return _finish(code_route, result, input_mode=input_mode, remainder="")
+        # Phase 7b D2: the registered pack routes, in registration order.
+        from assistant.extensions import registered_wake_routes
+
+        for pack_route in registered_wake_routes():
+            result = _run_pack_handler(pack_route, turn)
+            if result is not None:
+                return _finish(pack_route, result, input_mode=input_mode, remainder="", pack=True)
         return _route_skill(actor, workspace, content, aliases)
     return _finish(route, route.handler(turn), input_mode=input_mode, remainder=remainder)
 
 
-def _finish(route, result, *, input_mode, remainder):
+def _run_pack_handler(route, turn):
+    """A pack handler's result, or None. Isolated (Phase 7b D2): an exception
+    is a miss, logged by route name and exception class only (never the
+    utterance); a handler slower than ASSISTANT_PACK_ROUTE_SLOW_MS is
+    logged by name and milliseconds only (it is not interrupted: the pack's
+    drill keeps network, model and task work out of a handler). The call
+    runs in its own savepoint, so a database error inside a handler is
+    rolled back there and cannot poison an enclosing transaction."""
+    started = time.monotonic()
+    try:
+        with transaction.atomic():
+            result = route.handler(turn)
+    except Exception as exc:
+        logger.warning(
+            "pack wake route %s raised %s; treated as a miss", route.name, type(exc).__name__
+        )
+        result = None
+    elapsed_ms = int((time.monotonic() - started) * 1000)
+    if elapsed_ms > int(settings.ASSISTANT_PACK_ROUTE_SLOW_MS):
+        logger.warning("pack wake route %s took %d ms", route.name, elapsed_ms)
+    if result is not None and not isinstance(result, RouteResult):
+        logger.warning("pack wake route %s returned a non-result; treated as a miss", route.name)
+        return None
+    return result
+
+
+# Phase 7b D2: the only intents a pack route's result may carry.
+_PACK_RESULT_INTENTS = frozenset({Message.Intent.CHAT, Message.Intent.HANDOFF})
+
+
+def _degraded(route):
+    return RoutedTurn(
+        route=route.name,
+        classification={"intent": Message.Intent.CHAT, "intent_payload": {}},
+        reply_text=None,
+    )
+
+
+def _finish(route, result, *, input_mode, remainder, pack=False):
     """The route's capped classification (ADR-015): degraded to plain chat
     with no reply when the cap changes it, or -- Phase 13b D10a lock 2 --
     when the result's own effect is not one the route declared (a read
     route proposing, any route but `home.control` returning `home_direct`);
     else its commit runs. A read result is always within a route's
-    effect (it narrows, never widens)."""
-    from assistant.services import INTENT_EFFECTS, PROVENANCE_KEY, apply_voice_capability_cap
+    effect (it narrows, never widens). Phase 7b D2/D3: a `handoff` result
+    must carry a valid closed payload and a reply (any route); a pack
+    route's result must be `chat` or `handoff` and its commit is guarded."""
+    from assistant.services import (
+        INTENT_EFFECTS,
+        PROVENANCE_KEY,
+        apply_voice_capability_cap,
+        validate_handoff_payload,
+    )
+
+    if pack and (result.intent not in _PACK_RESULT_INTENTS or result.provenance is not None):
+        return _degraded(route)
+    if result.intent == Message.Intent.HANDOFF and (
+        not result.reply_text or not validate_handoff_payload(result.intent_payload, route=route)
+    ):
+        return _degraded(route)
 
     classification = {"intent": result.intent, "intent_payload": dict(result.intent_payload)}
     if result.provenance is not None:
@@ -723,7 +813,21 @@ def _finish(route, result, *, input_mode, remainder):
             reply_text=None,
         )
     if result.commit is not None:
-        result.commit()
+        if not pack:
+            result.commit()
+        else:
+            try:
+                with transaction.atomic():
+                    result.commit()
+            except Exception as exc:
+                # The savepoint rolled the pack's writes back: no card may
+                # point at a row that does not exist.
+                logger.warning(
+                    "pack wake route %s commit raised %s; answered as plain chat",
+                    route.name,
+                    type(exc).__name__,
+                )
+                return _degraded(route)
     return RoutedTurn(
         route=route.name,
         classification=capped,

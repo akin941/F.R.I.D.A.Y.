@@ -42,7 +42,9 @@ from assistant.models import Message
 # "unrecognized intent value" here, and the caller degrades it to chat like
 # any parse failure. The seeded router prompt never names it (a test pins
 # that).
-CODE_ONLY_INTENTS = frozenset({Message.Intent.HOME_DIRECT})
+# Phase 7b D3 (ADR-027 decision 2): `handoff` likewise -- only a registered
+# pack wake route builds it (`assistant.extensions`), never the router.
+CODE_ONLY_INTENTS = frozenset({Message.Intent.HOME_DIRECT, Message.Intent.HANDOFF})
 _ALLOWED_INTENTS = frozenset(Message.Intent.values) - CODE_ONLY_INTENTS
 _TOP_LEVEL_KEYS = {"intent", "tool_name"}
 _NAMED_TOOL_INTENTS = frozenset({Message.Intent.TOOL_REQUEST, Message.Intent.CONNECTOR_READ})

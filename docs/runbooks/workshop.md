@@ -141,7 +141,11 @@ range stops the process at start-up.
 
 In the Docker Compose stack only `WORKSHOP_ENABLED` and the five caps above
 it (`WORKSHOP_BUILD_CAP_USD` … `AI_BUDGET_WORKSHOP_DAILY_USD`) are forwarded
-from `deploy/docker/.env` (`deploy/docker/compose.yml`, `&backend_env`). The
+from `deploy/docker/.env` (`deploy/docker/compose.yml`, `&backend_env`),
+plus Phase 7b's voice-route settings: `WORKSHOP_VOICE_ROUTE` (default
+`true`; `false` is ADR-027 decision 2's rollback), `WORKSHOP_DRAFT_TTL_HOURS`
+(24), `WORKSHOP_MAX_LIVE_DRAFTS` (20) and `ASSISTANT_PACK_ROUTE_SLOW_MS`
+(200). The
 validator limits and the remaining settings keep their defaults there;
 setting them in `deploy/docker/.env` has no effect unless they are added to
 `&backend_env` too.

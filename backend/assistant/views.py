@@ -15,6 +15,7 @@ from accounts.authentication import (
     PersonalAccessTokenAuthentication,
 )
 from assistant import intent_draft
+from assistant.extensions import registered_handoff_ok
 from assistant.followups import create_followup
 from assistant.learn import LEARN_ROUTE, run_learn_turn, split_learn_prefix
 from assistant.models import Conversation, Message
@@ -661,6 +662,24 @@ class ConversationMessageListView(APIView):
                 # the owner acts on screen, then on the Mac.
                 draft_event["action_class"] = classification["intent_payload"]["action_class"]
                 draft_event["where_to_act"] = NODE_ACTION_WHERE_TO_ACT
+        elif (
+            classification["intent"] == Message.Intent.HANDOFF
+            and channel == CHANNEL_WEB
+            and registered_handoff_ok(classification["intent_payload"])
+        ):
+            # Phase 7b D3 (ADR-027 decision 2): a pack route's handoff card --
+            # exactly the page, the draft id and the route's own label (the
+            # closed payload, checked again here). A node turn gets the
+            # reply only (a node has no screen); the card stays in the
+            # conversation, rebuilt from the stored payload.
+            payload = classification["intent_payload"]
+            draft_event = {
+                "type": "draft",
+                "kind": "handoff",
+                "page": payload["page"],
+                "draft_id": payload["draft_id"],
+                "label": payload["label"],
+            }
 
         response = StreamingHttpResponse(
             stream_assistant_reply(

@@ -119,6 +119,19 @@ const READS: [Loader, string, Record<string, string>, string][] = [
     { buildId: ID, number: "3" },
     `/workshop/builds/${ID}/versions/3/mesh`,
   ],
+  // Phase 7b D4: the voice drafts.
+  [
+    () => import("@/app/api/workshop/drafts/route"),
+    "/api/workshop/drafts",
+    {},
+    "/workshop/drafts",
+  ],
+  [
+    () => import("@/app/api/workshop/drafts/[draftId]/route"),
+    `/api/workshop/drafts/${ID}`,
+    { draftId: ID },
+    `/workshop/drafts/${ID}`,
+  ],
 ];
 
 describe("Workshop reads", () => {
@@ -272,6 +285,15 @@ describe("Workshop mutations", () => {
       { buildId: ID, number: "2" },
       undefined,
       `/workshop/builds/${ID}/versions/2/revert`,
+    ],
+    // Phase 7b D4: dismiss a voice draft (no body).
+    [
+      () => import("@/app/api/workshop/drafts/[draftId]/dismiss/route"),
+      "POST",
+      "/x",
+      { draftId: ID },
+      undefined,
+      `/workshop/drafts/${ID}/dismiss`,
     ],
   ];
 

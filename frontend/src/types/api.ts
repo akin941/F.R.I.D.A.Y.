@@ -412,7 +412,20 @@ export type MessageIntent =
   // Phase 5 branch 4: one connector read this turn.
   | "connector_read"
   // Phase 18 D6: a standing-intent draft ("tell me when X happens").
-  | "standing_intent";
+  | "standing_intent"
+  // Phase 7b D3: a module pack's handoff card (code-only; voice turns).
+  | "handoff";
+
+// --- Phase 7b D3 (ADR-027 decision 2): handoff types ---
+// The stored `intent_payload` of a `handoff` user message -- closed: the
+// pack route's name, a page it declared, a draft UUID and its own label.
+// No free text: the owner's words are never in it.
+export interface ApiHandoffPayload {
+  route: string;
+  page: string;
+  draft_id: string;
+  label: string;
+}
 
 // Bookkeeping of one connector read supplied as context for a reply
 // (Phase 5 branch 4) -- never the content itself.
@@ -575,6 +588,16 @@ export type ChatStreamEvent =
       label: string;
       ttl_hours: number;
       notices_enabled: boolean | null;
+    }
+  // Phase 7b D3: a pack route's handoff card ("Atölyede aç") -- exactly the
+  // page, the draft id and the label; rendered as a link to
+  // `${page}?draft=${draft_id}` only when both pass the client's checks.
+  | {
+      type: "draft";
+      kind: "handoff";
+      page: string;
+      draft_id: string;
+      label: string;
     };
 
 // The confirm answer of a standing-intent draft (Phase 18 D6).

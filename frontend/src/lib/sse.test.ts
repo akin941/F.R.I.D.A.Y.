@@ -257,6 +257,20 @@ describe("SSEStreamParser", () => {
     expect(events).toEqual([]);
   });
 
+  it("parses a handoff draft with exactly its three fields (Phase 7b D3)", () => {
+    const parser = new SSEStreamParser();
+    const id = "11111111-1111-4111-8111-111111111111";
+    expect(
+      parser.push(
+        frame({ type: "draft", kind: "handoff", page: "/workshop", draft_id: id, label: "Atölyede aç", text: "x" }),
+      ),
+    ).toEqual([{ type: "draft", kind: "handoff", page: "/workshop", draft_id: id, label: "Atölyede aç" }]);
+    expect(parser.push(frame({ type: "draft", kind: "handoff", page: "/workshop", draft_id: 7, label: "x" }))).toEqual(
+      [],
+    );
+    expect(parser.push(frame({ type: "draft", kind: "handoff", draft_id: id, label: "x" }))).toEqual([]);
+  });
+
   it("ignores unknown event types without crashing", () => {
     const parser = new SSEStreamParser();
     const events = parser.push(frame({ type: "heartbeat" }));

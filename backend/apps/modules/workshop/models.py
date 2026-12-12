@@ -180,6 +180,9 @@ class WorkshopCall(WorkspaceScopedModel, TimestampedModel):
     routed_by = models.ForeignKey(
         "self", null=True, blank=True, on_delete=models.SET_NULL, related_name="follow_ups"
     )
+    # Phase 7b D4: the voice draft the owner's `POST calls` named (a plain
+    # UUID, no foreign key: drafts are swept a day after they are used).
+    draft_id = models.UUIDField(null=True, blank=True)
 
     class Meta:
         indexes = [
@@ -197,3 +200,41 @@ class WorkshopCall(WorkspaceScopedModel, TimestampedModel):
 
     def __repr__(self):
         return f"<WorkshopCall {self.pk} {self.kind} {self.status}>"
+
+
+class WorkshopDraft(WorkspaceScopedModel, TimestampedModel):
+    """Phase 7b D4 (ADR-027 decision 2): what a voice turn asked the Workshop
+    for, kept for the owner to open on `/workshop` -- a proposal, never a
+    call. Created only by the `workshop.design` route's commit (after the
+    ADR-015 cap kept the route), with the id the route's handler chose. The
+    text is the transcript (untrusted: it can come from a television):
+    stored and shown as text only, sent nowhere until the owner presses
+    "Gönder", and then fenced like typed text.
+
+    Live = not expired, not used, not dismissed. These are Friday's own
+    short-lived proposals, not owner content: the minute sweep hard-deletes
+    a draft one day after it stopped being live (retention, not an ADR-009
+    owner delete; the words also stay in the conversation message)."""
+
+    class Source(models.TextChoices):
+        VOICE = "voice"
+        NODE_VOICE = "node_voice"
+
+    created_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL, on_delete=models.CASCADE, related_name="workshop_drafts"
+    )
+    text = models.TextField()
+    source = models.CharField(max_length=12, choices=Source.choices)
+    expires_at = models.DateTimeField()
+    opened_at = models.DateTimeField(null=True, blank=True)
+    used_at = models.DateTimeField(null=True, blank=True)
+    dismissed_at = models.DateTimeField(null=True, blank=True)
+
+    class Meta:
+        indexes = [
+            models.Index(fields=["workspace", "-created_at"], name="workshop_draft_ws_idx"),
+            models.Index(fields=["expires_at"], name="workshop_draft_expiry_idx"),
+        ]
+
+    def __repr__(self):
+        return f"<WorkshopDraft {self.pk}>"
