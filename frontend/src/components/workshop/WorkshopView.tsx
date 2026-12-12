@@ -120,6 +120,8 @@ function Workshop({ workspaceId, draftId }: { workspaceId: string; draftId: stri
   const [picture, setPicture] = useState<WorkshopReference | null>(null);
   // Phase 7b D12: the stage fills it with its snapshot() (the studio finish).
   const snapshotRef = useRef<StageSnapshot | null>(null);
+  // ...and says when it has (the scene mounts after the stage appears).
+  const [snapshotReady, setSnapshotReady] = useState(false);
   const [localBusy, setLocalBusy] = useState(false);
   const [renaming, setRenaming] = useState(false);
   // Phase 7b D12: the voice draft in the prompt box (from `?draft=` or the
@@ -521,6 +523,7 @@ function Workshop({ workspaceId, draftId }: { workspaceId: string; draftId: stri
                 spec={spec}
                 selected={selected}
                 snapshotRef={snapshotRef}
+                onSnapshotReady={setSnapshotReady}
               />
 
               {stl && json ? (
@@ -632,7 +635,7 @@ function Workshop({ workspaceId, draftId }: { workspaceId: string; draftId: stri
                   versionNumber={shownNumber}
                   options={status.data.finish}
                   snapshotRef={snapshotRef}
-                  stageReady={spec !== null && decoded !== null && typeof decoded === "object"}
+                  stageReady={snapshotReady && spec !== null && decoded !== null && typeof decoded === "object"}
                 />
               </CardContent>
             </Card>
@@ -683,6 +686,7 @@ function StageArea({
   spec,
   selected,
   snapshotRef,
+  onSnapshotReady,
 }: {
   hasBuild: boolean;
   unfinished: boolean;
@@ -692,6 +696,7 @@ function StageArea({
   spec: WorkshopSpec | null;
   selected: string | null;
   snapshotRef: React.RefObject<StageSnapshot | null>;
+  onSnapshotReady: (ready: boolean) => void;
 }) {
   const stage = copy.stage;
   const box = "flex aspect-[4/3] w-full items-center justify-center rounded-lg border border-dashed p-6 text-center text-sm text-muted-foreground sm:aspect-[16/10]";
@@ -725,7 +730,13 @@ function StageArea({
           {stage.skipped(decoded.skipped.length)}
         </p>
       ) : null}
-      <WorkshopStage spec={spec} mesh={decoded} selected={selected} snapshotRef={snapshotRef} />
+      <WorkshopStage
+        spec={spec}
+        mesh={decoded}
+        selected={selected}
+        snapshotRef={snapshotRef}
+        onSnapshotReady={onSnapshotReady}
+      />
     </div>
   );
 }
