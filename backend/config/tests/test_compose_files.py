@@ -254,3 +254,12 @@ def test_the_backend_env_passes_the_workshop_switch_and_caps():
         "AI_BUDGET_WORKSHOP_DAILY_USD",
     ):
         assert f'{name}: "${{{name}:-' in text, name
+    # Phase 7b (ADR-027 decision 2): the voice route's rollback switch and
+    # the draft limits, with their settings defaults.
+    for name, default in (
+        ("WORKSHOP_VOICE_ROUTE", "true"),
+        ("WORKSHOP_DRAFT_TTL_HOURS", "24"),
+        ("WORKSHOP_MAX_LIVE_DRAFTS", "20"),
+        ("ASSISTANT_PACK_ROUTE_SLOW_MS", "200"),
+    ):
+        assert f'{name}: "${{{name}:-{default}}}"' in text, name

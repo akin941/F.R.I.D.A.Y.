@@ -100,6 +100,23 @@ function parseFrame(frame: string): ChatStreamEvent | { type: "protocol_error" }
             typeof payload.notices_enabled === "boolean" ? payload.notices_enabled : null,
         };
       }
+      if (
+        payload.type === "draft" &&
+        payload.kind === "handoff" &&
+        typeof payload.page === "string" &&
+        typeof payload.draft_id === "string" &&
+        typeof payload.label === "string"
+      ) {
+        // Phase 7b D3: exactly these three fields; the card re-checks the
+        // page and the id before it renders anything.
+        return {
+          type: "draft",
+          kind: "handoff",
+          page: payload.page,
+          draft_id: payload.draft_id,
+          label: payload.label,
+        };
+      }
       // Unknown event type: ignore without crashing.
       return null;
     }

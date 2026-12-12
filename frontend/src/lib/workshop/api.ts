@@ -5,6 +5,8 @@ import type {
   WorkshopBuild,
   WorkshopBuildPage,
   WorkshopCall,
+  WorkshopDraft,
+  WorkshopDraftList,
   WorkshopMesh,
   WorkshopMode,
   WorkshopProviderClass,
@@ -107,14 +109,37 @@ export function fetchCall(callId: string): Promise<WorkshopCall> {
   return apiGetJson(`/api/workshop/calls/${id(callId)}`);
 }
 
+/** Phase 7b D4: the live voice drafts (reads only). */
+export function fetchDrafts(workspaceId?: string): Promise<WorkshopDraftList> {
+  return apiGetJson(withQuery("/api/workshop/drafts", ws(workspaceId)));
+}
+
+/** One live voice draft (the backend records the first open). */
+export function fetchDraft(draftId: string, workspaceId?: string): Promise<WorkshopDraft> {
+  return apiGetJson(withQuery(`/api/workshop/drafts/${id(draftId)}`, ws(workspaceId)));
+}
+
+/** Hide a voice draft (a confirm-class in-app write; no model call). */
+export function dismissDraft(draftId: string, workspaceId?: string): Promise<{ id: string; dismissed: boolean }> {
+  return apiPostJson(withQuery(`/api/workshop/drafts/${id(draftId)}/dismiss`, ws(workspaceId)));
+}
+
 /** `POST calls` -- the only request that spends money (brief D6). */
 export async function startCall(
-  args: { text: string; mode: WorkshopMode; build?: string | null; provider_class?: WorkshopProviderClass },
+  args: {
+    text: string;
+    mode: WorkshopMode;
+    build?: string | null;
+    provider_class?: WorkshopProviderClass;
+    /** Phase 7b D4: the voice draft the text came from (marked used). */
+    draft?: string | null;
+  },
   workspaceId?: string,
 ): Promise<WorkshopCall> {
   const body: Record<string, unknown> = { text: args.text, mode: args.mode };
   if (args.build) body.build = id(args.build);
   if (args.provider_class) body.provider_class = args.provider_class;
+  if (args.draft) body.draft = id(args.draft);
   const response = await apiPostJson<{ call: WorkshopCall }>(
     withQuery("/api/workshop/calls", ws(workspaceId)),
     body,

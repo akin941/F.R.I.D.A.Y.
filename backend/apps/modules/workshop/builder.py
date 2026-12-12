@@ -57,7 +57,7 @@ from django.utils import timezone
 from ai_core import budgets
 from ai_core.exceptions import BudgetExceeded, GatewayError, NoProviderAvailable
 from ai_core.models import AIBudget, ModelUsage, PromptTemplate
-from apps.modules.workshop import seed, services
+from apps.modules.workshop import drafts, seed, services
 from apps.modules.workshop import spec as spec_module
 from apps.modules.workshop.models import WorkshopCall
 from audit.models import AuditLog
@@ -429,10 +429,23 @@ def _route(mode, build):
 
 
 def request_call(
-    *, actor, workspace, channel, text, mode, build=None, provider_class="any", request_id=""
+    *,
+    actor,
+    workspace,
+    channel,
+    text,
+    mode,
+    build=None,
+    provider_class="any",
+    request_id="",
+    draft=None,
 ):
     """The owner's `POST calls`: checks D6 1-5 in order, then one `pending`
-    call (on a new build when there is none), dispatched after commit."""
+    call (on a new build when there is none), dispatched after commit.
+    Phase 7b D4: `draft` (a UUID) names the voice draft the text came from;
+    it must be the workspace's and live, is marked used in the same
+    transaction and recorded on the call (else `invalid`, nothing created).
+    The call's text is what the owner submitted, whatever the draft said."""
     _deny_unattended()
     _require_owner(actor, workspace, channel)
     try:
@@ -443,6 +456,8 @@ def request_call(
         _check_build_caps(target, kind)
         _check_daily_caps(workspace)
         with transaction.atomic():
+            if draft is not None and not drafts.claim_for_call(workspace=workspace, draft_id=draft):
+                raise services.WorkshopError("The voice draft is not live.", reason="draft")
             if target is None:
                 target = services.create_build(
                     actor=actor, workspace=workspace, channel=channel, provider_class=provider_class
@@ -457,6 +472,7 @@ def request_call(
                         request_id=str(request_id or "")[:64],
                         instruction=instruction,
                         base_version=base,
+                        draft_id=draft,
                     )
             except IntegrityError as exc:
                 if services.is_in_flight_violation(exc):

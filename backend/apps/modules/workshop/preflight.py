@@ -99,7 +99,19 @@ def _pack_row():
         f"installed; caps: build {settings.WORKSHOP_BUILD_CAP_USD} USD, "
         f"day {settings.WORKSHOP_DAILY_CAP_USD} USD, {settings.WORKSHOP_CALLS_PER_DAY} calls/day"
     )
-    return CheckResult(CHECK_NAME, status, "; ".join([detail, *notes]))
+    return CheckResult(CHECK_NAME, status, "; ".join([detail, *notes, _voice_route_note()]))
+
+
+def _voice_route_note():
+    """Phase 7b D15: the voice route is registered iff WORKSHOP_VOICE_ROUTE
+    (detail only, never a status)."""
+    from apps.modules.workshop.voice_route import ROUTE_NAME
+    from assistant.extensions import get_wake_route
+
+    registered = get_wake_route(ROUTE_NAME) is not None
+    if settings.WORKSHOP_VOICE_ROUTE:
+        return "voice route: on" if registered else "voice route: NOT registered"
+    return "voice route: off" if not registered else "voice route: registered while off"
 
 
 # --- branch 2a: prompts, the budget row, the gateway's candidates ------------------

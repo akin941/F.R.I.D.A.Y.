@@ -1017,6 +1017,27 @@ def _workshop_bounds():
 
 _workshop_bounds()
 
+# --- Phase 7b branch 1: pack wake routes and Workshop voice drafts ---
+# (ADR-027 decision 2.) The kernel logs (route name and milliseconds only) a
+# module-pack wake-route handler slower than ASSISTANT_PACK_ROUTE_SLOW_MS; a
+# log threshold only, a handler is never interrupted. WORKSHOP_VOICE_ROUTE
+# registers the pack's `workshop.design` route (only while the pack is
+# installed); a voice draft lives WORKSHOP_DRAFT_TTL_HOURS and at most
+# WORKSHOP_MAX_LIVE_DRAFTS are live per workspace. Read whether or not the
+# pack is installed; no secret, no URL.
+ASSISTANT_PACK_ROUTE_SLOW_MS = env.int("ASSISTANT_PACK_ROUTE_SLOW_MS", default=200)
+WORKSHOP_VOICE_ROUTE = env.bool("WORKSHOP_VOICE_ROUTE", default=True)
+WORKSHOP_DRAFT_TTL_HOURS = env.int("WORKSHOP_DRAFT_TTL_HOURS", default=24)
+WORKSHOP_MAX_LIVE_DRAFTS = env.int("WORKSHOP_MAX_LIVE_DRAFTS", default=20)
+for _name, _value, _low, _high in (
+    ("ASSISTANT_PACK_ROUTE_SLOW_MS", ASSISTANT_PACK_ROUTE_SLOW_MS, 10, 5000),
+    ("WORKSHOP_DRAFT_TTL_HOURS", WORKSHOP_DRAFT_TTL_HOURS, 1, 168),
+    ("WORKSHOP_MAX_LIVE_DRAFTS", WORKSHOP_MAX_LIVE_DRAFTS, 1, 100),
+):
+    if not _low <= _value <= _high:
+        raise ImproperlyConfigured(f"{_name} must be between {_low} and {_high}.")
+del _name, _value, _low, _high
+
 # --- Pre-send compression stage (Phase 8B branch 6, brief D11) ---
 # `ai_core/compression.py`: shortens long prior assistant replies through
 # the `compressor` sidecar (Headroom, deploy/compressor/, internal network,

@@ -1018,6 +1018,11 @@ export const tr = {
       created: "Haber isteği kaydedildi",
       openJourney: "Yolculukta gör",
     },
+    // Phase 7b D3: a module pack's handoff card (the label is the route's).
+    handoff: {
+      title: "Hazırlanan taslak",
+      hint: "Hiçbir şey gönderilmedi; sayfada kontrol edip kendin gönderirsin.",
+    },
     toolDraft: {
       title: "Bu bir araç isteği gibi görünüyor",
       needsApproval: "Çalışmadan önce Onaylar sayfasından vereceğin açık onay gerekiyor.",
@@ -1253,6 +1258,18 @@ export const tr = {
       costNote: "Her gönderim ücretli bir model çağrısıdır; maliyeti makbuzda görünür.",
       failed: "İstek gönderilemedi.",
       inFlight: "Bir istek sürüyor; bitince yenisini gönderebilirsin.",
+    },
+    // Phase 7b D4/D12: voice drafts (prefill only; never sent on load).
+    drafts: {
+      heading: "Sesli taslaklar",
+      prefilled: "Sesli taslak — göndermeden önce kontrol et",
+      notFound: "Taslak bulunamadı",
+      gone: "Sesli taslağın süresi doldu; metin kutuda, taslak olmadan gönderebilirsin.",
+      open: "Aç",
+      dismiss: "Kapat",
+      dismissFailed: "Taslak kapatılamadı.",
+      loadFailed: "Sesli taslaklar yüklenemedi.",
+      sources: { voice: "Sesli sohbet", node_voice: "Cihaz" } as Record<string, string>,
     },
     call: {
       kinds: { classify: "Sınıflandırma", build: "Yapım", change: "Değişiklik" } as Record<string, string>,

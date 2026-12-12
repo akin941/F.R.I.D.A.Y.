@@ -191,6 +191,7 @@ function install() {
 function baseRoutes(): Record<string, Route> {
   return {
     "GET /api/workshop/status": () => status(),
+    "GET /api/workshop/drafts": () => ({ drafts: [] }),
     "GET /api/workshop/builds": () => ({ builds: [build()], page: 1, has_next: false }),
     [`GET /api/workshop/builds/${BUILD}`]: () => build(),
     [`GET /api/workshop/builds/${BUILD}/versions`]: () => ({
@@ -380,5 +381,123 @@ describe("callOutcomeMessage", () => {
     for (const reason of ["parse", "too_large", "schema", "range", "id", "parent", "cycle", "depth", "label", "profile", "triangles", "patch"]) {
       expect(tr.workshop.reasons[reason], reason).toBeTruthy();
     }
+  });
+});
+
+// Phase 7b D4/D12: voice drafts -- `?draft=` fills the prompt box and
+// nothing is sent until the owner presses "Gönder".
+describe("WorkshopView voice drafts", () => {
+  const DRAFT = "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee";
+  const DRAFT2 = "ffffffff-ffff-4fff-8fff-ffffffffffff";
+
+  function draftRow(text: string, id = DRAFT) {
+    return { id, text, source: "voice", created_at: "2026-12-12T10:00:00Z", expires_at: "2026-12-13T10:00:00Z", opened_at: null };
+  }
+
+  const anyPost = () => fetchMock.mock.calls.filter(([, init]) => ((init as RequestInit | undefined)?.method ?? "GET") !== "GET");
+
+  it("fills the box from ?draft=, focuses it, says it is a voice draft and sends nothing", async () => {
+    routes["GET /api/workshop/builds"] = () => ({ builds: [], page: 1, has_next: false });
+    routes[`GET /api/workshop/drafts/${DRAFT}`] = () => draftRow("bana bir saat mekanizması tasarla");
+    renderWithClient(<WorkshopView draftId={DRAFT} />);
+    const box = await screen.findByLabelText(tr.workshop.prompt.label);
+    await waitFor(() => expect(box).toHaveValue("bana bir saat mekanizması tasarla"));
+    expect(box).toHaveFocus();
+    expect(screen.getByTestId("workshop-draft-notice")).toHaveTextContent(tr.workshop.drafts.prefilled);
+    expect(screen.getByRole("radio", { name: tr.workshop.prompt.modes.new })).toBeChecked();
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(posts("/api/workshop/calls")).toHaveLength(0);
+    expect(anyPost()).toHaveLength(0);
+  });
+
+  it("keeps a hostile draft text as the textarea's literal value", async () => {
+    const hostile = "<img src=x onerror=alert(1)> {{7*7}} ${7*7}";
+    routes[`GET /api/workshop/drafts/${DRAFT}`] = () => draftRow(hostile);
+    renderWithClient(<WorkshopView draftId={DRAFT} />);
+    const box = await screen.findByLabelText(tr.workshop.prompt.label);
+    await waitFor(() => expect(box).toHaveValue(hostile));
+    expect(document.querySelector("img")).toBeNull();
+    expect(screen.queryByText("49")).not.toBeInTheDocument();
+    expect(anyPost()).toHaveLength(0);
+  });
+
+  it("says the draft was not found and leaves the box empty", async () => {
+    routes[`GET /api/workshop/drafts/${DRAFT}`] = () => json({ detail: "Not found." }, 404);
+    renderWithClient(<WorkshopView draftId={DRAFT} />);
+    expect(await screen.findByTestId("workshop-draft-missing")).toHaveTextContent(tr.workshop.drafts.notFound);
+    expect(screen.getByLabelText(tr.workshop.prompt.label)).toHaveValue("");
+    expect(anyPost()).toHaveLength(0);
+  });
+
+  it("ignores a malformed draft id", async () => {
+    renderWithClient(<WorkshopView draftId="../calls" />);
+    await screen.findByLabelText(tr.workshop.prompt.label);
+    expect(fetchMock.mock.calls.some(([url]) => String(url).includes("/drafts/"))).toBe(false);
+  });
+
+  it("sends only on the owner's click, naming the draft, with the text in the box", async () => {
+    routes["GET /api/workshop/builds"] = () => ({ builds: [], page: 1, has_next: false });
+    routes[`GET /api/workshop/drafts/${DRAFT}`] = () => draftRow("bana bir saat tasarla");
+    routes["POST /api/workshop/calls"] = () => json({ call: callRow() }, 202);
+    routes[`GET /api/workshop/calls/${CALL}`] = () => callRow({ status: "succeeded", result_version: 2 });
+    const user = userEvent.setup();
+    renderWithClient(<WorkshopView draftId={DRAFT} />);
+    const box = await screen.findByLabelText(tr.workshop.prompt.label);
+    await waitFor(() => expect(box).toHaveValue("bana bir saat tasarla"));
+    await user.type(box, " iki dişli");
+    expect(posts("/api/workshop/calls")).toHaveLength(0);
+    await user.click(screen.getByRole("button", { name: tr.workshop.prompt.send }));
+    await waitFor(() => expect(posts("/api/workshop/calls")).toHaveLength(1));
+    const [, init] = posts("/api/workshop/calls")[0]!;
+    expect(JSON.parse(String((init as RequestInit).body))).toEqual({
+      text: "bana bir saat tasarla iki dişli",
+      mode: "new",
+      provider_class: "any",
+      draft: DRAFT,
+    });
+  });
+
+  it("drops a draft that stopped being live, keeps the text and resends without it", async () => {
+    routes["GET /api/workshop/builds"] = () => ({ builds: [], page: 1, has_next: false });
+    routes[`GET /api/workshop/drafts/${DRAFT}`] = () => draftRow("bana bir saat tasarla");
+    let calls = 0;
+    routes["POST /api/workshop/calls"] = () => {
+      calls += 1;
+      return calls === 1
+        ? json({ detail: "The voice draft is not live.", code: "invalid", reason: "draft" }, 400)
+        : json({ call: callRow() }, 202);
+    };
+    routes[`GET /api/workshop/calls/${CALL}`] = () => callRow({ status: "succeeded", result_version: 2 });
+    const user = userEvent.setup();
+    renderWithClient(<WorkshopView draftId={DRAFT} />);
+    const box = await screen.findByLabelText(tr.workshop.prompt.label);
+    await waitFor(() => expect(box).toHaveValue("bana bir saat tasarla"));
+    await user.click(screen.getByRole("button", { name: tr.workshop.prompt.send }));
+    expect(await screen.findByTestId("workshop-draft-gone")).toHaveTextContent(tr.workshop.drafts.gone);
+    expect(box).toHaveValue("bana bir saat tasarla");
+    await user.click(screen.getByRole("button", { name: tr.workshop.prompt.send }));
+    await waitFor(() => expect(posts("/api/workshop/calls")).toHaveLength(2));
+    const bodies = posts("/api/workshop/calls").map(([, init]) => JSON.parse(String((init as RequestInit).body)));
+    expect(bodies[0]).toMatchObject({ draft: DRAFT });
+    expect(bodies[1]).not.toHaveProperty("draft");
+    expect(bodies[1]).toMatchObject({ text: "bana bir saat tasarla", mode: "new" });
+  });
+
+  it("lists live drafts; opening one fills the box, dismissing one posts dismiss only", async () => {
+    routes["GET /api/workshop/drafts"] = () => ({
+      drafts: [draftRow("atölyede bir kutu yap"), draftRow("bir vinç tasarla", DRAFT2)],
+    });
+    routes[`GET /api/workshop/drafts/${DRAFT}`] = () => draftRow("atölyede bir kutu yap");
+    routes[`POST /api/workshop/drafts/${DRAFT2}/dismiss`] = () => ({ id: DRAFT2, dismissed: true });
+    const user = userEvent.setup();
+    renderWithClient(<WorkshopView />);
+    const strip = await screen.findByTestId("workshop-drafts");
+    const first = within(strip).getByTestId(`workshop-draft-${DRAFT}`);
+    await user.click(within(first).getByRole("button", { name: tr.workshop.drafts.open }));
+    await waitFor(() => expect(screen.getByLabelText(tr.workshop.prompt.label)).toHaveValue("atölyede bir kutu yap"));
+    const second = within(strip).getByTestId(`workshop-draft-${DRAFT2}`);
+    await user.click(within(second).getByRole("button", { name: tr.workshop.drafts.dismiss }));
+    await waitFor(() => expect(posts(`/api/workshop/drafts/${DRAFT2}/dismiss`)).toHaveLength(1));
+    expect(posts("/api/workshop/calls")).toHaveLength(0);
   });
 });

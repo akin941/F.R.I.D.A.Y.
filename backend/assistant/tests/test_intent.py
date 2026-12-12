@@ -26,8 +26,9 @@ class TestParseIntent:
         from assistant.intent import _ALLOWED_INTENTS, CODE_ONLY_INTENTS
         from assistant.models import Message
 
-        assert CODE_ONLY_INTENTS == {"home_direct"}
-        assert _ALLOWED_INTENTS == set(Message.Intent.values) - {"home_direct"}
+        # Phase 7b D3: `handoff` is code-only too (a pack route's result).
+        assert CODE_ONLY_INTENTS == {"home_direct", "handoff"}
+        assert _ALLOWED_INTENTS == set(Message.Intent.values) - {"home_direct", "handoff"}
 
     def test_malformed_json_raises(self):
         with pytest.raises(IntentParseError):

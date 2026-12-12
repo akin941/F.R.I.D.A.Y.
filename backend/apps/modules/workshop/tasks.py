@@ -7,7 +7,7 @@ composition root's beat entries use (`config/celery.py`)."""
 from celery import shared_task
 from django.conf import settings
 
-from apps.modules.workshop import builder, services
+from apps.modules.workshop import builder, drafts, services
 
 # D6: a paid call is never redelivered (`acks_late=False`: a worker crash
 # loses the message and the sweep marks the call lost) and its soft time
@@ -33,9 +33,11 @@ def run_call(call_id):
 @shared_task(name="workshop.tasks.sweep_calls")
 def sweep_calls():
     """Beat (every minute): lost calls fail `workshop_call_lost` and are
-    never re-run; a lost dispatch is re-published once."""
+    never re-run; a lost dispatch is re-published once. Phase 7b D4: voice
+    drafts that stopped being live a day ago are deleted (retention)."""
     redispatched, lost = builder.sweep_calls()
-    return {"redispatched": redispatched, "lost": lost}
+    swept = drafts.sweep_drafts()
+    return {"redispatched": redispatched, "lost": lost, "drafts_deleted": swept}
 
 
 @shared_task(name="workshop.tasks.retention")

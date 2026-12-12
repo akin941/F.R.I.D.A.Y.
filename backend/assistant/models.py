@@ -132,6 +132,12 @@ class Message(WorkspaceScopedModel, TimestampedModel):
         # `intents.draft` call and a draft card the owner confirms on the
         # web (confirm-class, no effect until confirmed, notice only after).
         STANDING_INTENT = "standing_intent"
+        # Phase 7b D3 (ADR-027 decision 2): a module pack's wake route
+        # prepared something for the owner to open on a page ("Atölyede
+        # aç"). Code-only (`assistant.intent.CODE_ONLY_INTENTS`): only a
+        # registered pack route builds it, with a closed payload
+        # (`assistant.services.validate_handoff_payload`).
+        HANDOFF = "handoff"
 
     Channel = MessageChannel
 

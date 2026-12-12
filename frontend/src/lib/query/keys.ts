@@ -63,6 +63,8 @@ export const queryKeys = {
     [workspaceId, "workshop", "builds", buildId, "receipt"] as const,
   workshopCall: (workspaceId: string, callId: string) =>
     [workspaceId, "workshop", "calls", callId] as const,
+  // Phase 7b D4: the live voice drafts strip.
+  workshopDrafts: (workspaceId: string) => [workspaceId, "workshop", "drafts"] as const,
   conversations: (workspaceId: string) => [workspaceId, "conversations"] as const,
   messages: (workspaceId: string, conversationId: string) =>
     [workspaceId, "conversations", conversationId, "messages"] as const,

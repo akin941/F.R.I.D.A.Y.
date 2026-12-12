@@ -3,6 +3,7 @@ single door for LLM traffic; this module never talks to a provider SDK)."""
 
 import json
 import re
+import unicodedata
 import uuid
 from dataclasses import dataclass, field
 from datetime import date
@@ -1019,6 +1020,9 @@ INTENT_EFFECTS = {
     # owner-flagged entity -- the single, closed exception to "a voice turn
     # reads and proposes only". Code-only (D10a): never a router result.
     Message.Intent.HOME_DIRECT: EFFECT_DIRECT_HOME,
+    # Phase 7b D3 (ADR-027 decision 2): a pack route prepared a draft the
+    # owner opens on a page and sends there by click. Code-only.
+    Message.Intent.HANDOFF: EFFECT_PROPOSAL,
 }
 # ADR-015 decision 1 with ADR-018's one exception: `direct_home` is admitted
 # for a voice turn only as a `ha_call_service` classification (the cap
@@ -1055,6 +1059,64 @@ def apply_voice_capability_cap(classification, *, input_mode):
         if tool_name != HOME_DIRECT_TOOL:
             return dict(_CHAT_RESULT)
     return classification
+
+
+# --- Phase 7b D3 (ADR-027 decision 2): the `handoff` payload ---
+
+# A shell page a pack route may hand off to, and a Friday-authored label.
+# The same patterns are checked when a pack registers its route
+# (`assistant.extensions.register_wake_route`) and on every result.
+HANDOFF_PAGE = re.compile(r"^/[a-z][a-z0-9-]{0,31}$")
+HANDOFF_LABEL_MAX_CHARS = 40
+HANDOFF_KEYS = frozenset({"route", "page", "draft_id", "label"})
+
+
+def handoff_label_ok(label):
+    """1..40 characters, none of them a control or format character."""
+    return (
+        isinstance(label, str)
+        and 1 <= len(label) <= HANDOFF_LABEL_MAX_CHARS
+        and label == label.strip()
+        and not any(unicodedata.category(char) in ("Cc", "Cf", "Cs") for char in label)
+    )
+
+
+def _canonical_uuid(value):
+    if not isinstance(value, str):
+        return False
+    try:
+        return str(uuid.UUID(value)) == value
+    except ValueError:
+        return False
+
+
+def validate_handoff_payload(payload, *, route):
+    """True only for the closed `handoff` payload of a registered pack route:
+    exactly `{route, page, draft_id, label}`, `page` one of that route's
+    `handoff_pages`, `label` one of its `handoff_labels`, `draft_id` a
+    canonical UUID string. `route` is the route object (`_finish`, or
+    `assistant.extensions.registered_handoff_ok` for the chat view, which
+    looks it up in the pack registry -- this module never imports the
+    registry). No free text ever passes: the owner's words never travel in
+    the payload."""
+    if not isinstance(payload, dict) or set(payload) != HANDOFF_KEYS:
+        return False
+    name = payload.get("route")
+    if route is None or name != route.name:
+        return False
+    pages = tuple(getattr(route, "handoff_pages", ()) or ())
+    labels = tuple(getattr(route, "handoff_labels", ()) or ())
+    page = payload.get("page")
+    label = payload.get("label")
+    return (
+        isinstance(page, str)
+        and HANDOFF_PAGE.match(page) is not None
+        and page in pages
+        and isinstance(label, str)
+        and label in labels
+        and handoff_label_ok(label)
+        and _canonical_uuid(payload.get("draft_id"))
+    )
 
 
 # --- Phase 13b D10/D10a: the direct home-media turn (ADR-018) ---

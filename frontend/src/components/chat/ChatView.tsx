@@ -14,6 +14,7 @@ import { MessageList } from "@/components/chat/MessageList";
 import { Composer } from "@/components/chat/Composer";
 import {
   dismissDraft,
+  handoffFromMessage,
   intentDraftFromMessage,
   type IntentDraft,
   loadDismissedDrafts,
@@ -26,6 +27,7 @@ import { mapErrorType } from "@/components/chat/errors";
 import { isTurnSettled, mergeTurn, type LiveTurn } from "@/components/chat/reconcile";
 import { TaskDraftCard } from "@/components/chat/TaskDraftCard";
 import { IntentDraftCard } from "@/components/chat/IntentDraftCard";
+import { HandoffCard, type Handoff, validHandoff } from "@/components/chat/HandoffCard";
 import { ToolRequestCard, ToolRequestNotice } from "@/components/chat/ToolRequestCard";
 import type { ChatMessageView } from "@/components/chat/types";
 import { localDateString } from "@/components/tasks/TodayView";
@@ -92,6 +94,8 @@ function ChatWorkspace({ workspaceId }: { workspaceId: string }) {
   // Phase 18 D6: a standing-intent draft from this tab's stream.
   const [liveIntentDraft, setLiveIntentDraft] = useState<IntentDraft | null>(null);
   const [confirmedIntents, setConfirmedIntents] = useState<Record<string, string>>({});
+  // Phase 7b D3: a pack route's handoff card from this tab's stream.
+  const [liveHandoff, setLiveHandoff] = useState<Handoff | null>(null);
   const [liveToolDrafts, setLiveToolDrafts] = useState<Record<string, LiveToolDraft>>({});
   const [confirmedDrafts, setConfirmedDrafts] = useState<Record<string, string>>({});
   const [dismissed, setDismissed] = useState<ReadonlySet<string>>(loadDismissedDrafts);
@@ -132,6 +136,7 @@ function ChatWorkspace({ workspaceId }: { workspaceId: string }) {
     turnIdRef.current = null;
     setLiveTaskDraft(null);
     setLiveIntentDraft(null);
+    setLiveHandoff(null);
     setLiveToolDrafts({});
     setBannerError(null);
     setDisconnected(false);
@@ -210,6 +215,7 @@ function ChatWorkspace({ workspaceId }: { workspaceId: string }) {
     // drafts keep rendering from the history.
     setLiveIntentDraft(null);
     setLiveTaskDraft(null);
+    setLiveHandoff(null);
     turnIdRef.current = turnId;
     setTurn({
       id: turnId,
@@ -297,6 +303,10 @@ function ChatWorkspace({ workspaceId }: { workspaceId: string }) {
               ttlHours: event.ttl_hours,
               noticesEnabled: event.notices_enabled,
             });
+          } else if (event.type === "draft" && event.kind === "handoff") {
+            setLiveHandoff(
+              validHandoff({ page: event.page, draftId: event.draft_id, label: event.label }),
+            );
           } else if (event.type === "draft" && event.kind === "tool") {
             const draft: ToolRequestDraft = {
               sourceMessageId: event.source_message_id,
@@ -433,8 +443,19 @@ function ChatWorkspace({ workspaceId }: { workspaceId: string }) {
   // reply (or after the message itself if no reply exists yet).
   const extrasAfter = new Map<string, React.ReactNode>();
   const extraKeys: string[] = [];
+  const persistedHandoffs = new Set<string>();
   visible.forEach((message, index) => {
     if (dismissed.has(message.id)) return;
+    const handoff = handoffFromMessage(message);
+    if (handoff) {
+      // Phase 7b D3: the link card, rebuilt from the stored payload.
+      const next = visible[index + 1];
+      const anchor = next && next.role === "assistant" ? next.id : message.id;
+      persistedHandoffs.add(handoff.draftId);
+      extrasAfter.set(anchor, <HandoffCard key={`handoff-${handoff.draftId}`} handoff={handoff} />);
+      extraKeys.push(`${message.id}:handoff`);
+      return;
+    }
     const taskDraft = taskDraftFromMessage(message);
     const toolDraft = taskDraft ? null : toolDraftFromMessage(message);
     const intentDraft = taskDraft || toolDraft ? null : intentDraftFromMessage(message);
@@ -484,6 +505,10 @@ function ChatWorkspace({ workspaceId }: { workspaceId: string }) {
       ),
     );
     extraKeys.push(`live-intent:${liveIntentDraft.sourceMessageId}`);
+  }
+  if (liveHandoff && !persistedHandoffs.has(liveHandoff.draftId)) {
+    footer.push(<HandoffCard key={`live-handoff-${liveHandoff.draftId}`} handoff={liveHandoff} />);
+    extraKeys.push(`live-handoff:${liveHandoff.draftId}`);
   }
   for (const [messageId, live] of Object.entries(liveToolDrafts)) {
     if (persistedIds.has(messageId) || dismissed.has(messageId)) continue;

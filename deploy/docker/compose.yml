@@ -126,6 +126,12 @@ services:
       WORKSHOP_CALLS_PER_DAY: "${WORKSHOP_CALLS_PER_DAY:-60}"
       AI_BUDGET_WORKSHOP_MONTHLY_USD: "${AI_BUDGET_WORKSHOP_MONTHLY_USD:-15}"
       AI_BUDGET_WORKSHOP_DAILY_USD: "${AI_BUDGET_WORKSHOP_DAILY_USD:-3}"
+      # Phase 7b (ADR-027 decision 2): the voice route's switch -- the
+      # rollback is WORKSHOP_VOICE_ROUTE=false -- and the draft limits.
+      WORKSHOP_VOICE_ROUTE: "${WORKSHOP_VOICE_ROUTE:-true}"
+      WORKSHOP_DRAFT_TTL_HOURS: "${WORKSHOP_DRAFT_TTL_HOURS:-24}"
+      WORKSHOP_MAX_LIVE_DRAFTS: "${WORKSHOP_MAX_LIVE_DRAFTS:-20}"
+      ASSISTANT_PACK_ROUTE_SLOW_MS: "${ASSISTANT_PACK_ROUTE_SLOW_MS:-200}"
       # Obsidian vault export (MVP 5 §3): the STRING value is shared by both
       # containers (web validates it, tier 1, with zero filesystem access at
       # request time) but only `worker` actually has anything bind-mounted

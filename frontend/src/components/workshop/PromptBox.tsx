@@ -1,6 +1,6 @@
 "use client";
 
-import { useId, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import { Send } from "lucide-react";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
@@ -17,6 +17,11 @@ const MODES: WorkshopMode[] = ["auto", "new", "change"];
  * model call. Send is disabled while a call is in flight; "Bu yapıyı
  * değiştir" needs an open build with a version; "Yalnızca yerel model" is
  * the open build's own setting (or the next new build's).
+ *
+ * Phase 7b D12 (prefill): `prefill` puts a voice draft's text in the box
+ * (the textarea's controlled value -- plain text, never markup), sets the
+ * mode to "Yeni yapı" and focuses the box, once per `prefill.key`. It never
+ * submits: only the owner's own click on "Gönder" does.
  */
 export function PromptBox({
   maxChars,
@@ -26,6 +31,7 @@ export function PromptBox({
   localBusy,
   onLocalChange,
   onSend,
+  prefill = null,
 }: {
   maxChars: number;
   canChange: boolean;
@@ -34,9 +40,24 @@ export function PromptBox({
   localBusy?: boolean;
   onLocalChange: (local: boolean) => void;
   onSend: (args: { text: string; mode: WorkshopMode }) => Promise<void>;
+  prefill?: { key: string; text: string; notice: string } | null;
 }) {
   const [text, setText] = useState("");
   const [mode, setMode] = useState<WorkshopMode>("auto");
+  const [prefillKey, setPrefillKey] = useState<string | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
+  const textRef = useRef<HTMLTextAreaElement>(null);
+  // Adjust state while rendering when a new draft arrives (no effect, no
+  // submit): the draft's text becomes the box's value.
+  if (prefill && prefill.key !== prefillKey) {
+    setPrefillKey(prefill.key);
+    setText(prefill.text);
+    setMode("new");
+    setNotice(prefill.notice);
+  }
+  useEffect(() => {
+    if (prefillKey !== null) textRef.current?.focus();
+  }, [prefillKey]);
   const [sending, setSending] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const textId = useId();
@@ -62,6 +83,7 @@ export function PromptBox({
           try {
             await onSend({ text, mode: effectiveMode });
             setText("");
+            setNotice(null);
           } catch (err) {
             setError(errorMessage(err, copy.failed));
           } finally {
@@ -73,7 +95,13 @@ export function PromptBox({
           <label htmlFor={textId} className="text-sm font-medium">
             {copy.label}
           </label>
+          {notice ? (
+            <p className="text-xs font-medium text-warning" data-testid="workshop-draft-notice">
+              {notice}
+            </p>
+          ) : null}
           <Textarea
+            ref={textRef}
             id={textId}
             value={text}
             rows={3}
