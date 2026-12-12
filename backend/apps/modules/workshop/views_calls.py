@@ -45,6 +45,7 @@ def call_payload(call):
         "result_version": call.result_version.number if call.result_version_id else None,
         "routed_by": str(call.routed_by_id) if call.routed_by_id else None,
         "follow_up": str(follow_up) if follow_up else None,
+        "draft": str(call.draft_id) if call.draft_id else None,
         "created_at": call.created_at.isoformat(),
         "started_at": call.started_at.isoformat() if call.started_at else None,
         "finished_at": call.finished_at.isoformat() if call.finished_at else None,
@@ -60,10 +61,14 @@ class CallRequestSerializer(serializers.Serializer):
     provider_class = serializers.ChoiceField(
         choices=ProviderClass.values, required=False, default=ProviderClass.ANY
     )
+    # Phase 7b D4: the live voice draft the text came from (marked used).
+    draft = serializers.UUIDField(required=False, allow_null=True)
 
 
 class CallListView(APIView):
-    """`POST calls`: `{text, mode: auto|new|change, build?}` -> 202 `{call}`."""
+    """`POST calls`: `{text, mode: auto|new|change, build?, provider_class?,
+    draft?}` -> 202 `{call}`. A `draft` that is not the workspace's live
+    draft is `invalid` (400); nothing is created."""
 
     permission_classes = _PERMISSIONS
 
@@ -93,6 +98,7 @@ class CallListView(APIView):
                 build=build,
                 provider_class=data["provider_class"],
                 request_id=get_request_id() or "",
+                draft=data.get("draft"),
             )
         except services.WorkshopError as exc:
             return _error(exc)

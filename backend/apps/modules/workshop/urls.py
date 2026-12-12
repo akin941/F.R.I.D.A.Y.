@@ -73,3 +73,20 @@ urlpatterns += [
         name="workshop-version-export-json",
     ),
 ]
+
+# Phase 7b branch 1: the voice drafts (views_drafts.py).
+from apps.modules.workshop.views_drafts import (  # noqa: E402
+    DraftDetailView,
+    DraftDismissView,
+    DraftListView,
+)
+
+urlpatterns += [
+    path("drafts", DraftListView.as_view(), name="workshop-draft-list"),
+    path("drafts/<uuid:draft_id>", DraftDetailView.as_view(), name="workshop-draft-detail"),
+    path(
+        "drafts/<uuid:draft_id>/dismiss",
+        DraftDismissView.as_view(),
+        name="workshop-draft-dismiss",
+    ),
+]

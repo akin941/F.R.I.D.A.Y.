@@ -9,7 +9,9 @@ class WorkshopConfig(AppConfig):
 
     `ready()` registers the pack's preflight row with the kernel's
     registration point (`ops.extensions`): the kernel never looks the pack
-    up."""
+    up. Phase 7b D4: it also registers the `workshop.design` voice route with
+    `assistant.extensions` while WORKSHOP_VOICE_ROUTE is true (with the pack
+    off, `ready()` never runs and the route does not exist)."""
 
     default_auto_field = "django.db.models.BigAutoField"
     name = "apps.modules.workshop"
@@ -18,5 +20,7 @@ class WorkshopConfig(AppConfig):
 
     def ready(self):
         from apps.modules.workshop.preflight import register
+        from apps.modules.workshop.voice_route import sync_registration
 
         register()
+        sync_registration()
