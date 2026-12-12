@@ -182,6 +182,20 @@ MODULE_PACK_ERROR_CODES = frozenset(
         "workshop_stale_base",
         "workshop_version_limit",
         "workshop_busy",
+        # Phase 7 branch 2a (Workshop builder): the router, the caps (spent
+        # build, this call's worst case over the build's remaining cap, the
+        # day, any other budget), the instruction length, the unattended
+        # denial, the provider outcomes, a lost worker.
+        "workshop_classify_failed",
+        "workshop_build_cap",
+        "workshop_call_over_cap",
+        "workshop_daily_cap",
+        "workshop_budget_exceeded",
+        "workshop_prompt_too_long",
+        "workshop_unattended_denied",
+        "workshop_provider_unavailable",
+        "workshop_provider_error",
+        "workshop_call_lost",
     }
 )
 

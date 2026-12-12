@@ -445,6 +445,46 @@ export const ERROR_MESSAGES = {
     message: "Atölyede zaten süren bir istek var; bitmesini bekle.",
     specific: true,
   },
+  workshop_classify_failed: {
+    message: "İsteğin yeni bir yapı mı yoksa bir değişiklik mi olduğu anlaşılamadı; birini seç.",
+    specific: true,
+  },
+  workshop_build_cap: {
+    message: "Bu yapı harcama sınırına ulaştı; yeni bir yapıyla devam et.",
+    specific: true,
+  },
+  workshop_call_over_cap: {
+    message: "Bu isteğin en kötü durum maliyeti yapının kalan sınırına sığmıyor.",
+    specific: true,
+  },
+  workshop_daily_cap: {
+    message: "Atölyenin bugünkü harcama ya da istek sınırı doldu; yarın tekrar dene.",
+    specific: true,
+  },
+  workshop_budget_exceeded: {
+    message: "Atölyeyi kapsayan bir yapay zekâ bütçesi doldu.",
+    specific: true,
+  },
+  workshop_prompt_too_long: {
+    message: "İstek metni çok uzun; kısaltıp yeniden gönder.",
+    specific: true,
+  },
+  workshop_unattended_denied: {
+    message: "Atölye istekleri yalnızca senin tıklamanla başlar, gözetimsiz çalışmaz.",
+    specific: true,
+  },
+  workshop_provider_unavailable: {
+    message: "Şu anda bu isteği karşılayabilecek bir model yok.",
+    specific: true,
+  },
+  workshop_provider_error: {
+    message: "Model sağlayıcısı hata verdi; tekrar dene.",
+    specific: true,
+  },
+  workshop_call_lost: {
+    message: "İstek yarıda kaldı ve yeniden çalıştırılmayacak; gerekirse yeniden gönder.",
+    specific: true,
+  },
 } as const satisfies Record<string, { message: string; specific: boolean }>;
 
 export type ErrorCode = keyof typeof ERROR_MESSAGES;

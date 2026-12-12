@@ -339,6 +339,12 @@ _MODULE_PACK_BEAT_SCHEDULES = {
             "task": "workshop.tasks.retention",
             "schedule": crontab(minute=45, hour=4),
         },
+        # Phase 7 D6: a `running` call past WORKSHOP_CALL_TIMEOUT_S is
+        # marked lost and never re-run; a lost dispatch is re-published once.
+        "workshop-sweep-calls": {
+            "task": "workshop.tasks.sweep_calls",
+            "schedule": 60.0,
+        },
     },
 }
 

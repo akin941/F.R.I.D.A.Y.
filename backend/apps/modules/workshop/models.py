@@ -174,6 +174,12 @@ class WorkshopCall(WorkspaceScopedModel, TimestampedModel):
     )
     started_at = models.DateTimeField(null=True, blank=True)
     finished_at = models.DateTimeField(null=True, blank=True)
+    # Branch 2a: the `classify` call an `auto` request's build/change call
+    # follows (null otherwise), so the client polling the classify call
+    # finds the call it led to.
+    routed_by = models.ForeignKey(
+        "self", null=True, blank=True, on_delete=models.SET_NULL, related_name="follow_ups"
+    )
 
     class Meta:
         indexes = [
