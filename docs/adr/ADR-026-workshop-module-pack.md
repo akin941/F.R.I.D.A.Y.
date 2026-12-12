@@ -4,7 +4,11 @@
 Proposed 2026-12-12 — written with the Phase 7 brief
 (`docs/prompts/phase-7-workshop/brief.md`) and committed with it on
 `docs/p7-brief`. Each implementing branch adds an "As landed" note to the
-decision it implements. Becomes Accepted on the owner's review after the
+decision it implements. Revised the same day after the brief's
+independent review (REVISE): decisions 1, 2, 4, 5 and 6 sharpened (no
+`independence` contract until a second pack, the pack physically removed
+in the kernel-only job, one owner of the triangle counts, explicit output
+caps, worst-case cap checks). Becomes Accepted on the owner's review after the
 Phase 7 closeout. **Supersedes** the Workshop design notes in MASTER_PLAN
 "Roadmap update 2026-11-20" → "Backlog" where they differ (the
 sandboxed-iframe law, decision 3 below). **Makes ADR-002's module-pack
@@ -56,8 +60,9 @@ module-pack contracts … land together with the first module pack".
    packages `backend/apps/__init__.py` and `backend/apps/modules/__init__.py`;
    `apps` joins import-linter's `root_packages`). Import contracts, added by
    the pack's first branch:
-   - **every kernel app** (the full `root_packages` list except `config`
-     and `apps`: `core`, `accounts`, `workspaces`, `audit`, `ai_core`,
+   - **every kernel app** (the full `root_packages` list except `config`,
+     `mcp` — the MCP SDK, analysed only so a contract can name it — and
+     `apps`: `core`, `accounts`, `workspaces`, `audit`, `ai_core`,
      `assistant`, `memory`, `knowledge`, `tasks`, `approvals`, `tools`,
      `agents`, `skills`, `integrations`, `harness`, `connectors`, `deploys`,
      `ops`, `voice`, `hud`, `nodes`, `proactive`, `flows`, `channels`,
@@ -68,27 +73,36 @@ module-pack contracts … land together with the first module pack".
    - a module pack may import kernel apps (no contract restricts that
      direction), but **must not import `config`** (the composition root
      wires the pack, never the reverse);
-   - module packs must not import each other (an `independence` contract
-     over `apps.modules.*`, trivially true with one pack, written now so
-     the second pack inherits it).
+   - module packs must not import each other — written as an
+     `independence` contract by the branch that adds the **second** pack
+     (with one pack there is nothing for such a contract to check, so none
+     is added now; the `pyproject.toml` comment records the rule).
    Only the composition root (`config/settings`, `config/urls.py`,
-   `config/celery.py`) names the pack, and only behind `WORKSHOP_ENABLED`.
+   `config/celery.py`) names the pack: the settings append it behind
+   `WORKSHOP_ENABLED`, and the URL and beat wiring key on the app being in
+   `INSTALLED_APPS`, with no top-level import of the pack.
    Where the kernel needs to show something about a pack (a preflight row),
    it exposes a **registration point** in the kernel (`ops.extensions`) that
    the pack calls from `AppConfig.ready()`; the kernel never looks the pack
    up.
 
 2. **The pack is optional and off by default.** `WORKSHOP_ENABLED`
-   (env, default `false` in `base.py`, therefore in dev and prod; `true` in
-   `config/settings/test.py`) adds `apps.modules.workshop` to
-   `INSTALLED_APPS`, mounts its URLs under `/api/v1/workshop/` and its beat
-   entries. With it off the app is not installed: no URLs, no tasks, no
-   preflight row, the frontend hides the nav item (its status probe
-   answers 404), and existing tables are left untouched (turning it back on
-   restores the data). CI runs the full kernel suite a second time with the
-   pack removed (`config.settings.test_kernel_only`, `--ignore=apps`,
-   `manage.py check` and `makemigrations --check`); that job must stay
-   green. Rationale for default-off: Workshop spends money on every build
+   (env, default `false`, therefore off in dev and prod) makes `base.py`
+   append `apps.modules.workshop` to `INSTALLED_APPS` (where the list is
+   built); the URLs under `/api/v1/workshop/` and the beat entries follow
+   the app being installed. `config/settings/test.py` runs after `base.py`
+   has built the list, so it appends the app itself (and sets the flag);
+   `config/settings/test_kernel_only.py` starts from the test settings and
+   filters `apps.modules.*` back out. With the pack off the app is not
+   installed: no URLs, no tasks, no preflight row, the frontend hides the
+   nav item (its status probe answers 404), and existing tables are left
+   untouched (turning it back on restores the data). CI runs the full
+   kernel suite a second time with the pack **physically removed**: the
+   kernel-only job runs `rm -rf backend/apps` before `manage.py check`,
+   `makemigrations --check` and `pytest` under
+   `config.settings.test_kernel_only`; that job must stay green. The main
+   job's `makemigrations --check` runs with `WORKSHOP_ENABLED=true`, so
+   drift in the pack's own migrations is caught too. Rationale for default-off: Workshop spends money on every build
    and is a hobby surface; the owner opts in per installation.
 
 3. **Declarative builds; model output is never executed.** The model's
@@ -139,7 +153,10 @@ module-pack contracts … land together with the first module pack".
    and the STL export is written from the same meshes. So the picture and
    the printable file cannot disagree, the export works without a browser
    (the shelf can export any saved version), and the geometry is unit
-   tested. Client-side `STLExporter` was rejected: it would make the export
+   tested. The per-kind triangle counts have a single owner, the validator
+   module (`spec.triangle_count`), which the tessellator follows and its
+   tests assert, so the triangle cap is checked before any geometry is
+   built. Client-side `STLExporter` was rejected: it would make the export
    depend on a live WebGL scene, put the only geometry code where Python
    tests cannot reach it, and let three's primitive tessellation drift from
    what the file contains. Units are millimetres. The STL is binary with a
@@ -162,8 +179,14 @@ module-pack contracts … land together with the first module pack".
    `ModelUsage.request_id` correlates with the owner's click. Nothing else
    enters the prompt: no memory, no core blocks, no retrieval, no tools —
    only the owner's instruction and, for a change, the current spec
-   (fenced as data). Tests mock the gateway (`ai_core.gateway.get_adapter`);
-   a real-LLM test is nightly-only.
+   (fenced as data, with the pack's own fence that neutralises both block
+   tags). Each prompt version sets an explicit `max_tokens` (classify 64,
+   change 8 000, build 24 000) and a temperature — the only two parameters
+   the adapters forward (there is no JSON mode; "JSON only" is enforced by
+   the prompt and the validator). Without it the call would fall back to a
+   row's 4 096-token cap and truncate builds, or have an unknown worst case
+   that a budgeted purpose refuses. Tests mock the gateway
+   (`ai_core.gateway.get_adapter`); a real-LLM test is nightly-only.
 
 6. **Only an explicit owner action starts a model call.** The single entry
    point is the Workshop web API, gated by `core.owner_web.require_owner_web`
@@ -175,22 +198,33 @@ module-pack contracts … land together with the first module pack".
    three purposes in every unattended context because no allowlist names
    them. Spending is capped three ways, each refusal a typed code before
    any provider request:
-   - **per build:** the sum of the build's receipt plus the call's
-     worst-case estimate may not exceed `WORKSHOP_BUILD_CAP_USD`
-     (`workshop_build_cap`); inside one day the gateway enforces the same
-     cap as the `workshop` budget's session window
-     (`budget_session=workshop:<build id>`), so the check holds against
-     concurrent attempts too;
-   - **per workspace per day:** `WORKSHOP_DAILY_CAP_USD` and
-     `WORKSHOP_CALLS_PER_DAY` (`workshop_daily_cap`);
+   - **per build:** the build's receipt **plus the call's worst-case
+     estimate** (the most expensive eligible row, the gateway's own
+     estimate rule) may not exceed `WORKSHOP_BUILD_CAP_USD` (default 1.50
+     USD; `workshop_build_cap`). The pack checks this over the build's
+     whole life; inside one day the gateway enforces the same cap again as
+     the `workshop` budget's session window
+     (`budget_session=workshop:<build id>`), so it also holds against
+     concurrent attempts. The default is sized so a first build's own
+     reservation (≈ 0.38 USD at 3 / 15 USD per million tokens and 24 000
+     output tokens) and several worst-case changes (≈ 0.20 USD each) fit;
+     preflight warns when a row's worst case exceeds the cap;
+   - **per workspace per day:** today's spend plus the worst-case estimate
+     against `WORKSHOP_DAILY_CAP_USD` (3.00), and `WORKSHOP_CALLS_PER_DAY`
+     (`workshop_daily_cap`);
    - **globally:** the `workshop` `AIBudget` row (monthly/daily/session,
-     created once by the pack's data migration from settings,
-     owner-editable afterwards) and every other active budget that lists
-     these purposes, enforced by the gateway with worst-case reservations
-     (ADR-023); a refusal is `workshop_budget_exceeded`.
-   A paid call is never retried by Workshop beyond the gateway's own
-   retry/fallback; a lost worker marks the call failed and never re-runs
-   it.
+     created once by the pack's own data migration from settings — the
+     ai_core `0023` precedent; not by the kernel's `seed_ai_defaults`, which
+     must carry no pack rows — owner-editable afterwards) and every other
+     active budget that lists these purposes, enforced by the gateway with
+     worst-case reservations (ADR-023); a refusal is
+     `workshop_budget_exceeded`.
+   One call is in flight per workspace (a partial unique constraint). A
+   paid call is never retried by Workshop beyond the gateway's own
+   retry/fallback: the task does not ack late, its soft time limit is below
+   the lost-call timeout, a lost call is marked failed and never re-run, and
+   a result arriving after that is discarded (compare-and-set from
+   `running`; its cost stays on the receipt).
 
 7. **Change, never restart; versions are immutable.** A change sends the
    current spec plus the owner's instruction and gets back patch ops
