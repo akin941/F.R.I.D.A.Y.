@@ -8,7 +8,8 @@ the worker beat), `workshop_validator` (the self-test: the golden spec
 passes, a `NaN` fixture and a cycle fixture fail) and `workshop_calls` (no
 call `running` longer than WORKSHOP_CALL_TIMEOUT_S, else WARN). Branch 2a
 adds the prompt, budget, sweep and candidate rows; branch 2b the
-tessellator self-test.
+tessellator self-test `workshop_geometry` (the golden spec's triangle count
+and STL byte length).
 """
 
 import math
@@ -132,6 +133,26 @@ def _validator_row():
     )
 
 
+def _geometry_row():
+    # Branch 2b: the tessellator self-test (golden triangle count, STL size).
+    from apps.modules.workshop import geometry
+    from apps.modules.workshop.geometry.stl import HEADER, stl_size, write_stl
+
+    golden = spec_module.validate_spec(GOLDEN_SPEC)
+    triangles = sum(mesh.triangle_count for mesh in geometry.tessellate(golden))
+    data = write_stl(golden)
+    if triangles != GOLDEN_TRIANGLES or len(data) != stl_size(GOLDEN_TRIANGLES):
+        return CheckResult("workshop_geometry", FAIL, "golden mesh or STL size differs")
+    if data[:80] != HEADER:
+        return CheckResult("workshop_geometry", FAIL, "STL header differs")
+    return CheckResult(
+        "workshop_geometry",
+        PASS,
+        f"tessellator v{geometry.GEOMETRY_VERSION}: golden {triangles} triangles, "
+        f"STL {len(data)} bytes",
+    )
+
+
 def _calls_row():
     from apps.modules.workshop.models import WorkshopCall
 
@@ -160,6 +181,7 @@ def check_workshop():
         _guarded(CHECK_NAME, _pack_row),
         _guarded("workshop_beat", _beat_row),
         _guarded("workshop_validator", _validator_row),
+        _guarded("workshop_geometry", _geometry_row),
         _guarded("workshop_calls", _calls_row),
     ]
 
