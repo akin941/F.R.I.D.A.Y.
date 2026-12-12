@@ -30,6 +30,7 @@ def test_a_clean_stack_passes(owner, workspace):
         "workshop_pack": PASS,
         "workshop_beat": PASS,
         "workshop_validator": PASS,
+        "workshop_geometry": PASS,
         "workshop_calls": PASS,
     }
     assert not ModelUsage.objects.exists()
@@ -69,4 +70,4 @@ def test_manage_py_preflight_prints_the_rows(monkeypatch):
     call_command("preflight", "--no-model-calls", stdout=out)
     lines = out.getvalue().strip().splitlines()
     assert any(line.startswith("PASS  workshop_pack  installed") for line in lines)
-    assert lines[-1] == "4 pass / 0 fail / 0 warn"
+    assert lines[-1] == "5 pass / 0 fail / 0 warn"
