@@ -5,6 +5,8 @@ re-inspection), trash/restore alone and with the build, unattached
 retention and the purge. No model call anywhere here."""
 
 import hashlib
+import threading
+import time
 from datetime import timedelta
 from unittest import mock
 
@@ -193,6 +195,77 @@ def test_the_storage_cap_counts_the_trash_and_never_deletes(owner, workspace, se
             add(owner, workspace)
     assert caught.value.status == 409
     assert WorkshopReference.all_objects.count() == 1
+
+
+@pytest.mark.django_db(transaction=True)
+def test_concurrent_uploads_cannot_both_pass_the_daily_cap(owner, workspace, settings):
+    """Two uploads race for the last slot. The first counts and then pauses
+    while holding the workspace row lock; the second must wait for that
+    commit, count again and be refused. Without the lock both would count 0
+    during the pause and both would be stored."""
+    settings.WORKSHOP_REFERENCES_PER_DAY = 1
+    real_count = references.uploads_today
+    start = threading.Barrier(2)
+    results = []
+
+    def slow_count(ws):
+        count = real_count(ws)
+        time.sleep(0.4)  # the window a missing lock would let the other upload through
+        return count
+
+    def one():
+        try:
+            start.wait(timeout=5)
+            add(owner, workspace)
+            results.append("stored")
+        except references.WorkshopReferenceDailyCap:
+            results.append("cap")
+        finally:
+            connection.close()
+
+    with mock.patch.object(references, "uploads_today", side_effect=slow_count):
+        threads = [threading.Thread(target=one) for _ in range(2)]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join(timeout=20)
+    assert sorted(results) == ["cap", "stored"]
+    assert WorkshopReference.all_objects.filter(workspace=workspace).count() == 1
+
+
+@pytest.mark.django_db(transaction=True)
+def test_concurrent_uploads_cannot_both_pass_the_storage_cap(owner, workspace):
+    cap = len(clean_png()) + 1  # room for exactly one picture
+    real_used = references.storage_used
+    start = threading.Barrier(2)
+    results = []
+
+    def slow_used(ws):
+        used = real_used(ws)
+        time.sleep(0.4)
+        return used
+
+    def one():
+        try:
+            start.wait(timeout=5)
+            add(owner, workspace)
+            results.append("stored")
+        except references.WorkshopReferenceStorageFull:
+            results.append("full")
+        finally:
+            connection.close()
+
+    with (
+        mock.patch.object(references, "storage_used", side_effect=slow_used),
+        mock.patch.object(references, "storage_cap_bytes", return_value=cap),
+    ):
+        threads = [threading.Thread(target=one) for _ in range(2)]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join(timeout=20)
+    assert sorted(results) == ["full", "stored"]
+    assert WorkshopReference.all_objects.filter(workspace=workspace).count() == 1
 
 
 def test_an_oversized_payload_through_the_service_is_too_large(owner, workspace, settings):

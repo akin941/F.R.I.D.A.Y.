@@ -9,10 +9,12 @@ unattended denial; `auto`/`change` with a picture -> `invalid`; the status
 endpoint's `vision` flags."""
 
 import json
+from datetime import timedelta
 from decimal import Decimal
 from unittest import mock
 
 import pytest
+from django.utils import timezone
 
 from ai_core.exceptions import NoProviderAvailable
 from ai_core.gateway import InferenceGateway
@@ -138,7 +140,7 @@ def test_the_receipt_and_the_call_show_the_picture(owner, workspace, eyes, web_c
     [
         ("any", "local", True, False),
         ("any", "any", False, True),
-        ("local", "any", True, True),
+        ("local", "any", True, False),
         ("local", "local", True, False),
     ],
 )
@@ -169,6 +171,39 @@ def test_the_receipt_says_cloud_only_when_the_picture_allows_it(owner, workspace
         # A local picture went to the local vision row only.
         provider = ModelUsage.objects.get(call_id=call.call_id).provider.name
         assert provider == ("eyes-local" if picture_class == "local" else "eyes-cloud")
+
+
+def test_a_local_build_never_shows_cloud_on_the_receipt(owner, workspace, eyes, web_client):
+    picture = add(owner, workspace, provider_class="any")
+    call = request(owner, workspace, reference=picture.pk, provider_class="local")
+    _run(call, {"eyes-cloud": adapter(), "eyes-local": adapter(ok(spec_text()))})
+    call.refresh_from_db()
+    assert call.status == WorkshopCall.Status.SUCCEEDED
+    [line] = web_client(owner).get(f"{BASE}/builds/{call.build_id}/receipt").data["calls"]
+    assert line["from_image"] is True and line["image_cloud_allowed"] is False
+    assert ModelUsage.objects.get(call_id=call.call_id).provider.name == "eyes-local"
+
+
+def test_a_purged_picture_leaves_the_sha_and_the_receipt_line(
+    owner, workspace, eyes, web_client, settings
+):
+    picture = add(owner, workspace, provider_class="any")
+    call = request(owner, workspace, reference=picture.pk)
+    _run(call, {"eyes-cloud": adapter(ok(spec_text())), "eyes-local": adapter()})
+    references.trash_reference(reference=picture, actor=owner, channel=CHANNEL_WEB)
+    WorkshopReference.all_objects.filter(pk=picture.pk).update(
+        deleted_at=timezone.now() - timedelta(days=settings.TRASH_RETENTION_DAYS + 1)
+    )
+    assert references.purge_expired() == 1
+    assert not WorkshopReference.all_objects.filter(pk=picture.pk).exists()
+    call.refresh_from_db()
+    assert call.reference_id is None
+    assert call.reference_sha256 == picture.sha256 and call.reference_cloud_allowed is True
+    client = web_client(owner)
+    [line] = client.get(f"{BASE}/builds/{call.build_id}/receipt").data["calls"]
+    assert line["from_image"] is True and line["image_cloud_allowed"] is True
+    body = client.get(f"{BASE}/calls/{call.pk}").data
+    assert body["from_image"] is True and body["reference"] is None
 
 
 def test_no_vision_row_is_vision_unavailable(owner, workspace, gateway_env):

@@ -519,8 +519,12 @@ def request_call(
                         draft_id=draft,
                         reference=picture,
                         reference_sha256=picture.sha256 if picture else "",
+                        # Cloud only when both the build and the picture
+                        # allow it (the run's own rule); the receipt says so.
                         reference_cloud_allowed=(
-                            picture is not None and picture.provider_class == ProviderClass.ANY
+                            picture is not None
+                            and picture.provider_class == ProviderClass.ANY
+                            and target.provider_class == ProviderClass.ANY
                         ),
                     )
             except IntegrityError as exc:
