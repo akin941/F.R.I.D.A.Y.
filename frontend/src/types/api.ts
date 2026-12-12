@@ -1407,6 +1407,22 @@ export interface ApiImageGenerateDisplaySummary {
   estimated_cost_usd: string;
   budget: ApiImageBudget;
   storage: ApiImageStorage;
+  // Phase 7b D10: the card's reference picture (absent on older backends;
+  // null when the card names none).
+  reference_image_id?: string | null;
+  reference_image?: ApiImageReferenceSummary | null;
+}
+
+// Phase 7b D10: a reference picture bound to an `image_generate` card.
+// `available` is false once it is trashed, purged or no longer matches the
+// card's sha256 (then the other fields are empty).
+export interface ApiImageReferenceSummary {
+  id: string;
+  available: boolean;
+  content_type: string;
+  width: number | null;
+  height: number | null;
+  size: number | null;
 }
 
 // media.image_generate.describe_execution: the job's outcome and, once it

@@ -2,7 +2,7 @@ import Link from "next/link";
 import { NoSummary, SummaryRow, toolTitle } from "@/components/approvals/renderers/shared";
 import type { ApprovalRenderer } from "@/components/approvals/renderers/types";
 import { StatusPill } from "@/components/ui/status-pill";
-import { formatUsd, imageUrl } from "@/lib/api/media";
+import { formatBytes, formatUsd, imageUrl, referenceUrl } from "@/lib/api/media";
 import { tr } from "@/lib/i18n/tr";
 import { POLL_FAST_MS } from "@/lib/query/polling";
 import type {
@@ -61,7 +61,46 @@ function ImageGenerateSummary({ request }: { request: ApiApprovalRequest }) {
           </span>
         </SummaryRow>
       </dl>
+      <ReferencePicture summary={summary} />
     </div>
+  );
+}
+
+/**
+ * Phase 7b D10: the reference picture the owner approves together with
+ * the prompt -- an `<img>` of the owner-only BFF route (never a data URL),
+ * labelled with fixed text only. A gone reference says so and shows nothing.
+ */
+function ReferencePicture({ summary }: { summary: ApiImageGenerateDisplaySummary }) {
+  const reference = summary.reference_image;
+  if (!reference) return null;
+  const src = reference.available ? referenceUrl(reference.id) : null;
+  if (!src) {
+    return (
+      <p role="alert" className="text-sm text-destructive" data-testid="image-generate-reference-gone">
+        {copy.referenceGone}
+      </p>
+    );
+  }
+  return (
+    <figure className="flex flex-col gap-1" data-testid="image-generate-reference">
+      <p className="text-sm font-medium">{copy.reference}</p>
+      {/* eslint-disable-next-line @next/next/no-img-element -- a private, uncached BFF image */}
+      <img
+        src={src}
+        alt={copy.referenceAlt}
+        loading="lazy"
+        referrerPolicy="no-referrer"
+        className="max-h-64 max-w-full self-start rounded-md border"
+        data-testid="image-generate-reference-image"
+      />
+      <figcaption className="flex flex-col gap-0.5 text-xs text-muted-foreground">
+        {reference.width && reference.height && reference.size !== null ? (
+          <span>{copy.referenceInfo(reference.width, reference.height, formatBytes(reference.size))}</span>
+        ) : null}
+        <span>{copy.referenceNote}</span>
+      </figcaption>
+    </figure>
   );
 }
 
