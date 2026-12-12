@@ -174,7 +174,12 @@ def test_retention_moves_to_trash_and_never_deletes(owner, workspace, settings):
     old = store_image(workspace, owner, age_days=91)
     old_kept = store_image(workspace, owner, age_days=200, kept=True)
     young = store_image(workspace, owner, age_days=10)
-    assert retention() == {"expired": 1, "purged": 0}
+    assert retention() == {
+        "expired": 1,
+        "purged": 0,
+        "references_expired": 0,
+        "references_purged": 0,
+    }
     old.refresh_from_db()
     assert old.deleted_at is not None
     assert GeneratedImage.objects.filter(pk__in=[old_kept.pk, young.pk]).count() == 2
@@ -183,7 +188,12 @@ def test_retention_moves_to_trash_and_never_deletes(owner, workspace, settings):
     services.restore_image(image=old, actor=owner, channel=CHANNEL_WEB)
     old.refresh_from_db()
     assert old.kept and old.deleted_at is None
-    assert retention() == {"expired": 0, "purged": 0}
+    assert retention() == {
+        "expired": 0,
+        "purged": 0,
+        "references_expired": 0,
+        "references_purged": 0,
+    }
 
 
 def test_the_trash_is_purged_after_its_retention_window(owner, workspace):
@@ -192,7 +202,12 @@ def test_the_trash_is_purged_after_its_retention_window(owner, workspace):
         deleted_at=timezone.now() - timedelta(days=31)
     )
     fresh = store_image(workspace, owner, deleted=True)
-    assert retention() == {"expired": 0, "purged": 1}
+    assert retention() == {
+        "expired": 0,
+        "purged": 1,
+        "references_expired": 0,
+        "references_purged": 0,
+    }
     assert list(GeneratedImage.all_objects.values_list("pk", flat=True)) == [fresh.pk]
     purged = AuditLog.objects.get(action="media.image_purged")
     assert purged.metadata["reason"] == "retention"

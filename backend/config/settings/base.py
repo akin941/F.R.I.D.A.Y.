@@ -906,6 +906,17 @@ if not 1 <= IMAGE_MAX_PER_DAY <= 1000:
 if not 1 <= IMAGE_MAX_BYTES <= 32 * 1024 * 1024:
     raise ImproperlyConfigured("IMAGE_MAX_BYTES must be between 1 byte and 32 MB.")
 
+# --- Media reference images (Phase 7b branch 4, brief D10, ADR-027 d6) ---
+# A sanitised reference picture an `image_generate` card may carry
+# (`media.ImageReference`). It counts toward IMAGE_STORAGE_MAX_MB with the
+# generated images. One that no pending card or unfinished job needs moves to
+# the trash IMAGE_REFERENCE_RETENTION_DAYS after it was stored and is purged
+# TRASH_RETENTION_DAYS later; a job keeps the reference's sha256 after the
+# purge.
+IMAGE_REFERENCE_RETENTION_DAYS = env.int("IMAGE_REFERENCE_RETENTION_DAYS", default=30)
+if not 1 <= IMAGE_REFERENCE_RETENTION_DAYS <= 365:
+    raise ImproperlyConfigured("IMAGE_REFERENCE_RETENTION_DAYS must be between 1 and 365.")
+
 # --- Gateway image inputs (Phase 7b branch 2, brief D5-D7, ADR-027 d3/d4) ---
 # `complete(..., images=...)` (vision) and `generate_image(...,
 # reference_image=...)` reach ONLY rows flagged `supports_vision` /

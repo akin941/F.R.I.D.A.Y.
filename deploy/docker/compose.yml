@@ -116,6 +116,8 @@ services:
       IMAGE_RETENTION_DAYS: "${IMAGE_RETENTION_DAYS:-90}"
       IMAGE_STORAGE_MAX_MB: "${IMAGE_STORAGE_MAX_MB:-512}"
       IMAGE_MAX_PER_DAY: "${IMAGE_MAX_PER_DAY:-20}"
+      # Phase 7b branch 4 (ADR-027 decision 6): media reference images.
+      IMAGE_REFERENCE_RETENTION_DAYS: "${IMAGE_REFERENCE_RETENTION_DAYS:-30}"
       # Workshop module pack (Phase 7, ADR-026; docs/runbooks/workshop.md
       # §2.2-§3): off unless the owner sets WORKSHOP_ENABLED=true in
       # deploy/docker/.env. The caps below are the owner-tunable ones; the

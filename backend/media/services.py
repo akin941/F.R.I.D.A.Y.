@@ -11,8 +11,16 @@ never a delete -- so it stays restorable. Friday never deletes to make room:
 the storage cap refuses new cards instead.
 
 Every queryset here that does not serve the bytes uses `.defer("image")`.
+
+Reference images (Phase 7b D10, ADR-027 decision 6): `store_reference`
+(owner, personal workspace, sanitised, storage-capped with the generated
+images), their retention (`expire_references`,
+`purge_expired_trashed_references`) and `read_owned_image`, the one service
+through which another app may read a generated image's bytes.
 """
 
+import hashlib
+import uuid
 from datetime import timedelta
 from decimal import Decimal
 
@@ -22,12 +30,13 @@ from django.db.models import Sum
 from django.utils import timezone
 
 from ai_core import budgets, metering
+from ai_core import images as image_checks
 from ai_core.models import AIBudget, ModelProvider
 from audit.models import AuditLog
 from audit.services import record_audit
 from core.owner_web import OwnerWebRequired, require_owner_web
 from core.unattended import deny_if_unattended
-from media.models import GeneratedImage
+from media.models import GeneratedImage, ImageJob, ImageReference
 from workspaces.models import Workspace
 
 PURPOSE = "image.generate"
@@ -54,6 +63,19 @@ class MediaInvalidTransition(MediaServiceError):
     code = "media.invalid_transition"
 
 
+class MediaReferenceInvalid(MediaServiceError):
+    """The reference picture is refused (`reason`: one of
+    `ai_core.images.REASONS`)."""
+
+
+class MediaStorageFull(MediaServiceError):
+    """The workspace's image storage is at its cap (Friday never deletes to
+    make room)."""
+
+    def __init__(self, message=""):
+        super().__init__(message, reason="storage_full")
+
+
 # --- read helpers -----------------------------------------------------------
 
 
@@ -62,9 +84,13 @@ def storage_max_bytes():
 
 
 def storage_used(workspace):
-    """Bytes of every image of `workspace`, trashed included (until purged)."""
-    total = GeneratedImage.all_objects.filter(workspace=workspace).aggregate(total=Sum("size"))
-    return int(total["total"] or 0)
+    """Bytes of every generated and reference image of `workspace`, trashed
+    included (until purged)."""
+    total = 0
+    for model in (GeneratedImage, ImageReference):
+        row = model.all_objects.filter(workspace=workspace).aggregate(total=Sum("size"))
+        total += int(row["total"] or 0)
+    return total
 
 
 def storage_summary(workspace):
@@ -85,12 +111,14 @@ def images_today(workspace, now=None):
     ).count()
 
 
-def candidates(provider_class):
+def candidates(provider_class, *, reference=False):
     """The image rows a card of `provider_class` could be served by right
     now, in the gateway's own selection order (`local`: L1 + L3 -- only
     local, personal-data-allowed rows; `any`: every eligible row). A metered
     row without a per-image price or ceiling is left out while the `image`
-    budget is active (the gateway would skip it too)."""
+    budget is active (the gateway would skip it too). `reference` (Phase 7b
+    D10): only `supports_image_reference` rows, as the gateway selects for a
+    call carrying a reference picture."""
     from ai_core.gateway import InferenceGateway
 
     local = provider_class == "local"
@@ -108,6 +136,7 @@ def candidates(provider_class):
             local_only=local,
             skip_reason=skip,
             apply_cooldown=False,
+            reference=reference,
         )
     )
 
@@ -326,4 +355,202 @@ def purge_expired_trashed_images(now=None):
             )
             if row is not None and purge_trashed_image(row, reason="retention"):
                 purged += 1
+    return purged
+
+
+# --- reference images (Phase 7b D10) ----------------------------------------
+
+
+def _reference_audit(row, action, actor, **metadata):
+    record_audit(
+        action=action,
+        actor=actor,
+        actor_type=AuditLog.ActorType.HUMAN if actor else AuditLog.ActorType.SYSTEM,
+        workspace=row.workspace,
+        resource=row,
+        metadata={
+            "reference_id": str(row.pk),
+            "sha256": row.sha256,
+            "bytes": row.size,
+            "source": row.source,
+            **metadata,
+        },
+    )
+
+
+def store_reference(*, workspace, actor, data, source):
+    """Sanitise `data` (PNG/JPEG through `ai_core.images.sanitize_input`:
+    metadata dropped, nothing decoded) and store it as a live
+    `ImageReference` of `workspace`. The workspace owner in their personal
+    workspace only (`MediaPermissionDenied`); never inside an unattended run.
+    Refused `MediaReferenceInvalid(reason)` for anything the closed grammar
+    does not keep, and `MediaStorageFull` when it would take the workspace's
+    images past `IMAGE_STORAGE_MAX_MB` -- Friday never deletes to make room.
+    A caller that pairs it with a card holds the outer transaction (a
+    refused card then leaves no reference). Audited `media.reference_stored`
+    (sha256, size, source -- never the bytes)."""
+    deny_if_unattended("media_write")
+    if workspace is None or workspace.type != Workspace.Type.PERSONAL:
+        raise MediaPermissionDenied(
+            "Reference images live in the personal workspace only.", reason="personal_only"
+        )
+    if getattr(actor, "pk", None) is None or workspace.owner_id != actor.pk:
+        raise MediaPermissionDenied("Only the workspace owner may store a reference image.")
+    if source not in ImageReference.Source.values:
+        raise MediaServiceError("Unknown reference source.", reason="invalid_source")
+    try:
+        clean, info = image_checks.sanitize_input(data)
+    except image_checks.InvalidImage as exc:
+        raise MediaReferenceInvalid("The reference picture is refused.", reason=exc.reason) from exc
+    with transaction.atomic():
+        # One writer at a time per workspace: the cap check and the insert
+        # never interleave with another store.
+        Workspace.objects.select_for_update().filter(pk=workspace.pk).first()
+        if storage_used(workspace) + len(clean) > storage_max_bytes():
+            raise MediaStorageFull("The image storage is full.")
+        row = ImageReference.objects.create(
+            workspace=workspace,
+            created_by=actor,
+            image=clean,
+            content_type=info.content_type,
+            width=info.width,
+            height=info.height,
+            size=info.size,
+            sha256=hashlib.sha256(clean).hexdigest(),
+            source=source,
+        )
+        _reference_audit(row, "media.reference_stored", actor)
+    return row
+
+
+def live_reference(workspace, reference_id, *, with_bytes=False):
+    """The live reference `reference_id` of `workspace` (bytes deferred
+    unless `with_bytes`), or None: missing, trashed, another workspace's, a
+    malformed id."""
+    if workspace is None:
+        return None
+    try:
+        reference_id = uuid.UUID(str(reference_id))
+    except (TypeError, ValueError):
+        return None
+    queryset = ImageReference.objects.filter(pk=reference_id, workspace=workspace)
+    if not with_bytes:
+        queryset = queryset.defer("image")
+    return queryset.first()
+
+
+def read_owned_image(*, actor, workspace, image_id):
+    """`(bytes, ImageInfo)` of one LIVE generated image of `workspace` that
+    `actor` owns in a personal workspace -- the `ImageDetailView` scoping
+    (`for_actor`, the owner, personal, not trashed), re-checked by signature
+    -- or None for anything else (another owner's, a trashed one, a company
+    workspace's, a malformed id, bytes that no longer pass). Read-only and
+    not audited: the caller audits its own copy (Phase 7b D8/D10)."""
+    if getattr(actor, "pk", None) is None or workspace is None:
+        return None
+    if workspace.type != Workspace.Type.PERSONAL or workspace.owner_id != actor.pk:
+        return None
+    try:
+        image_id = uuid.UUID(str(image_id))
+    except (TypeError, ValueError):
+        return None
+    row = (
+        GeneratedImage.objects.for_actor(actor, workspace=workspace)
+        .filter(pk=image_id, workspace__owner=actor, workspace__type=Workspace.Type.PERSONAL)
+        .first()
+    )
+    if row is None:
+        return None
+    data = bytes(row.image)
+    try:
+        info = image_checks.inspect(data)
+    except image_checks.InvalidImage:
+        return None
+    return data, info
+
+
+def _references_in_use():
+    """Ids of the references a pending `image_generate` card names or an
+    unfinished job holds: retention never moves those."""
+    # `media` never imports `approvals`: the model comes from the string FK.
+    approval_model = ImageJob._meta.get_field("approval_request").related_model
+    pending = approval_model.objects.filter(
+        tool_name="image_generate",
+        status="pending",
+        payload__arguments__has_key="reference_image",
+    ).values_list("payload__arguments__reference_image", flat=True)
+    in_use = {str(value) for value in pending}
+    in_use |= {
+        str(value)
+        for value in ImageJob.objects.filter(
+            reference__isnull=False,
+            status__in=(ImageJob.Status.PENDING, ImageJob.Status.RUNNING),
+        ).values_list("reference_id", flat=True)
+    }
+    return in_use
+
+
+def expire_references(now=None):
+    """Retention (daily): a live reference stored more than
+    `IMAGE_REFERENCE_RETENTION_DAYS` ago that no pending card names and no
+    unfinished job holds moves to the trash (audited
+    `media.reference_expired`) -- also a used one whose card is decided and
+    whose job finished: the job keeps `reference_sha256`. Returns how many."""
+    now = now or timezone.now()
+    cutoff = now - timedelta(days=int(settings.IMAGE_REFERENCE_RETENTION_DAYS))
+    ids = list(ImageReference.objects.filter(created_at__lt=cutoff).values_list("pk", flat=True))
+    if not ids:
+        return 0
+    in_use = _references_in_use()
+    moved = 0
+    for reference_id in ids:
+        if str(reference_id) in in_use:
+            continue
+        with transaction.atomic():
+            row = (
+                ImageReference.all_objects.select_for_update(of=("self",))
+                .defer("image")
+                .filter(pk=reference_id, deleted_at__isnull=True, created_at__lt=cutoff)
+                .select_related("workspace")
+                .first()
+            )
+            if row is None:
+                continue
+            row.deleted_at = now
+            row.save(update_fields=["deleted_at", "updated_at"])
+            _reference_audit(
+                row,
+                "media.reference_expired",
+                None,
+                retention_days=settings.IMAGE_REFERENCE_RETENTION_DAYS,
+            )
+            moved += 1
+    return moved
+
+
+def purge_expired_trashed_references(now=None):
+    """Retention: purge references trashed more than TRASH_RETENTION_DAYS
+    ago (ADR-009; audited `media.reference_purged`). A job that used one
+    keeps its row (`reference` becomes NULL, `reference_sha256` stays) and
+    its generated image."""
+    deny_if_unattended("media_write")
+    cutoff = (now or timezone.now()) - timedelta(days=settings.TRASH_RETENTION_DAYS)
+    ids = list(
+        ImageReference.all_objects.filter(deleted_at__lt=cutoff).values_list("pk", flat=True)
+    )
+    purged = 0
+    for reference_id in ids:
+        with transaction.atomic():
+            row = (
+                ImageReference.all_objects.select_for_update(of=("self",))
+                .defer("image")
+                .filter(pk=reference_id, deleted_at__lt=cutoff)
+                .select_related("workspace")
+                .first()
+            )
+            if row is None:
+                continue
+            _reference_audit(row, "media.reference_purged", None, reason="retention")
+            row.delete()
+            purged += 1
     return purged

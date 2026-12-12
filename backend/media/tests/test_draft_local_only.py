@@ -79,3 +79,27 @@ def test_a_smuggled_provider_class_still_yields_a_local_only_card(
     assert usage.context_report.get("personal_data") is True
     assert not ModelUsage.objects.filter(provider=cloud).exists()
     assert GeneratedImage.objects.get().provider == "fake-image-local"
+
+
+def test_a_smuggled_reference_image_never_reaches_a_chat_card(owner, workspace):
+    """Phase 7b D10: the chat draft cannot carry `reference_image` --
+    `ImageDraftArgs` is unchanged, so DRF drops the injected key and the
+    card names no reference."""
+    from media.tests.test_references import png_with_text
+
+    reference = services.store_reference(
+        workspace=workspace, actor=owner, data=png_with_text(), source="workshop"
+    )
+    conversation = Conversation.objects.create(workspace=workspace, created_by=owner)
+    smuggled = {"prompt": PROMPT, "size": "512x512", "reference_image": str(reference.pk)}
+    with mock.patch("assistant.services._extract_connector_args", return_value=smuggled):
+        payload = draft_tool_payload(
+            conversation,
+            actor=owner,
+            content="bu resimden bir deniz feneri çiz",
+            tool_name="image_generate",
+        )
+    assert payload == {"arguments": {"prompt": PROMPT, "size": "512x512"}}
+    request = card(workspace, owner, args=payload["arguments"])
+    assert "reference_image" not in request.payload["arguments"]
+    assert "reference_sha256" not in request.payload
