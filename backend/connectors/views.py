@@ -43,6 +43,7 @@ from connectors.services import (
 from core import crypto
 from core.api_errors import service_error_response
 from core.channels import request_channel
+from core.negotiation import BinaryContentNegotiation
 from core.permissions import IsOwner, IsWebChannel
 from workspaces.models import (
     LABEL_ALIAS_MAX_CHARS,
@@ -687,6 +688,7 @@ class BrowserCaptureView(APIView):
     within its 7-day retention -- else 404. Never cached, never sniffed,
     never rendered as a document."""
 
+    content_negotiation_class = BinaryContentNegotiation
     permission_classes = [IsAuthenticated, IsWebChannel]
 
     def get(self, request, capture_id):

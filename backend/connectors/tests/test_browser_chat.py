@@ -87,6 +87,11 @@ def test_a_screenshot_is_shown_to_the_owner_and_never_to_the_model(
     # The owner can open it.
     response = web_client(owner).get(f"/api/v1/connectors/browser/captures/{capture.pk}")
     assert response.status_code == 200 and response["Content-Type"] == "image/png"
+    # ...also with the BFF's `Accept: image/png` (never a 406).
+    response = web_client(owner).get(
+        f"/api/v1/connectors/browser/captures/{capture.pk}", HTTP_ACCEPT="image/png"
+    )
+    assert response.status_code == 200 and response["Content-Type"] == "image/png"
 
 
 def test_a_host_off_the_allowlist_gets_the_friday_reply_and_nothing_starts(

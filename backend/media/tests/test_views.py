@@ -97,6 +97,20 @@ def test_another_workspace_is_not_found(owner, web_client, member, member_worksp
     assert {row["id"] for row in listed} == {str(mine.pk)}
 
 
+def test_the_bff_accept_header_is_served(owner, rows, web_client):
+    """`Accept: image/png, image/jpeg, image/webp` (the BFF's): the bytes,
+    never a 406; an unknown id is a JSON 404."""
+    import uuid
+
+    client = web_client(owner)
+    accept = "image/png, image/jpeg, image/webp"
+    response = client.get(f"{BASE}/images/{rows['live'].pk}", HTTP_ACCEPT=accept)
+    assert response.status_code == 200 and response["Content-Type"].startswith("image/")
+    missing = client.get(f"{BASE}/images/{uuid.uuid4()}", HTTP_ACCEPT=accept)
+    assert missing.status_code == 404
+    assert missing["Content-Type"].startswith("application/json")
+
+
 def test_no_delete(owner, rows, web_client):
     assert web_client(owner).delete(f"{BASE}/images/{rows['live'].pk}").status_code == 405
 

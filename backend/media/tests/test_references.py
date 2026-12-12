@@ -11,6 +11,7 @@ row."""
 import hashlib
 import json
 import struct
+import uuid
 import zlib
 from datetime import timedelta
 
@@ -527,6 +528,18 @@ def test_reference_route_role_matrix(principals, reference, principal, expected)
     assert response.status_code == expected
     if expected == 200:
         assert response.content == bytes(reference.image)
+
+
+def test_the_bff_accept_header_is_served(owner, reference, web_client):
+    """The BFF asks with `Accept: image/png, image/jpeg` (no JSON): the bytes
+    come back, and an error is still JSON (never a 406)."""
+    client = web_client(owner)
+    accept = "image/png, image/jpeg"
+    response = client.get(f"{BASE}/references/{reference.pk}", HTTP_ACCEPT=accept)
+    assert response.status_code == 200 and response["Content-Type"] == "image/png"
+    missing = client.get(f"{BASE}/references/{uuid.uuid4()}", HTTP_ACCEPT=accept)
+    assert missing.status_code == 404
+    assert missing["Content-Type"].startswith("application/json")
 
 
 def test_reference_route_headers_and_scope(

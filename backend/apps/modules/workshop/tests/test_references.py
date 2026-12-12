@@ -317,6 +317,21 @@ def test_serving_headers_and_the_reinspection(owner, workspace, web_client):
     assert client.get(f"{URL}/{row.pk}/image").status_code == 404
 
 
+def test_the_bff_accept_header_is_served_and_errors_stay_json(owner, workspace, web_client):
+    """The BFF asks with `Accept: image/png, image/jpeg` (no JSON renderer
+    matches): the bytes, never a 406; a row that no longer passes is a JSON
+    404."""
+    row = add(owner, workspace)
+    client = web_client(owner)
+    accept = "image/png, image/jpeg"
+    response = client.get(f"{URL}/{row.pk}/image", HTTP_ACCEPT=accept)
+    assert response.status_code == 200 and response["Content-Type"] == "image/png"
+    WorkshopReference.objects.filter(pk=row.pk).update(image=b"<html>hi</html>")
+    missing = client.get(f"{URL}/{row.pk}/image", HTTP_ACCEPT=accept)
+    assert missing.status_code == 404
+    assert missing["Content-Type"].startswith("application/json")
+
+
 def test_a_png_is_served_as_png(owner, workspace, web_client):
     row = add(owner, workspace)
     response = web_client(owner).get(f"{URL}/{row.pk}/image")
