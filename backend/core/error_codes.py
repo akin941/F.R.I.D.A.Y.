@@ -168,4 +168,21 @@ DOMAIN_ERROR_CODES = frozenset(
     }
 )
 
-ERROR_CODES = GENERIC_ERROR_CODES | DOMAIN_ERROR_CODES
+# Module-pack codes (ADR-002, ADR-026): emitted by the module packs (`backend/apps`).
+# Strings only -- the kernel never imports a pack; each code lands in the
+# branch that defines the exception class emitting it (Phase 7 brief D8),
+# and the pack's own tests check its classes against this block.
+MODULE_PACK_ERROR_CODES = frozenset(
+    {
+        # Phase 7 branch 1 (Workshop): the validator / patch applier, a
+        # no-op revert or patch, a moved base, the version cap, one call in
+        # flight per workspace.
+        "workshop_invalid_output",
+        "workshop_no_change",
+        "workshop_stale_base",
+        "workshop_version_limit",
+        "workshop_busy",
+    }
+)
+
+ERROR_CODES = GENERIC_ERROR_CODES | DOMAIN_ERROR_CODES | MODULE_PACK_ERROR_CODES

@@ -47,7 +47,12 @@ jobs:
       - name: Import contracts (modular monolith rules)
         run: uv run lint-imports
 
+      # Phase 7 D1: with the Workshop module pack installed, so drift in the
+      # pack's own migrations is caught too (pytest installs it through
+      # config.settings.test).
       - name: Missing migrations check
+        env:
+          WORKSHOP_ENABLED: "true"
         run: uv run python manage.py makemigrations --check --dry-run
 
       # Phase 8A D8: the `self` block's source snapshot must match CLAUDE.md,
@@ -108,6 +113,63 @@ jobs:
           uv run python manage.py migrate --noinput -v 0
           uv run python manage.py seed_ai_defaults
           uv run python manage.py memory_eval baseline --set public --retrieval-only
+
+  # Phase 7 D1 (ADR-026 decision 2): the kernel with every module pack
+  # PHYSICALLY removed. `backend/apps` is deleted from the checkout before
+  # check, makemigrations --check and pytest run under
+  # config.settings.test_kernel_only: the kernel must import nothing from a
+  # pack (import-linter covers imports; the grep covers string references
+  # such as include("...")) and keep working without one.
+  backend-kernel-only:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: backend
+    services:
+      postgres:
+        image: pgvector/pgvector:pg16
+        env:
+          POSTGRES_USER: friday
+          POSTGRES_PASSWORD: friday
+          POSTGRES_DB: friday
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U friday -d friday"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      DATABASE_URL: postgres://friday:friday@localhost:5432/friday
+      DJANGO_SETTINGS_MODULE: config.settings.test_kernel_only
+      WORKSHOP_ENABLED: "false"
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+
+      - name: Install dependencies
+        run: uv sync --frozen
+
+      - name: Module packs are named only by the composition root
+        run: |
+          bad=$(grep -rln --include='*.py' --exclude-dir=.venv "apps\.modules" . | sed 's|^\./||' | grep -v -e '^config/' -e '^apps/' || true)
+          if [ -n "$bad" ]; then echo "apps.modules referenced outside config/ and apps/:"; echo "$bad"; exit 1; fi
+
+      - name: Remove every module pack from the checkout
+        run: rm -rf apps && test ! -e apps
+
+      - name: Django system check (kernel only)
+        run: uv run python manage.py check
+
+      - name: Missing migrations check (kernel only)
+        run: uv run python manage.py makemigrations --check --dry-run
+
+      - name: Tests (kernel only)
+        run: uv run pytest
 
   # Phase 13 branch 7 (brief D14): the home server's backup and restore
   # drill scripts, shellcheck-clean, run for real against this job's

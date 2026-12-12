@@ -176,6 +176,8 @@ class Command(BaseCommand):
                 )
         if github_probe:
             results.append(preflight.check_github_probe(allowed=github_allowed))
+        # Phase 7 D13: module-pack checks registered through `ops.extensions`.
+        results.extend(preflight.run_registered_checks())
         styles = {
             preflight.PASS: self.style.SUCCESS,
             preflight.FAIL: self.style.ERROR,

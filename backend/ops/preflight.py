@@ -6634,6 +6634,22 @@ def run_preflight(*, model_calls=True, checks=CHECKS, allow_cloud_calls=True):
     return results
 
 
+def run_registered_checks():
+    """Phase 7 D13 (ADR-026 decision 1): every module-pack check registered
+    through `ops.extensions` (from the pack's `AppConfig.ready()`), after the
+    kernel checks. `ops` never imports a pack; an empty registry (no pack
+    installed) gives no rows. A check that raises is one `fail` row."""
+    from ops.extensions import registered_preflight
+
+    results = []
+    for name, check in registered_preflight():
+        try:
+            results.extend(check())
+        except Exception as exc:
+            results.append(CheckResult(name, FAIL, f"check crashed: {_error_label(exc)}"))
+    return results
+
+
 def summarize(results):
     counts = {PASS: 0, FAIL: 0, WARN: 0}
     for result in results:

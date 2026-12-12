@@ -136,6 +136,18 @@ INSTALLED_APPS = [
     "media",
 ]
 
+# --- Module packs (ADR-002, ADR-026) ---
+# Optional `apps.modules.*` packs, off by default. The pack is appended HERE,
+# where the list is built; `config/urls.py` and `config/celery.py` key on the
+# app being in INSTALLED_APPS (not on the flag), so whichever settings module
+# installs it also mounts its URLs and beat entries. `config/settings/test.py`
+# runs after this list exists, so it appends the pack itself;
+# `test_kernel_only.py` filters every `apps.modules.*` app back out.
+# Phase 7 (ADR-026): Workshop -- declarative 3D builds (`/workshop`).
+WORKSHOP_ENABLED = env.bool("WORKSHOP_ENABLED", default=False)
+if WORKSHOP_ENABLED:
+    INSTALLED_APPS.append("apps.modules.workshop")
+
 AUTH_USER_MODEL = "accounts.User"
 
 MIDDLEWARE = [
@@ -718,6 +730,13 @@ AI_PURPOSE_TIERS = {
     "memory.eval_answer": "mid",
     # strong: planning
     "agent.plan": "strong",
+    # Phase 7 D5 (ADR-026): the Workshop module pack's three purposes. Set
+    # whether or not the pack is enabled (strings only; the coverage scan
+    # reads `apps/` too). classify routes `auto` mode, change returns patch
+    # ops, build returns a whole part stream.
+    "workshop.classify": "cheap",
+    "workshop.change": "mid",
+    "workshop.build": "strong",
 }
 # The brief's `UNTIERED_PURPOSES` (D11): purposes that deliberately have no
 # tier. Embeddings are pinned by their stored vector dimension (a tier swap
@@ -886,6 +905,64 @@ if not 1 <= IMAGE_MAX_PER_DAY <= 1000:
     raise ImproperlyConfigured("IMAGE_MAX_PER_DAY must be between 1 and 1000.")
 if not 1 <= IMAGE_MAX_BYTES <= 32 * 1024 * 1024:
     raise ImproperlyConfigured("IMAGE_MAX_BYTES must be between 1 byte and 32 MB.")
+
+# --- Workshop module pack (Phase 7, ADR-026; `apps.modules.workshop`) ---
+# Read whether or not the pack is installed (WORKSHOP_ENABLED above): plain
+# numbers, no secret, no URL. Caps in USD are per build (the receipt total,
+# and the `workshop` budget's session window), per workspace per local day,
+# and the `workshop` budget's own daily/monthly windows (the effective daily
+# bound is the LOWER of that installation-wide window and the per-workspace
+# WORKSHOP_DAILY_CAP_USD). The validator limits bound a model's output
+# (brief D3); hard ceilings below refuse a boot outside them.
+WORKSHOP_BUILD_CAP_USD = env.float("WORKSHOP_BUILD_CAP_USD", default=1.50)
+WORKSHOP_DAILY_CAP_USD = env.float("WORKSHOP_DAILY_CAP_USD", default=3.00)
+WORKSHOP_CALLS_PER_DAY = env.int("WORKSHOP_CALLS_PER_DAY", default=60)
+AI_BUDGET_WORKSHOP_MONTHLY_USD = env("AI_BUDGET_WORKSHOP_MONTHLY_USD", default="15")
+AI_BUDGET_WORKSHOP_DAILY_USD = env("AI_BUDGET_WORKSHOP_DAILY_USD", default="3")
+WORKSHOP_MAX_PARTS = env.int("WORKSHOP_MAX_PARTS", default=120)
+WORKSHOP_MAX_DEPTH = env.int("WORKSHOP_MAX_DEPTH", default=8)
+WORKSHOP_MAX_TRIANGLES = env.int("WORKSHOP_MAX_TRIANGLES", default=150_000)
+WORKSHOP_MAX_SPEC_BYTES = env.int("WORKSHOP_MAX_SPEC_BYTES", default=65_536)
+WORKSHOP_MAX_OUTPUT_BYTES = env.int("WORKSHOP_MAX_OUTPUT_BYTES", default=98_304)
+WORKSHOP_MAX_LABEL_CHARS = env.int("WORKSHOP_MAX_LABEL_CHARS", default=60)
+WORKSHOP_MAX_PATCH_OPS = env.int("WORKSHOP_MAX_PATCH_OPS", default=50)
+WORKSHOP_MAX_PROMPT_CHARS = env.int("WORKSHOP_MAX_PROMPT_CHARS", default=2000)
+WORKSHOP_MAX_VERSIONS_PER_BUILD = env.int("WORKSHOP_MAX_VERSIONS_PER_BUILD", default=200)
+WORKSHOP_CALL_TIMEOUT_S = env.int("WORKSHOP_CALL_TIMEOUT_S", default=300)
+WORKSHOP_UNSAVED_RETENTION_DAYS = env.int("WORKSHOP_UNSAVED_RETENTION_DAYS", default=14)
+
+
+def _workshop_bounds():
+    """Brief D6: the hard ceilings. Every other WORKSHOP_* value only has to
+    be a positive count (it can only make the pack stricter)."""
+    import math as _math
+
+    ranges = (
+        ("WORKSHOP_BUILD_CAP_USD", WORKSHOP_BUILD_CAP_USD, 0.01, 10),
+        ("WORKSHOP_DAILY_CAP_USD", WORKSHOP_DAILY_CAP_USD, 0.01, 50),
+        ("WORKSHOP_CALL_TIMEOUT_S", WORKSHOP_CALL_TIMEOUT_S, 120, 900),
+        ("WORKSHOP_CALLS_PER_DAY", WORKSHOP_CALLS_PER_DAY, 1, 500),
+        ("WORKSHOP_MAX_PARTS", WORKSHOP_MAX_PARTS, 1, 500),
+        ("WORKSHOP_MAX_TRIANGLES", WORKSHOP_MAX_TRIANGLES, 1000, 500_000),
+        ("WORKSHOP_MAX_PROMPT_CHARS", WORKSHOP_MAX_PROMPT_CHARS, 100, 8000),
+    )
+    for name, value, low, high in ranges:
+        if not (_math.isfinite(value) and low <= value <= high):
+            raise ImproperlyConfigured(f"{name} must be between {low} and {high}.")
+    for name in (
+        "WORKSHOP_MAX_DEPTH",
+        "WORKSHOP_MAX_SPEC_BYTES",
+        "WORKSHOP_MAX_OUTPUT_BYTES",
+        "WORKSHOP_MAX_LABEL_CHARS",
+        "WORKSHOP_MAX_PATCH_OPS",
+        "WORKSHOP_MAX_VERSIONS_PER_BUILD",
+        "WORKSHOP_UNSAVED_RETENTION_DAYS",
+    ):
+        if globals()[name] < 1:
+            raise ImproperlyConfigured(f"{name} must be at least 1.")
+
+
+_workshop_bounds()
 
 # --- Pre-send compression stage (Phase 8B branch 6, brief D11) ---
 # `ai_core/compression.py`: shortens long prior assistant replies through

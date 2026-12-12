@@ -1,0 +1,42 @@
+"""Mounted by the composition root under `/api/v1/workshop/` only while the
+pack is installed (`config/urls.py`)."""
+
+from django.urls import path
+
+from apps.modules.workshop.views import (
+    BuildDetailView,
+    BuildListView,
+    BuildRestoreView,
+    BuildTrashView,
+    StatusView,
+    TrashListView,
+    VersionDetailView,
+    VersionListView,
+    VersionRevertView,
+)
+
+urlpatterns = [
+    path("status", StatusView.as_view(), name="workshop-status"),
+    path("builds", BuildListView.as_view(), name="workshop-build-list"),
+    path("builds/trash", TrashListView.as_view(), name="workshop-build-trash-list"),
+    path("builds/<uuid:build_id>", BuildDetailView.as_view(), name="workshop-build-detail"),
+    path("builds/<uuid:build_id>/trash", BuildTrashView.as_view(), name="workshop-build-trash"),
+    path(
+        "builds/<uuid:build_id>/restore", BuildRestoreView.as_view(), name="workshop-build-restore"
+    ),
+    path(
+        "builds/<uuid:build_id>/versions",
+        VersionListView.as_view(),
+        name="workshop-version-list",
+    ),
+    path(
+        "builds/<uuid:build_id>/versions/<int:number>",
+        VersionDetailView.as_view(),
+        name="workshop-version-detail",
+    ),
+    path(
+        "builds/<uuid:build_id>/versions/<int:number>/revert",
+        VersionRevertView.as_view(),
+        name="workshop-version-revert",
+    ),
+]

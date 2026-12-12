@@ -315,6 +315,19 @@ def _clear_cache():
     cache.clear()
 
 
+@pytest.fixture(autouse=True)
+def _kernel_tests_see_no_module_pack_preflight(request, monkeypatch):
+    """Phase 7 D13: a kernel test behaves the same with or without a module
+    pack installed (the kernel-only CI job runs it with `backend/apps`
+    removed), so outside `apps/` the module-pack preflight registry
+    (`ops.extensions`) starts empty. A pack's own tests keep its rows."""
+    from ops import extensions
+
+    rel = os.path.relpath(str(request.node.path), os.path.dirname(__file__))
+    if not rel.startswith("apps" + os.sep):
+        monkeypatch.setattr(extensions, "_REGISTRY", {})
+
+
 @pytest.fixture
 def web_client(db):
     """THE way a test reaches a web-channel view (Phase 4 branch 2): an
