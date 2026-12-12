@@ -178,6 +178,29 @@ def parse_retry_after(headers, *, now=None):
     return seconds
 
 
+def with_image_parts(messages, parts):
+    """Phase 7b D5: a copy of `messages` whose LAST user message carries
+    `parts` (the provider's image blocks) BEFORE its text block; every
+    other message -- earlier user turns included -- is the caller's own
+    object, untouched. The gateway checks there is such a message with
+    text content; an adapter refuses (no request) if not."""
+    messages = list(messages)
+    for index in range(len(messages) - 1, -1, -1):
+        message = messages[index]
+        if message.get("role") != "user":
+            continue
+        text = message.get("content", "")
+        if not isinstance(text, str):
+            break
+        messages[index] = {**message, "content": [*parts, {"type": "text", "text": text}]}
+        return messages
+    raise AdapterError(
+        "invalid_request",
+        retryable=False,
+        safe_message="image input needs a final user message with text",
+    )
+
+
 def retry_after_of(exc):
     """`parse_retry_after` of an SDK exception's HTTP response, if any."""
     response = getattr(exc, "response", None)
@@ -217,7 +240,7 @@ class BaseAdapter:
         only; never changes `params` or the request."""
         return None
 
-    def complete(self, messages, params, *, purpose=""):
+    def complete(self, messages, params, *, purpose="", images=()):
         """Return an AdapterResult.
 
         `purpose` mirrors the gateway call's `purpose` (e.g. "chat",
@@ -225,6 +248,12 @@ class BaseAdapter:
         does not change how a request is sent to the provider; the fake
         adapter branches on it to return purpose-appropriate deterministic
         fixtures for tests.
+
+        `images` (Phase 7b D5): `ai_core.vision.ImageAttachment`s, already
+        checked by the gateway, placed on the LAST user message before its
+        text. The gateway passes `images=` only when there are some, so an
+        adapter (or a test double) without the keyword keeps working for
+        every text-only call.
         """
         raise NotImplementedError
 
@@ -254,10 +283,12 @@ class BaseAdapter:
             "not_supported", retryable=False, safe_message="provider does not support synthesis"
         )
 
-    def generate_image(self, prompt, *, params=None, purpose=""):
+    def generate_image(self, prompt, *, params=None, purpose="", reference_image=None):
         """Return an ImageAdapterResult (Phase 19 D7). `params` carries
         `size` (one of `IMAGE_SIZES`) and `n` (1 in v1). Providers with
-        no image endpoint inherit this default."""
+        no image endpoint inherit this default. `reference_image` (Phase 7b
+        D6): one `ai_core.vision.ImageAttachment`, passed by the gateway only
+        when the caller set one."""
         raise AdapterError(
             "not_supported", retryable=False, safe_message="provider does not support images"
         )

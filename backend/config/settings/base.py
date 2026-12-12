@@ -906,6 +906,59 @@ if not 1 <= IMAGE_MAX_PER_DAY <= 1000:
 if not 1 <= IMAGE_MAX_BYTES <= 32 * 1024 * 1024:
     raise ImproperlyConfigured("IMAGE_MAX_BYTES must be between 1 byte and 32 MB.")
 
+# --- Gateway image inputs (Phase 7b branch 2, brief D5-D7, ADR-027 d3/d4) ---
+# `complete(..., images=...)` (vision) and `generate_image(...,
+# reference_image=...)` reach ONLY rows flagged `supports_vision` /
+# `supports_image_reference` (owner step: `manage.py
+# set_provider_image_inputs`); none -> NoProviderAvailable, never a silent
+# text-only call. At most AI_VISION_MAX_IMAGES pictures per call. Each picture
+# adds an input-token ESTIMATE (not a guaranteed ceiling) of
+# min(AI_VISION_TOKENS_PER_IMAGE_MAX, max(AI_VISION_TOKENS_PER_IMAGE,
+# ceil(w x h / 750))) to the reservation. Input images are PNG/JPEG only,
+# sanitised stdlib-only (`ai_core.images.sanitize_input`), at most
+# AI_VISION_MAX_BYTES, each side within AI_VISION_MIN_SIDE..AI_VISION_MAX_SIDE
+# and at most AI_VISION_MAX_PIXELS. IMAGE_EDIT_ENDPOINT_PATHS: per row name,
+# the PATH (never a host) under the row's own base_url a reference-image
+# request is posted to (default `images/edits`).
+AI_VISION_MAX_IMAGES = env.int("AI_VISION_MAX_IMAGES", default=4)
+AI_VISION_TOKENS_PER_IMAGE = env.int("AI_VISION_TOKENS_PER_IMAGE", default=1600)
+AI_VISION_TOKENS_PER_IMAGE_MAX = env.int("AI_VISION_TOKENS_PER_IMAGE_MAX", default=8000)
+AI_VISION_MAX_BYTES = env.int("AI_VISION_MAX_BYTES", default=4 * 1024 * 1024)
+AI_VISION_MIN_SIDE = env.int("AI_VISION_MIN_SIDE", default=32)
+AI_VISION_MAX_SIDE = env.int("AI_VISION_MAX_SIDE", default=8000)
+AI_VISION_MAX_PIXELS = env.int("AI_VISION_MAX_PIXELS", default=40_000_000)
+IMAGE_EDIT_ENDPOINT_PATHS = {}
+
+
+def _vision_bounds():
+    ranges = (
+        ("AI_VISION_MAX_IMAGES", AI_VISION_MAX_IMAGES, 1, 8),
+        ("AI_VISION_TOKENS_PER_IMAGE", AI_VISION_TOKENS_PER_IMAGE, 256, 10_000),
+        ("AI_VISION_TOKENS_PER_IMAGE_MAX", AI_VISION_TOKENS_PER_IMAGE_MAX, 1600, 50_000),
+        ("AI_VISION_MAX_BYTES", AI_VISION_MAX_BYTES, 64 * 1024, 5 * 1024 * 1024),
+        ("AI_VISION_MIN_SIDE", AI_VISION_MIN_SIDE, 16, 1024),
+        ("AI_VISION_MAX_SIDE", AI_VISION_MAX_SIDE, 512, 16_384),
+        ("AI_VISION_MAX_PIXELS", AI_VISION_MAX_PIXELS, 1_000_000, 100_000_000),
+    )
+    for name, value, low, high in ranges:
+        if not low <= value <= high:
+            raise ImproperlyConfigured(f"{name} must be between {low} and {high}.")
+    if AI_VISION_TOKENS_PER_IMAGE_MAX < AI_VISION_TOKENS_PER_IMAGE:
+        raise ImproperlyConfigured(
+            "AI_VISION_TOKENS_PER_IMAGE_MAX must be at least AI_VISION_TOKENS_PER_IMAGE."
+        )
+    if AI_VISION_MIN_SIDE > AI_VISION_MAX_SIDE:
+        raise ImproperlyConfigured("AI_VISION_MIN_SIDE must not exceed AI_VISION_MAX_SIDE.")
+    for name, path in IMAGE_EDIT_ENDPOINT_PATHS.items():
+        text = str(path or "")
+        if not text.strip("/") or text.startswith("//") or any(c in text for c in (":", "..", "?")):
+            raise ImproperlyConfigured(
+                f"IMAGE_EDIT_ENDPOINT_PATHS[{name!r}] must be a relative path (no host)."
+            )
+
+
+_vision_bounds()
+
 # --- Workshop module pack (Phase 7, ADR-026; `apps.modules.workshop`) ---
 # Read whether or not the pack is installed (WORKSHOP_ENABLED above): plain
 # numbers, no secret, no URL. Caps in USD are per build (the receipt total,

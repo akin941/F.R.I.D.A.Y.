@@ -81,6 +81,9 @@ class ModelProviderAdmin(admin.ModelAdmin):
         "ceiling_price_per_image",
         # Phase 19 D8: the language a TTS row speaks (voice catalogue).
         "tts_language",
+        # Phase 7b D5/D6: image inputs (read-only below).
+        "supports_vision",
+        "supports_image_reference",
     ]
     list_filter = [
         "provider_type",
@@ -96,7 +99,16 @@ class ModelProviderAdmin(admin.ModelAdmin):
     # the audited `manage.py set_provider_locality`.
     # Phase 19 D6: `api_key_env_vars` (key pool names) only by the audited
     # `manage.py set_provider_key_pool`.
-    readonly_fields = ["personal_data_allowed", "locality", "api_key_env_vars"]
+    # Phase 7b D5/D6 (ADR-027 decision 3): `supports_vision` and
+    # `supports_image_reference` only by the audited
+    # `manage.py set_provider_image_inputs`.
+    readonly_fields = [
+        "personal_data_allowed",
+        "locality",
+        "api_key_env_vars",
+        "supports_vision",
+        "supports_image_reference",
+    ]
 
 
 class PromptVersionInline(admin.TabularInline):

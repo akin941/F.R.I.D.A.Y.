@@ -254,6 +254,11 @@ ignore_imports = [
     # is audited the same way; its tests read the audit rows back.
     "ai_core.management.commands.set_provider_key_pool -> audit.services",
     "ai_core.tests.test_key_pools -> audit.models",
+    # Phase 7b D5/D6 (ADR-027 decision 1/3): `set_provider_image_inputs`
+    # (the `supports_vision` / `supports_image_reference` flags) is audited
+    # the same way; its tests read the audit rows back.
+    "ai_core.management.commands.set_provider_image_inputs -> audit.services",
+    "ai_core.tests.test_image_inputs -> audit.models",
 ]
 
 [[tool.importlinter.contracts]]

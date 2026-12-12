@@ -35,7 +35,15 @@ class BudgetExceeded(GatewayError):
 
 
 class NoProviderAvailable(GatewayError):
-    def __init__(self, message="No active LLM provider is available"):
+    """No eligible provider row. `routing_reason` (Phase 7b D5, ADR-027
+    decision 3) is the same value as the call's final `no_provider` row's
+    `routing_reason` -- `all_cooling`, `vision_required`,
+    `image_reference_required`, `local_only_required`,
+    `personal_data_required` or "" -- so callers can tell why without
+    reading rows. Default "": every other raise is unchanged."""
+
+    def __init__(self, message="No active LLM provider is available", *, routing_reason=""):
+        self.routing_reason = routing_reason or ""
         # No provider configured/active is itself a transient operational
         # state (a provider may become active moments later) — retryable.
         super().__init__("no_provider", message, retryable=True)

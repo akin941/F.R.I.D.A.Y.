@@ -18,6 +18,14 @@ MAX_OUTPUT_HELP = (
     "OpenAI-compatible rows: sent as max_tokens when the caller sends none; "
     "empty = no cap (a metered row then cannot serve budgeted purposes)."
 )
+VISION_HELP = (
+    "Chat rows: may receive pictures (complete(images=...)); changed only by "
+    "manage.py set_provider_image_inputs."
+)
+REFERENCE_HELP = (
+    "Image rows: may receive a reference image (generate_image(reference_image=...)); "
+    "changed only by manage.py set_provider_image_inputs."
+)
 
 
 class ModelProvider(TimestampedModel):
@@ -148,6 +156,19 @@ class ModelProvider(TimestampedModel):
             "(estimate = max(price, ceiling)); verify against the provider's current price list."
         ),
     )
+
+    # Phase 7b D5/D6 (ADR-027 decision 3): may this row receive IMAGE INPUTS?
+    # `supports_vision` (chat rows): `complete(..., images=...)` selects only
+    # these rows. `supports_image_reference` (image rows):
+    # `generate_image(..., reference_image=...)` selects only these rows.
+    # Default False -- every real row starts off; turning one on is an owner
+    # step (the owner checks the model really accepts images). Read-only in
+    # the admin; changed only by the audited `manage.py
+    # set_provider_image_inputs`. The fake rows (`fake-local`,
+    # `fake-image-local`) are flagged by `seed_ai_defaults` and the 0025 data
+    # step (in-process: nothing can leak).
+    supports_vision = models.BooleanField(default=False, help_text=VISION_HELP)
+    supports_image_reference = models.BooleanField(default=False, help_text=REFERENCE_HELP)
 
     class Meta:
         ordering = ["priority", "name"]
@@ -313,7 +334,9 @@ class ModelUsage(TimestampedModel):
     # "pinned" | "route:<lang>" | "chain:<i>" | "hint:<kind>" (Phase 19 D6);
     # "personal_data_required" on a no-provider failure caused by the D5
     # personal-data filter (Phase 5), "local_only_required" on one caused by
-    # the Phase 19 L3 local-only rule. External-CLI rows
+    # the Phase 19 L3 local-only rule; "vision_required" /
+    # "image_reference_required" (Phase 7b D5/D6) on one caused by the
+    # image-input filters; "all_cooling" when every candidate cools. External-CLI rows
     # (`record_external_usage`) carry the harness agent's routing reason
     # instead: "policy:default" | "owner_selected" | "policy:cross_vendor".
     # Empty for rows predating the field and for other no-provider failures.

@@ -71,6 +71,7 @@ from django.conf import settings
 from django.db import DatabaseError, transaction
 
 from ai_core import budgets, compression, metering, pools, reservations, routing
+from ai_core import vision as image_inputs
 from ai_core.adapters import AdapterError, effective_max_output_tokens, get_adapter
 from ai_core.audio import wav_seconds_or_zero
 from ai_core.exceptions import BudgetExceeded, GatewayError, NoProviderAvailable
@@ -357,6 +358,7 @@ class InferenceGateway:
         only_provider=None,
         local_only=False,
         only_key_slot=None,
+        images=(),
     ):
         """One chat completion (or, with `stream=True`, a generator of
         chunks). Provider selection -- including the `personal_data` filter
@@ -398,18 +400,36 @@ class InferenceGateway:
         `only_provider` (a `ModelProvider.name`; Phase 5 closeout, used by
         `manage.py preflight`) restricts selection to that one row -- still
         only if it is active, keyed and allowed for `personal_data`; there
-        is no fallback. Same accounting: one row per attempt, one final."""
+        is no fallback. Same accounting: one row per attempt, one final.
+
+        `images` (Phase 7b D5, ADR-027 decision 3): up to
+        `AI_VISION_MAX_IMAGES` `ai_core.vision.ImageAttachment`s for the last
+        user message. With any, selection keeps ONLY `supports_vision` rows
+        -- primary and every fallback, with `personal_data` and `local_only`
+        still applied on top; none -> `NoProviderAvailable` with
+        `routing_reason="vision_required"` (one final row), never a silent
+        text-only call. `stream=True` with images, too many images, or an
+        attachment that fails its re-check is a `ValueError` before any row.
+        Each picture adds `vision.estimated_tokens` to the worst-case input
+        estimate; every row of the call records `context_report["vision"]`
+        (type, dimensions, size, sha256 -- never the bytes)."""
         deny_purpose_if_unattended(purpose)
+        images = self._checked_images(images, stream=stream, messages=messages)
         started = time.monotonic()
         merged_params = dict(prompt_version.model_params) if prompt_version else {}
         merged_params.update(params or {})
+        base_report = self._base_report(context_report, personal_data, budget_session)
+        image_tokens = 0
+        if images:
+            base_report["vision"] = image_inputs.report(images)
+            image_tokens = base_report["vision"]["estimated_image_tokens"]
         call = self._new_call(
             purpose=purpose,
             actor=actor,
             workspace=workspace,
             prompt_version=prompt_version,
             started=started,
-            base_report=self._base_report(context_report, personal_data, budget_session),
+            base_report=base_report,
             on_usage=on_usage,
         )
         call.key_slot_pin = self._key_slot_pin(only_provider, only_key_slot)
@@ -422,7 +442,7 @@ class InferenceGateway:
         local_only = bool(local_only) or routing.local_only_purpose(purpose)
         # The cost hint orders by worst-case estimate; refined after
         # compression below for the reservations.
-        call.input_tokens = metering.message_tokens(messages)
+        call.input_tokens = metering.message_tokens(messages) + image_tokens
 
         selection = {
             "capability": ModelProvider.Capability.CHAT,
@@ -432,6 +452,7 @@ class InferenceGateway:
             "skip_reason": self._skip_rule(call),
             "local_only": local_only,
             "call": call,
+            "vision": bool(images),
         }
         self._enforce_budget(
             call,
@@ -443,7 +464,9 @@ class InferenceGateway:
         )
         providers = self._select_providers(**selection, skipped=call.summary)
         if not providers:
-            raise self._no_provider_error(call, personal_data=personal_data, local_only=local_only)
+            raise self._no_provider_error(
+                call, personal_data=personal_data, local_only=local_only, vision=bool(images)
+            )
 
         # Phase 8B D11: the pre-send compression stage, after budget and
         # provider selection, before any adapter call (sync and stream alike).
@@ -455,12 +478,34 @@ class InferenceGateway:
         )
         call.compression = compression_report
         # Phase 19 D4: the worst-case input of every metered attempt is the
-        # messages actually sent (after compression).
-        call.input_tokens = metering.message_tokens(messages)
+        # messages actually sent (after compression) -- plus, Phase 7b D5,
+        # each picture's estimate (compression never touches the images).
+        call.input_tokens = metering.message_tokens(messages) + image_tokens
 
         if stream:
             return self._stream_generator(call, messages, providers, merged_params)
-        return self._complete_sync(call, messages, providers, merged_params)
+        return self._complete_sync(call, messages, providers, merged_params, images)
+
+    @staticmethod
+    def _checked_images(images, *, stream, messages):
+        """Phase 7b D5: the call's pictures as a tuple, re-checked -- or a
+        `ValueError` (a programming error: callers check first) before any
+        row is written."""
+        images = tuple(images or ())
+        if not images:
+            return ()
+        if stream:
+            raise ValueError("a streaming completion does not take images")
+        if len(images) > image_inputs.max_images():
+            raise ValueError("too many images (AI_VISION_MAX_IMAGES)")
+        for image in images:
+            image_inputs.recheck(image)
+        last_user = next(
+            (m for m in reversed(list(messages or [])) if m.get("role") == "user"), None
+        )
+        if last_user is None or not isinstance(last_user.get("content", ""), str):
+            raise ValueError("images need a final user message with text content")
+        return images
 
     def embed(
         self,
@@ -700,6 +745,7 @@ class InferenceGateway:
         budget_session="",
         only_provider=None,
         only_key_slot=None,
+        reference_image=None,
     ):
         """Image generation (Phase 19 D7, ADR-023). Same single-door
         contract as `embed()`: one row per attempt and exactly one final
@@ -719,9 +765,21 @@ class InferenceGateway:
         dropped. An adapter's own refusal of a billed answer
         (`ImageAdapterResult.refusal`: URL-only, invalid base64, over the
         cap) follows the same rule. Never inside an unattended run (`deny_purpose_if_unattended`:
-        no unattended context allows `image.generate`)."""
+        no unattended context allows `image.generate`).
+
+        `reference_image` (Phase 7b D6, ADR-027 decision 3): one
+        `ai_core.vision.ImageAttachment` (re-checked; a failure is a
+        `ValueError`, no row). Selection then keeps ONLY
+        `supports_image_reference` rows; none -> `NoProviderAvailable`,
+        `routing_reason="image_reference_required"`, never a text-only
+        call. Every row records `context_report["reference_image"]` (type,
+        dimensions, size, sha256 -- never the bytes); the reservation stays
+        the row's per-image worst case."""
         deny_purpose_if_unattended(purpose)
         from ai_core import images as image_checks
+
+        if reference_image is not None:
+            image_inputs.recheck(reference_image)
 
         params = dict(params or {})
         count = int(params.get("n") or 1)
@@ -735,6 +793,8 @@ class InferenceGateway:
         base_report["image_size"] = size
         base_report["image_count"] = 1
         base_report["prompt_chars"] = len(prompt or "")
+        if reference_image is not None:
+            base_report["reference_image"] = reference_image.describe()
         call = self._new_call(
             purpose=purpose,
             actor=actor,
@@ -758,6 +818,7 @@ class InferenceGateway:
             "skip_reason": self._skip_rule(call),
             "local_only": local_only,
             "call": call,
+            "reference": reference_image is not None,
         }
         self._enforce_budget(
             call,
@@ -769,12 +830,22 @@ class InferenceGateway:
         )
         providers = self._select_providers(**selection, skipped=call.summary)
         if not providers:
-            raise self._no_provider_error(call, personal_data=personal_data, local_only=local_only)
+            raise self._no_provider_error(
+                call,
+                personal_data=personal_data,
+                local_only=local_only,
+                reference=reference_image is not None,
+            )
 
+        # The reference is passed only when set, so every adapter (and test
+        # double) without the keyword keeps working for a text-only call.
+        extra = {"reference_image": reference_image} if reference_image is not None else {}
         provider, result, reservation = self._attempt_loop(
             call,
             providers,
-            lambda adapter: adapter.generate_image(prompt, params=dict(params), purpose=purpose),
+            lambda adapter: adapter.generate_image(
+                prompt, params=dict(params), purpose=purpose, **extra
+            ),
         )
         cost, cost_source = self._image_cost(provider, result, 1)
         checked = []
@@ -1004,6 +1075,8 @@ class InferenceGateway:
         personal_data=False,
         capability=ModelProvider.Capability.CHAT,
         local_only=False,
+        vision=False,
+        reference=False,
     ):
         """Pre-flight (D5, Phase 5 branch 4): would a call with these
         arguments find a provider? The same selection `complete()` runs --
@@ -1014,7 +1087,11 @@ class InferenceGateway:
         Phase 19 D3: a metered row without a ceiling does not count for a
         budgeted purpose (as in the call itself, with no caller params).
         Phase 19 D5/D6: L3 (`local_only` or `AI_LOCAL_ONLY_PURPOSES`), the
-        purpose's chain and cooldowns apply as in the call."""
+        purpose's chain and cooldowns apply as in the call. Phase 7b D5/D6:
+        `vision=True` (a `complete(images=...)` call) counts only
+        `supports_vision` rows, `reference=True` (with `capability=image`, a
+        `generate_image(reference_image=...)` call) only
+        `supports_image_reference` rows."""
         probe = _Call(
             purpose=purpose,
             actor=None,
@@ -1033,6 +1110,8 @@ class InferenceGateway:
                 skip_reason=self._skip_rule(probe),
                 local_only=bool(local_only) or routing.local_only_purpose(purpose),
                 call=probe,
+                vision=vision,
+                reference=reference,
             )
         )
 
@@ -1267,7 +1346,7 @@ class InferenceGateway:
     # --- provider selection ---
 
     @staticmethod
-    def _eligible_providers(*, capability, personal_data):
+    def _eligible_providers(*, capability, personal_data, vision=False, reference=False):
         """Active providers of `capability` that could serve a call right
         now, by priority: fake only behind `AI_FAKE_PROVIDER`, real ones
         only when their key env var is set, and -- with `personal_data` --
@@ -1293,6 +1372,12 @@ class InferenceGateway:
                 eligible.append(provider)
         if personal_data:
             eligible = [p for p in eligible if p.personal_data_allowed]
+        # Phase 7b D5/D6: a call carrying pictures reaches only rows flagged
+        # for them -- read from the rows fetched here, every call.
+        if vision:
+            eligible = [p for p in eligible if p.supports_vision]
+        if reference:
+            eligible = [p for p in eligible if p.supports_image_reference]
         for provider in eligible:
             provider._effective_locality = effective_locality(provider)
         return eligible
@@ -1364,6 +1449,8 @@ class InferenceGateway:
         local_only=False,
         call=None,
         apply_cooldown=True,
+        vision=False,
+        reference=False,
     ):
         """Active providers of the given capability, by priority; fake only
         behind the flag, real ones only when their key env var is actually
@@ -1440,8 +1527,14 @@ class InferenceGateway:
         `skip_reason` (Phase 19 D3, budgeted purposes only): a row it names a
         reason for (`no_ceiling`) is ineligible -- removed before every
         ordering and the cut, pins included -- and listed in `skipped` as
-        `{"provider": name, "skipped": reason}` (the attempts summary)."""
-        eligible = self._eligible_providers(capability=capability, personal_data=personal_data)
+        `{"provider": name, "skipped": reason}` (the attempts summary).
+
+        `vision` / `reference` (Phase 7b D5/D6): only `supports_vision` /
+        `supports_image_reference` rows, removed with L1 before everything
+        else -- so neither a primary nor any fallback lacks the flag."""
+        eligible = self._eligible_providers(
+            capability=capability, personal_data=personal_data, vision=vision, reference=reference
+        )
         if local_only:
             eligible = [p for p in eligible if p._effective_locality == LOCAL]
         if only_provider is not None:
@@ -1779,11 +1872,14 @@ class InferenceGateway:
 
     # --- non-streaming path ---
 
-    def _complete_sync(self, call, messages, providers, params):
+    def _complete_sync(self, call, messages, providers, params, images=()):
+        # Phase 7b D5: `images=` only when there are some, so every adapter
+        # (and test double) without the keyword keeps working.
+        extra = {"images": images} if images else {}
         provider, result, reservation = self._attempt_loop(
             call,
             providers,
-            lambda adapter: adapter.complete(messages, params, purpose=call.purpose),
+            lambda adapter: adapter.complete(messages, params, purpose=call.purpose, **extra),
         )
         usage = self._record(
             call,
@@ -1904,15 +2000,24 @@ class InferenceGateway:
             report[budgets.SESSION_KEY] = str(budget_session)[:64]
         return report
 
-    def _no_provider_error(self, call, *, personal_data, local_only=False):
+    def _no_provider_error(
+        self, call, *, personal_data, local_only=False, vision=False, reference=False
+    ):
         """The one no-provider exit of every entry point: records exactly one
         final `ModelUsage` row (`error_type="no_provider"`) and returns the
         `NoProviderAvailable` the caller raises. The row says why the
-        eligible set was empty: `routing_reason="local_only_required"` for a
-        local-only call (L3), else `"personal_data_required"` with
-        `personal_data`."""
+        eligible set was empty, and the exception's `routing_reason` (Phase
+        7b D5) says the same. When several filters applied, the FIRST in
+        this order wins: `all_cooling` -> `vision_required` /
+        `image_reference_required` (the image filters: the most specific,
+        a capability the call cannot do without) -> `local_only_required`
+        (L3) -> `personal_data_required` (L1); "" when none applied."""
         if getattr(call, "all_cooling", False):
             reason = "all_cooling"
+        elif vision:
+            reason = "vision_required"
+        elif reference:
+            reason = "image_reference_required"
         elif local_only:
             reason = "local_only_required"
         else:
@@ -1926,7 +2031,7 @@ class InferenceGateway:
             is_final=True,
             routing_reason=reason,
         )
-        return NoProviderAvailable()
+        return NoProviderAvailable(routing_reason=reason)
 
     def _adapter(self, provider, key_slot=0):
         kwargs = {"connect_timeout": self.connect_timeout, "read_timeout": self.read_timeout}
