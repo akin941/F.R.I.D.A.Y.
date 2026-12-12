@@ -70,10 +70,14 @@ from workspaces.models import Workspace
 
 logger = logging.getLogger(__name__)
 
+# Module-level constants, so the purpose coverage scan sees every literal.
+PURPOSE_CLASSIFY = "workshop.classify"
+PURPOSE_BUILD = "workshop.build"
+PURPOSE_CHANGE = "workshop.change"
 PURPOSE = {
-    WorkshopCall.Kind.CLASSIFY: "workshop.classify",
-    WorkshopCall.Kind.BUILD: "workshop.build",
-    WorkshopCall.Kind.CHANGE: "workshop.change",
+    WorkshopCall.Kind.CLASSIFY: PURPOSE_CLASSIFY,
+    WorkshopCall.Kind.BUILD: PURPOSE_BUILD,
+    WorkshopCall.Kind.CHANGE: PURPOSE_CHANGE,
 }
 MODES = ("auto", "new", "change")
 PENDING_REDISPATCH_AFTER = timedelta(seconds=60)
@@ -581,6 +585,16 @@ def _store_usage(call_pk):
     return on_usage
 
 
+def _complete(gateway, kind, messages, **kwargs):
+    """One gateway call; each purpose is a named constant at its call site
+    (the purpose coverage scan reads `purpose=` statically)."""
+    if kind == WorkshopCall.Kind.CLASSIFY:
+        return gateway.complete(PURPOSE_CLASSIFY, messages, **kwargs)
+    if kind == WorkshopCall.Kind.CHANGE:
+        return gateway.complete(PURPOSE_CHANGE, messages, **kwargs)
+    return gateway.complete(PURPOSE_BUILD, messages, **kwargs)
+
+
 def run_call(call_pk, *, gateway=None):
     """Run one `pending` call at most once (see the module docstring)."""
     call = _claim(call_pk)
@@ -612,8 +626,9 @@ def run_call(call_pk, *, gateway=None):
         gateway = InferenceGateway()
     token = request_id_var.set(call.request_id or None)
     try:
-        result = gateway.complete(
-            PURPOSE[call.kind],
+        result = _complete(
+            gateway,
+            call.kind,
             messages,
             actor=call.requested_by,
             workspace=call.workspace,
