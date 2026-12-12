@@ -1113,7 +1113,7 @@ class Command(BaseCommand):
             diff_summary_template.save(update_fields=["active_version"])
         self._log("friday_harness_diff_summary prompt", created or v_created)
 
-        _, created = ModelProvider.objects.get_or_create(
+        fake_chat, created = ModelProvider.objects.get_or_create(
             name="fake-local",
             defaults={
                 "provider_type": ModelProvider.ProviderType.FAKE,
@@ -1125,9 +1125,12 @@ class Command(BaseCommand):
                 # personal-class data may reach it (D5). Selectable only
                 # behind AI_FAKE_PROVIDER, i.e. dev/tests/e2e.
                 "personal_data_allowed": True,
+                # Phase 7b D5: the fake accepts pictures (no bytes kept).
+                "supports_vision": True,
             },
         )
         self._log("fake-local provider", created)
+        self._flag_fake_image_inputs(fake_chat, ModelProvider.Capability.CHAT, "supports_vision")
 
         _, created = ModelProvider.objects.get_or_create(
             name="fake-embedding-local",
@@ -1811,8 +1814,10 @@ class Command(BaseCommand):
           (cloud) with a placeholder per-image ceiling; the owner enables it
           in the admin and confirms it live with `preflight --image-calls`.
 
-        Flags and prices are set on creation only (`get_or_create`)."""
-        _, created = ModelProvider.objects.get_or_create(
+        Flags and prices are set on creation only (`get_or_create`) -- the
+        one exception is Phase 7b's image-input flag on the FAKE rows
+        (`_flag_fake_image_inputs`)."""
+        fake_image, created = ModelProvider.objects.get_or_create(
             name="fake-image-local",
             defaults={
                 "provider_type": ModelProvider.ProviderType.FAKE,
@@ -1821,9 +1826,14 @@ class Command(BaseCommand):
                 "priority": 0,
                 "is_active": True,
                 "personal_data_allowed": True,
+                # Phase 7b D6: the fake takes a reference image.
+                "supports_image_reference": True,
             },
         )
         self._log("fake-image-local provider", created)
+        self._flag_fake_image_inputs(
+            fake_image, ModelProvider.Capability.IMAGE, "supports_image_reference"
+        )
         if os.environ.get("IMAGE_LOCAL_API_KEY"):
             _, created = ModelProvider.objects.get_or_create(
                 name="image-local",
@@ -1913,6 +1923,22 @@ class Command(BaseCommand):
             return
         state = "enabled" if provider.is_active else "disabled"
         self._log(f"{OPENROUTER_PROVIDER_NAME} provider ({state})", created)
+
+    def _flag_fake_image_inputs(self, provider, capability, field):
+        """Phase 7b D5/D6 (ADR-027 decision 3): the update path for an
+        EXISTING fake row of the seeded name (`get_or_create` never applies
+        its creation defaults to one): set its image-input flag. Only a row
+        whose provider type is `fake` and whose capability matches -- an
+        in-process row that cannot leak; any other row, a real one under a
+        seeded name included, is never touched (that stays the owner's
+        audited `set_provider_image_inputs`)."""
+        if provider.provider_type != ModelProvider.ProviderType.FAKE:
+            return
+        if provider.capability != capability or getattr(provider, field):
+            return
+        setattr(provider, field, True)
+        provider.save(update_fields=[field, "updated_at"])
+        self.stdout.write(f"  {provider.name} provider: {field} set (fake row)")
 
     def _log(self, label, created):
         self.stdout.write(f"  {label}: {'created' if created else 'already present'}")

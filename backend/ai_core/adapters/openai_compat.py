@@ -23,6 +23,7 @@ from ai_core.adapters.base import (
     TranscribeAdapterResult,
     parse_retry_after,
     retry_after_of,
+    with_image_parts,
 )
 from ai_core.audio import (
     InvalidAudio,
@@ -196,7 +197,16 @@ class OpenAICompatibleAdapter(BaseAdapter):
         cap = getattr(self.provider, "max_output_tokens", None)
         return int(cap) if cap else None
 
-    def _request_kwargs(self, messages, params):
+    @staticmethod
+    def _image_parts(images):
+        """Phase 7b D5: OpenAI-compatible `image_url` parts carrying an
+        inline `data:` URL -- never a URL Friday or the provider would fetch
+        (fixture `ai_core/tests/fixtures/openai_vision_request.json`)."""
+        return [{"type": "image_url", "image_url": {"url": image.data_url()}} for image in images]
+
+    def _request_kwargs(self, messages, params, images=()):
+        if images:
+            messages = with_image_parts(messages, self._image_parts(images))
         kwargs = {"model": self.provider.model_id, "messages": messages}
         for key in ("max_tokens", "temperature"):
             if key in params:
@@ -209,11 +219,10 @@ class OpenAICompatibleAdapter(BaseAdapter):
             kwargs["max_tokens"] = int(row_cap)
         return kwargs
 
-    def complete(self, messages, params, *, purpose=""):
+    def complete(self, messages, params, *, purpose="", images=()):
+        kwargs = self._request_kwargs(messages, params, images)
         try:
-            response = self._client().chat.completions.create(
-                **self._request_kwargs(messages, params)
-            )
+            response = self._client().chat.completions.create(**kwargs)
         except Exception as exc:  # noqa: BLE001 — mapped to safe errors
             raise _wrap_error(exc) from exc
         choice = response.choices[0]
@@ -407,7 +416,21 @@ class OpenAICompatibleAdapter(BaseAdapter):
         path = str(paths.get(self.provider.name) or "images/generations").strip("/")
         return f"{(self.provider.base_url or '').rstrip('/')}/{path}"
 
-    def generate_image(self, prompt, *, params=None, purpose=""):
+    def _image_edit_url(self):
+        """Phase 7b D6: `{base_url}/images/edits`, or the row's PATH from
+        `IMAGE_EDIT_ENDPOINT_PATHS` -- always on the row's own `base_url`
+        (a configured value naming a host or leaving the path is refused,
+        no request)."""
+        paths = getattr(settings, "IMAGE_EDIT_ENDPOINT_PATHS", None) or {}
+        raw = str(paths.get(self.provider.name) or "images/edits")
+        path = raw.strip("/")
+        if not path or ":" in path or raw.startswith("//") or ".." in path or "?" in path:
+            raise AdapterError(
+                "invalid_request", retryable=False, safe_message="image edit path refused"
+            )
+        return f"{(self.provider.base_url or '').rstrip('/')}/{path}"
+
+    def generate_image(self, prompt, *, params=None, purpose="", reference_image=None):
         """`POST {base_url}/images/generations` (the OpenAI images shape; a
         local image server) or, for a row named in `IMAGE_ENDPOINT_PATHS`,
         that path (OpenRouter documents `POST /api/v1/images` with the same
@@ -437,6 +460,27 @@ class OpenAICompatibleAdapter(BaseAdapter):
         }
         if params.get("size"):
             body["size"] = str(params["size"])
+        # Phase 7b D6: with a reference image, the OpenAI images-edit shape
+        # -- `multipart/form-data` (the same fields as text form values plus
+        # one `image` part) to `images/edits` on the row's own host (fixture
+        # `ai_core/tests/fixtures/openai_images_edit_request.json`). The
+        # response is read, capped and checked exactly as below.
+        if reference_image is not None:
+            url = self._image_edit_url()
+            extension = "png" if reference_image.content_type == image_checks.PNG else "jpg"
+            request = {
+                "data": {key: str(value) for key, value in body.items()},
+                "files": {
+                    "image": (
+                        f"reference.{extension}",
+                        reference_image.data,
+                        reference_image.content_type,
+                    )
+                },
+            }
+        else:
+            url = self._image_url()
+            request = {"json": body}
         api_key = self._api_key()
         read_timeout = max(
             float(self.read_timeout or 0), float(getattr(settings, "IMAGE_TIMEOUT_READ", 180))
@@ -450,9 +494,9 @@ class OpenAICompatibleAdapter(BaseAdapter):
                 ) as client,
                 client.stream(
                     "POST",
-                    self._image_url(),
-                    json=body,
+                    url,
                     headers={"Authorization": f"Bearer {api_key}"},
+                    **request,
                 ) as response,
             ):
                 _raise_for_image_status(response)

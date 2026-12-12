@@ -2,7 +2,13 @@
 
 import anthropic
 
-from ai_core.adapters.base import AdapterError, AdapterResult, BaseAdapter, retry_after_of
+from ai_core.adapters.base import (
+    AdapterError,
+    AdapterResult,
+    BaseAdapter,
+    retry_after_of,
+    with_image_parts,
+)
 
 DEFAULT_MAX_TOKENS = 1024
 
@@ -51,8 +57,26 @@ class AnthropicAdapter(BaseAdapter):
         caller's, else DEFAULT_MAX_TOKENS (unchanged behaviour)."""
         return int(params.get("max_tokens", DEFAULT_MAX_TOKENS))
 
-    def _request_kwargs(self, messages, params):
+    @staticmethod
+    def _image_blocks(images):
+        """Phase 7b D5: Anthropic Messages API base64 image blocks
+        (fixture `ai_core/tests/fixtures/anthropic_vision_request.json`)."""
+        return [
+            {
+                "type": "image",
+                "source": {
+                    "type": "base64",
+                    "media_type": image.content_type,
+                    "data": image.base64(),
+                },
+            }
+            for image in images
+        ]
+
+    def _request_kwargs(self, messages, params, images=()):
         system, rest = self._split_messages(messages)
+        if images:
+            rest = with_image_parts(rest, self._image_blocks(images))
         kwargs = {
             "model": self.provider.model_id,
             "messages": rest,
@@ -64,9 +88,10 @@ class AnthropicAdapter(BaseAdapter):
             kwargs["temperature"] = params["temperature"]
         return kwargs
 
-    def complete(self, messages, params, *, purpose=""):
+    def complete(self, messages, params, *, purpose="", images=()):
+        kwargs = self._request_kwargs(messages, params, images)
         try:
-            response = self._client().messages.create(**self._request_kwargs(messages, params))
+            response = self._client().messages.create(**kwargs)
         except Exception as exc:  # noqa: BLE001 — mapped to safe errors
             raise _wrap_error(exc) from exc
         text = "".join(b.text for b in response.content if getattr(b, "type", "") == "text")

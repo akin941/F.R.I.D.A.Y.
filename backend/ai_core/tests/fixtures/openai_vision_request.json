@@ -1,0 +1,26 @@
+{
+  "_fixture": {
+    "what": "Hand-written OpenAI-compatible chat completions request body with an image (POST /v1/chat/completions). Phase 7b branch 2 (brief D5). Not a captured live request.",
+    "source": "https://platform.openai.com/docs/guides/images-vision (Chat Completions, image_url content part with a base64 data URL)",
+    "written_on": "2026-12-12",
+    "notes": [
+      "Written from the documented request shape; the page was not re-fetched in this session (no network): the reviewer/owner verifies it against the current docs. The same content-part shape is accepted by OpenAI-compatible servers (OpenRouter, Ollama, llama.cpp/vLLM vision servers).",
+      "An image part is {type: image_url, image_url: {url: \"data:<content type>;base64,<b64>\"}} -- always an inline data URL, never an http(s) URL the provider would fetch.",
+      "Images go on the LAST user message, before its text part; earlier messages are sent unchanged.",
+      "__IMAGE_DATA_URL__ is replaced by the tests with the attachment's data URL."
+    ]
+  },
+  "messages": [
+    {"role": "system", "content": "You are Friday."},
+    {"role": "user", "content": "An earlier question"},
+    {"role": "assistant", "content": "An earlier answer"},
+    {
+      "role": "user",
+      "content": [
+        {"type": "image_url", "image_url": {"url": "__IMAGE_DATA_URL__"}},
+        {"type": "text", "text": "What is in this picture?"}
+      ]
+    }
+  ],
+  "model": "vision-model"
+}

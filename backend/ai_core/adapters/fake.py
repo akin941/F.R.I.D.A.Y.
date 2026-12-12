@@ -471,7 +471,9 @@ class FakeAdapter(BaseAdapter):
             raw_usage={"fake": True},
         )
 
-    def complete(self, messages, params, *, purpose=""):
+    def complete(self, messages, params, *, purpose="", images=()):
+        # Phase 7b D5: pictures are accepted; nothing of their bytes is kept
+        # or echoed, and the answer is per purpose, as for text.
         return self._result(messages, purpose)
 
     def stream(self, messages, params, *, purpose=""):
@@ -510,16 +512,21 @@ class FakeAdapter(BaseAdapter):
             raw_usage={"fake": True},
         )
 
-    def generate_image(self, prompt, *, params=None, purpose=""):
+    def generate_image(self, prompt, *, params=None, purpose="", reference_image=None):
         """Phase 19 D7: a tiny deterministic PNG -- one solid colour derived
         from the prompt's sha256, at the requested size (`params["size"]`,
-        `WxH`; 512x512 when absent or unreadable). No network, no model."""
+        `WxH`; 512x512 when absent or unreadable). No network, no model.
+        Phase 7b D6: with a `reference_image` the colour comes from the
+        reference's sha256 instead (tests see the reference arrived)."""
         width, height = 512, 512
         size = str((params or {}).get("size") or "")
         left, _, right = size.partition("x")
         if left.isdigit() and right.isdigit():
             width, height = int(left), int(right)
-        colour = hashlib.sha256((prompt or "").encode("utf-8")).digest()[:3]
+        if reference_image is not None:
+            colour = bytes.fromhex(reference_image.sha256)[:3]
+        else:
+            colour = hashlib.sha256((prompt or "").encode("utf-8")).digest()[:3]
         return ImageAdapterResult(
             images=[make_png(width, height, tuple(colour))],
             content_type="image/png",

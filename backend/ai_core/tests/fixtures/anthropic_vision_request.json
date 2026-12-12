@@ -1,0 +1,27 @@
+{
+  "_fixture": {
+    "what": "Hand-written Anthropic Messages API request with an image (the keyword arguments AnthropicAdapter passes to messages.create). Phase 7b branch 2 (brief D5). Not a captured live request.",
+    "source": "https://docs.anthropic.com/en/docs/build-with-claude/vision (Messages API, base64 image source)",
+    "written_on": "2026-12-12",
+    "notes": [
+      "Written from the documented request shape; the page was not re-fetched in this session (no network): the reviewer/owner verifies it against the current docs.",
+      "An image content block is {type: image, source: {type: base64, media_type: image/png|image/jpeg|image/gif|image/webp, data: <base64>}}; Friday sends only image/png and image/jpeg.",
+      "Images go on the LAST user message, before its text block (the docs recommend images before text); earlier messages are sent unchanged.",
+      "__IMAGE_B64__ is replaced by the tests with the attachment's base64; the system prompt is the top-level `system` parameter."
+    ]
+  },
+  "model": "claude-vision-model",
+  "max_tokens": 1024,
+  "system": "You are Friday.",
+  "messages": [
+    {"role": "user", "content": "An earlier question"},
+    {"role": "assistant", "content": "An earlier answer"},
+    {
+      "role": "user",
+      "content": [
+        {"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": "__IMAGE_B64__"}},
+        {"type": "text", "text": "What is in this picture?"}
+      ]
+    }
+  ]
+}

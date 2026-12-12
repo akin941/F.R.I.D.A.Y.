@@ -194,6 +194,13 @@ and `image_storage` (the fullest personal workspace against
 step); `--image-calls` adds the owner-gated `image_call:<row>` rows
 (`check_image_calls`).
 
+Phase 7b branch 2 (ADR-027 decision 3, brief D5/D6/D15) adds
+`check_ai_image_inputs` (read-only, no model call): `ai_image_inputs` --
+the active, keyed rows flagged `supports_vision` / `supports_image_reference`
+(PASS, none included: flagging one is an owner step), WARN for a metered
+vision row without a price or ceiling and a metered reference row without a
+per-image ceiling.
+
 Rules this module keeps:
 
 - Provider calls go through the single door (ADR-003): one minimal
@@ -6562,6 +6569,46 @@ def image_call_rows():
     ]
 
 
+def check_ai_image_inputs():
+    """Phase 7b D5/D6/D15 (ADR-027 decision 3) `ai_image_inputs`, read-only
+    -- no model call, nothing written: the active, keyed rows flagged
+    `supports_vision` (chat) / `supports_image_reference` (image). PASS with
+    none (an owner step; nothing requires one yet) or with every flagged row
+    budget-ready; WARN for a metered vision row without a price or ceiling
+    (its picture estimate cannot be priced) and for a metered reference row
+    without a per-image ceiling (the owner's ceiling must include the input
+    image's cost). Row names only."""
+    return _guarded_rows("ai_image_inputs", _check_ai_image_inputs)
+
+
+def _check_ai_image_inputs():
+    from ai_core import metering
+    from ai_core.models import ModelProvider
+
+    vision, reference, warnings = [], [], []
+    rows = ModelProvider.objects.filter(
+        capability__in=[ModelProvider.Capability.CHAT, ModelProvider.Capability.IMAGE]
+    ).order_by("priority", "name")
+    for row in rows:
+        if _provider_skip_reason(row):
+            continue
+        if row.capability == ModelProvider.Capability.CHAT and row.supports_vision:
+            vision.append(row.name)
+            if metering.is_metered(row) and not metering.has_price_or_ceiling(row):
+                warnings.append(f"{row.name}: metered vision row with no price or ceiling")
+        if row.capability == ModelProvider.Capability.IMAGE and row.supports_image_reference:
+            reference.append(row.name)
+            if metering.is_metered(row) and row.ceiling_price_per_image is None:
+                warnings.append(
+                    f"{row.name}: metered reference row with no per-image ceiling "
+                    "(it must cover the input image)"
+                )
+    detail = f"vision: {', '.join(vision) or 'none'}; reference: {', '.join(reference) or 'none'}"
+    if warnings:
+        return [CheckResult("ai_image_inputs", WARN, f"{detail} -- {'; '.join(warnings)}")]
+    return [CheckResult("ai_image_inputs", PASS, detail)]
+
+
 def check_image_calls(*, allowed):
     """`image_call:<row>` (D7/D10, owner step `--image-calls`): ONE small
     pinned image per active, keyed cloud image row -- billed per image, so it
@@ -6592,6 +6639,7 @@ CHECKS = (
     ("routing", check_routing),
     ("pools", check_provider_pools),
     ("image", check_image),
+    ("ai_image_inputs", check_ai_image_inputs),
     ("mcp_pins", check_mcp_pins),
     ("frontend_build", check_frontend_build),
     ("browser_secrets", check_browser_secrets),
