@@ -109,8 +109,16 @@ export async function proxyDownload(backendPath: string, format: keyof typeof DO
 
 // --- Phase 7b D8/D13: the pictures ("Görsel ekle") ---------------------------
 
-/** The backend's `AI_VISION_MAX_BYTES` default (4 MiB) plus 64 KiB of framing. */
-export const MAX_REFERENCE_UPLOAD_BYTES = 4 * 1024 * 1024 + 64 * 1024;
+/**
+ * The backend's `AI_VISION_MAX_BYTES` boot ceiling (5 MiB, the top of its
+ * range in `config/settings/base.py`) plus 64 KiB of multipart framing. This
+ * MUST track `AI_VISION_MAX_BYTES`: it is the ceiling, not the 4 MiB
+ * default, so an owner who raises the setting is not refused here first;
+ * the backend enforces the configured value exactly (413
+ * `workshop_reference_too_large`). Change both together, along with
+ * `MAX_ENCODED_BYTES` in `encode-image.ts`.
+ */
+export const MAX_REFERENCE_UPLOAD_BYTES = 5 * 1024 * 1024 + 64 * 1024;
 /** One stored picture is at most `AI_VISION_MAX_BYTES` (4 MiB; 5 MiB is the boot ceiling). */
 export const MAX_REFERENCE_IMAGE_BYTES = 5 * 1024 * 1024;
 const REFERENCE_TYPES = ["image/png", "image/jpeg"] as const;

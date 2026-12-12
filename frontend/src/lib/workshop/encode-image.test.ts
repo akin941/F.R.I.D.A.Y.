@@ -1,5 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
+  BACKGROUND,
+  MAX_ENCODED_BYTES,
   MAX_LONG_SIDE,
   UndecodableImageError,
   encodeCanvas,
@@ -85,12 +87,41 @@ describe("encodeImage", () => {
     expect(decoded.close).toHaveBeenCalled();
   });
 
-  it("keeps a PNG a PNG", async () => {
-    vi.stubGlobal("createImageBitmap", vi.fn().mockResolvedValue(bitmap(640, 480)));
+  it("keeps a PNG a PNG, flattened onto a solid background first", async () => {
+    const decoded = bitmap(640, 480);
+    vi.stubGlobal("createImageBitmap", vi.fn().mockResolvedValue(decoded));
     const result = await encodeImage(new File(["png"], "plan.png", { type: "image/png" }));
     expect(result).toMatchObject({ type: "image/png", width: 640, height: 480 });
     expect(encodedAs).toEqual([{ type: "image/png", quality: undefined }]);
-    expect(contexts[0]!.fillRect).not.toHaveBeenCalled();
+    const context = contexts[0]!;
+    expect(context.fillStyle).toBe(BACKGROUND);
+    expect(context.fillRect).toHaveBeenCalledWith(0, 0, 640, 480);
+    // The background is painted before the picture, so no transparency is left.
+    expect(context.fillRect.mock.invocationCallOrder[0]!).toBeLessThan(
+      context.drawImage.mock.invocationCallOrder[0]!,
+    );
+    expect(context.drawImage).toHaveBeenCalledWith(decoded, 0, 0, 640, 480);
+  });
+
+  it("redoes an oversized PNG as JPEG from the same canvas", async () => {
+    vi.stubGlobal("createImageBitmap", vi.fn().mockResolvedValue(bitmap(2048, 2048)));
+    vi.spyOn(HTMLCanvasElement.prototype, "toBlob").mockImplementation(function (
+      callback: BlobCallback,
+      type?: string,
+      quality?: unknown,
+    ) {
+      encodedAs.push({ type: type ?? "", quality });
+      const size = type === "image/png" ? MAX_ENCODED_BYTES + 1 : 1000;
+      callback(new File([new Uint8Array(size)], "out", { type }));
+    });
+    const result = await encodeImage(new File(["png"], "scan.png", { type: "image/png" }));
+    expect(encodedAs).toEqual([
+      { type: "image/png", quality: undefined },
+      { type: "image/jpeg", quality: 0.9 },
+    ]);
+    expect(result.type).toBe("image/jpeg");
+    expect(result.blob.size).toBe(1000);
+    expect(contexts).toHaveLength(1); // drawn once
   });
 
   it("refuses what the browser cannot decode (HEIC)", async () => {

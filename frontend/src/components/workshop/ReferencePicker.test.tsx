@@ -119,6 +119,37 @@ describe("ReferencePicker", () => {
     expect(screen.getByTestId("workshop-reference-class")).toHaveTextContent(copy.localOnly);
   });
 
+  it("'Görseli çıkar' clears the picture and trashes the unused upload", async () => {
+    fetchMock.mockResolvedValue(new Response(JSON.stringify({ reference: stored }), { status: 200 }));
+    const onChange = vi.fn();
+    render(<ReferencePicker workspaceId={WS} value={stored} onChange={onChange} />);
+    await userEvent.click(screen.getByRole("button", { name: copy.remove }));
+    expect(onChange).toHaveBeenCalledWith(null);
+    await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(1));
+    const [url, init] = fetchMock.mock.calls[0] as [string, RequestInit];
+    expect(url).toBe(`/api/workshop/references/${REF}/trash?workspace=${WS}`);
+    expect(init.method).toBe("POST");
+    expect(screen.getByTestId("workshop-reference-status")).toHaveTextContent(copy.removed);
+  });
+
+  it("does not trash a picture a build already owns", async () => {
+    render(<ReferencePicker workspaceId={WS} value={{ ...stored, build: WS }} onChange={vi.fn()} />);
+    await userEvent.click(screen.getByRole("button", { name: copy.remove }));
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it("keeps the file input out of the tab order; the button is the one control", async () => {
+    encode.encodeImage.mockResolvedValue({ blob: new File(["j"], "out.jpg"), type: "image/jpeg", width: 1, height: 1 });
+    render(<ReferencePicker workspaceId={WS} value={null} onChange={vi.fn()} vision={{ local: true, any: true }} />);
+    const input = screen.getByTestId("workshop-reference-input");
+    expect(input).toHaveAttribute("tabindex", "-1");
+    expect(input).toHaveAttribute("aria-hidden", "true");
+    const status = screen.getByTestId("workshop-reference-status");
+    expect(status).toHaveAttribute("aria-live", "polite");
+    await userEvent.upload(input, new File(["raw"], "a.jpg", { type: "image/jpeg" }));
+    await waitFor(() => expect(status).toHaveTextContent(copy.added));
+  });
+
   it("is disabled with a reason when no model can see pictures", () => {
     render(<ReferencePicker workspaceId={WS} value={null} onChange={vi.fn()} vision={{ local: false, any: false }} />);
     expect(screen.getByRole("button", { name: copy.add })).toBeDisabled();

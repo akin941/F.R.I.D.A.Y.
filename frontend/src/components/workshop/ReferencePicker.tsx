@@ -6,7 +6,7 @@ import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { errorMessage } from "@/lib/api-client";
 import { tr } from "@/lib/i18n/tr";
-import { referenceImageUrl, uploadReference } from "@/lib/workshop/api";
+import { referenceImageUrl, trashReference, uploadReference } from "@/lib/workshop/api";
 import { ACCEPTED_TYPES, UndecodableImageError, encodeImage } from "@/lib/workshop/encode-image";
 import type { WorkshopReference } from "@/lib/workshop/types";
 
@@ -40,8 +40,8 @@ export function ReferencePicker({
   const [cloud, setCloud] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [status, setStatus] = useState("");
   const inputRef = useRef<HTMLInputElement>(null);
-  const inputId = useId();
   const cloudHintId = useId();
   const noVision = vision !== undefined && !vision.local && !vision.any;
   const classHint =
@@ -57,6 +57,7 @@ export function ReferencePicker({
     if (!file) return;
     setBusy(true);
     setError(null);
+    setStatus("");
     try {
       let encoded;
       try {
@@ -72,6 +73,7 @@ export function ReferencePicker({
       form.append("image", encoded.blob, encoded.type === "image/png" ? "reference.png" : "reference.jpg");
       form.append("provider_class", cloud ? "any" : "local");
       onChange(await uploadReference(form, workspaceId));
+      setStatus(copy.added);
     } catch (err) {
       setError(errorMessage(err, copy.failed));
     } finally {
@@ -80,10 +82,31 @@ export function ReferencePicker({
     }
   }
 
+  /**
+   * "Görseli çıkar": the picture leaves the box at once and the unused
+   * upload moves to the trash (ADR-009; it still counts toward the day's
+   * uploads and the storage cap until purged, D8). A failed trash is shown
+   * but does not bring the picture back -- retention trashes it anyway.
+   */
+  async function remove(picture: WorkshopReference) {
+    onChange(null);
+    setError(null);
+    setStatus(copy.removed);
+    if (picture.build !== null) return; // already a build's: it follows that build
+    try {
+      await trashReference(picture.id, workspaceId);
+    } catch (err) {
+      setError(errorMessage(err, copy.removeFailed));
+    }
+  }
+
   const thumbnail = value ? referenceImageUrl(value.id) : null;
 
   return (
     <div className="flex flex-col gap-2" data-testid="workshop-reference-picker">
+      <p className="sr-only" aria-live="polite" data-testid="workshop-reference-status">
+        {busy ? copy.uploading : status}
+      </p>
       {value && thumbnail ? (
         <div className="flex items-center gap-3 rounded-md border p-2">
           {/* eslint-disable-next-line @next/next/no-img-element -- an owner-only BFF image route, never optimised or cached */}
@@ -102,7 +125,7 @@ export function ReferencePicker({
             </span>
             <span>{copy.newOnly}</span>
           </div>
-          <Button type="button" variant="ghost" size="sm" onClick={() => onChange(null)} disabled={disabled}>
+          <Button type="button" variant="ghost" size="sm" onClick={() => void remove(value)} disabled={disabled}>
             <X aria-hidden />
             {copy.remove}
           </Button>
@@ -110,12 +133,15 @@ export function ReferencePicker({
       ) : (
         <div className="flex flex-col gap-1.5">
           <div className="flex flex-wrap items-center gap-3">
+            {/* Not a control of its own: the button below is the only one
+                (keyboard and screen readers reach the picker through it). */}
             <input
               ref={inputRef}
-              id={inputId}
               type="file"
               accept={ACCEPTED_TYPES}
               className="sr-only"
+              tabIndex={-1}
+              aria-hidden="true"
               disabled={disabled || busy || noVision}
               onChange={(event) => void picked(event.target.files?.[0])}
               data-testid="workshop-reference-input"

@@ -199,6 +199,22 @@ Both are plain links to the BFF; nothing is built in the browser.
   own retention task purges them (a pack hook is deferred).
 - A WebGL-less browser shows the part list without the stage.
 
+### 6.1 Pictures (Phase 7b branch 3)
+
+- "Görsel ekle" starts a **new** build only. The picture is attached to
+  that build the moment "Gönder" is accepted, so if the call then fails
+  (invalid output, provider error, vision unavailable) the picture stays
+  with that build and **a retry from a picture needs a fresh upload**. It
+  costs nothing and counts once more toward `WORKSHOP_REFERENCES_PER_DAY`.
+  The failed build and its picture go to the trash together.
+- "Görseli çıkar" before sending moves the uploaded picture to the trash
+  (`POST references/<id>/trash`), so it stops sitting in the list. It
+  still counts toward the day's uploads and the storage cap until it is
+  purged (`TRASH_RETENTION_DAYS`).
+- A picture is local-only unless both the build and the picture's own
+  "Bu görsel bulut modeline gidebilir" switch allow the cloud; only then
+  does the receipt show "görsel: bulut izinli".
+
 ## 7. Preflight rows
 
 All read-only; none makes a network or model call. With the pack off

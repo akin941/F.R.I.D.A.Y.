@@ -163,6 +163,11 @@ export async function uploadReference(form: FormData, workspaceId?: string): Pro
   return response.reference;
 }
 
+/** Phase 7b D8: move a picture to the trash (ADR-009; "Görseli çıkar"). */
+export function trashReference(referenceId: string, workspaceId?: string): Promise<unknown> {
+  return apiPostJson(withQuery(`/api/workshop/references/${id(referenceId)}/trash`, ws(workspaceId)));
+}
+
 /** The BFF URL of a picture's bytes (an `<img src>`), or null for a bad id. */
 export function referenceImageUrl(referenceId: string): string | null {
   return isUuid(referenceId) ? `/api/workshop/references/${referenceId}/image` : null;

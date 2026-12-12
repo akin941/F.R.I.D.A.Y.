@@ -19,6 +19,14 @@
 
 export const MAX_LONG_SIDE = 2048;
 export const JPEG_QUALITY = 0.9;
+/**
+ * The backend's default `AI_VISION_MAX_BYTES` (4 MiB): a PNG re-encode
+ * larger than this is redone as JPEG (which is far smaller) rather than
+ * refused by the backend. Tracks `MAX_REFERENCE_UPLOAD_BYTES` in `bff.ts`.
+ */
+export const MAX_ENCODED_BYTES = 4 * 1024 * 1024;
+/** What a transparent area becomes (pictures are flattened before encoding). */
+export const BACKGROUND = "#ffffff";
 /** Decodable by the page (no HEIC: browsers cannot decode it here). */
 export const ACCEPTED_TYPES = "image/png,image/jpeg,image/webp";
 
@@ -80,8 +88,10 @@ export function encodeCanvas(
 
 /**
  * Decode `file` upright, scale it to a long side ≤ 2048 and re-encode it:
- * PNG for a PNG source, otherwise JPEG on a white background (a WebP with
- * transparency must not turn black).
+ * PNG for a PNG source, otherwise JPEG. Every picture is flattened onto a
+ * solid white background first (transparency would otherwise turn black in
+ * a JPEG and means nothing to a vision model in a PNG), and a PNG larger
+ * than `MAX_ENCODED_BYTES` is redone as JPEG from the same canvas.
  */
 export async function encodeImage(file: Blob): Promise<EncodedImage> {
   let bitmap: ImageBitmap;
@@ -92,18 +102,20 @@ export async function encodeImage(file: Blob): Promise<EncodedImage> {
   }
   try {
     const { width, height } = scaledSize(bitmap.width, bitmap.height);
-    const type: EncodedType = file.type === "image/png" ? "image/png" : "image/jpeg";
+    let type: EncodedType = file.type === "image/png" ? "image/png" : "image/jpeg";
     const canvas = document.createElement("canvas");
     canvas.width = width;
     canvas.height = height;
     const context = canvas.getContext("2d");
     if (!context) throw new UndecodableImageError();
-    if (type === "image/jpeg") {
-      context.fillStyle = "#ffffff";
-      context.fillRect(0, 0, width, height);
-    }
+    context.fillStyle = BACKGROUND;
+    context.fillRect(0, 0, width, height);
     context.drawImage(bitmap, 0, 0, width, height);
-    const blob = await encodeCanvas(canvas, { type });
+    let blob = await encodeCanvas(canvas, { type });
+    if (type === "image/png" && blob.size > MAX_ENCODED_BYTES) {
+      type = "image/jpeg";
+      blob = await encodeCanvas(canvas, { type });
+    }
     return { blob, type, width, height };
   } finally {
     bitmap.close();

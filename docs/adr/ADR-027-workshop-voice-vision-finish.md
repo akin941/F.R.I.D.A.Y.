@@ -360,7 +360,13 @@ Four facts shape the decisions:
   PNG) and posts `FormData` to the BFF, which counts the streamed bytes with
   the backend's cap and serves the image only when its declared type and
   signature agree. A picture locks the mode to "Yeni yapı". The thumbnail is
-  an `<img>` of the BFF image route.
+  an `<img>` of the BFF image route. "Görseli çıkar" trashes the unused
+  upload (it still counts toward the caps until purged, as D8 says). A
+  picture belongs to the build its call started even when that call fails,
+  so a retry from a picture needs a fresh upload (runbook §6.1). The
+  receipt's "görsel: bulut izinli" is recorded only when both the build and
+  the picture allow the cloud — the same rule the run uses. The encoder
+  flattens every picture onto white and redoes a PNG over 4 MiB as JPEG.
 - **Drill.** The decision-7 patterns are banned across the Workshop tree;
   `encode-image.ts` alone may use `createImageBitmap(`, `getContext("2d")`
   and `.toBlob(` (cut by exact path before the scan; its mocking test is
