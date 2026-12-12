@@ -1269,6 +1269,7 @@ export const tr = {
       failed: "İstek tamamlanamadı.",
       reason: (reason: string) => `Ayrıntı: ${reason}.`,
       pollFailed: "İsteğin durumu okunamadı; yeniden denenecek.",
+      pollStopped: "İsteğin durumu artık okunamıyor; takip durduruldu. Sonuç, yapının sürümlerinde görünür.",
     },
     reasons: {
       parse: "çıktı tek bir JSON belgesi değildi",
@@ -1409,7 +1410,7 @@ export const tr = {
       loadFailed: "Makbuz yüklenemedi.",
       attempts: (count: number) => `${count} deneme`,
       tokens: (input: string, output: string) => `${input} giriş / ${output} çıkış belirteci`,
-      latency: (ms: string) => `en uzun ${ms} ms`,
+      latency: (ms: string) => `toplam ${ms} ms`,
       unknownProvider: "Bilinmeyen sağlayıcı",
       buildTotal: "Yapının toplamı",
       buildCap: "Yapı sınırı",

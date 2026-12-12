@@ -86,6 +86,12 @@ PENDING_REDISPATCH_AFTER = timedelta(seconds=60)
 _FRESH_ROW = timedelta(seconds=1)
 _TAG_RE = re.compile(r"<(\s*/?\s*)(owner_request|current_spec)", re.IGNORECASE)
 _KEPT_CONTROLS = {"\n", "\t"}
+# Stripped from an instruction: controls (Cc), surrogates (Cs) and the
+# invisible format characters (Cf: zero-width spaces and joiners, bidi
+# overrides and isolates, the soft hyphen, the BOM), plus the whole
+# U+E0000-E007F tag block -- text the owner cannot see never reaches a prompt.
+_STRIPPED_CATEGORIES = ("Cc", "Cs", "Cf")
+_TAG_BLOCK = range(0xE0000, 0xE0080)
 
 
 # --- errors (brief D8: branch 2a codes) ------------------------------------------
@@ -161,16 +167,20 @@ class WorkshopCallLost(services.WorkshopError):
 # --- the instruction, the fence, the messages --------------------------------------
 
 
+def _visible(char):
+    if char in _KEPT_CONTROLS:
+        return True
+    if ord(char) in _TAG_BLOCK:
+        return False
+    return unicodedata.category(char) not in _STRIPPED_CATEGORIES
+
+
 def clean_instruction(text):
-    """Control characters stripped (newline and tab kept), then 1..
-    WORKSHOP_MAX_PROMPT_CHARS characters."""
+    """Control and invisible format characters stripped (newline and tab
+    kept), then 1..WORKSHOP_MAX_PROMPT_CHARS characters."""
     if not isinstance(text, str):
         raise services.WorkshopError("The instruction must be text.", reason="text")
-    cleaned = "".join(
-        char
-        for char in text
-        if char in _KEPT_CONTROLS or unicodedata.category(char) not in ("Cc", "Cs")
-    ).strip()
+    cleaned = "".join(char for char in text if _visible(char)).strip()
     if not cleaned:
         raise services.WorkshopError("The instruction is empty.", reason="text")
     if len(cleaned) > int(settings.WORKSHOP_MAX_PROMPT_CHARS):
@@ -257,7 +267,11 @@ def receipt(build):
     by_call_id = {str(call.call_id): call for call in calls.values() if call.call_id}
     groups = {}
     total = Decimal("0")
-    rows = _usage_rows(build).select_related("provider", "prompt_version").order_by("created_at")
+    rows = (
+        _usage_rows(build)
+        .select_related("provider", "prompt_version__template")
+        .order_by("created_at")
+    )
     for row in rows:
         report = row.context_report if isinstance(row.context_report, dict) else {}
         tag = report.get("workshop") if isinstance(report.get("workshop"), dict) else {}
@@ -299,7 +313,9 @@ def receipt(build):
             target["attempts"] += 1
             target["input_tokens"] += row.input_tokens
             target["output_tokens"] += row.output_tokens
-            target["latency_ms"] = max(target["latency_ms"], row.latency_ms)
+            # The sum of every attempt's latency: the time the call spent
+            # with providers, retries and fallbacks included.
+            target["latency_ms"] += row.latency_ms
             target["estimated_cost"] += row.estimated_cost
         if row.error_type and row.error_type not in line["error_types"]:
             line["error_types"].append(row.error_type)
@@ -330,6 +346,13 @@ def receipt(build):
 def _deny_unattended():
     if unattended.current() is None:
         return
+    # `UnattendedDenied` is a BaseException so no `except Exception` can
+    # swallow it (core.unattended). Converting it to a WorkshopError here is
+    # intentional and safe ONLY because this is the refuse-before-any-call
+    # path: no gateway call or write has started that the denial must
+    # unwind, the guard has already recorded the denial, and the callers
+    # turn the WorkshopError into a 403 (`POST calls`) or a `refused` row
+    # (the task). Never reuse this conversion after the gateway is called.
     try:
         # Records the denial through the run's own recorder first.
         unattended.deny_if_unattended("workshop_call")

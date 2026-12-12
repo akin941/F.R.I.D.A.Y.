@@ -341,6 +341,34 @@ def test_ear_clip_counts_and_orientation():
     assert total == pytest.approx(spec_module.polygon_area(star))
 
 
+def test_ear_clip_fallback_keeps_the_count():
+    """No vertex is an ear (every turn is straight -- input the validator
+    refuses as `profile`): the most-convex-vertex fallback still clips
+    `n - 2` triangles and terminates."""
+    line = [(0.0, 0.0), (1.0, 0.0), (2.0, 0.0), (3.0, 0.0), (4.0, 0.0)]
+    triangles = ear_clip(line)
+    assert len(triangles) == len(line) - 2
+    assert sorted({index for tri in triangles for index in tri}) == list(range(len(line)))
+
+
+def test_ear_clip_skips_a_near_straight_vertex_at_any_scale():
+    """The relative epsilon: a vertex whose turn is float noise for the
+    profile's size is never clipped as a sliver ear, at 1 mm or 1 km."""
+    for size in (1.0, 1_000.0, 1_000_000.0):
+        # A vertex just below the bottom edge: in exact arithmetic a (tiny)
+        # convex turn, so `<= 0` would clip it first as a sliver.
+        square = [
+            (size / 2, -size * 1e-15),
+            (size, 0.0),
+            (size, size),
+            (0.0, size),
+            (0.0, 0.0),
+        ]
+        triangles = ear_clip(square)
+        assert len(triangles) == len(square) - 2
+        assert triangles[0][1] != 0, f"clipped the near-straight vertex first at {size}"
+
+
 # --- transforms and the golden fixtures ----------------------------------------
 
 

@@ -21,10 +21,10 @@ from apps.modules.workshop.models import ProviderClass, WorkshopCall
 from apps.modules.workshop.views import (
     _PERMISSIONS,
     _build,
-    _builds,
     _error,
     _not_found,
     _owned_workspace,
+    _scoped_builds,
 )
 from core.channels import request_channel
 from core.context import get_request_id
@@ -107,7 +107,7 @@ class CallDetailView(APIView):
     def get(self, request, call_id):
         call = (
             WorkshopCall.objects.for_actor(request.user)
-            .filter(pk=call_id, build__in=_builds(request).values("pk"))
+            .filter(pk=call_id, build__in=_scoped_builds(request).values("pk"))
             .select_related("base_version", "result_version")
             .first()
         )

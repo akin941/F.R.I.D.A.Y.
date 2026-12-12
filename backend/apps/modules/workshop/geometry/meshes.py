@@ -240,6 +240,14 @@ def ear_clip(points):
     simple counter-clockwise polygon: `len(points) - 2` of them."""
     remaining = list(range(len(points)))
     triangles = []
+    # A relative epsilon: `_cross` is an area (length squared), so a vertex
+    # counts as convex only when its turn is clearly above float noise for
+    # this profile's size; a near-straight vertex is skipped like a straight
+    # one rather than clipped as a sliver ear.
+    xs = [point[0] for point in points]
+    ys = [point[1] for point in points]
+    span = max(max(xs) - min(xs), max(ys) - min(ys)) if points else 0.0
+    epsilon = 1e-12 * (span * span or 1.0)
     while len(remaining) > 3:
         count = len(remaining)
         chosen = None
@@ -250,8 +258,8 @@ def ear_clip(points):
                 remaining[(position + 1) % count],
             )
             a, b, c = points[i], points[j], points[k]
-            if _cross(a, b, c) <= 0:
-                continue  # reflex or straight: not an ear
+            if _cross(a, b, c) <= epsilon:
+                continue  # reflex or (near-)straight: not an ear
             if any(
                 _in_triangle(points[other], a, b, c)
                 for other in remaining
@@ -261,8 +269,11 @@ def ear_clip(points):
             chosen = position
             break
         if chosen is None:
-            # Unreachable for a simple polygon in exact arithmetic; with
-            # float noise, clip the most convex vertex so the count holds.
+            # Unreachable for a validated profile (simple, no three
+            # collinear consecutive vertices) in exact arithmetic; with
+            # float noise -- or a degenerate input the validator would have
+            # refused -- clip the most convex vertex so the count holds
+            # (`test_ear_clip_fallback_keeps_the_count` drives it directly).
             chosen = max(
                 range(count),
                 key=lambda pos: _cross(

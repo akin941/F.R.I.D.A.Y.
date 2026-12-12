@@ -591,7 +591,10 @@ def test_seed_local_speech_rows_with_voice_key_and_idempotent(monkeypatch):
     )
     # audio + the three Phase 8A and two Phase 8B learning budgets + the
     # Phase 8B eval cap + the Phase 10 `control` cap (migration 0008).
-    assert set(AIBudget.objects.values_list("name", flat=True)) == {
+    # A module pack's own budget (Workshop's `workshop`, ADR-026; seeded by
+    # the pack's migration only when it is installed) is not the kernel's.
+    kernel_budgets = set(AIBudget.objects.values_list("name", flat=True)) - {"workshop"}
+    assert kernel_budgets == {
         "audio",
         "learning",
         "learning_extraction_daily",
