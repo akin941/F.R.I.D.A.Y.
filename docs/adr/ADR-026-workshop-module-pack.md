@@ -17,7 +17,9 @@ sandboxed-iframe law, decision 3 below). **Makes ADR-002's module-pack
 rule concrete** (the first `apps.modules.*` package and its import
 contracts). Builds on ADR-001, ADR-003 (with its 2026-11-20 amendment as
 implemented by ADR-023), ADR-004, ADR-008 (write classes), ADR-009 and
-ADR-016 (unattended deny).
+ADR-016 (unattended deny). Decision 3's frontend drill is amended in one
+place by ADR-027 decision 7 (Proposed 2026-12-12, Phase 7b: a single
+exact-path exception for the image encoder helper).
 
 ## Context
 Phase 7 "Workshop" — "Friday, bana bir saat mekanizması tasarla" → a live,

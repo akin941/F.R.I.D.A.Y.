@@ -1068,6 +1068,9 @@ doc link resolves; full gate green (both CI jobs).
 6. **Go/no-go** (below) after two weeks of use.
 
 ## Deferred (Phase 7b or later)
+(2026-12-12: the voice route, picture-in and the studio-photo finish are
+scheduled as Phase 7b — `docs/prompts/phase-7b-workshop-followups/brief.md`,
+ADR-027 Proposed; the rest of this list stays deferred.)
 - **Picture / floor-plan in (vision):** needs a vision-capable gateway
   capability (ADR-023 deferred vision); text inside a picture is data,
   never an instruction.
