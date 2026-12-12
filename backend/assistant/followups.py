@@ -25,6 +25,7 @@ Nothing here creates a task, approval, memory, read or notice: the
 """
 
 import logging
+import re
 from datetime import timedelta
 
 from django.db import transaction
@@ -50,6 +51,9 @@ FAILED_TEMPLATES = {
     "local_model_required": (
         "{label}: sonuç geldi ama kişisel veriyi okuyabilecek yerel bir model yok."
     ),
+    # Phase 17 D7: the owner cancelled a delegate child (`agents.execution.
+    # cancel_agent` wakes its follow-up with this code).
+    "cancelled": "{label}: iptal edildi, sonuç gelmeyecek.",
 }
 FAILED_DEFAULT = "{label}: sonuç alınamadı ({code})."
 # A claim this old never finished (a lost worker): the follow-up ends
@@ -211,6 +215,40 @@ def _append(conversation, followup, *, content, usage=None, reads=None):
         )
 
 
+_ATTACHMENT_KINDS = frozenset({"browser_capture"})
+_UUID_RE = re.compile(r"\A[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\Z")
+
+
+def _attachments(result):
+    """The read's Friday-authored attachment references (Phase 17 D4), as
+    re-checked `{"kind", "id"}` pairs: a closed kind and a UUID, nothing
+    else -- they are rendered by the chat, never sent to a model."""
+    clean = []
+    for value in getattr(result, "attachments", ()) or ():
+        if not isinstance(value, dict):
+            continue
+        kind, ident = value.get("kind"), str(value.get("id") or "")
+        if kind in _ATTACHMENT_KINDS and _UUID_RE.match(ident):
+            clean.append({"kind": kind, "id": ident})
+    return clean[:4]
+
+
+def _attachment_report(followup, attachments, *, personal):
+    """The bookkeeping of a read whose text the model never consumed (a
+    template fallback): only the attachment references, no size, no text."""
+    from tools.registry import DATA_CLASS_PERSONAL
+
+    return {
+        "tool": followup.tool_name,
+        "source": followup.source,
+        "data_class": DATA_CLASS_PERSONAL if personal else (followup.data_class or ""),
+        "size": 0,
+        "truncated": False,
+        "mode": "async",
+        "attachments": attachments,
+    }
+
+
 def _prompt_version():
     template = (
         PromptTemplate.objects.select_related("active_version").filter(name=PROMPT_NAME).first()
@@ -249,6 +287,13 @@ def compose_followup(followup_id):
         or outcome.data_class == DATA_CLASS_PERSONAL
         or conversation_has_personal_data(conversation)
     )
+    # Phase 17 D4: a stored screenshot the chat shows the owner beside the
+    # follow-up -- kept on every path once the read itself succeeded, the
+    # template fallbacks below included (bookkeeping only, never a prompt).
+    attachments = _attachments(outcome.result)
+    fallback_reads = (
+        [_attachment_report(followup, attachments, personal=personal)] if attachments else None
+    )
     gateway = InferenceGateway()
     prompt_version = _prompt_version()
     refused = ""
@@ -257,7 +302,9 @@ def compose_followup(followup_id):
     elif personal and not gateway.has_eligible_provider(purpose=PURPOSE, personal_data=True):
         refused = "local_model_required"
     if refused:
-        message = _append(conversation, followup, content=_template(refused, label))
+        message = _append(
+            conversation, followup, content=_template(refused, label), reads=fallback_reads
+        )
         _finish(followup, status=Status.FAILED, outcome=refused, message=message)
         return Status.FAILED
     if personal:
@@ -268,6 +315,10 @@ def compose_followup(followup_id):
     )
     report["data_class"] = DATA_CLASS_PERSONAL if personal else (followup.data_class or "")
     report["mode"] = "async"
+    if attachments:
+        # Phase 17 D4: a stored screenshot the chat shows the owner beside
+        # this message -- bookkeeping only, never in the prompt above.
+        report["attachments"] = attachments
     source_text = ""
     if followup.source_message_id is not None:
         source_text = (
@@ -304,14 +355,18 @@ def compose_followup(followup_id):
         text = (result.text or "").strip()
         if not text:
             message = _append(
-                conversation, followup, content=_template("empty", label), usage=result.usage
+                conversation,
+                followup,
+                content=_template("empty", label),
+                usage=result.usage,
+                reads=fallback_reads,
             )
             _finish(followup, status=Status.FAILED, outcome="empty", message=message)
             return Status.FAILED
         message = _append(conversation, followup, content=text, usage=result.usage, reads=[report])
         _finish(followup, status=Status.DONE, message=message)
         return Status.DONE
-    message = _append(conversation, followup, content=_template(code, label))
+    message = _append(conversation, followup, content=_template(code, label), reads=fallback_reads)
     _finish(followup, status=Status.FAILED, outcome=code, message=message)
     return Status.FAILED
 

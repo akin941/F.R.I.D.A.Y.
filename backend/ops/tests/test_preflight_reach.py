@@ -40,6 +40,8 @@ SEED_MIGRATIONS = (
         "ai_core.migrations.0013_skills_playbook_distill_prompt_and_budget",
         "create_prompt_and_budgets",
     ),
+    ("ai_core.migrations.0017_skills_propose_prompt_and_budget", "create_prompt_and_budgets"),
+    ("ai_core.migrations.0018_skills_learn_prompt_and_budget", "create_prompt_and_budgets"),
 )
 REFERENCE_TOOLS = "wf_Ab12Cd34Ef56Gh78,wf_Hb34Kd56Mf78Np90"
 
@@ -152,6 +154,8 @@ def test_a_fresh_stack_passes_with_only_the_documented_warnings(owner):
         "skills_ai": PASS,
         "skills_beat": PASS,
         "skills_parser": PASS,
+        "skills_scan": PASS,
+        "skills_learning": PASS,
     }
     assert not ModelUsage.objects.exists()
     text = " ".join(r.detail for r in results)
@@ -512,7 +516,8 @@ def test_skills_ai_passes_when_seeded():
     row = _one("skills_ai", preflight.check_skills())
     assert row.status == PASS
     assert row.detail.startswith(
-        "skills.match (cheap), skills.curate (mid), skills.playbook_distill (mid); "
+        "skills.match (cheap), skills.curate (mid), skills.playbook_distill (mid), "
+        "skills.propose (mid), skills.learn (mid); "
     )
 
 
@@ -534,7 +539,17 @@ def test_skills_ai_fails_on_a_missing_budget():
     assert row.status == FAIL and "no active budget covers skills.match" in row.detail
 
 
-@pytest.mark.parametrize("task", ["skills.tasks.curate", "skills.tasks.distill_playbooks"])
+@pytest.mark.parametrize(
+    "task",
+    [
+        "skills.tasks.curate",
+        "skills.tasks.distill_playbooks",
+        "skills.tasks.scan_usable",
+        "assistant.tasks.collect_experience",
+        "skills.tasks.review_experience",
+        "skills.tasks.prune",
+    ],
+)
 def test_skills_beat_fails_without_an_entry(monkeypatch, task):
     schedules, registered = preflight.beat_schedules()
     worker = {k: v for k, v in schedules["worker"].items() if v["task"] != task}

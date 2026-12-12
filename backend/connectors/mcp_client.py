@@ -81,10 +81,28 @@ class ConnectorError(Exception):
             # allowlist no longer admits at execution time.
             "target_missing",
             "not_allowed",
+            # Phase 15 D3 (declarative HTTP bridges): the per-manifest rate
+            # limit or an upstream 429 refused the call.
+            "rate_limited",
+            # Phase 17 D3 (`web_fetch`): a page that is not html/plain text,
+            # or larger than the streamed byte cap.
+            "unsupported_content",
+            "too_large",
+            # Phase 17 D4 (the browser): a host off the owner allowlist (or
+            # a page that ended on one), the egress proxy refusing the
+            # call's registration, a page Chromium could not open, and the
+            # sidecar already running a call.
+            "host_not_allowed",
+            "proxy_unavailable",
+            "navigation_failed",
+            "busy",
+            # Phase 17 D5 (`browser_act`): the browser or the start page did
+            # not open -- no step ran.
+            "start_failed",
         }
     )
 
-    def __init__(self, code, *, listing=None):
+    def __init__(self, code, *, listing=None, upstream=False):
         if code not in self.CODES:
             raise ValueError(f"unknown connector error code {code!r}")
         self.code = code
@@ -96,6 +114,10 @@ class ConnectorError(Exception):
         # server may have acted -- a write then ends `unknown_outcome`,
         # never `failed`, and is never re-sent (D6).
         self.sent = False
+        # Phase 21 D7: a `rate_limited` the upstream provider answered (an
+        # HTTP 429), as opposed to Friday's own per-minute/per-hour
+        # limiter. Only an upstream limit defers a poll for an hour.
+        self.upstream = bool(upstream)
         super().__init__(code)
 
 
@@ -122,6 +144,10 @@ class CallResult:
     is_error: bool
     dropped_blocks: int
     listing: Listing
+    # Phase 17 D4: native bridges only -- Friday-authored references to a
+    # stored artefact (a `BrowserCapture`), never server content and never
+    # model input (`tools.registry.ReadResult.attachments`).
+    attachments: tuple = ()
 
 
 def ensure_no_running_loop():

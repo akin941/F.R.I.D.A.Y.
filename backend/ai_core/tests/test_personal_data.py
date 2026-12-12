@@ -414,6 +414,8 @@ def test_seed_flags_only_local_providers(monkeypatch):
         "fake-embedding-local",
         "fake-stt-local",
         "fake-tts-local",
+        # Phase 19 D7: the in-process fake image row (no network).
+        "fake-image-local",
     }
 
 

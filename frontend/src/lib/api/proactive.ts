@@ -163,6 +163,9 @@ const LINK_PATTERNS = [
   /^\/chat\/[A-Za-z0-9-]{1,64}$/,
   /^\/skills$/,
   /^\/skills\/[A-Za-z0-9-]{1,64}$/,
+  // Phase 18 D6/D7: the learning timeline and one standing intent on it.
+  /^\/journey$/,
+  /^\/journey\/[A-Za-z0-9-]{1,64}$/,
 ];
 
 export function safeLink(link: string | null | undefined): string | null {

@@ -10,3 +10,7 @@ class ApprovalsConfig(AppConfig):
         from approvals.probes import register
 
         register()
+        # Phase 18 D5: the `approvals.decided` event kind (core.events).
+        from approvals.event_kinds import register as register_event_kinds
+
+        register_event_kinds()

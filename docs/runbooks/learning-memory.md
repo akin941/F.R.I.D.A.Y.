@@ -12,6 +12,13 @@ session only** (a PAT of any kind gets 401 on these endpoints); the web app
 pages are `/memory/ingestion`, `/memory/learning`, `/memory/core-blocks` and
 `/sessions`.
 
+> **Phase 19 (ADR-023):** `make preflight` / `manage.py preflight` now
+> calls only local and fake provider rows; every cloud provider row prints
+> `WARN  provider:<name>  owner step: cloud call skipped` (never a go/no-go
+> failure). A step below that needs a cloud row's PASS runs
+> `make preflight-owner` (owner only, on a terminal: `FRIDAY_OWNER_PROBE=1`
+> plus a typed `yes`).
+
 What Friday learns from in 8A (d5): **git commits** of registered harness
 repos, **harness outcomes** (the owner's typed goal; model text only as
 fenced context), **Claude Code hook events** (sessions panel only — no owner

@@ -462,6 +462,24 @@ def test_a_gateway_error_on_the_embed_gives_full_text_only(personal, owner, prov
     assert result.report["retrieval_candidates"]["memory_fulltext"] == 1
 
 
+def test_semantic_false_never_calls_the_gateway(personal, owner, provider, monkeypatch):
+    """Phase 17 D9 (the MCP `memory_search`): full text only -- the query is
+    never embedded, so the gateway is never called at all."""
+    row = make_memory(personal, "hetzner deploy notes", provider=provider)
+
+    def refuse(self, *args, **kwargs):
+        raise AssertionError("semantic=False must not call the gateway")
+
+    monkeypatch.setattr(InferenceGateway, "embed", refuse)
+    monkeypatch.setattr(InferenceGateway, "complete", refuse)
+    result = _retrieve(owner, personal, "hetzner", semantic=False)
+    assert [m.pk for m in result.memories] == [row.pk]
+    assert result.report["retrieval_semantic"] is False
+    assert result.report["retrieval_embed_degraded"] is False
+    assert result.report["retrieval_candidates"]["memory_vector"] == 0
+    assert result.report["retrieval_candidates"]["fact_vector"] == 0
+
+
 def test_facts_and_memories_share_the_4000_character_budget(personal, owner):
     subject = entity(personal, "api")
     for i in range(12):

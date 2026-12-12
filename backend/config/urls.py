@@ -14,6 +14,7 @@ from config.activity import ActivitySummaryView
 from deploys.urls import build_urlpatterns as deploy_urlpatterns
 from hud.urls import build_urlpatterns as hud_urlpatterns
 from memory.urls import build_hook_urlpatterns
+from nodes.activity import mark_node_active
 from voice.urls import build_urlpatterns as voice_urlpatterns
 
 
@@ -34,7 +35,8 @@ urlpatterns = [
     path("api/v1/workspaces", include("workspaces.urls")),
     path("api/v1/workspaces/", include("workspaces.urls")),
     path("api/v1/ai/", include("assistant.urls")),
-    # Phase 12 D8: wake routes and their owner aliases (owner, web).
+    # Phase 12 D8: wake routes and their owner aliases (owner, web);
+    # Phase 17 D6: the session search (any member, own conversations, web).
     path("api/v1/assistant/", include("assistant.wake_urls")),
     path("api/v1/", include("memory.urls")),
     # Phase 8A branch 3 (D6): the append-only Claude Code hook-event ingest.
@@ -56,8 +58,21 @@ urlpatterns = [
     path("api/v1/", include("nodes.urls")),
     # Phase 12 (D3, D5): schedules, notices, pause -- owner-only, web only.
     path("api/v1/", include("proactive.urls")),
+    # Phase 14 (ADR-019 Proposed): flows.
+    path("api/v1/", include("flows.urls")),
+    # Phase 16 (ADR-020 Proposed): channel accounts, peers, pairing.
+    path("api/v1/", include("channels.urls")),
     # Phase 12 D14/D20: SKILL.md instruction skills (owner, web).
     path("api/v1/", include("skills.urls")),
+    # Phase 18 D6 (ADR-022 decision 5): standing intents (owner, web).
+    path("api/v1/", include("intents.urls")),
+    # Phase 18 D7: the learning timeline (owner, web).
+    path("api/v1/", include("journey.urls")),
+    # Phase 19 D7 (ADR-023): generated images (owner, web).
+    path("api/v1/", include("media.urls")),
+    # Phase 17 D9 (ADR-021 decision 10): Friday as an MCP server for a local
+    # coding agent (`mcp` tokens only; off unless MCP_SERVER_ENABLED).
+    path("api/v1/", include("mcp_server.urls")),
     # Phase 5 branch 6: `deploys` may not import `accounts` (ADR-010), so the
     # PAT authenticator (which must precede the device session, see
     # accounts/authentication.py) is injected here, in the composition root.
@@ -91,6 +106,9 @@ urlpatterns = [
                 ],
                 node_voice_permissions=(NodeVoiceTriggerGuard,),
                 transcription_permissions=(NodeVoiceStormGuard,),
+                # Phase 13 D6: a node voice transcription marks its node as
+                # the owner's last active PC (`voice` may not import `nodes`).
+                on_node_activity=mark_node_active,
             )
         ),
     ),
@@ -120,3 +138,11 @@ urlpatterns = [
 # password is accepted nowhere else.
 if settings.DJANGO_ADMIN_ENABLED:
     urlpatterns.insert(0, path("admin/", admin.site.urls))
+
+# Module packs (ADR-002, ADR-026 decision 1): mounted only when the app is
+# installed -- keyed on INSTALLED_APPS, not on the flag, so whichever settings
+# module installed it also routes it. A string include, never an import: the
+# composition root works with `backend/apps` physically removed.
+# Phase 7: Workshop (owner, web; personal workspace only).
+if "apps.modules.workshop" in settings.INSTALLED_APPS:
+    urlpatterns.append(path("api/v1/workshop/", include("apps.modules.workshop.urls")))

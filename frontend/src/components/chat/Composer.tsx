@@ -4,6 +4,7 @@ import { useLayoutEffect, useRef } from "react";
 import { ArrowUp, Square } from "lucide-react";
 import { Textarea } from "@/components/ui/textarea";
 import { Button } from "@/components/ui/button";
+import { isLearnCommand } from "@/lib/api/skills";
 import { tr } from "@/lib/i18n/tr";
 
 /** Tallest the composer grows before its own content scrolls. */
@@ -91,6 +92,16 @@ export function Composer({ value, onChange, onSend, onStop, isStreaming, disable
           </Button>
         )}
       </div>
+      {isLearnCommand(value) ? (
+        // Phase 18 D4: what `/öğren` does, before the owner sends it.
+        <p className="mx-auto mt-1 w-full max-w-3xl text-xs text-muted-foreground" data-testid="learn-hint">
+          {LEARN_HINT}
+        </p>
+      ) : null}
     </div>
   );
 }
+
+export const LEARN_HINT =
+  "Friday yazdığın adresleri (en fazla üç) okuyup bir bilgi becerisi taslağı hazırlar; sayfa metni " +
+  "güvenilmeyen veri olarak saklanır ve sen /skills'te onaylayana kadar kullanılmaz.";

@@ -1,19 +1,24 @@
 import {
   GENERIC_CONNECTOR_WRITE_PREFIX,
   calendarCreateEventRenderer,
+  channelSendRenderer,
   genericConnectorWriteRenderer,
   githubOpenPrRenderer,
   haCallServiceRenderer,
   mailSendRenderer,
 } from "@/components/approvals/renderers/connector-write";
+import { browserActRenderer } from "@/components/approvals/renderers/browser-act";
+import { codeRunRenderer } from "@/components/approvals/renderers/code-run";
 import { deployRenderer } from "@/components/approvals/renderers/deploy";
 import { genericRenderer } from "@/components/approvals/renderers/generic";
 import {
   harnessImplementRenderer,
   harnessPushRenderer,
 } from "@/components/approvals/renderers/harness";
+import { imageGenerateRenderer } from "@/components/approvals/renderers/image-generate";
 import { nodeActionRenderer } from "@/components/approvals/renderers/node-action";
 import { purgeTrashRenderer } from "@/components/approvals/renderers/purge-trash";
+import { taskCreateRenderer } from "@/components/approvals/renderers/task-create";
 import type { ApprovalRenderer } from "@/components/approvals/renderers/types";
 import { vaultExportRenderer } from "@/components/approvals/renderers/vault-export";
 
@@ -31,6 +36,11 @@ const RENDERERS: Record<string, ApprovalRenderer> = Object.fromEntries(
     haCallServiceRenderer,
     mailSendRenderer,
     calendarCreateEventRenderer,
+    channelSendRenderer,
+    browserActRenderer,
+    codeRunRenderer,
+    taskCreateRenderer,
+    imageGenerateRenderer,
   ].map((renderer) => [renderer.toolName, renderer]),
 );
 

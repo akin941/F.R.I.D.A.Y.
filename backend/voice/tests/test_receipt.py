@@ -91,6 +91,131 @@ def test_receipt_sums_the_turn_by_trace_id(owner, workspace, conversation, web_c
     assert body["today"]["estimated_cost"] == "1.002100"
 
 
+def test_receipt_counts_calls_once_and_audio_seconds_from_final_rows(
+    owner, workspace, conversation, web_client
+):
+    """Phase 19 D2: a TTS call that fell back is two rows (one per attempt).
+    It is ONE call; both rows' tokens and cost count; its audio seconds are
+    read from the final row only, so the fallback never doubles them."""
+    trace = str(uuid.uuid4())
+    call_id = uuid.uuid4()
+    _usage(
+        workspace,
+        "voice.tts",
+        trace,
+        cost="0.000300",
+        tokens=(3, 0),
+        seconds=1.5,  # a stray figure on a non-final row is never counted
+        success=False,
+        error_type="timeout",
+        call_id=call_id,
+        attempt=1,
+        is_final=False,
+    )
+    _usage(
+        workspace,
+        "voice.tts",
+        trace,
+        cost="0.000200",
+        tokens=(2, 0),
+        seconds=1.5,
+        call_id=call_id,
+        attempt=2,
+        is_final=True,
+    )
+    body = _get(web_client(owner), conversation.id, trace).json()
+    turn = body["turn"]
+    assert turn["calls"] == 1
+    assert turn["failed_calls"] == 0
+    assert turn["purposes"] == {"voice.tts": 1}
+    assert turn["audio_seconds"] == 1.5
+    assert turn["input_tokens"] == 5
+    assert turn["estimated_cost"] == "0.000500"
+    assert body["today"]["calls"] == 1
+    assert body["today"]["estimated_cost"] == "0.000500"
+
+
+def _speech_row(name, *, base_url, locality="cloud", capability="tts"):
+    return ModelProvider.objects.create(
+        name=name,
+        provider_type=ModelProvider.ProviderType.OPENAI_COMPATIBLE,
+        capability=capability,
+        model_id=f"{name}-model",
+        base_url=base_url,
+        locality=locality,
+        api_key_env_var="FRIDAY_TEST_RECEIPT_KEY",
+        personal_data_allowed=True,
+    )
+
+
+def test_receipt_local_only_is_locality_and_counts_failed_cloud_attempts(
+    owner, workspace, conversation, web_client
+):
+    """Phase 19 D3: a priced local row keeps `local_only`; an unpriced cloud
+    row -- even a failed attempt the local fallback replaced -- does not."""
+    local = _speech_row("tts-local", base_url="http://127.0.0.1:8000/v1", locality="local")
+    cloud = _speech_row("tts-cloud", base_url="https://openrouter.ai/api/v1")
+    trace = str(uuid.uuid4())
+    _usage(workspace, "voice.tts", trace, cost="0.5", provider=local, seconds=1.0)
+    turn = _get(web_client(owner), conversation.id, trace).json()["turn"]
+    assert turn["local_only"] is True
+
+    trace = str(uuid.uuid4())
+    _usage(
+        workspace,
+        "voice.tts",
+        trace,
+        provider=cloud,
+        success=False,
+        error_type="timeout",
+        is_final=False,
+    )
+    _usage(workspace, "voice.tts", trace, provider=local, seconds=1.0)
+    turn = _get(web_client(owner), conversation.id, trace).json()["turn"]
+    assert turn["local_only"] is False
+
+
+def test_receipt_audio_seconds_final_only_under_a_real_gateway_fallback(
+    owner, workspace, conversation, web_client, settings, monkeypatch
+):
+    """End to end through the gateway: the first TTS row fails, the second
+    serves; the receipt sees one call and only the served row's seconds."""
+    from unittest import mock
+
+    from ai_core.adapters.base import AdapterError, SynthesizeAdapterResult
+    from ai_core.gateway import InferenceGateway
+
+    settings.AI_RETRY_BACKOFF_SECONDS = 0
+    settings.VOICE_TTS_ROUTES = {}
+    monkeypatch.setenv("FRIDAY_TEST_RECEIPT_KEY", "test-not-a-real-key")
+    first = _speech_row("tts-a", base_url="http://127.0.0.1:8000/v1", locality="local")
+    first.priority = 1
+    first.save(update_fields=["priority"])
+    second = _speech_row("tts-b", base_url="http://localhost:8001/v1", locality="local")
+    second.priority = 2
+    second.save(update_fields=["priority"])
+    failing = mock.Mock()
+    failing.synthesize.side_effect = AdapterError("provider_error", retryable=False)
+    working = mock.Mock()
+    working.synthesize.return_value = SynthesizeAdapterResult(audio=b"RIFF", audio_seconds=2.25)
+    trace = str(uuid.uuid4())
+    adapters = {"tts-a": failing, "tts-b": working}
+    with mock.patch("ai_core.gateway.get_adapter", side_effect=lambda p, **kw: adapters[p.name]):
+        InferenceGateway().synthesize(
+            "voice.tts",
+            "merhaba",
+            workspace=workspace,
+            context_report={"trace_id": trace},
+        )
+    assert ModelUsage.objects.filter(context_report__trace_id=trace).count() == 2
+    turn = _get(web_client(owner), conversation.id, trace).json()["turn"]
+    assert turn["calls"] == 1
+    assert turn["failed_calls"] == 0
+    assert turn["audio_seconds"] == 2.25
+    assert turn["purposes"] == {"voice.tts": 1}
+    assert turn["local_only"] is True
+
+
 def test_receipt_holds_numbers_only(owner, workspace, conversation, web_client):
     trace = str(uuid.uuid4())
     _usage(workspace, "chat", trace, tokens=(1, 1))
@@ -163,8 +288,12 @@ def test_yesterdays_usage_is_not_today(owner, workspace, conversation, web_clien
 
 
 def test_local_only_flag(owner, workspace, conversation, web_client):
+    # Phase 19 D3: locality, not cost -- a cloud row (a fake row is local).
     provider = ModelProvider.objects.create(
-        name="paid", provider_type=ModelProvider.ProviderType.FAKE, model_id="p"
+        name="paid",
+        provider_type=ModelProvider.ProviderType.OPENAI_COMPATIBLE,
+        model_id="p",
+        base_url="https://api.example.test/v1",
     )
     trace = str(uuid.uuid4())
     _usage(workspace, "voice.stt", trace, seconds=1.0)

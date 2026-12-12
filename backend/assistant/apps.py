@@ -39,6 +39,11 @@ class AssistantConfig(AppConfig):
         from tools.registry import register_async_read_listener
 
         register_async_read_listener(on_async_read_finished)
+
+        # Phase 17 D6: the `session_search` personal read (web, node voice).
+        from assistant.search_tool import register as register_session_search
+
+        register_session_search()
         register_probes()
         post_migrate.connect(
             _refresh_self_block, sender=self, dispatch_uid="assistant.refresh_self_block"

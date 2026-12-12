@@ -1,0 +1,31 @@
+# Friday's browser sidecar (Phase 17 D4, ADR-021 decision 6,
+# docs/mcp/browser.md): the Friday-written Playwright service
+# (backend/connectors/docker/browser_service.py), Chromium only.
+#
+# The base is the official Playwright Python image, pinned BY DIGEST by the
+# owner: BROWSER_PLAYWRIGHT_IMAGE=mcr.microsoft.com/playwright/python:<tag>@sha256:<64 hex>
+# in deploy/docker/.env (compose passes it as the PLAYWRIGHT_IMAGE build
+# arg). Unset, `FROM` is empty and the build fails; a value without a
+# digest fails the check below -- the `browser` profile cannot start on an
+# unpinned image. Get the digest with
+# `docker buildx imagetools inspect mcr.microsoft.com/playwright/python:<tag>`.
+ARG PLAYWRIGHT_IMAGE
+FROM ${PLAYWRIGHT_IMAGE}
+ARG PLAYWRIGHT_IMAGE
+RUN echo "${PLAYWRIGHT_IMAGE}" | grep -Eq '@sha256:[0-9a-f]{64}$' \
+    || (echo "PLAYWRIGHT_IMAGE must be pinned by digest (repo@sha256:...)" >&2 && exit 1)
+# The image's own Playwright package and Chromium; nothing else installed.
+RUN python3 -c "import playwright.sync_api"
+
+COPY backend/connectors/__init__.py /app/connectors/__init__.py
+COPY backend/connectors/http_guard.py /app/connectors/http_guard.py
+COPY backend/connectors/docker/__init__.py /app/connectors/docker/__init__.py
+COPY backend/connectors/docker/egress_proxy.py /app/connectors/docker/egress_proxy.py
+COPY backend/connectors/docker/browser_service.py /app/connectors/docker/browser_service.py
+
+WORKDIR /app
+# The image's unprivileged user; HOME on the tmpfs (read-only root).
+USER pwuser
+ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 HOME=/tmp
+EXPOSE 8080
+ENTRYPOINT ["python3", "-m", "connectors.docker.browser_service"]

@@ -21,6 +21,18 @@ export function openWebUiSnippet(origin: string, token: string) {
   ].join("\n");
 }
 
+/**
+ * Phase 17 D9: Friday's MCP endpoint. It lives on the backend's own
+ * loopback port (127.0.0.1:8001, never the web app's origin and never
+ * anything beyond this Mac).
+ */
+export const MCP_ENDPOINT_URL = "http://127.0.0.1:8001/api/v1/mcp";
+
+/** The Claude Code command that registers Friday as an MCP server. */
+export function claudeCodeMcpSnippet(token: string) {
+  return `claude mcp add --transport http friday ${MCP_ENDPOINT_URL} --header "Authorization: Bearer ${token}"`;
+}
+
 function useCopy() {
   const [copied, setCopied] = useState<string | null>(null);
   async function copy(key: string, value: string) {
@@ -55,14 +67,30 @@ export function RevealedTokenBanner({
   const snippet =
     kind === "openai" && typeof window !== "undefined"
       ? openWebUiSnippet(window.location.origin, token)
-      : null;
+      : kind === "mcp"
+        ? claudeCodeMcpSnippet(token)
+        : null;
 
   return (
     <Alert>
       <AlertTitle>Bu token&apos;ı şimdi kopyala — bir daha gösterilmeyecek</AlertTitle>
       <AlertDescription className="flex flex-col gap-2">
         <code className="break-all rounded-md bg-muted px-2 py-1 text-xs">{token}</code>
-        {snippet ? (
+        {snippet && kind === "mcp" ? (
+          <>
+            <p className="text-sm">
+              Claude Code kurulumu: bu komutu terminalde bir kez çalıştır. Uç nokta yalnızca bu
+              Mac&apos;te (127.0.0.1) dinler ve sunucu ayarında <code>MCP_SERVER_ENABLED=true</code>{" "}
+              olmalı. Token&apos;ı bir dosyaya ya da depoya yazma.
+            </p>
+            <pre
+              aria-label="Claude Code MCP kurulum komutu"
+              className="whitespace-pre-wrap break-all rounded-md bg-muted px-2 py-1 text-xs"
+            >
+              {snippet}
+            </pre>
+          </>
+        ) : snippet ? (
           <>
             <p className="text-sm">
               Open WebUI kurulumu: bağlantı ayarlarına bu adresi ve anahtarı gir. Sohbet için{" "}

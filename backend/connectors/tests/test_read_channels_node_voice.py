@@ -46,9 +46,11 @@ pytestmark = pytest.mark.django_db
 
 
 def test_the_read_channel_sets_are_pinned():
+    # Phase 14 branch 2b (ADR-019): `flow`, admitted by `run_read_tool` only
+    # inside an approved flow run's context (flows/tests/test_unattended.py).
     assert READ_CHANNELS == {
-        DATA_CLASS_FIRM: frozenset({CHANNEL_WEB, CHANNEL_CLI, CHANNEL_NODE_VOICE}),
-        DATA_CLASS_PERSONAL: frozenset({CHANNEL_WEB, CHANNEL_NODE_VOICE}),
+        DATA_CLASS_FIRM: frozenset({CHANNEL_WEB, CHANNEL_CLI, CHANNEL_NODE_VOICE, "flow"}),
+        DATA_CLASS_PERSONAL: frozenset({CHANNEL_WEB, CHANNEL_NODE_VOICE, "flow"}),
     }
     for refused in (CHANNEL_CLI, CHANNEL_HOOK, CHANNEL_OPENAI, CHANNEL_TELEGRAM, CHANNEL_NODE):
         assert refused not in READ_CHANNELS[DATA_CLASS_PERSONAL]

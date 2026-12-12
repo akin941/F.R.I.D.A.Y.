@@ -916,3 +916,83 @@ def test_retrieval_embeddings_follow_the_conversations_personal_data(
 
     assert {purpose for purpose, _ in seen} == {"memory.retrieval", "knowledge.retrieval"}
     assert all(personal is flag for _, personal in seen)
+
+
+# --- context scope (Phase 16 D1 + N1: empty-context channel turns) ---
+
+from assistant.context import CONTEXT_SCOPE_NONE  # noqa: E402
+from core.channels import CHANNEL_SLACK  # noqa: E402
+
+
+@pytest.mark.parametrize("mode", ["legacy", "hybrid"])
+@pytest.mark.parametrize("channel", [CHANNEL_WEB, CHANNEL_SLACK])
+def test_empty_context_scope_skips_every_injected_block(
+    conversation, workspace, alice, system_prompt, embedding_provider, settings, mode, channel
+):
+    """A `none` turn sees no memory, fact, overlay, core block, knowledge
+    chunk, firm profile, skill or connector block -- only the system prompt,
+    this conversation's history and the new message."""
+    from ai_core.tests.test_fake_adapter import QUERY_TEXT
+    from memory.services import update_core_block
+
+    settings.MEMORY_RETRIEVAL_MODE = mode
+    alice.is_owner = True
+    alice.save()
+    _memory(workspace, "Drinks coffee black.")
+    company = Workspace.objects.create(name="Acme", owner=alice, type=Workspace.Type.COMPANY)
+    _work_log(company, "shipped the migration")
+    _ready_chunk(workspace, SEED_DOCUMENT_TEXT, provider=embedding_provider)
+    workspace.profile = {"notes": "Prod deploys go through the release branch only."}
+    workspace.save(update_fields=["profile"])
+    update_core_block(
+        workspace=workspace,
+        label="current_focus",
+        content="Shipping the channels app.",
+        actor=alice,
+        channel=CHANNEL_WEB,
+    )
+    Message.objects.create(
+        workspace=workspace, conversation=conversation, role=Message.Role.USER, content="earlier"
+    )
+
+    messages, report, _, memory_ids, chunk_ids, overlay = build_context(
+        conversation,
+        actor=alice,
+        new_user_content=QUERY_TEXT,
+        channel=channel,
+        connector_block="\n<connector_result>mail body</connector_result>",
+        connector_reads=[{"tool": "x"}],
+        skill_block="\n<skill name='s'>do it</skill>",
+        skill_entries=[{"name": "s", "version": 1, "sha256": "0" * 64}],
+        context_scope=CONTEXT_SCOPE_NONE,
+    )
+
+    system = messages[0]["content"]
+    assert system == "You are Friday."
+    assert [m["content"] for m in messages[1:]] == ["earlier", QUERY_TEXT]
+    assert memory_ids == [] and chunk_ids == [] and overlay == {}
+    assert report["context_scope"] == "none"
+    assert report["memory_count"] == 0 and report["chunk_count"] == 0
+    assert report["firm_profile_injected"] is False
+    assert report["core_block_labels"] == []
+    assert report["skills"] == [] and report["skill_block_chars"] == 0
+    assert report["connector_reads"] == [] and report["connector_block_chars"] == 0
+
+    # The same turn with the default scope does see them (the fixtures work).
+    _, full_report, _, full_memory_ids, full_chunk_ids, _ = build_context(
+        conversation, actor=alice, new_user_content=QUERY_TEXT, channel=CHANNEL_WEB
+    )
+    assert full_report["context_scope"] == "full"
+    assert full_memory_ids and full_chunk_ids
+    assert full_report["firm_profile_injected"] is True
+
+
+def test_unknown_context_scope_fails_loudly(conversation, alice, system_prompt):
+    with pytest.raises(ValueError):
+        build_context(
+            conversation,
+            actor=alice,
+            new_user_content="hi",
+            channel=CHANNEL_WEB,
+            context_scope="some",
+        )

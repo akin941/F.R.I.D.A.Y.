@@ -11,6 +11,7 @@ from celery import shared_task
 from django.db import transaction
 from django.utils import timezone
 
+from approvals.event_kinds import emit_decided
 from approvals.models import ApprovalRequest
 from approvals.services import effective_approval_ttl, global_approval_ttl, record_expired
 from tools.registry import tools_with_approval_ttl
@@ -54,4 +55,5 @@ def _expire_one(request_id):
     request.status = ApprovalRequest.Status.EXPIRED
     request.save(update_fields=["status", "updated_at"])
     record_expired(request)
+    emit_decided(request)  # Phase 18 D5, after commit
     return 1

@@ -42,7 +42,16 @@ from typing import Any
 
 from rest_framework import serializers
 
-from tools.registry import DATA_CLASSES, READ_CHANNELS, READ_MODE_ASYNC, READ_MODE_SYNC, READ_MODES
+from core.channels import CHANNEL_FLOW
+from tools.registry import (
+    DATA_CLASSES,
+    READ_CHANNELS,
+    READ_MODE_ASYNC,
+    READ_MODE_SYNC,
+    READ_MODES,
+    PollItems,
+    poll_items_problems,
+)
 
 KIND_MCP = "mcp"
 KIND_NATIVE = "native"
@@ -51,6 +60,12 @@ STATUS_ACTIVE = "active"
 # can never bind: no binding row can be created for it and none of its tools
 # is ever registered.
 STATUS_BLOCKED = "blocked"
+# A vault-only stub (Phase 16 N2): the `channel_*` manifests exist only so
+# the credential vault accepts a channel's secrets (`known_connectors`). A
+# stub has no tools and no read channels, can never bind (it counts as
+# `blocked` everywhere a binding or a tool is decided) and is left out of
+# the `/connectors` listing.
+STATUS_STUB = "stub"
 TOOL_READ = "read"
 TOOL_WRITE = "write"
 # Workspace types a manifest may bind to (`workspaces.Workspace.Type` values;
@@ -127,6 +142,48 @@ class ToolPolicy:
     # Phase 12 D12: a write whose draft card carries router-extracted
     # arguments (`tools.registry.DraftArguments`). Writes only.
     draft_arguments: bool = False
+    # Phase 13 D11: sync reads of native bridges only --
+    # `(workspace, structured) -> structured`, Friday's own per-workspace
+    # annotation of the reduced result before it is composed (a Home
+    # Assistant entity's owner-set room and label). Never widens the scope.
+    annotate: Callable[[Any, Any], Any] | None = None
+    # Phase 15 D1 (ADR-019 decision 3): a sync read an approved flow
+    # version may run unattended (the `flow` channel, added to this read's
+    # registry spec only). Every argument then counts as a scope field
+    # (`scope_fields` None: fail closed), so an approvable flow writes them
+    # literally. Widening is a reviewed commit (governance rule 1).
+    flow_read: bool = False
+    # Phase 17 D3 (ADR-021 decision 5): the read takes the turn's
+    # `tools.registry.ToolCallContext` (the owner's own words, the
+    # conversation id). `perform_read` hands it to two optional Friday hooks:
+    # `context_check(workspace, actor, args, context)`, run after the
+    # serializer and before the network (raises `ReadToolError`, e.g. the
+    # web tools' URL provenance rule), and `remember(workspace, actor,
+    # structured, context)`, run on an ok result (e.g. recording the URLs a
+    # search returned for this conversation). Async reads too since Phase
+    # 17 D4: `context_check` runs at start, `remember` in the worker on an
+    # ok result with the conversation id the start kept. A context read
+    # that is also a flow read gets the flow step's literal argument text
+    # as its context (`ReadToolSpec.flow_context`).
+    accepts_context: bool = False
+    context_check: Callable[[Any, Any, dict, Any], None] | None = None
+    remember: Callable[[Any, Any, Any, Any], None] | None = None
+    # Phase 20 D5 (ADR-024 decision 5): a flow read a poll trigger may watch
+    # -- the list in the reduced result, the item key and the largest list
+    # the read returns (`tools.registry.PollItems`). Only on a `flow_read`
+    # sync read; a reviewed commit, never the owner's choice.
+    poll_items: PollItems | None = None
+    # Phase 21 D7 (ADR-025 decision 4, amends ADR-010 decision 4): sync
+    # reads of MCP manifests only -- `reduce(CallResult) -> structure |
+    # None`, Friday's own closed projection of the server's answer. Applied
+    # by `perform_read` on every channel (not `as_data`): the server's text
+    # is replaced by the reduced structure, so raw server text never reaches
+    # a prompt, a flow or a log for that tool. `None` = an unknown shape.
+    reduce: Callable[[Any], Any] | None = None
+    # Reads only: `classify_error(CallResult) -> "rate_limited" |
+    # "tool_error"` for an `isError` result (the server's text is inspected
+    # in memory, never stored); any other answer is `tool_error`.
+    classify_error: Callable[[Any], str] | None = None
 
     @property
     def display_label(self):
@@ -162,7 +219,13 @@ class ConnectorManifest:
 
     @property
     def blocked(self):
-        return self.status == STATUS_BLOCKED
+        """Can never bind and registers no tool: a blocked placeholder or a
+        vault-only stub."""
+        return self.status in (STATUS_BLOCKED, STATUS_STUB)
+
+    @property
+    def stub(self):
+        return self.status == STATUS_STUB
 
     def get_tool(self, name):
         return next((t for t in self.tools if t.name == name), None)
@@ -186,8 +249,14 @@ def validate_manifest(manifest):
         raise ValueError(f"{m.name}: display_name is required.")
     if m.kind not in (KIND_MCP, KIND_NATIVE):
         raise ValueError(f"{m.name}: unknown kind {m.kind!r}.")
-    if m.status not in (STATUS_ACTIVE, STATUS_BLOCKED):
+    if m.status not in (STATUS_ACTIVE, STATUS_BLOCKED, STATUS_STUB):
         raise ValueError(f"{m.name}: unknown status {m.status!r}.")
+    if m.status == STATUS_STUB and (
+        m.tools or m.read_channels or m.kind != KIND_NATIVE or m.url_env or m.sidecar_image
+    ):
+        raise ValueError(
+            f"{m.name}: a stub is native, with no tools, read channels, URL or sidecar."
+        )
     if m.data_class not in DATA_CLASSES:
         raise ValueError(f"{m.name}: unknown data class {m.data_class!r}.")
     types = frozenset(m.workspace_types)
@@ -255,12 +324,63 @@ def _validate_tool(manifest, policy):
         raise ValueError(f"{where}: unknown mode {policy.mode!r}.")
     if policy.mode == READ_MODE_ASYNC and policy.kind != TOOL_READ:
         raise ValueError(f"{where}: only a read may be async.")
+    if policy.flow_read:
+        if policy.kind != TOOL_READ or policy.mode != READ_MODE_SYNC:
+            raise ValueError(f"{where}: only a sync read may be a flow read.")
+        if CHANNEL_FLOW in manifest.read_channels:
+            raise ValueError(
+                f"{where}: the flow channel is opted in per read, never manifest-wide."
+            )
+        if CHANNEL_FLOW not in READ_CHANNELS[manifest.data_class]:
+            raise ValueError(f"{where}: the {manifest.data_class} class has no flow channel.")
+    if policy.poll_items is not None:
+        _validate_poll_items(where, policy)
+    if policy.reduce is not None and (
+        policy.kind != TOOL_READ or policy.mode != READ_MODE_SYNC or manifest.kind != KIND_MCP
+    ):
+        # A native bridge already reduces in the bridge (Phase 21 D7).
+        raise ValueError(f"{where}: reduce applies to sync reads of MCP manifests only.")
+    if policy.classify_error is not None and policy.kind != TOOL_READ:
+        raise ValueError(f"{where}: classify_error applies to reads only.")
     if policy.draft_arguments and policy.kind != TOOL_WRITE:
         raise ValueError(f"{where}: draft arguments apply to writes only.")
+    if policy.annotate is not None and (
+        policy.kind != TOOL_READ or policy.mode != READ_MODE_SYNC or manifest.kind != KIND_NATIVE
+    ):
+        raise ValueError(f"{where}: annotate applies to sync reads of native bridges only.")
+    if (policy.context_check is not None or policy.remember is not None) and not (
+        policy.accepts_context
+    ):
+        raise ValueError(f"{where}: context hooks need accepts_context.")
+    if policy.accepts_context and policy.kind != TOOL_READ:
+        # Phase 17 D4: async reads too (the browser), the context checked
+        # at start and its conversation id kept on the async row.
+        raise ValueError(f"{where}: only a read may accept a context.")
     if policy.timeout_setting and not _ENV_RE.match(policy.timeout_setting):
         raise ValueError(f"{where}: {policy.timeout_setting!r} is not a settings name.")
     if policy.label and (len(policy.label) > 60 or not policy.label.strip()):
         raise ValueError(f"{where}: a label is 1-60 characters.")
+
+
+def _validate_poll_items(where, policy):
+    """Phase 20 D5: `poll_items` only on a `flow_read` sync read, well
+    formed, and its `max_items` equal to the serializer's limit maximum (so
+    the seen set's 10x bound is measured against the read's real window)."""
+    if not policy.flow_read or policy.kind != TOOL_READ or policy.mode != READ_MODE_SYNC:
+        raise ValueError(f"{where}: poll_items needs a flow_read sync read.")
+    problems = poll_items_problems(policy.poll_items)
+    if problems:
+        raise ValueError(f"{where}: {'; '.join(problems)}.")
+    limit_arg = policy.poll_items.limit_arg
+    if limit_arg:
+        field = policy.argument_serializer().fields.get(limit_arg)
+        if not isinstance(field, serializers.IntegerField) or field.max_value is None:
+            raise ValueError(f"{where}: poll_items.limit_arg {limit_arg!r} is no bounded integer.")
+        if field.max_value != policy.poll_items.max_items:
+            raise ValueError(
+                f"{where}: poll_items.max_items {policy.poll_items.max_items} is not the "
+                f"serializer's {limit_arg} maximum {field.max_value}."
+            )
 
 
 _MANIFESTS: dict[str, ConnectorManifest] = {}

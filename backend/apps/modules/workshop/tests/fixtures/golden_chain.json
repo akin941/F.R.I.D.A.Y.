@@ -1,0 +1,468 @@
+{
+  "description": "A three-level chain with rotations on every axis and non-uniform scales, plus a second root.",
+  "geometry_version": 1,
+  "euler_order": "XYZ",
+  "tolerance_mm": 0.0001,
+  "spec": {
+    "schema": "friday.workshop/v1",
+    "title": "Dönüşüm zinciri",
+    "units": "mm",
+    "parts": [
+      {
+        "id": "grand",
+        "kind": "gear",
+        "params": {
+          "teeth": 16,
+          "module": 1.5,
+          "thickness": 2
+        },
+        "parent": "child",
+        "transform": {
+          "position": [
+            0,
+            4,
+            -1
+          ],
+          "rotation": [
+            0,
+            0,
+            45
+          ],
+          "scale": [
+            2,
+            1,
+            1
+          ]
+        },
+        "material": "steel",
+        "label": null,
+        "animation": null
+      },
+      {
+        "id": "root",
+        "kind": "box",
+        "params": {
+          "x": 10,
+          "y": 6,
+          "z": 4
+        },
+        "parent": null,
+        "transform": {
+          "position": [
+            10,
+            -5,
+            3
+          ],
+          "rotation": [
+            30,
+            -45,
+            60
+          ],
+          "scale": [
+            1,
+            2,
+            0.5
+          ]
+        },
+        "material": "steel",
+        "label": null,
+        "animation": null
+      },
+      {
+        "id": "child",
+        "kind": "cylinder",
+        "params": {
+          "radius": 3,
+          "height": 8,
+          "segments": 12
+        },
+        "parent": "root",
+        "transform": {
+          "position": [
+            5,
+            0,
+            2
+          ],
+          "rotation": [
+            -90,
+            15,
+            200
+          ],
+          "scale": [
+            0.5,
+            0.5,
+            3
+          ]
+        },
+        "material": "steel",
+        "label": null,
+        "animation": null
+      },
+      {
+        "id": "ring",
+        "kind": "torus",
+        "params": {
+          "radius": 20,
+          "tube": 2,
+          "radial_segments": 6,
+          "tubular_segments": 8
+        },
+        "parent": null,
+        "transform": {
+          "position": [
+            -30,
+            0,
+            0
+          ],
+          "rotation": [
+            90,
+            0,
+            -30
+          ],
+          "scale": [
+            1,
+            1,
+            1.5
+          ]
+        },
+        "material": "steel",
+        "label": null,
+        "animation": null
+      },
+      {
+        "id": "prism",
+        "kind": "extrusion",
+        "params": {
+          "profile": [
+            [
+              0,
+              0
+            ],
+            [
+              0,
+              6
+            ],
+            [
+              3,
+              3
+            ],
+            [
+              6,
+              6
+            ],
+            [
+              6,
+              0
+            ]
+          ],
+          "depth": 2
+        },
+        "parent": "ring",
+        "transform": {
+          "position": [
+            0,
+            0,
+            10
+          ],
+          "rotation": [
+            -120,
+            33,
+            7
+          ],
+          "scale": [
+            1.5,
+            0.75,
+            1
+          ]
+        },
+        "material": "steel",
+        "label": null,
+        "animation": null
+      }
+    ]
+  },
+  "triangles": 1196,
+  "stl_bytes": 59884,
+  "samples": [
+    {
+      "part": "grand",
+      "vertex": 0,
+      "local": [
+        10.109402602361227,
+        0.5617864570920532,
+        0.0
+      ],
+      "world": [
+        8.194120532,
+        -9.759732848,
+        8.912078271
+      ]
+    },
+    {
+      "part": "grand",
+      "vertex": 512,
+      "local": [
+        -10.109402602361227,
+        -0.5617864570920531,
+        0.0
+      ],
+      "world": [
+        20.048184237,
+        -5.103891276,
+        10.132310358
+      ]
+    },
+    {
+      "part": "grand",
+      "vertex": 769,
+      "local": [
+        1.1218420684044927,
+        -10.062658464519101,
+        0.0
+      ],
+      "world": [
+        11.198568436,
+        -8.096752803,
+        4.857598847
+      ]
+    },
+    {
+      "part": "grand",
+      "vertex": 1537,
+      "local": [
+        11.276311449430901,
+        -2.7618997445468406e-15,
+        2.0
+      ],
+      "world": [
+        0.820765234,
+        -0.595302675,
+        6.45572965
+      ]
+    },
+    {
+      "part": "root",
+      "vertex": 0,
+      "local": [
+        5.0,
+        -3.0,
+        -2.0
+      ],
+      "world": [
+        16.149108348,
+        -6.215523604,
+        7.765602678
+      ]
+    },
+    {
+      "part": "root",
+      "vertex": 8,
+      "local": [
+        5.0,
+        3.0,
+        -2.0
+      ],
+      "world": [
+        8.80063912,
+        2.654863433,
+        4.401641648
+      ]
+    },
+    {
+      "part": "root",
+      "vertex": 12,
+      "local": [
+        -5.0,
+        -3.0,
+        -2.0
+      ],
+      "world": [
+        12.613574442,
+        -11.947756651,
+        0.373613481
+      ]
+    },
+    {
+      "part": "root",
+      "vertex": 23,
+      "local": [
+        -5.0,
+        -3.0,
+        -2.0
+      ],
+      "world": [
+        12.613574442,
+        -11.947756651,
+        0.373613481
+      ]
+    },
+    {
+      "part": "child",
+      "vertex": 0,
+      "local": [
+        3.0,
+        0.0,
+        0.0
+      ],
+      "world": [
+        9.951104166,
+        -2.81923547,
+        6.25448552
+      ]
+    },
+    {
+      "part": "child",
+      "vertex": 16,
+      "local": [
+        -1.4999999999999996,
+        2.598076211353316,
+        8.0
+      ],
+      "world": [
+        -14.719728758,
+        35.37188072,
+        0.185076086
+      ]
+    },
+    {
+      "part": "child",
+      "vertex": 25,
+      "local": [
+        3.0,
+        0.0,
+        0.0
+      ],
+      "world": [
+        9.951104166,
+        -2.81923547,
+        6.25448552
+      ]
+    },
+    {
+      "part": "child",
+      "vertex": 49,
+      "local": [
+        2.598076211353315,
+        -1.5000000000000013,
+        8.0
+      ],
+      "world": [
+        -16.016135874,
+        35.139136391,
+        -2.446186453
+      ]
+    },
+    {
+      "part": "ring",
+      "vertex": 0,
+      "local": [
+        22.0,
+        0.0,
+        0.0
+      ],
+      "world": [
+        -10.947441117,
+        -0.0,
+        -11.0
+      ]
+    },
+    {
+      "part": "ring",
+      "vertex": 16,
+      "local": [
+        1.1634144591899855e-15,
+        19.0,
+        -1.7320508075688767
+      ],
+      "world": [
+        -20.5,
+        2.598076211,
+        16.454482672
+      ]
+    },
+    {
+      "part": "ring",
+      "vertex": 24,
+      "local": [
+        -22.0,
+        2.6942229581241772e-15,
+        0.0
+      ],
+      "world": [
+        -49.052558883,
+        0.0,
+        11.0
+      ]
+    },
+    {
+      "part": "ring",
+      "vertex": 47,
+      "local": [
+        14.849242404917494,
+        -14.8492424049175,
+        -1.7320508075688772
+      ],
+      "world": [
+        -24.564800053,
+        2.598076211,
+        -20.284442352
+      ]
+    },
+    {
+      "part": "prism",
+      "vertex": 0,
+      "local": [
+        6.0,
+        0.0,
+        0.0
+      ],
+      "world": [
+        -25.892839744,
+        -17.224094514,
+        -7.869736167
+      ]
+    },
+    {
+      "part": "prism",
+      "vertex": 10,
+      "local": [
+        6.0,
+        0.0,
+        0.0
+      ],
+      "world": [
+        -25.892839744,
+        -17.224094514,
+        -7.869736167
+      ]
+    },
+    {
+      "part": "prism",
+      "vertex": 15,
+      "local": [
+        3.0,
+        3.0,
+        0.0
+      ],
+      "world": [
+        -28.639218116,
+        -13.098990416,
+        -4.6748928
+      ]
+    },
+    {
+      "part": "prism",
+      "vertex": 29,
+      "local": [
+        0.0,
+        0.0,
+        2.0
+      ],
+      "world": [
+        -28.330347502,
+        -13.741994148,
+        0.713366817
+      ]
+    }
+  ]
+}

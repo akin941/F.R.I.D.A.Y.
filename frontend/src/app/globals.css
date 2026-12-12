@@ -221,3 +221,43 @@
     @apply font-sans;
   }
 }
+/* HUD stage (/hud): always the dark palette. One light source -- a glow
+   behind the core tinted by the state (--hud-accent, set by HudView from
+   CORE_PALETTE) -- and a vignette. The state colour lives in the core and
+   the state line only; the panels around it stay neutral. Backgrounds
+   only: no animation, nothing for reduced motion to stop. */
+.hud-stage {
+  --hud-accent: #22d3ee;
+  --hud-rule: rgb(226 232 240 / 0.08);
+  background-color: oklch(0.155 0.012 250);
+  background-image:
+    radial-gradient(ellipse 70% 60% at 50% 40%, transparent 40%, rgb(0 0 0 / 0.45) 100%),
+    radial-gradient(circle at 50% 34%, color-mix(in oklch, var(--hud-accent) 11%, transparent), transparent 42%);
+  background-attachment: fixed;
+}
+
+@layer components {
+  /* A HUD rail section: no frame. Sections in a rail are divided by one
+     hairline, so the rails read as two quiet columns of text around the
+     core rather than a wall of cards. */
+  .hud-panel {
+    padding-top: 1.125rem;
+    border-top: 1px solid var(--hud-rule);
+  }
+
+  .hud-rail > .hud-panel:first-child {
+    padding-top: 0;
+    border-top: 0;
+  }
+
+  .hud-heading {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 0.75rem;
+    font-size: 0.8125rem;
+    font-weight: 500;
+    line-height: 1.25rem;
+    color: var(--hud-caption-muted);
+  }
+}

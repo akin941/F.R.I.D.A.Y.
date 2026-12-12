@@ -9,6 +9,7 @@ import type {
   HudApprovals,
   HudCost,
   HudHealth,
+  HudHomeDirect,
   HudNodeLine,
   HudNodeVoice,
   HudProviderStatus,
@@ -17,6 +18,7 @@ import type {
 } from "@/lib/hud/events";
 import { phaseCaption } from "@/lib/hud/states";
 import type { VoicePresence } from "@/lib/voice/presence";
+import { HUD_HEADING, HUD_PANEL } from "@/lib/hud/panel";
 
 /**
  * The HUD panels (Phase 6 A8). Read-only views of the event stream and the
@@ -24,8 +26,8 @@ import type { VoicePresence } from "@/lib/voice/presence";
  * `/approvals/<id>` -- never a decide control, D8), live cost and health.
  */
 
-const PANEL = "flex min-w-0 flex-col gap-2 rounded-xl border border-border/60 p-3 sm:p-4";
-const HEADING = "text-xs font-semibold tracking-wide text-hud-caption-muted uppercase";
+const PANEL = HUD_PANEL;
+const HEADING = HUD_HEADING;
 
 function approvalTitle(tool: string): string {
   if (tr.approvals.toolTitles[tool]) return tr.approvals.toolTitles[tool];
@@ -33,9 +35,46 @@ function approvalTitle(tool: string): string {
   return connector ? tr.approvals.connectorWriteTitle(connector[1]!, connector[2]!) : tool;
 }
 
-export function CaptionsPanel({ presence }: { presence: VoicePresence }) {
+/**
+ * Live captions. `stage`: the full-screen HUD's centre line under the core
+ * -- no frame, larger type, what you said above Friday's reply.
+ */
+export function CaptionsPanel({ presence, variant = "panel" }: { presence: VoicePresence; variant?: "panel" | "stage" }) {
   const caption = phaseCaption(presence.phase);
   const hasText = Boolean(presence.heard || presence.reply);
+  if (variant === "stage") {
+    return (
+      <section
+        className="flex w-full max-w-2xl flex-col items-center gap-1 text-center"
+        aria-labelledby="hud-captions"
+        data-testid="hud-captions"
+        data-variant="stage"
+      >
+        <h2 id="hud-captions" className="sr-only">
+          {tr.hud.captions.heading}
+        </h2>
+        <div aria-live="polite" className="flex flex-col items-center gap-1.5">
+          {presence.heard ? (
+            <p className="text-sm text-hud-caption-muted" data-testid="hud-caption-heard">
+              <span className="sr-only">{tr.hud.captions.heard}: </span>“{presence.heard}”
+            </p>
+          ) : null}
+          {caption ? (
+            <p className="text-sm text-hud-caption-muted" data-testid="hud-caption-phase">
+              {tr.hud.captions[caption]}
+            </p>
+          ) : null}
+          {presence.reply ? (
+            <p className="text-xl leading-normal text-balance text-hud-caption sm:text-2xl" data-testid="hud-caption-reply">
+              <span className="sr-only">{tr.hud.captions.reply}: </span>
+              {presence.reply}
+            </p>
+          ) : null}
+          {!hasText && !caption ? <p className="text-sm text-hud-caption-muted">{tr.hud.captions.empty}</p> : null}
+        </div>
+      </section>
+    );
+  }
   return (
     <section className={PANEL} aria-labelledby="hud-captions" data-testid="hud-captions">
       <h2 id="hud-captions" className={HEADING}>
@@ -148,7 +187,7 @@ export function CostPanel({ cost }: { cost: HudCost | null }) {
       <h2 id="hud-cost" className={HEADING}>
         {tr.hud.cost.heading}
       </h2>
-      <p className="text-2xl font-semibold text-hud-caption tabular-nums" data-testid="hud-cost-amount">
+      <p className="font-mono text-xl text-hud-caption tabular-nums" data-testid="hud-cost-amount">
         {tr.hud.cost.amount(cost ? Number(cost.estimated_cost).toFixed(4) : "0.0000")}
       </p>
       <ul className="flex flex-col gap-0.5 text-xs text-hud-caption-muted">
@@ -261,16 +300,54 @@ export function HudNodeMicLine({ voice }: { voice: HudNodeVoice }) {
   );
 }
 
+// Phase 13b D11 (ADR-018): the direct media line's colour per state --
+// checked HUD tokens only; the state word carries the meaning. `on` is the
+// "awaiting approval" amber: calls run without a card while it is on.
+export const HOME_DIRECT_HUD_TOKENS: Record<HudHomeDirect["state"], string> = {
+  on: "text-hud-awaiting-approval",
+  off_owner: "text-hud-caption-muted",
+  off_env: "text-hud-caption-muted",
+  not_configured: "text-hud-caption-muted",
+};
+
+/**
+ * The direct media class (Phase 13b D11): its state, the flagged entities
+ * and the direct calls of the last hour. Read-only -- the only control is a
+ * link to `/connectors`, where the owner switches it.
+ */
+export function HudHomeDirectLine({ line }: { line: HudHomeDirect }) {
+  const copy = tr.hud.health;
+  return (
+    <div className="flex flex-col gap-0.5 text-xs" data-testid="hud-home-direct" data-state={line.state}>
+      <h3 className="flex justify-between text-hud-caption-muted">
+        <span>{copy.homeDirect}</span>
+        <Link href="/connectors" className="underline underline-offset-2">
+          {copy.homeDirectManage}
+        </Link>
+      </h3>
+      <p className={HOME_DIRECT_HUD_TOKENS[line.state] ?? "text-hud-caption"} data-testid="hud-home-direct-text">
+        {copy.homeDirect}: {copy.homeDirectStates[line.state] ?? line.state}
+        {line.state === "not_configured" && line.flagged === 0 && line.calls_last_hour === 0
+          ? null
+          : ` · ${copy.homeDirectCounts(line.flagged, line.calls_last_hour)}`}
+      </p>
+    </div>
+  );
+}
+
 export type MicState = keyof typeof tr.hud.health.micStates;
 
 export function HealthPanel({
   health,
   mic,
   stream,
+  hideNodeLine = false,
 }: {
   health: HudHealth | null;
   mic: MicState;
   stream: HudStreamStatus;
+  /** Phase 13 D4: with more than one node the HUD shows `HudNodesPanel` instead. */
+  hideNodeLine?: boolean;
 }) {
   const providers = health?.providers ?? [];
   const budgets = health?.budgets ?? [];
@@ -348,7 +425,9 @@ export function HealthPanel({
         )}
       </div>
 
-      {health?.node ? <HudNodeLineView node={health.node} /> : null}
+      {health?.node && !hideNodeLine ? <HudNodeLineView node={health.node} /> : null}
+
+      {health?.home_direct ? <HudHomeDirectLine line={health.home_direct} /> : null}
 
       <div className="flex flex-col gap-0.5 text-xs" data-testid="hud-preflight">
         <h3 className="text-hud-caption-muted">{tr.hud.health.preflight}</h3>

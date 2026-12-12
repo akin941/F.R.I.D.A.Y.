@@ -1,0 +1,27 @@
+{
+  "_fixture": {
+    "what": "Hand-written OpenRouter image generation response (inline base64), Phase 19 branch 4. Not a captured live response.",
+    "source": "https://openrouter.ai/docs/features/multimodal/image-generation",
+    "read_on": "2026-12-06",
+    "notes": [
+      "The page documents POST https://openrouter.ai/api/v1/images with required model and prompt; optional response_format (url | b64_json; b64_json is the default when omitted), n (1-10, an upper bound), size (a tier such as 2K or explicit WIDTHxHEIGHT, provider-dependent), resolution, aspect_ratio, quality, output_format (png | jpeg | webp | svg | gif).",
+      "The response is {created, data: [{b64_json | url, media_type}], usage: {prompt_tokens, completion_tokens, total_tokens, cost}, expires_at (url format only)}. cost is USD.",
+      "The page shows no response id; the adapter records an id as a generation id only when it is present with OpenRouter's gen- prefix. Friday always asks for b64_json and refuses a url-only answer (it never fetches a provider-chosen URL); svg and gif are refused by the stdlib output check.",
+      "__PNG_512__ is replaced by the tests with a real base64 PNG built by ai_core.images.make_png. The owner confirms the live shape with `manage.py preflight --image-calls` (make preflight-owner) and records it in docs/runbooks/providers-media-images.md."
+    ]
+  },
+  "created": 1748372400,
+  "data": [
+    {
+      "b64_json": "__PNG_512__",
+      "media_type": "image/png"
+    }
+  ],
+  "usage": {
+    "prompt_tokens": 0,
+    "completion_tokens": 4175,
+    "total_tokens": 4175,
+    "cost": 0.04
+  },
+  "unknown_future_field": {"ignored": true}
+}

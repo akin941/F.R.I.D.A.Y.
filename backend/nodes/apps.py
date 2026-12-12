@@ -30,3 +30,7 @@ class NodesConfig(AppConfig):
 
         # Phase 12 D1: the `nodes.link` probe.
         register()
+        # Phase 18 D5: the `nodes.came_online` event kind (core.events).
+        from nodes.event_kinds import register as register_event_kinds
+
+        register_event_kinds()

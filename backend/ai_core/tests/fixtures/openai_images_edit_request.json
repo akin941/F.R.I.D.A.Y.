@@ -1,0 +1,22 @@
+{
+  "_fixture": {
+    "what": "Hand-written OpenAI images edit request (POST /v1/images/edits, multipart/form-data): the form fields and the one image part the OpenAI-compatible adapter sends for generate_image(reference_image=...). Phase 7b branch 2 (brief D6). Not a captured live request.",
+    "source": "https://platform.openai.com/docs/api-reference/images/createEdit",
+    "written_on": "2026-12-12",
+    "notes": [
+      "Written from the documented request shape; the page was not re-fetched in this session (no network): the reviewer/owner verifies it against the current docs.",
+      "multipart/form-data: image (file, png/jpeg), prompt (required), model, n, size, response_format (b64_json). The response is the same ImagesResponse as images/generations (fixture openai_images_generation.json).",
+      "The request goes to the row's OWN base_url (images/edits, or the path IMAGE_EDIT_ENDPOINT_PATHS names for the row) -- no new host.",
+      "`fields` are the text form values; `file` describes the one file part (the bytes are the reference attachment's)."
+    ]
+  },
+  "path": "/v1/images/edits",
+  "fields": {
+    "model": "edit-model",
+    "prompt": "A studio photograph of this object",
+    "n": "1",
+    "response_format": "b64_json",
+    "size": "512x512"
+  },
+  "file": {"name": "image", "filename": "reference.png", "content_type": "image/png"}
+}

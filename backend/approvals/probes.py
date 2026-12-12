@@ -19,7 +19,7 @@ PROBE_NAME = "approvals.pending"
 _TOOL_NAME = re.compile(r"^[a-z][a-z0-9_.:-]{0,99}$")
 
 
-def _label(tool_name):
+def tool_label(tool_name):
     name = tool_name if isinstance(tool_name, str) and _TOOL_NAME.match(tool_name) else ""
     return probes.safe_label(name, "araç", prefix="Onay: ")
 
@@ -35,7 +35,7 @@ def collect(workspace, owner, now) -> probes.ProbeResult:
         ]
     )
     items = tuple(
-        probes.ProbeItem(key=str(pk), label=_label(tool), link=f"/approvals/{pk}")
+        probes.ProbeItem(key=str(pk), label=tool_label(tool), link=f"/approvals/{pk}")
         for pk, tool in rows[: probes.MAX_ITEMS]
     )
     return probes.ProbeResult(

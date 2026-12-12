@@ -11,12 +11,12 @@ import { PlaybookProvenance } from "@/components/skills/SkillDetailView";
 const SHA = "c".repeat(64);
 
 function skillList() {
-  const summary = (id: string, name: string, status: string, current: boolean) => ({
+  const summary = (id: string, name: string, status: string, current: boolean, origin = "playbook") => ({
     id,
     workspace: "w1",
     name,
     status,
-    origin: "playbook",
+    origin,
     use_count: 0,
     last_used_at: null,
     current_version: current
@@ -41,6 +41,8 @@ function skillList() {
       summary("s1", "acme-api-migration", "active", true),
       summary("s2", "arsivli", "archived", true),
       summary("s3", "bekleyen", "proposed", false),
+      // Phase 18 D4: a learned (knowledge) skill is never offered.
+      summary("s4", "kahve-bilgisi", "active", true, "learn"),
     ],
   };
 }
@@ -62,6 +64,7 @@ describe("ImplementationJobForm skill picker", () => {
     const box = await screen.findByRole("checkbox", { name: /acme-api-migration/ });
     expect(screen.queryByRole("checkbox", { name: /arsivli/ })).toBeNull();
     expect(screen.queryByRole("checkbox", { name: /bekleyen/ })).toBeNull();
+    expect(screen.queryByRole("checkbox", { name: /kahve-bilgisi/ })).toBeNull();
     await userEvent.click(box);
     await userEvent.click(await screen.findByRole("combobox", { name: "Depo" }));
     await userEvent.click(await screen.findByRole("option", { name: "friday" }));

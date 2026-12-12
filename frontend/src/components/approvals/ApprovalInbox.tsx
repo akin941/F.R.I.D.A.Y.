@@ -38,8 +38,8 @@ import { cn } from "@/lib/utils";
 
 const copy = tr.approvals.inbox;
 const ALL = "all";
-const ORIGINS: ApprovalOrigin[] = ["human", "agent", "harness"];
-const CHANNELS: ApprovalRequestedChannel[] = ["web", "cli", "telegram", "system", "unknown"];
+const ORIGINS: ApprovalOrigin[] = ["human", "agent", "harness", "flow", "mcp"];
+const CHANNELS: ApprovalRequestedChannel[] = ["web", "cli", "telegram", "mcp", "system", "unknown"];
 
 /** The inbox filters, each `"all"` or one exact value (server-side filters). */
 export interface InboxFilters {

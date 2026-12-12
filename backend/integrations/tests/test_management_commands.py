@@ -7,13 +7,25 @@ pytestmark = pytest.mark.django_db
 
 
 def test_register_telegram_webhook_requires_bot_token_and_secret(settings):
+    settings.TELEGRAM_MODE = "webhook"
     settings.TELEGRAM_BOT_TOKEN = ""
     settings.TELEGRAM_WEBHOOK_SECRET = ""
     with pytest.raises(CommandError):
         call_command("register_telegram_webhook", "https://example.com")
 
 
+def test_register_telegram_webhook_is_refused_in_poll_mode(settings):
+    settings.TELEGRAM_MODE = "poll"
+    settings.TELEGRAM_BOT_TOKEN = "token"
+    settings.TELEGRAM_WEBHOOK_SECRET = "secret"
+    with mock.patch("integrations.telegram_client.set_webhook") as set_webhook:
+        with pytest.raises(CommandError):
+            call_command("register_telegram_webhook", "https://example.com")
+    set_webhook.assert_not_called()
+
+
 def test_register_telegram_webhook_calls_set_webhook_with_the_right_url(settings):
+    settings.TELEGRAM_MODE = "webhook"
     settings.TELEGRAM_BOT_TOKEN = "token"
     settings.TELEGRAM_WEBHOOK_SECRET = "secret"
     with mock.patch(

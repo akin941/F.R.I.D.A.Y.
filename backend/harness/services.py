@@ -29,6 +29,7 @@ from core.channels import CHANNEL_SYSTEM
 from core.repo_identity import is_self_repo
 from core.unattended import deny_if_unattended
 from harness import ingestion, policy
+from harness.event_kinds import emit_implementation_finished
 from harness.models import HarnessImplementationJob, HarnessJob, HarnessRepo, HarnessReview
 from memory.graph import ports as graph_ports
 from memory.models import Memory
@@ -88,6 +89,14 @@ class HarnessSkillNotAttachable(HarnessInvalidTransition):
     def __init__(self, message, *, version_id=""):
         self.version_id = version_id
         super().__init__(message)
+
+
+class HarnessKnowledgeSkillNotAttachable(HarnessSkillNotAttachable):
+    """Phase 18 D4 (ADR-022 decision 3): a named skill version belongs to a
+    learned (`origin=learn`) knowledge skill, whose references are
+    third-party page text -> 400; nothing is created."""
+
+    code = "harness.knowledge_skill_not_attachable"
 
 
 def get_role(actor, workspace):
@@ -551,6 +560,12 @@ def create_harness_implementation_job(
             workspace=workspace, version_ids=skill_version_ids or []
         )
     except skills_ports.SkillVersionNotAttachable as exc:
+        if exc.reason == "knowledge_skill":
+            raise HarnessKnowledgeSkillNotAttachable(
+                f"Skill version {exc.version_id} is a learned knowledge skill; "
+                "it cannot be attached to a job.",
+                version_id=exc.version_id,
+            ) from None
         raise HarnessSkillNotAttachable(
             f"Skill version {exc.version_id} cannot be attached to this job.",
             version_id=exc.version_id,
@@ -697,6 +712,7 @@ def cancel_harness_implementation_job(*, job, actor):
             locked.status = HarnessImplementationJob.Status.CANCELLED
             locked.failure_reason = HarnessImplementationJob.FailureReason.KILLED
             locked.save(update_fields=["status", "failure_reason", "updated_at"])
+            emit_implementation_finished(locked)  # Phase 18 D5
             _record_implementation_job(locked, "harness.implementation_job_cancelled", actor)
             ingestion.record_implementation_outcome(locked)
             gate_a_request = locked.gate_a_request
@@ -705,6 +721,7 @@ def cancel_harness_implementation_job(*, job, actor):
             locked.status = HarnessImplementationJob.Status.CANCELLED
             locked.failure_reason = HarnessImplementationJob.FailureReason.KILLED
             locked.save(update_fields=["status", "failure_reason", "updated_at"])
+            emit_implementation_finished(locked)  # Phase 18 D5
             _record_implementation_job(locked, "harness.implementation_job_cancelled", actor)
             _cleanup_worktree_best_effort(locked)
             # The job actually ran (Gate A was approved): it leaves a
@@ -784,6 +801,7 @@ def fail_implementation_job_for_review(*, job, review, failure_reason=None):
             failure_reason or HarnessImplementationJob.FailureReason.REVIEW_CHANGES_REQUESTED
         )
         locked.save(update_fields=["status", "failure_reason", "updated_at"])
+        emit_implementation_finished(locked)  # Phase 18 D5
     _record_implementation_job(
         locked,
         "harness.implementation_job_failed",
@@ -939,6 +957,7 @@ def fail_implementation_job_for_gate_a_decision(job_id, *, decision_status):
             else HarnessImplementationJob.FailureReason.GATE_A_REJECTED
         )
         locked.save(update_fields=["status", "failure_reason", "updated_at"])
+        emit_implementation_finished(locked)  # Phase 18 D5
     _record_implementation_job(locked, "harness.implementation_job_failed", locked.created_by)
     # Never ran, so no work_log -- but the outcome is still an episode
     # (Phase 8A D5).
@@ -974,6 +993,7 @@ def fail_implementation_job_for_gate_b_decision(job_id, *, decision_status):
             else HarnessImplementationJob.FailureReason.GATE_B_REJECTED
         )
         locked.save(update_fields=["status", "failure_reason", "updated_at"])
+        emit_implementation_finished(locked)  # Phase 18 D5
     _record_implementation_job(locked, "harness.implementation_job_failed", locked.created_by)
     _cleanup_worktree_best_effort(locked)
     from harness.implementation_execution import record_implementation_work_log

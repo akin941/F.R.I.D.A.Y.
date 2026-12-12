@@ -69,6 +69,8 @@ describe("query keys", () => {
       "selfSources",
       // Phase 8B branch 9: the eval runs live in the owner's personal workspace (one list).
       "evalRuns",
+      // Phase 7 D12: the Workshop pack is on or off for the whole installation.
+      "workshopProbe",
     ]);
     const scoped = Object.entries(queryKeys).filter(([name]) => !crossWorkspace.has(name));
     for (const [name, key] of scoped) {
@@ -83,6 +85,7 @@ describe("query keys", () => {
     expect(queryKeys.codingSessions()[0]).toBe(ALL_WORKSPACES);
     expect(queryKeys.selfSources()[0]).toBe(ALL_WORKSPACES);
     expect(queryKeys.evalRuns()[0]).toBe(ALL_WORKSPACES);
+    expect(queryKeys.workshopProbe()[0]).toBe(ALL_WORKSPACES);
   });
 });
 

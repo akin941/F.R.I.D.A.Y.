@@ -1,289 +1,201 @@
-"""Telegram relay + link-code lifecycle (MVP 9 §4/§5). Autodiscovered by
-`config.celery.app.autodiscover_tasks()`.
+"""Telegram on the `channels` pipeline (MVP 9 §4/§5, Phase 16 D3).
 
-`process_telegram_update` is the ONLY consumer of a raw Telegram webhook
-payload -- the webhook view (integrations/views.py) does nothing but verify
-the secret header and enqueue this task, so a slow LLM gateway call never
-runs inside Telegram's own response-wait window (see that view's docstring
-for why that matters under at-least-once redelivery).
+Telegram turns no longer run here: every inbound message -- long-polled by
+`manage.py run_channels` (the default `TELEGRAM_MODE=poll`) or, in webhook
+mode only, delivered to `TelegramWebhookView` -- becomes a
+`channels.envelope.Envelope` and goes through `channels.ingest` and
+`channels.pipeline` (dedupe, private chats only, pairing, revalidation,
+rate limits, the low-trust turn, the chunked reply).
+
+What stays here is what `integrations` owns:
+
+- the web-minted `/link <code>` (`TelegramLinkCode`), registered as a
+  `channels` chat command (`handle_link`, see `IntegrationsConfig.ready`).
+  A valid code pairs the sending chat as a `ChannelPeer` through
+  `channels.services.pair_linked_peer` -- D2's second pairing path.
+  Import direction: `integrations -> channels` (never the reverse,
+  import-linter), because the link code is minted by integrations' web
+  views and `channels` must not know about it;
+- `process_telegram_update`, the webhook-mode entry (routes an update to its
+  channel account and stores it like a poll would);
+- the link-code expiry sweep.
 """
 
-import uuid
+import logging
 
 from celery import shared_task
-from django.conf import settings
-from django.core.cache import cache
-from django.db import models, transaction
+from django.db import transaction
 from django.utils import timezone
 
-from assistant.models import Message
-from assistant.services import (
-    build_gateway_stream,
-    classify_intent,
-    create_conversation,
-    iter_assistant_reply_events,
-)
-from integrations import telegram_client
-from integrations.models import LinkedTelegramChat, TelegramLinkCode
+from assistant.services import create_conversation
+from channels import trail
+from channels.adapters.telegram import normalize_update
+from channels.ingest import EnvelopeRefused, accept_envelope
+from channels.kinds import PAIRING_REPLY
+from channels.models import ChannelAccount, ChannelPeer
+from channels.services import pair_linked_peer
+from core.channels import CHANNEL_TELEGRAM
+from integrations.models import TelegramLinkCode
 from workspaces.models import Workspace
 
-_LINK_COMMAND_PREFIX = "/link "
+logger = logging.getLogger(__name__)
+
+LINK_COMMAND = "/link"
+LINKED_REPLY = "Linked! You can now chat with Friday here."
+INVALID_CODE_REPLY = "Invalid or expired code."
 
 
-def _parse_rate(rate):
-    """Same format DRF's SimpleRateThrottle.parse_rate accepts
-    ("<count>/<period>", period one of s/m/h/d) -- reimplemented locally
-    (rather than instantiating SimpleRateThrottle, which requires a
-    view-bound `.scope`) since the parsing itself doesn't touch `self` at
-    all in DRF's own implementation either."""
-    num, period = rate.split("/")
-    return int(num), {"s": 1, "m": 60, "h": 3600, "d": 86400}[period[0]]
+def _live_code(code, *, workspace_id=None):
+    if not code:
+        return TelegramLinkCode.objects.none()
+    codes = TelegramLinkCode.objects.filter(
+        code=code, consumed_at__isnull=True, expires_at__gt=timezone.now()
+    )
+    if workspace_id is not None:
+        codes = codes.filter(workspace_id=workspace_id)
+    return codes
 
 
-# Mirrors the "chat" scope's budget (ScopedRateThrottle, assistant/views.py)
-# -- the Telegram relay path is a Celery task, never passes through DRF's
-# view-level throttling at all, so without an equivalent check here a
-# linked chat could enqueue unbounded provider calls (Codex review,
-# branch 3 round 1). Fixed-window counter via Django's cache framework --
-# Redis-backed wherever REDIS_URL is set (Phase 4 branch 1), so the count
-# is shared across every worker process.
-_RELAY_RATE_LIMIT, _RELAY_RATE_WINDOW_SECONDS = _parse_rate(
-    settings.REST_FRAMEWORK["DEFAULT_THROTTLE_RATES"]["chat"]
-)
+def _still_eligible(user, workspace_id):
+    """The same revalidation every relayed message gets, at claim time: a
+    code minted before its user was deactivated or removed from the
+    workspace is not consumable just because it has not expired (MVP 9,
+    Codex review branch 3 round 3). Channels are personal-only (D1)."""
+    return (
+        user.is_active
+        and Workspace.objects.filter(
+            pk=workspace_id, type=Workspace.Type.PERSONAL, members__user=user
+        ).exists()
+    )
 
 
-def _relay_rate_limited(user_id):
-    cache_key = f"telegram-relay-throttle:{user_id}"
-    cache.add(cache_key, 0, timeout=_RELAY_RATE_WINDOW_SECONDS)
-    return cache.incr(cache_key) > _RELAY_RATE_LIMIT
+@transaction.atomic
+def _consume_link_code(code, account, external_id, display):
+    """Atomically claims an unexpired, unconsumed code minted for this
+    account's workspace and pairs the chat. A second delivery of the same
+    code (redelivery, a retried poll) fails to claim the consumed row and
+    returns None -- never a double link."""
+    link_code = (
+        _live_code(code, workspace_id=account.workspace_id)
+        .select_for_update()
+        .select_related("user")
+        .first()
+    )
+    if link_code is None or not _still_eligible(link_code.user, account.workspace_id):
+        return None
+    link_code.consumed_at = timezone.now()
+    link_code.save(update_fields=["consumed_at", "updated_at"])
+    # The audited creation path (assistant.conversation.created), private
+    # when the account's turns are empty-context (D1).
+    conversation = create_conversation(
+        workspace=account.workspace,
+        actor=link_code.user,
+        title=f"{account.get_kind_display()}: {trail.clean_display(display) or 'chat'}",
+        private=not account.personal,
+        channel=account.kind,
+    )
+    return pair_linked_peer(
+        account=account,
+        external_id=external_id,
+        user=link_code.user,
+        conversation=conversation,
+        display=display,
+    )
+
+
+def handle_link(account, *, external_id, display, argument):
+    """The `/link <code>` chat command (registered with `channels.commands`).
+    Returns `(succeeded, reply)`; the pipeline decides whether a failure is
+    answered at all."""
+    peer = _consume_link_code(argument, account, external_id, display)
+    if peer is not None:
+        return True, LINKED_REPLY
+    return False, INVALID_CODE_REPLY
+
+
+# --- webhook mode (TELEGRAM_MODE=webhook, a future VPS only) ---
+
+
+def _link_argument(text):
+    head, _, rest = (text or "").strip().partition(" ")
+    return rest.strip() if head == LINK_COMMAND else None
+
+
+def _account_for_link(code):
+    """A valid link code names its workspace; webhook mode creates that
+    workspace's Telegram account on first use (minting a code on the web is
+    the owner turning Telegram on, as in MVP 9). Personal workspaces only."""
+    link_code = _live_code(code).select_related("workspace", "user").first()
+    if link_code is None or not _still_eligible(link_code.user, link_code.workspace_id):
+        return None
+    account, created = ChannelAccount.objects.get_or_create(
+        workspace=link_code.workspace,
+        kind=CHANNEL_TELEGRAM,
+        defaults={"enabled": True, "personal": True, "pairing_mode": PAIRING_REPLY},
+    )
+    if created:
+        trail.record(
+            "channel.account.created",
+            account=account,
+            actor=link_code.user,
+            enabled=True,
+            personal=True,
+            pairing_mode=PAIRING_REPLY,
+            via="telegram_link",
+        )
+    return account
+
+
+def webhook_account(envelope):
+    """The channel account a webhook update belongs to: the account that
+    paired this chat; else, for `/link <code>`, the code's workspace's
+    account; else the only enabled Telegram account (pairing). None when
+    nothing fits (the update is dropped)."""
+    peer = (
+        ChannelPeer.objects.filter(
+            account__kind=CHANNEL_TELEGRAM,
+            account__enabled=True,
+            external_id=envelope.external_id,
+            revoked_at__isnull=True,
+        )
+        .select_related("account", "account__workspace")
+        .order_by("-paired_at")
+        .first()
+    )
+    if peer is not None:
+        return peer.account
+    code = _link_argument(envelope.text)
+    if code is not None:
+        account = _account_for_link(code)
+        if account is not None:
+            return account
+    enabled = list(
+        ChannelAccount.objects.filter(kind=CHANNEL_TELEGRAM, enabled=True).select_related(
+            "workspace"
+        )[:2]
+    )
+    return enabled[0] if len(enabled) == 1 else None
 
 
 @shared_task
 def process_telegram_update(update):
-    """`update` is the raw, already-JSON-decoded Telegram Update object
-    (DRF has already parsed the webhook request body -- see
-    TelegramWebhookView.post)."""
-    message = update.get("message")
-    if not message:
-        return  # non-message updates (edited_message, channel_post, ...) ignored
-
-    chat = message.get("chat") or {}
-    # Every inbound update is checked against chat.type == "private" BEFORE
-    # anything else runs (MVP 9 §4, round-1 P1 fix): a group chat has no
-    # per-sender identity in this design, only a per-chat one -- consuming
-    # no link code and relaying no message here is non-negotiable, not a
-    # best-effort choice.
-    if chat.get("type") != "private":
-        return
-    chat_id = str(chat.get("id"))
-    text = (message.get("text") or "").strip()
-    if not text:
-        return  # a sticker/photo/etc. with no caption -- nothing to relay
-
-    if text.startswith(_LINK_COMMAND_PREFIX):
-        _handle_link(chat_id, text[len(_LINK_COMMAND_PREFIX) :].strip())
-        return
-
-    _handle_relay(chat_id, text)
-
-
-@transaction.atomic
-def _consume_link_code(code, chat_id):
-    """Atomically claims an unexpired, unconsumed TelegramLinkCode and, in
-    the SAME locked transaction, replaces any pre-existing LinkedTelegramChat
-    that would otherwise collide -- either on the model's own
-    (user, workspace) UniqueConstraint, or on chat_id's independent
-    uniqueness (a physical Telegram chat can only ever back one row).
-    Mirrors agents/execution.py's identical select_for_update()-locked-claim
-    shape. A second concurrent delivery of the same code (Telegram's
-    at-least-once redelivery) simply fails to claim the already-consumed
-    row and returns None -- never a silent double-link. Returns the new
-    LinkedTelegramChat, or None if the code wasn't claimable."""
-    now = timezone.now()
-    link_code = (
-        TelegramLinkCode.objects.select_for_update()
-        .select_related("user")
-        .filter(code=code, consumed_at__isnull=True, expires_at__gt=now)
-        .first()
-    )
-    if link_code is None:
+    """Webhook mode: `update` is the raw, JSON-decoded Telegram Update the
+    verified webhook view enqueued. Private-chat text only (anything else is
+    dropped before it is stored); the message then takes the same path a
+    polled one does."""
+    envelope = normalize_update(update)
+    if envelope is None:
         return None
-
-    # Same revalidation _handle_relay performs on every relayed message
-    # (round-1 P1 fix) applies here too, at claim time: a code minted
-    # before its user was deactivated or removed from the workspace must
-    # not still be consumable just because it hasn't expired yet (Codex
-    # review, branch 3 round 3) -- otherwise the link flow would mutate
-    # and audit workspace data on behalf of someone who's since lost
-    # access to it.
-    still_eligible = (
-        link_code.user.is_active
-        and Workspace.objects.filter(
-            pk=link_code.workspace_id, members__user=link_code.user
-        ).exists()
-    )
-    if not still_eligible:
+    account = webhook_account(envelope)
+    if account is None:
+        logger.info("telegram webhook update dropped: no channel account")
         return None
-
-    link_code.consumed_at = now
-    link_code.save(update_fields=["consumed_at", "updated_at"])
-
-    LinkedTelegramChat.objects.select_for_update().filter(
-        models.Q(user=link_code.user, workspace=link_code.workspace) | models.Q(chat_id=chat_id)
-    ).delete()
-
-    # create_conversation (assistant.services), not a bare Conversation.
-    # objects.create() -- the existing audited creation path
-    # (assistant.conversation.created) applies to every conversation this
-    # app creates, including one created from the Telegram link flow
-    # rather than the web "new conversation" button (Codex review,
-    # branch 3 round 2).
-    conversation = create_conversation(workspace=link_code.workspace, actor=link_code.user)
-    return LinkedTelegramChat.objects.create(
-        workspace=link_code.workspace,
-        user=link_code.user,
-        chat_id=chat_id,
-        conversation=conversation,
-    )
-
-
-def _handle_link(chat_id, code):
-    linked = _consume_link_code(code, chat_id)
-    if linked is None:
-        telegram_client.send_message(chat_id, "Invalid or expired code.")
-        return
-    telegram_client.send_message(chat_id, "Linked! You can now chat with Friday here.")
-
-
-def _handle_relay(chat_id, text):
-    linked = (
-        LinkedTelegramChat.objects.select_related("conversation", "user")
-        .filter(chat_id=chat_id)
-        .first()
-    )
-    if linked is None:
-        telegram_client.send_message(
-            chat_id, "This chat isn't linked yet -- get a code from the Friday settings page."
-        )
-        return
-
-    # Revalidate the link is still good on every message, not only at link
-    # time (Codex review, branch 3 round 1, P1): a user deactivated or
-    # removed from the workspace since linking must not keep relaying
-    # messages and running gateway calls through the stale row. Unlike
-    # JWT/PAT auth, nothing else in this path re-checks either condition.
-    still_valid = (
-        linked.user.is_active
-        and Workspace.objects.filter(pk=linked.workspace_id, members__user=linked.user).exists()
-    )
-    if not still_valid:
-        telegram_client.send_message(
-            chat_id, "This link is no longer valid -- please re-link from the Friday settings page."
-        )
-        return
-
-    if _relay_rate_limited(linked.user_id):
-        telegram_client.send_message(
-            chat_id, "You're sending messages too fast -- please wait a moment and try again."
-        )
-        return
-
-    conversation = linked.conversation
-    # The exact same classify_intent -> build_gateway_stream -> persist
-    # pipeline ConversationMessageListView.post runs (assistant/views.py) --
-    # same router, same task-draft/tool-request drafting, same ModelUsage
-    # accounting. client_local_date is unknown for a Telegram sender (no
-    # per-request browser context), so relative due dates simply don't
-    # resolve here -- the same graceful degradation an omitted value
-    # already gets on the web endpoint.
-    # `channel` lists no connector read: none is ever allowed over Telegram
-    # (ADR-010 decision 4, enforced when a read tool is registered).
-    classification = classify_intent(
-        conversation,
-        actor=linked.user,
-        content=text,
-        client_local_date=None,
-        channel=Message.Channel.TELEGRAM,
-    )
-    gateway_stream, usage_holder, memory_ids, chunk_ids, _overlay_source_workspaces = (
-        build_gateway_stream(
-            conversation,
-            actor=linked.user,
-            content=text,
-            channel=Message.Channel.TELEGRAM,
-            intent=classification["intent"],
-        )
-    )
-    Message.objects.create(
-        workspace=conversation.workspace,
-        conversation=conversation,
-        role=Message.Role.USER,
-        content=text,
-        status=Message.Status.COMPLETE,
-        created_by=linked.user,
-        intent=classification["intent"],
-        intent_payload=classification["intent_payload"],
-        channel=Message.Channel.TELEGRAM,
-    )
-
-    reply_text = _consume_stream_to_text(
-        conversation, gateway_stream, usage_holder, memory_ids, chunk_ids
-    )
-    draft_note = _draft_description(classification)
-    if draft_note:
-        reply_text = f"{reply_text}\n\n{draft_note}" if reply_text else draft_note
-
-    telegram_client.send_message(chat_id, reply_text)
-
-
-def _consume_stream_to_text(conversation, gateway_stream, usage_holder, memory_ids, chunk_ids):
-    """Consumes the reply's structured events fully server-side (Telegram
-    has no practical token-by-token streaming UX) -- the same
-    assistant.services.iter_assistant_reply_events the web endpoint's SSE
-    encoder wraps, so the assistant Message row (channel="telegram") is
-    persisted through the exact same single-write-site discipline
-    (_persist_assistant_message), not a second, parallel persistence path."""
-    chunks = []
-    error_type = None
-    for event in iter_assistant_reply_events(
-        conversation,
-        gateway_stream,
-        usage_holder,
-        request_id=str(uuid.uuid4()),
-        memory_ids=memory_ids,
-        chunk_ids=chunk_ids,
-        channel=Message.Channel.TELEGRAM,
-    ):
-        if event["type"] == "chunk":
-            chunks.append(event["text"])
-        elif event["type"] == "error":
-            error_type = event["error_type"]
-    if error_type is not None:
-        return f"(Something went wrong: {error_type}.)"
-    return "".join(chunks)
-
-
-def _draft_description(classification):
-    """A task_draft/tool_request draft produced by this relay degrades to
-    a read-only plain text description -- Telegram never confirms a draft
-    itself in this MVP, and neither does any later web-UI action (MVP 9
-    §4: the web app's own draft-confirm card only exists for the live SSE
-    stream that produced it). Acting on it means re-issuing the same
-    request from the web chat."""
-    intent = classification["intent"]
-    payload = classification["intent_payload"]
-    if intent == Message.Intent.TASK_DRAFT:
-        due = f" (due {payload['due_date']})" if payload.get("due_date") else ""
-        return (
-            f'(I would create a task "{payload["title"]}"{due} -- send this from the '
-            "web chat if you'd like me to actually do it.)"
-        )
-    if intent == Message.Intent.TOOL_REQUEST:
-        return (
-            f'(I would run the "{payload["tool_name"]}" tool -- send this from the '
-            "web chat if you'd like me to actually do it.)"
-        )
-    return None
+    try:
+        row = accept_envelope(account, envelope)
+    except EnvelopeRefused:
+        logger.warning("telegram webhook update refused")
+        return None
+    return str(row.pk) if row is not None else None
 
 
 @shared_task

@@ -6,6 +6,13 @@ baseline, and records the numbers. The harness and a synthetic public seed
 are in the repo (`backend/memory/evals/`). The private set is **never**
 committed.
 
+> **Phase 19 (ADR-023):** `make preflight` / `manage.py preflight` now
+> calls only local and fake provider rows; every cloud provider row prints
+> `WARN  provider:<name>  owner step: cloud call skipped` (never a go/no-go
+> failure). A step below that needs a cloud row's PASS runs
+> `make preflight-owner` (owner only, on a terminal: `FRIDAY_OWNER_PROBE=1`
+> plus a typed `yes`).
+
 The eval set measures retrieval and answers. It gates two later decisions:
 - flipping `MEMORY_RETRIEVAL_MODE` to `hybrid` (branch 4, decided at the
   closeout);

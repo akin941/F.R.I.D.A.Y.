@@ -29,6 +29,7 @@ from agents.execution import AgentServiceError
 from approvals.models import ApprovalRequest
 from approvals.services import ApprovalServiceError
 from assistant.wake_aliases import WakeAliasError
+from channels.services import ChannelServiceError
 from connectors.services import ConnectorServiceError
 from core.api_errors import (
     STATUS_FALLBACK_CODES,
@@ -40,22 +41,29 @@ from core.error_codes import DOMAIN_ERROR_CODES, ERROR_CODES, GENERIC_ERROR_CODE
 from core.throttling import ThrottleBackendUnavailable
 from deploys.services import DeployServiceError
 from harness.services import HarnessServiceError
+from intents.services import IntentServiceError
+from journey.services import JourneyError
 from knowledge.services import KnowledgeServiceError
 from memory.services import MemoryServiceError
 from skills.services import SkillServiceError
 from tasks.services import TaskServiceError
 from voice.services import VoiceServiceError
 from workspaces.models import Workspace, WorkspaceMember
+from workspaces.rooms import LabelError
 from workspaces.services import WorkspacePermissionDenied
 
 PASSWORD = "Str0ngDevPass!42"
 
 _DOMAIN_BASES = [
     AgentServiceError,
+    LabelError,
     ApprovalServiceError,
+    ChannelServiceError,
     ConnectorServiceError,
     DeployServiceError,
     HarnessServiceError,
+    IntentServiceError,
+    JourneyError,
     KnowledgeServiceError,
     MemoryServiceError,
     SkillServiceError,

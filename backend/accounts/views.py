@@ -644,6 +644,24 @@ class PersonalAccessTokenListCreateView(APIView):
                 status=status.HTTP_400_BAD_REQUEST,
             )
 
+        if serializer.validated_data["kind"] == PersonalAccessToken.Kind.MCP and not (
+            request.user.is_owner
+            and not request.user.is_agent
+            and workspace.type == Workspace.Type.PERSONAL
+            and workspace.owner_id == request.user.id
+        ):
+            # Phase 17 D9: Friday's MCP endpoint is the owner's, bound to
+            # their personal workspace (MCP in company workspaces is
+            # deferred).
+            return Response(
+                {
+                    "code": "invalid",
+                    "detail": "An mcp token can only be minted by the owner, "
+                    "bound to their personal workspace.",
+                },
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
         ttl_days = serializer.validated_data.get("expires_in_days") or (
             settings.PAT_DEFAULT_TTL_DAYS
         )
@@ -653,6 +671,7 @@ class PersonalAccessTokenListCreateView(APIView):
             user=request.user,
             name=serializer.validated_data["name"],
             kind=serializer.validated_data["kind"],
+            scopes=serializer.validated_data["scopes"],
             token_hash=hash_token(raw_token),
             expires_at=timezone.now() + timedelta(days=ttl_days),
         )
@@ -664,6 +683,7 @@ class PersonalAccessTokenListCreateView(APIView):
             metadata={
                 "via": "web",
                 "kind": token.kind,
+                "scopes": list(token.scopes),
                 "expires_at": token.expires_at.isoformat(),
             },
         )

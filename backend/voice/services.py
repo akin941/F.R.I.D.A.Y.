@@ -26,16 +26,25 @@ from decimal import Decimal
 
 from django.conf import settings
 from django.db import IntegrityError, transaction
-from django.db.models import Count, Sum
+from django.db.models import Count, Q, Sum
 from django.utils import timezone
 
 from ai_core.audio import InvalidAudio, normalize_tts_wav, parse_stt_input
 from ai_core.exceptions import BudgetExceeded, GatewayError, NoProviderAvailable
 from ai_core.gateway import InferenceGateway
 from ai_core.models import ModelUsage
+from ai_core.routing import CLOUD, LOCAL, effective_locality
+from ai_core.voices import voice_ids_for
 from assistant.models import Message
 from core.tracing import TRACE_REPORT_KEY, trace_report
-from voice.models import CLIENT_STAGES, MAX_STAGE_MS, SOURCE_WEB, SOURCES, VoiceTurnTrace
+from voice.models import (
+    CLIENT_STAGES,
+    MAX_STAGE_MS,
+    SOURCE_WEB,
+    SOURCES,
+    VoicePreference,
+    VoiceTurnTrace,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -48,6 +57,8 @@ _WAV_HEADER_ALLOWANCE = 1024
 # Multipart framing (boundaries, part headers, the `conversation` field) on
 # top of the file itself, for the pre-parse Content-Length check.
 _MULTIPART_ALLOWANCE = 8 * 1024
+# Phase 19 D8: `OPENROUTER_TTS_ROW` and `voice_ids_for` (the closed voice-id
+# list of a TTS row) live in `ai_core.voices`, shared with `ops` preflight.
 
 
 class VoiceServiceError(Exception):
@@ -120,7 +131,7 @@ def _report(trace_id):
     return {"input_mode": Message.InputMode.VOICE, **trace_report(trace_id)}
 
 
-def _map_gateway_error(exc, failure_cls):
+def map_gateway_error(exc, failure_cls):
     if isinstance(exc, BudgetExceeded):
         return VoiceBudgetExceeded()
     if isinstance(exc, NoProviderAvailable):
@@ -150,7 +161,7 @@ def transcribe_utterance(*, conversation, actor, audio, trace_id="", source=SOUR
             budget_session=budget_session_for(conversation),
         )
     except GatewayError as exc:
-        raise _map_gateway_error(exc, SpeechToTextFailed) from exc
+        raise map_gateway_error(exc, SpeechToTextFailed) from exc
     if trace_id:
         record_trace(
             conversation=conversation,
@@ -166,13 +177,31 @@ def transcribe_utterance(*, conversation, actor, audio, trace_id="", source=SOUR
     }
 
 
+def preference_for(workspace, language):
+    """Phase 19 D8: the gateway `preference` for this workspace and
+    language (`{"provider", "voice"}`), or None. Read from the
+    conversation's own workspace only -- a preference never crosses a
+    workspace. A voice id no longer on the row's closed list is dropped
+    (the row's default voice). Eligibility is the gateway's call."""
+    if workspace is None or not language:
+        return None
+    row = VoicePreference.objects.filter(workspace=workspace, language=language).first()
+    if row is None:
+        return None
+    voice = row.voice if row.voice in voice_ids_for(row.provider) else ""
+    return {"provider": row.provider, "voice": voice}
+
+
 def synthesize_sentence(
     *, conversation, actor, text, language="", trace_id="", timings=None, source=SOURCE_WEB
 ):
     """D1/D7/A2: one reply sentence -> checked WAV bytes. `language` picks
     the TTS route (provider chosen by the gateway among allowed rows, never
-    by the client). `timings` are the client's stage timings for the trace
-    (A5), reported with the turn's last speech request."""
+    by the client). Phase 19 D8: the workspace's voice preference for that
+    language, if any, is passed as the gateway's `preference` (web and live
+    node voice alike); unset = the route, as before. `timings` are the
+    client's stage timings for the trace (A5), reported with the turn's
+    last speech request."""
     language = language or settings.VOICE_STT_LANGUAGE
     try:
         result = InferenceGateway().synthesize(
@@ -183,9 +212,10 @@ def synthesize_sentence(
             workspace=conversation.workspace,
             context_report=_report(trace_id),
             budget_session=budget_session_for(conversation),
+            preference=preference_for(conversation.workspace, language),
         )
     except GatewayError as exc:
-        raise _map_gateway_error(exc, TextToSpeechFailed) from exc
+        raise map_gateway_error(exc, TextToSpeechFailed) from exc
     try:
         wav, _info = normalize_tts_wav(result.audio, max_seconds=settings.VOICE_TTS_MAX_SECONDS)
     except InvalidAudio as exc:
@@ -266,6 +296,19 @@ def _money(value):
     return str((value or Decimal("0")).quantize(Decimal("0.000001")))
 
 
+def _reached_cloud(row):
+    """Phase 19 D3: did this attempt row (final or not) reach a cloud
+    provider? Locality, not cost: the locality recorded on the row at the
+    call, else (rows before Phase 19) the provider's locality now. A row
+    with no provider reached nothing."""
+    if row.provider is None:
+        return False
+    recorded = (row.context_report or {}).get("locality")
+    if recorded in (LOCAL, CLOUD):
+        return recorded == CLOUD
+    return effective_locality(row.provider) == CLOUD
+
+
 def usage_receipt(*, conversation, trace_id=""):
     """The "bu ne kadar tuttu?" voice route (Phase 6 A7): a READ of the
     `ModelUsage` rows already written -- the cost of the turn that carried
@@ -273,7 +316,14 @@ def usage_receipt(*, conversation, trace_id=""):
     today's total in the conversation's workspace. Numbers only: purposes,
     counts, tokens, audio seconds and the estimated cost; never a prompt,
     transcript or reply. The conversation was resolved through
-    `for_actor()`, so the workspace is one the actor can reach."""
+    `for_actor()`, so the workspace is one the actor can reach.
+
+    Phase 19 D2 (one `ModelUsage` row per provider attempt): calls, failed
+    calls and the per-purpose counts count FINAL rows (one per gateway
+    call); tokens and cost sum every row (a failed attempt's cost is real
+    spend); `audio_seconds` is read from final rows only, so an audio
+    fallback never doubles the seconds. `local_only` is locality: no
+    attempt row of the turn reached a cloud provider."""
     workspace_rows = ModelUsage.objects.filter(workspace=conversation.workspace)
     turn = None
     if trace_id:
@@ -283,28 +333,29 @@ def usage_receipt(*, conversation, trace_id=""):
             .order_by("created_at")[:_RECEIPT_MAX_ROWS]
         )
         if rows:
+            final_rows = [row for row in rows if row.is_final]
             purposes = {}
-            for row in rows:
+            for row in final_rows:
                 purposes[row.purpose] = purposes.get(row.purpose, 0) + 1
             audio_seconds = 0.0
-            for row in rows:
+            for row in final_rows:
                 value = (row.context_report or {}).get("audio_seconds", 0)
                 if isinstance(value, int | float) and not isinstance(value, bool):
                     audio_seconds += float(value)
             turn = {
                 "trace_id": trace_id,
-                "calls": len(rows),
-                "failed_calls": sum(1 for row in rows if not row.success),
+                "calls": len(final_rows),
+                "failed_calls": sum(1 for row in final_rows if not row.success),
                 "input_tokens": sum(row.input_tokens for row in rows),
                 "output_tokens": sum(row.output_tokens for row in rows),
                 "audio_seconds": round(audio_seconds, 3),
                 "estimated_cost": _money(sum((row.estimated_cost for row in rows), Decimal("0"))),
-                "local_only": all(row.provider is None or row.estimated_cost == 0 for row in rows),
+                "local_only": not any(_reached_cloud(row) for row in rows),
                 "purposes": purposes,
             }
     start = timezone.localtime().replace(hour=0, minute=0, second=0, microsecond=0)
     today = workspace_rows.filter(created_at__gte=start).aggregate(
-        calls=Count("id"),
+        calls=Count("id", filter=Q(is_final=True)),
         input_tokens=Sum("input_tokens"),
         output_tokens=Sum("output_tokens"),
         cost=Sum("estimated_cost"),

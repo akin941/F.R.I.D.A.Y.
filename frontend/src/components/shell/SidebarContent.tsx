@@ -8,7 +8,7 @@ import { cn } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
 import { Separator } from "@/components/ui/separator";
 import { Skeleton } from "@/components/ui/skeleton";
-import { NAV_GROUPS, activeNavHref, type NavBadge } from "@/components/shell/nav";
+import { activeNavHref, visibleNavGroups, type NavBadge } from "@/components/shell/nav";
 import { WorkspaceSwitcher } from "@/components/shell/WorkspaceSwitcher";
 import { ThemeToggle } from "@/components/theme/ThemeToggle";
 import { VoiceMuteToggle } from "@/components/shell/VoiceMuteToggle";
@@ -18,6 +18,7 @@ import { useWorkspace } from "@/contexts/workspace-context";
 import { apiPostJson } from "@/lib/api-client";
 import { tr } from "@/lib/i18n/tr";
 import { useActivitySummary } from "@/lib/query/activity";
+import { useWorkshopEnabled } from "@/lib/workshop/probe";
 import type { ApiActivitySummary } from "@/types/api";
 
 interface BadgeInfo {
@@ -78,10 +79,13 @@ function NavBadgeView({ info }: { info: BadgeInfo }) {
 
 export function SidebarContent({ onNavigate }: { onNavigate?: () => void }) {
   const pathname = usePathname();
-  const activeHref = activeNavHref(pathname ?? "");
   const router = useRouter();
   const { user, loading, activeWorkspace } = useWorkspace();
   const activity = useActivitySummary(!loading && user != null);
+  // Phase 7 D12: the Workshop item only while the pack is installed.
+  const workshop = useWorkshopEnabled(!loading && user != null);
+  const groups = visibleNavGroups({ workshop });
+  const activeHref = activeNavHref(pathname ?? "", groups);
   // The desktop aside and the mobile Sheet can both be mounted.
   const idPrefix = useId();
 
@@ -104,7 +108,7 @@ export function SidebarContent({ onNavigate }: { onNavigate?: () => void }) {
       <WorkspaceSwitcher />
       <Separator />
       <nav className="flex flex-col gap-4" aria-label={tr.nav.label}>
-        {NAV_GROUPS.map((group) => (
+        {groups.map((group) => (
           <div key={group.id} className="flex flex-col gap-0.5">
             <p
               id={`${idPrefix}-${group.id}`}

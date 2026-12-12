@@ -1,0 +1,282 @@
+{
+  "description": "The brief's D3 clock example plus a hand-checkable child.",
+  "geometry_version": 1,
+  "euler_order": "XYZ",
+  "tolerance_mm": 0.0001,
+  "spec": {
+    "schema": "friday.workshop/v1",
+    "title": "Saat mekanizması",
+    "units": "mm",
+    "parts": [
+      {
+        "id": "base_plate",
+        "kind": "box",
+        "params": {
+          "x": 120,
+          "y": 120,
+          "z": 4
+        },
+        "parent": null,
+        "transform": {
+          "position": [
+            0,
+            0,
+            0
+          ],
+          "rotation": [
+            0,
+            0,
+            0
+          ],
+          "scale": [
+            1,
+            1,
+            1
+          ]
+        },
+        "material": "brass",
+        "label": {
+          "text": "Taban plakası",
+          "anchor": "top"
+        },
+        "animation": null
+      },
+      {
+        "id": "hour_gear",
+        "kind": "gear",
+        "params": {
+          "teeth": 48,
+          "module": 1.0,
+          "thickness": 3,
+          "bore_radius": 2
+        },
+        "parent": "base_plate",
+        "transform": {
+          "position": [
+            0,
+            0,
+            6
+          ],
+          "rotation": [
+            0,
+            0,
+            0
+          ],
+          "scale": [
+            1,
+            1,
+            1
+          ]
+        },
+        "material": "brass",
+        "label": {
+          "text": "Akrep dişlisi",
+          "anchor": "center"
+        },
+        "animation": null
+      },
+      {
+        "id": "hand",
+        "kind": "box",
+        "params": {
+          "x": 2,
+          "y": 2,
+          "z": 2
+        },
+        "parent": "hour_gear",
+        "transform": {
+          "position": [
+            1,
+            2,
+            3
+          ],
+          "rotation": [
+            0,
+            0,
+            90
+          ],
+          "scale": [
+            1,
+            1,
+            1
+          ]
+        },
+        "material": "steel",
+        "label": null,
+        "animation": null
+      }
+    ]
+  },
+  "triangles": 6168,
+  "stl_bytes": 308484,
+  "samples": [
+    {
+      "part": "base_plate",
+      "vertex": 0,
+      "local": [
+        60.0,
+        -60.0,
+        -2.0
+      ],
+      "world": [
+        60.0,
+        -60.0,
+        -2.0
+      ]
+    },
+    {
+      "part": "base_plate",
+      "vertex": 8,
+      "local": [
+        60.0,
+        60.0,
+        -2.0
+      ],
+      "world": [
+        60.0,
+        60.0,
+        -2.0
+      ]
+    },
+    {
+      "part": "base_plate",
+      "vertex": 12,
+      "local": [
+        -60.0,
+        -60.0,
+        -2.0
+      ],
+      "world": [
+        -60.0,
+        -60.0,
+        -2.0
+      ]
+    },
+    {
+      "part": "base_plate",
+      "vertex": 23,
+      "local": [
+        -60.0,
+        -60.0,
+        -2.0
+      ],
+      "world": [
+        -60.0,
+        -60.0,
+        -2.0
+      ]
+    },
+    {
+      "part": "hour_gear",
+      "vertex": 0,
+      "local": [
+        22.74825298789176,
+        0.28193261406530795,
+        0.0
+      ],
+      "world": [
+        22.748252988,
+        0.281932614,
+        6.0
+      ]
+    },
+    {
+      "part": "hour_gear",
+      "vertex": 2560,
+      "local": [
+        11.61828729988177,
+        -19.55959867219688,
+        0.0
+      ],
+      "world": [
+        11.6182873,
+        -19.559598672,
+        6.0
+      ]
+    },
+    {
+      "part": "hour_gear",
+      "vertex": 3840,
+      "local": [
+        1.9998464165179568,
+        0.024785284752994106,
+        3.0
+      ],
+      "world": [
+        1.999846417,
+        0.024785285,
+        9.0
+      ]
+    },
+    {
+      "part": "hour_gear",
+      "vertex": 7679,
+      "local": [
+        2.0,
+        -4.898587196589413e-16,
+        3.0
+      ],
+      "world": [
+        2.0,
+        -0.0,
+        9.0
+      ]
+    },
+    {
+      "part": "hand",
+      "vertex": 0,
+      "local": [
+        1.0,
+        -1.0,
+        -1.0
+      ],
+      "world": [
+        2.0,
+        3.0,
+        8.0
+      ]
+    },
+    {
+      "part": "hand",
+      "vertex": 8,
+      "local": [
+        1.0,
+        1.0,
+        -1.0
+      ],
+      "world": [
+        0.0,
+        3.0,
+        8.0
+      ]
+    },
+    {
+      "part": "hand",
+      "vertex": 12,
+      "local": [
+        -1.0,
+        -1.0,
+        -1.0
+      ],
+      "world": [
+        2.0,
+        1.0,
+        8.0
+      ]
+    },
+    {
+      "part": "hand",
+      "vertex": 23,
+      "local": [
+        -1.0,
+        -1.0,
+        -1.0
+      ],
+      "world": [
+        2.0,
+        1.0,
+        8.0
+      ]
+    }
+  ]
+}

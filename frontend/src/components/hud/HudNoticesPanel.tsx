@@ -3,6 +3,7 @@
 import Link from "next/link";
 import { safeLink } from "@/lib/api/proactive";
 import type { HudNotices } from "@/lib/hud/events";
+import { HUD_HEADING, HUD_PANEL } from "@/lib/hud/panel";
 
 /**
  * The HUD `notices` section (Phase 12 D5/D20): unread count and the five
@@ -13,11 +14,11 @@ export function HudNoticesPanel({ notices }: { notices: HudNotices | null }) {
   const unread = notices?.unread ?? 0;
   return (
     <section
-      className="flex min-w-0 flex-col gap-2 rounded-xl border border-border/60 p-3 sm:p-4"
+      className={HUD_PANEL}
       aria-labelledby="hud-notices"
       data-testid="hud-notices"
     >
-      <h2 id="hud-notices" className="text-xs font-semibold tracking-wide text-hud-caption-muted uppercase">
+      <h2 id="hud-notices" className={HUD_HEADING}>
         Bildirimler
       </h2>
       {unread === 0 ? (

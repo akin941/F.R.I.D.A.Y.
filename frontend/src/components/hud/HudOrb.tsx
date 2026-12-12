@@ -3,6 +3,8 @@
 import { Component, useEffect, useState, type ReactNode } from "react";
 import dynamic from "next/dynamic";
 import { HudCanvasOrb } from "@/components/hud/HudCanvasOrb";
+import { HudCore } from "@/components/hud/HudCore";
+import type { CoreActivity } from "@/lib/hud/core";
 import type { HudState } from "@/lib/hud/states";
 
 /**
@@ -32,6 +34,17 @@ export interface HudOrbProps {
    * node's (`voice.state`) while the browser is idle.
    */
   source?: "browser" | "node";
+  /**
+   * Which emblem: Friday's animated core (Canvas 2D, all motion settings
+   * honoured) or the classic orb (WebGL, Canvas-2D fallback).
+   */
+  variant?: "core" | "classic";
+  /** The running work's kind, for the core's activity layer. */
+  activity?: CoreActivity | null;
+  /** The core's rotating text ring (the state label). */
+  ringText?: string;
+  /** The background is always dark (the full-screen HUD stage). */
+  dark?: boolean;
 }
 
 export function detectWebGL(): boolean {
@@ -68,15 +81,30 @@ export function HudOrb({
   size = 260,
   webglAvailable = detectWebGL,
   source = "browser",
+  variant = "classic",
+  activity = null,
+  ringText = "",
+  dark,
 }: HudOrbProps) {
   // Detected after mount: the server render (and the first client render)
   // is always the canvas orb, so hydration never mismatches.
   const [gl, setGl] = useState(false);
   const [failed, setFailed] = useState(false);
   useEffect(() => {
+    // The core never uses GL: no probe (it would create a throwaway context).
+    if (variant === "core") return;
     /* eslint-disable-next-line react-hooks/set-state-in-effect -- one-time browser capability probe after mount */
     setGl(webglAvailable());
-  }, [webglAvailable]);
+  }, [webglAvailable, variant]);
+  if (variant === "core") {
+    // The core is Canvas 2D: no GL probe, and reduced motion is its 0 fps
+    // static frame (the caller's budget), not a different renderer.
+    return (
+      <div data-testid="hud-orb" data-renderer="core" data-state={state} data-source={source}>
+        <HudCore state={state} fps={fps} level={level} size={size} activity={activity} ringText={ringText} />
+      </div>
+    );
+  }
   const fallback = <HudCanvasOrb state={state} fps={fps} level={level} size={size} />;
   if (!gl || failed || reducedMotion) {
     return (
@@ -88,7 +116,7 @@ export function HudOrb({
   return (
     <div data-testid="hud-orb" data-renderer="webgl" data-state={state} data-source={source}>
       <GLBoundary fallback={fallback} onError={() => setFailed(true)}>
-        <HudOrbGL state={state} fps={fps} level={level} size={size} onFailure={() => setFailed(true)} />
+        <HudOrbGL state={state} fps={fps} level={level} size={size} dark={dark} onFailure={() => setFailed(true)} />
       </GLBoundary>
     </div>
   );

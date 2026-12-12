@@ -2,7 +2,13 @@
 
 import anthropic
 
-from ai_core.adapters.base import AdapterError, AdapterResult, BaseAdapter
+from ai_core.adapters.base import (
+    AdapterError,
+    AdapterResult,
+    BaseAdapter,
+    retry_after_of,
+    with_image_parts,
+)
 
 DEFAULT_MAX_TOKENS = 1024
 
@@ -12,7 +18,14 @@ def _wrap_error(exc):
     if isinstance(exc, anthropic.AuthenticationError):
         return AdapterError("auth_error", retryable=False, safe_message="authentication failed")
     if isinstance(exc, anthropic.RateLimitError):
-        return AdapterError("rate_limit", retryable=True, safe_message="rate limited")
+        # Phase 19 D6: a pooled row cools this key for the provider's
+        # `Retry-After` (capped by the gateway) and rotates at once.
+        return AdapterError(
+            "rate_limit",
+            retryable=True,
+            safe_message="rate limited",
+            retry_after=retry_after_of(exc),
+        )
     if isinstance(exc, (anthropic.APITimeoutError, anthropic.APIConnectionError)):
         return AdapterError("timeout", retryable=True, safe_message="connection/timeout error")
     if isinstance(exc, anthropic.APIStatusError):
@@ -39,8 +52,31 @@ class AnthropicAdapter(BaseAdapter):
         rest = [m for m in messages if m.get("role") != "system"]
         return "\n\n".join(system_parts), rest
 
-    def _request_kwargs(self, messages, params):
+    def effective_max_output_tokens(self, params):
+        """Phase 19 D4: the request always carries `max_tokens` -- the
+        caller's, else DEFAULT_MAX_TOKENS (unchanged behaviour)."""
+        return int(params.get("max_tokens", DEFAULT_MAX_TOKENS))
+
+    @staticmethod
+    def _image_blocks(images):
+        """Phase 7b D5: Anthropic Messages API base64 image blocks
+        (fixture `ai_core/tests/fixtures/anthropic_vision_request.json`)."""
+        return [
+            {
+                "type": "image",
+                "source": {
+                    "type": "base64",
+                    "media_type": image.content_type,
+                    "data": image.base64(),
+                },
+            }
+            for image in images
+        ]
+
+    def _request_kwargs(self, messages, params, images=()):
         system, rest = self._split_messages(messages)
+        if images:
+            rest = with_image_parts(rest, self._image_blocks(images))
         kwargs = {
             "model": self.provider.model_id,
             "messages": rest,
@@ -52,9 +88,10 @@ class AnthropicAdapter(BaseAdapter):
             kwargs["temperature"] = params["temperature"]
         return kwargs
 
-    def complete(self, messages, params, *, purpose=""):
+    def complete(self, messages, params, *, purpose="", images=()):
+        kwargs = self._request_kwargs(messages, params, images)
         try:
-            response = self._client().messages.create(**self._request_kwargs(messages, params))
+            response = self._client().messages.create(**kwargs)
         except Exception as exc:  # noqa: BLE001 — mapped to safe errors
             raise _wrap_error(exc) from exc
         text = "".join(b.text for b in response.content if getattr(b, "type", "") == "text")

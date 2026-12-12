@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { act, render, screen, within } from "@testing-library/react";
-import { HudView } from "@/components/hud/HudView";
+import { act, fireEvent, render, screen, within } from "@testing-library/react";
+import { coreSizeFor, HudView } from "@/components/hud/HudView";
 import type { HudData, HudStreamCallbacks } from "@/lib/hud/events";
 import { HUD_STATES, type HudState } from "@/lib/hud/states";
 import { tr } from "@/lib/i18n/tr";
@@ -272,7 +272,7 @@ describe("HudView (A8)", () => {
     expect(screen.getByTestId("hud-health-mic")).toHaveAttribute("data-mic", "open");
   });
 
-  it("reduced motion: static orb (0 fps, canvas), the state still in text", () => {
+  it("reduced motion: static core (0 fps), the state still in text", () => {
     vi.spyOn(window, "matchMedia").mockImplementation(
       (query: string) =>
         ({
@@ -285,7 +285,7 @@ describe("HudView (A8)", () => {
     setup();
     act(() => publishVoicePresence({ phase: "speaking", heard: "", reply: "", error: null }));
     expect(screen.getByTestId("hud")).toHaveAttribute("data-fps", "0");
-    expect(screen.getByTestId("hud-orb")).toHaveAttribute("data-renderer", "canvas");
+    expect(screen.getByTestId("hud-orb")).toHaveAttribute("data-renderer", "core");
     expect(screen.getByTestId("hud-state-label")).toHaveTextContent(tr.hud.states.speaking);
   });
 
@@ -340,11 +340,60 @@ describe("HudView (A8)", () => {
     expect(stateOf()).toBe("tool-running");
     expect(screen.getByTestId("hud")).toHaveAttribute("data-fps", "0");
     expect(screen.getByTestId("hud-state-label")).toHaveTextContent(tr.hud.states["tool-running"]);
+    // The core shows what kind of work runs, with a text twin.
+    expect(screen.getByTestId("hud-activity")).toHaveAttribute("data-activity", "terminal");
+    expect(screen.getByTestId("hud-activity")).toHaveTextContent(tr.hud.activity.terminal);
+    expect(screen.getByTestId("hud-core-canvas")).toHaveAttribute("data-activity", "terminal");
     expect(screen.getByTestId("hud-terminal")).toBeInTheDocument();
     expect(terminalStreamFactory).toHaveBeenCalledWith(
       "/api/hud/terminal/dddddddd-dddd-4ddd-8ddd-dddddddddddd/stream",
       expect.anything(),
     );
+  });
+
+  it("full screen: a dark stage tinted by the state, with the top bar and clock (v2)", () => {
+    const h = setup();
+    h.push(data());
+    const hud = screen.getByTestId("hud");
+    expect(hud).toHaveClass("dark", "hud-stage");
+    expect(hud.style.getPropertyValue("--hud-accent")).toMatch(/^#[0-9a-f]{6}$/);
+    expect(screen.getByRole("heading", { level: 1 })).toHaveTextContent("F.R.I.D.A.Y.");
+    expect(screen.getByTestId("hud-clock")).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: tr.hud.exit })).toHaveAttribute("href", "/voice");
+    expect(screen.getByTestId("hud-captions")).toHaveAttribute("data-variant", "stage");
+  });
+
+  it("rails: approvals lead the left rail, and the view settings are folded away", () => {
+    const h = setup();
+    h.push(data());
+    const approvals = screen.getByTestId("hud-approvals");
+    const tasks = screen.getByTestId("hud-tasks");
+    expect(approvals.parentElement).toHaveClass("hud-rail");
+    expect(approvals.parentElement!.firstElementChild).toBe(approvals);
+    expect(approvals.compareDocumentPosition(tasks) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    const settings = screen.getByTestId("hud-settings");
+    expect(settings.tagName).toBe("DETAILS");
+    expect(settings).not.toHaveAttribute("open");
+    expect(settings).toContainElement(screen.getByTestId("hud-orb-style"));
+    fireEvent.click(within(settings).getByText(tr.hud.settings.heading));
+    expect(settings).toHaveAttribute("open");
+    fireEvent.change(screen.getByTestId("hud-orb-style"), { target: { value: "classic" } });
+    expect(screen.getByTestId("hud-orb")).toHaveAttribute("data-renderer", "canvas");
+  });
+
+  it("speaking puts Friday's reply under the core, with what was heard", () => {
+    setup();
+    act(() => publishVoicePresence({ phase: "speaking", heard: "bugün ne var", reply: "Üç görevin var.", error: null }));
+    expect(screen.getByTestId("hud-caption-heard")).toHaveTextContent("bugün ne var");
+    expect(screen.getByTestId("hud-caption-reply")).toHaveTextContent("Üç görevin var.");
+  });
+
+  it("the owner can switch to the classic orb on this device, and it is remembered", () => {
+    setup();
+    expect(screen.getByTestId("hud-orb")).toHaveAttribute("data-renderer", "core");
+    fireEvent.change(screen.getByTestId("hud-orb-style"), { target: { value: "classic" } });
+    expect(screen.getByTestId("hud-orb")).toHaveAttribute("data-renderer", "canvas");
+    expect(JSON.parse(window.localStorage.getItem("friday:hud:settings")!).orbStyle).toBe("classic");
   });
 
   it("the ring shows the Mac's live voice while the browser is idle (Phase 11 D15)", () => {
@@ -407,5 +456,89 @@ describe("HudView (A8)", () => {
     expect(battery).not.toBeChecked();
     act(() => battery.click());
     expect(JSON.parse(window.localStorage.getItem("friday:hud:settings")!)).toMatchObject({ animateOnBattery: true });
+  });
+});
+
+describe("HudView nodes layout (Phase 13 D4)", () => {
+  const voice = {
+    state: "unknown",
+    mode: "",
+    session_open: false,
+    wake_accepts_today: 0,
+    wake_discards_today: 0,
+    storm_mutes_today: 0,
+    at: null,
+  } as const;
+  const line = {
+    status: "connected",
+    last_heartbeat_at: null,
+    catalogue_sha256: "0123456789ab",
+    invocable_count: 8,
+    advertised_count: 8,
+    spool_depth: 0,
+    node_version: "",
+    voice,
+  } as const;
+  function presence(id: string, name: string, online: boolean) {
+    return {
+      id,
+      name,
+      room: null,
+      role: "other",
+      platform: "linux",
+      status: online ? ("connected" as const) : ("disconnected" as const),
+      online,
+      last_heartbeat_at: null,
+      last_active_at: null,
+      invocable_read_count: 8,
+      invocable_action_count: 0,
+      voice,
+    };
+  }
+  const health = { providers: [], providers_down: 0, budgets: [], budgets_exhausted: 0, preflight: null, node: line };
+
+  it("keeps the single node line with one node", () => {
+    const h = setup();
+    h.push(data({ health, nodes: { items: [presence("n1", "MacBook", true)], total: 1, online: 1 } }));
+    expect(screen.getByTestId("hud-node")).toBeInTheDocument();
+    expect(screen.queryByTestId("hud-nodes")).toBeNull();
+  });
+
+  it("keeps the line for a backend without the nodes section", () => {
+    const h = setup();
+    h.push(data({ health }));
+    expect(screen.getByTestId("hud-node")).toBeInTheDocument();
+    expect(screen.queryByTestId("hud-nodes")).toBeNull();
+  });
+
+  it("shows the per-node panel instead of the line with two nodes", () => {
+    const h = setup();
+    h.push(
+      data({
+        health,
+        nodes: {
+          items: [presence("n1", "MacBook", true), presence("n2", "Masaüstü", false)],
+          total: 2,
+          online: 1,
+        },
+      }),
+    );
+    expect(screen.queryByTestId("hud-node")).toBeNull();
+    const panel = screen.getByTestId("hud-nodes");
+    expect(within(panel).getAllByTestId("hud-nodes-row")).toHaveLength(2);
+    expect(within(panel).getByText("Masaüstü")).toBeInTheDocument();
+  });
+});
+
+describe("coreSizeFor", () => {
+  it("fits the column width and ~58 % of the viewport height, in 20 px steps", () => {
+    expect(coreSizeFor(900, 900)).toBe(520);
+    expect(coreSizeFor(400, 1200)).toBe(400);
+    expect(coreSizeFor(2000, 2000)).toBe(720);
+  });
+
+  it("never goes below the minimum (also unmeasured, 0 x 0)", () => {
+    expect(coreSizeFor(0, 0)).toBe(260);
+    expect(coreSizeFor(120, 300)).toBe(260);
   });
 });

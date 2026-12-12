@@ -11,12 +11,14 @@ function purgeSummary(request: ApiApprovalRequest): ApiPurgeTrashDisplaySummary 
 function PurgeSummary({ request }: { request: ApiApprovalRequest }) {
   const summary = purgeSummary(request);
   if (!summary) return <NoSummary />;
-  const total = summary.task_count + summary.document_count;
+  const images = summary.image_count ?? 0;
+  const total = summary.task_count + summary.document_count + images;
   const more = total - summary.titles.length;
   return (
     <div className="flex flex-col gap-1 text-sm">
       <p className="font-medium">
         {tr.approvals.purgeSummary(summary.task_count, summary.document_count)}
+        {images > 0 ? tr.approvals.purgeImages(images) : null}
       </p>
       {summary.titles.length > 0 ? (
         <ul className="list-inside list-disc">

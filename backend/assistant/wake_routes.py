@@ -30,6 +30,31 @@ normal router runs. Typed turns are never routed.
   only, matched as the leading words of the utterance; they yield exactly
   what the router would (a `connector_read` turn, or a `tool_request` draft
   card) and make exactly the router's argument call, nothing more.
+- **Home route (Phase 13 D13).** `home.control` has no phrase table: its
+  matcher is code (`connectors.home_phrases`, reached through
+  `tools.home_ports`) over the owner's own room and device rows. Tried after
+  the phrase and `tool.*` routes, before `skill.*` aliases. Effect
+  `proposal`: one allowlisted entity -> the `ha_call_service` draft card
+  (the exact arguments, a fixed spoken confirmation, no model call);
+  several -> the ask template; nothing allowed -> a fixed refusal. It never
+  approves or executes; the card goes the normal gated path.
+- **Direct media (Phase 13b D10/D10a, ADR-018).** A `home.control` draft
+  that ADR-018's classifier admits (an owner-flagged `media_player`, one of
+  the eight closed services, kill switch off, within the rate limits)
+  becomes a `home_direct` classification carrying the code-only provenance
+  marker; the chat view then runs the one call after the cap. Only
+  `home.control` may return that effect (`extra_effects`, checked by
+  `validate_routes` and again on every result by `_finish`).
+- **Pack routes (Phase 7b D2, ADR-027 decision 2).** A module pack registers
+  code-matched routes through `assistant.extensions` (the kernel never
+  imports a pack). They are tried after `home.control` and before `skill.*`
+  aliases, in registration order; a handler that raises is a miss (logged
+  by route name and exception class only), a slow one is logged (name and
+  milliseconds only). A pack route may answer only `chat` (a reply) or a
+  valid `handoff` (`assistant.services.validate_handoff_payload`), anything
+  else is plain chat with no reply and no commit; its `commit()` runs in a
+  savepoint, and a failure degrades the turn the same way (no card pointing
+  at a row that does not exist).
 - **Scope.** Routes answer only the owner of the conversation's workspace,
   from that workspace's rows (`for_actor()` through `proactive.api` and
   `memory.probes`): a firm digest never answers a personal conversation.
@@ -37,21 +62,33 @@ normal router runs. Typed turns are never routed.
 
 from __future__ import annotations
 
+import logging
 import re
-import unicodedata
+import time
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import Any
 
 from django.conf import settings
 from django.core.exceptions import ImproperlyConfigured
+from django.db import transaction
 from django.utils import timezone
 
 from assistant.models import Message, WakeRouteAlias
 
+# Phase 13 D16: the normalizer moved to `core.speech` (stdlib only) so
+# `nodes` and `connectors` share it; re-exported here for every caller.
+from core.speech import match_key, normalize_speech  # noqa: F401
+
+logger = logging.getLogger(__name__)
+
 EFFECT_READ = "read"
 EFFECT_PROPOSAL = "proposal"
 ALLOWED_EFFECTS = frozenset({EFFECT_READ, EFFECT_PROPOSAL})
+# Phase 13b D10 (ADR-018): the one extra effect a route may declare, and the
+# one route that may declare it (`validate_routes` refuses anything else).
+EFFECT_DIRECT_HOME = "direct_home"
+ALLOWED_EXTRA_EFFECTS = frozenset({EFFECT_DIRECT_HOME})
 
 # Stripped once from the start of an utterance (longest first).
 WAKE_PHRASES = ("hey friday", "friday")
@@ -68,38 +105,6 @@ NO_DIGEST_TEXT = "Bugün için brifing yok."
 NO_NOTICES_TEXT = "Okunmamış bildirim yok."
 NO_LEARNING_TEXT = "Öğrenme kartında bekleyen öneri yok."
 NOTICES_READ_LIMIT = 5
-
-
-def _turkish_lower(text: str) -> str:
-    # `toLocaleLowerCase("tr-TR")`: dotted capital I -> i, dotless capital
-    # I -> dotless ı, then the ordinary lower-casing.
-    return text.replace("İ", "i").replace("I", "ı").lower()
-
-
-def normalize_speech(text: str) -> str:
-    """`self-trigger.ts` `normalizeSpeech`, ported: NFC, Turkish lower
-    case, NFC again, non-letter/digit/space characters to spaces,
-    whitespace collapsed."""
-    text = unicodedata.normalize("NFC", str(text or ""))
-    text = unicodedata.normalize("NFC", _turkish_lower(text))
-    kept = []
-    for char in text:
-        if char.isspace():
-            kept.append(" ")
-        elif unicodedata.category(char)[0] in ("L", "N"):
-            kept.append(char)
-        else:
-            kept.append(" ")
-    return " ".join("".join(kept).split())
-
-
-def match_key(text: str) -> str:
-    """The comparison form of a normalized phrase: dotless ı folded to i.
-    An all-caps transcript ("HEY FRIDAY", "BRIEFING") lower-cases the
-    Turkish way to "frıday" / "brıefıng"; the closed phrase table is small
-    enough that folding costs no real collision, and every comparison
-    (wake phrase, fillers, routes, aliases, clashes) uses it."""
-    return text.replace("ı", "i")
 
 
 def normalize_utterance(text: str) -> str:
@@ -129,26 +134,46 @@ class WakeTurn:
     content: str
     remainder: str = ""
     now: Any = None
+    # Phase 13b: the node a `node_voice` turn was spoken to (the voice
+    # token's device), else None -- recorded on a direct call's origin.
+    origin_node_id: str | None = None
+    input_mode: str = Message.InputMode.VOICE
 
 
 @dataclass
 class RouteResult:
     """A handler's answer: the classification it stands for (checked by
     the ADR-015 cap), the reply text spoken back with no model call, and
-    the effect to commit only if the cap keeps the route."""
+    the effect to commit only if the cap keeps the route. `provenance`
+    (Phase 13b D10a lock 2) is the code-only marker of a `home_direct`
+    classification, carried into the route's classification by identity."""
 
     intent: str = Message.Intent.CHAT
     intent_payload: dict = field(default_factory=dict)
     reply_text: str | None = None
     commit: Callable[[], None] | None = None
+    provenance: Any = None
 
 
 @dataclass(frozen=True)
 class WakeRoute:
+    """One route. A phrase route matches its `default_phrases` (and owner
+    aliases); a `matched_by_code` route (Phase 13 `home.control`) has none:
+    its handler is also its matcher and returns None on a miss.
+    `extra_effects` (Phase 13b D10): effects the route's results may have
+    beyond `effect` -- only `home.control`, only `direct_home`.
+    `handoff_pages` / `handoff_labels` (Phase 7b D2): the shell pages and
+    Friday-authored labels a pack route's `handoff` may name; kernel routes
+    keep both empty."""
+
     name: str
     effect: str
     default_phrases: tuple
-    handler: Callable[[WakeTurn], RouteResult]
+    handler: Callable[[WakeTurn], RouteResult | None]
+    matched_by_code: bool = False
+    extra_effects: tuple = ()
+    handoff_pages: tuple = ()
+    handoff_labels: tuple = ()
 
 
 @dataclass(frozen=True)
@@ -261,6 +286,83 @@ ROUTES: tuple[WakeRoute, ...] = (
 )
 
 
+# --- home.control (Phase 13 D13, branch 6) -------------------------------------
+#
+# The deterministic home route: "salondaki TV'yi aç" -> the `ha_call_service`
+# draft card for the one allowlisted entity the owner named, with a fixed
+# spoken confirmation. The matcher and resolver live in `connectors`
+# (`connectors.home_phrases`), reached through `tools.home_ports`. No model
+# call, no Home Assistant request, no `ApprovalRequest`.
+
+HOME_ROUTE_NAME = "home.control"
+
+
+def _home_control(turn: WakeTurn) -> RouteResult | None:
+    from tools.home_ports import OUTCOME_DRAFT, resolve_home_command
+    from tools.registry import list_tool_names
+
+    resolution = resolve_home_command(workspace=turn.workspace, actor=turn.actor, text=turn.content)
+    if resolution is None:
+        return None
+    if resolution.outcome != OUTCOME_DRAFT:
+        # The ask or the refusal: Friday's own text, no card.
+        return RouteResult(reply_text=resolution.reply)
+    if resolution.tool_name not in list_tool_names():
+        return None
+    # Phase 13b D10 (ADR-018): a draft ADR-018 admits as direct is the
+    # `home_direct` classification (the call runs in the chat view, after
+    # the cap, with the saved message); any other draft is today's card,
+    # carrying the closed reason it is not direct.
+    from assistant.services import (
+        PROVENANCE_KEY,
+        classify_direct_draft,
+        direct_origin,
+        home_direct_classification,
+    )
+
+    verdict = classify_direct_draft(
+        resolution,
+        workspace=turn.workspace,
+        actor=turn.actor,
+        channel=turn.channel,
+        input_mode=turn.input_mode,
+    )
+    if verdict.direct:
+        origin = direct_origin(channel=turn.channel, input_mode=turn.input_mode)
+        classification = home_direct_classification(
+            resolution, origin=origin, node_id=turn.origin_node_id
+        )
+        return RouteResult(
+            intent=classification["intent"],
+            intent_payload=classification["intent_payload"],
+            reply_text=None,
+            provenance=classification[PROVENANCE_KEY],
+        )
+    return RouteResult(
+        intent=Message.Intent.TOOL_REQUEST,
+        intent_payload={
+            "tool_name": resolution.tool_name,
+            "payload": {"arguments": dict(resolution.arguments)},
+            "direct_reason": verdict.reason,
+        },
+        reply_text=resolution.reply,
+    )
+
+
+# Routes whose matcher is code, tried after the phrase and `tool.*` routes.
+CODE_ROUTES: tuple[WakeRoute, ...] = (
+    WakeRoute(
+        name=HOME_ROUTE_NAME,
+        effect=EFFECT_PROPOSAL,
+        default_phrases=(),
+        handler=_home_control,
+        matched_by_code=True,
+        # ADR-018: the only route that may return `home_direct`.
+        extra_effects=(EFFECT_DIRECT_HOME,),
+    ),
+)
+
+
 # --- the table ------------------------------------------------------------------
 
 
@@ -279,8 +381,12 @@ def validate_routes(routes=None) -> None:
     every effect `read` or `proposal`, phrases already normalized,
     non-empty, and no phrase equal to or a word-prefix of another route's.
     Anything else raises `ImproperlyConfigured` -- the app refuses to
-    start."""
-    routes = ROUTES if routes is None else routes
+    start. By default the kernel table plus every registered pack route
+    (Phase 7b D2)."""
+    if routes is None:
+        from assistant.extensions import registered_wake_routes
+
+        routes = (*ROUTES, *CODE_ROUTES, *registered_wake_routes())
     names = set()
     owned = []
     for route in routes:
@@ -293,6 +399,33 @@ def validate_routes(routes=None) -> None:
             )
         if not callable(route.handler):
             raise ImproperlyConfigured(f"wake route {route.name} has no handler")
+        extra = tuple(getattr(route, "extra_effects", ()) or ())
+        if extra:
+            # Phase 13b D10 (ADR-018): only `home.control` may return the
+            # direct effect, and it is the only extra effect there is.
+            if route.name != HOME_ROUTE_NAME or not route.matched_by_code:
+                raise ImproperlyConfigured(
+                    f"wake route {route.name} may not declare extra effects {extra!r}"
+                )
+            if any(effect not in ALLOWED_EXTRA_EFFECTS for effect in extra):
+                raise ImproperlyConfigured(
+                    f"wake route {route.name} declares an unknown extra effect {extra!r}"
+                )
+        if bool(route.handoff_pages) != bool(route.handoff_labels) or (
+            route.handoff_pages and not route.matched_by_code
+        ):
+            # Phase 7b D2: a code-matched (pack) route declares both or neither.
+            raise ImproperlyConfigured(
+                f"wake route {route.name} declares handoff pages and labels inconsistently"
+            )
+        if route.matched_by_code:
+            # Phase 13 D13: a code matcher, never a phrase an alias could
+            # shadow or that could shadow another route.
+            if route.default_phrases:
+                raise ImproperlyConfigured(
+                    f"wake route {route.name} is matched by code and takes no phrase"
+                )
+            continue
         if not route.default_phrases:
             raise ImproperlyConfigured(f"wake route {route.name} has no phrase")
         for phrase in route.default_phrases:
@@ -338,14 +471,20 @@ def _tool_read_handler(tool_name):
 
 def _tool_write_handler(tool_name):
     def handler(turn: WakeTurn) -> RouteResult:
-        from assistant.services import draft_tool_payload
+        from assistant.services import DraftRefused, draft_tool_payload
 
-        payload = draft_tool_payload(
-            turn.conversation,
-            actor=turn.actor,
-            content=turn.remainder or turn.content,
-            tool_name=tool_name,
-        )
+        try:
+            payload = draft_tool_payload(
+                turn.conversation,
+                actor=turn.actor,
+                content=turn.remainder or turn.content,
+                tool_name=tool_name,
+                source_text=turn.content,
+            )
+        except DraftRefused as refused:
+            # Phase 13 D13: the draft check refused (e.g. a device other
+            # than the one the owner named) -- no card.
+            return RouteResult(reply_text=refused.reply)
         if payload is None:
             return RouteResult()
         return RouteResult(
@@ -552,14 +691,15 @@ def static_reply_stream(text):
     yield text
 
 
-def route_voice_turn(conversation, *, actor, content, channel, input_mode, now=None):
+def route_voice_turn(
+    conversation, *, actor, content, channel, input_mode, now=None, origin_node_id=None
+):
     """The chat turn's hook (D8). None unless the turn is a voice turn of
     the workspace owner whose whole utterance is a route phrase; otherwise
     the route's capped classification and its reply text (None when the
     cap degraded the route: the turn is then answered as plain chat).
-    Makes no model call."""
-    from assistant.services import apply_voice_capability_cap
-
+    Makes no model call. `origin_node_id` (Phase 13b): the speaking node of
+    a `node_voice` turn, recorded on a direct call."""
     if input_mode != Message.InputMode.VOICE:
         return None
     workspace = conversation.workspace
@@ -567,8 +707,6 @@ def route_voice_turn(conversation, *, actor, content, channel, input_mode, now=N
         return None
     aliases = aliases_for(workspace)
     route, remainder = match_turn(content, aliases=aliases)
-    if route is None:
-        return _route_skill(actor, workspace, content, aliases)
     turn = WakeTurn(
         conversation=conversation,
         actor=actor,
@@ -577,18 +715,119 @@ def route_voice_turn(conversation, *, actor, content, channel, input_mode, now=N
         content=content,
         remainder=remainder,
         now=now or timezone.now(),
+        origin_node_id=origin_node_id,
+        input_mode=input_mode,
     )
-    result = route.handler(turn)
+    if route is None:
+        # Phase 13 D13: the code-matched routes (`home.control`).
+        for code_route in CODE_ROUTES:
+            result = code_route.handler(turn)
+            if result is not None:
+                return _finish(code_route, result, input_mode=input_mode, remainder="")
+        # Phase 7b D2: the registered pack routes, in registration order.
+        from assistant.extensions import registered_wake_routes
+
+        for pack_route in registered_wake_routes():
+            result = _run_pack_handler(pack_route, turn)
+            if result is not None:
+                return _finish(pack_route, result, input_mode=input_mode, remainder="", pack=True)
+        return _route_skill(actor, workspace, content, aliases)
+    return _finish(route, route.handler(turn), input_mode=input_mode, remainder=remainder)
+
+
+def _run_pack_handler(route, turn):
+    """A pack handler's result, or None. Isolated (Phase 7b D2): an exception
+    is a miss, logged by route name and exception class only (never the
+    utterance); a handler slower than ASSISTANT_PACK_ROUTE_SLOW_MS is
+    logged by name and milliseconds only (it is not interrupted: the pack's
+    drill keeps network, model and task work out of a handler). The call
+    runs in its own savepoint, so a database error inside a handler is
+    rolled back there and cannot poison an enclosing transaction."""
+    started = time.monotonic()
+    try:
+        with transaction.atomic():
+            result = route.handler(turn)
+    except Exception as exc:
+        logger.warning(
+            "pack wake route %s raised %s; treated as a miss", route.name, type(exc).__name__
+        )
+        result = None
+    elapsed_ms = int((time.monotonic() - started) * 1000)
+    if elapsed_ms > int(settings.ASSISTANT_PACK_ROUTE_SLOW_MS):
+        logger.warning("pack wake route %s took %d ms", route.name, elapsed_ms)
+    if result is not None and not isinstance(result, RouteResult):
+        logger.warning("pack wake route %s returned a non-result; treated as a miss", route.name)
+        return None
+    return result
+
+
+# Phase 7b D2: the only intents a pack route's result may carry.
+_PACK_RESULT_INTENTS = frozenset({Message.Intent.CHAT, Message.Intent.HANDOFF})
+
+
+def _degraded(route):
+    return RoutedTurn(
+        route=route.name,
+        classification={"intent": Message.Intent.CHAT, "intent_payload": {}},
+        reply_text=None,
+    )
+
+
+def _finish(route, result, *, input_mode, remainder, pack=False):
+    """The route's capped classification (ADR-015): degraded to plain chat
+    with no reply when the cap changes it, or -- Phase 13b D10a lock 2 --
+    when the result's own effect is not one the route declared (a read
+    route proposing, any route but `home.control` returning `home_direct`);
+    else its commit runs. A read result is always within a route's
+    effect (it narrows, never widens). Phase 7b D2/D3: a `handoff` result
+    must carry a valid closed payload and a reply (any route); a pack
+    route's result must be `chat` or `handoff` and its commit is guarded."""
+    from assistant.services import (
+        INTENT_EFFECTS,
+        PROVENANCE_KEY,
+        apply_voice_capability_cap,
+        validate_handoff_payload,
+    )
+
+    if pack and (result.intent not in _PACK_RESULT_INTENTS or result.provenance is not None):
+        return _degraded(route)
+    if result.intent == Message.Intent.HANDOFF and (
+        not result.reply_text or not validate_handoff_payload(result.intent_payload, route=route)
+    ):
+        return _degraded(route)
+
     classification = {"intent": result.intent, "intent_payload": dict(result.intent_payload)}
+    if result.provenance is not None:
+        classification[PROVENANCE_KEY] = result.provenance
+    permitted = {EFFECT_READ, route.effect, *tuple(route.extra_effects or ())}
+    result_effect = INTENT_EFFECTS.get(result.intent)
     capped = apply_voice_capability_cap(classification, input_mode=input_mode)
-    if capped != classification or route.effect not in ALLOWED_EFFECTS:
+    if (
+        capped != classification
+        or route.effect not in ALLOWED_EFFECTS
+        or result_effect not in permitted
+    ):
         return RoutedTurn(
             route=route.name,
             classification={"intent": Message.Intent.CHAT, "intent_payload": {}},
             reply_text=None,
         )
     if result.commit is not None:
-        result.commit()
+        if not pack:
+            result.commit()
+        else:
+            try:
+                with transaction.atomic():
+                    result.commit()
+            except Exception as exc:
+                # The savepoint rolled the pack's writes back: no card may
+                # point at a row that does not exist.
+                logger.warning(
+                    "pack wake route %s commit raised %s; answered as plain chat",
+                    route.name,
+                    type(exc).__name__,
+                )
+                return _degraded(route)
     return RoutedTurn(
         route=route.name,
         classification=capped,

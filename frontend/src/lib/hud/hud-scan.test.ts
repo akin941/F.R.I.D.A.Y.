@@ -8,10 +8,11 @@ import { describe, expect, it } from "vitest";
  * 1. D8 scan, extended: no HUD source decides, confirms, posts or clicks --
  *    approvals are deep links to /approvals/<id> only, and the HUD's only
  *    network read is the event stream.
- * 2. Bundle split: `three` / `@react-three/*` are imported by exactly one
- *    module (the WebGL orb), which is reachable from no route entry through
- *    static imports -- only through HudOrb's dynamic `import()`, so the
- *    three.js chunk is requested by /hud alone. `scripts/check-hud-bundle.mjs`
+ * 2. Bundle split: `three` / `@react-three/*` are imported only by the
+ *    WebGL orb and (Phase 7 D12) the Workshop stage's two modules, which are
+ *    reachable from no route entry through static imports -- only through
+ *    HudOrb's and WorkshopStage's dynamic `import()`, so the three.js chunk
+ *    is requested by /hud and /workshop alone. `scripts/check-hud-bundle.mjs`
  *    checks the same on a real `next build` output.
  */
 
@@ -89,11 +90,36 @@ function staticImports(file: string): string[] {
 
 const THREE = /^(three|three\/.*|@react-three\/.*)$/;
 const GL_ORB = path.join(SRC, "components/hud/orb/HudOrbGL.tsx");
+// Phase 7 D12: the Workshop stage (its scene module is imported by the stage only).
+const WORKSHOP_STAGE = path.join(SRC, "components/workshop/stage/StageGL.tsx");
+const WORKSHOP_SCENE = path.join(SRC, "components/workshop/stage/scene.ts");
+const GL_MODULES = [GL_ORB, WORKSHOP_STAGE, WORKSHOP_SCENE];
 
-describe("three.js is code-split to /hud", () => {
-  it("only the WebGL orb imports three / @react-three", () => {
+describe("three.js is code-split to /hud and /workshop", () => {
+  it("only the WebGL orb and the Workshop stage import three / @react-three", () => {
     const importers = ALL.filter((file) => staticImports(file).some((spec) => THREE.test(spec)));
-    expect(importers.map((f) => path.relative(SRC, f))).toEqual(["components/hud/orb/HudOrbGL.tsx"]);
+    expect(importers.map((f) => path.relative(SRC, f)).sort()).toEqual([
+      "components/hud/orb/HudOrbGL.tsx",
+      "components/workshop/stage/StageGL.tsx",
+      "components/workshop/stage/scene.ts",
+    ]);
+  });
+
+  it("the Workshop stage is reached only through a dynamic import from WorkshopStage", () => {
+    const staticStage = ALL.filter((file) =>
+      staticImports(file).some((spec) => resolveImport(file, spec) === WORKSHOP_STAGE),
+    );
+    expect(staticStage).toEqual([]);
+    const staticScene = ALL.filter((file) =>
+      staticImports(file).some((spec) => resolveImport(file, spec) === WORKSHOP_SCENE),
+    );
+    expect(staticScene.map((f) => path.relative(SRC, f))).toEqual(["components/workshop/stage/StageGL.tsx"]);
+    const dynamicRefs = ALL.filter((file) =>
+      [...readFileSync(file, "utf8").matchAll(DYNAMIC_IMPORT)].some(
+        (m) => resolveImport(file, m[1]!) === WORKSHOP_STAGE,
+      ),
+    );
+    expect(dynamicRefs.map((f) => path.relative(SRC, f))).toEqual(["components/workshop/WorkshopStage.tsx"]);
   });
 
   it("the WebGL orb is reached only through a dynamic import from HudOrb", () => {
@@ -125,7 +151,7 @@ describe("three.js is code-split to /hud", () => {
           if (next) stack.push(next);
         }
       }
-      expect(seen.has(GL_ORB), path.relative(SRC, entry)).toBe(false);
+      for (const gl of GL_MODULES) expect(seen.has(gl), path.relative(SRC, entry)).toBe(false);
     }
   });
 });

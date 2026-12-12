@@ -493,6 +493,57 @@ def test_full_fake_gateway_flow_creates_one_usage_linked(
     assert assistant_message.model_usage == ModelUsage.objects.get(purpose="chat")
 
 
+def test_fallback_chat_links_the_final_attempt_row(
+    owner, workspace, fake_provider, system_prompt, router_intent_prompt, web_client, monkeypatch
+):
+    """Phase 19 D2: a cloud primary that fails before the first chunk is its
+    own (non-final) attempt row; `Message.model_usage` (a OneToOneField) is
+    the call's FINAL row -- the fallback that served. No key value lands in
+    any row."""
+    from unittest import mock
+
+    from ai_core.adapters import AdapterError
+    from ai_core.adapters import get_adapter as real_get_adapter
+
+    secret = "sk-test-not-a-real-key-0123456789"
+    monkeypatch.setenv("ANTHROPIC_API_KEY", secret)
+    fake_provider.priority = 50
+    fake_provider.save(update_fields=["priority"])
+    primary = ModelProvider.objects.create(
+        name="cloud-primary",
+        provider_type=ModelProvider.ProviderType.ANTHROPIC,
+        model_id="test-model",
+        api_key_env_var="ANTHROPIC_API_KEY",
+        priority=1,
+    )
+    failing = mock.Mock()
+    failing.complete.side_effect = AdapterError("auth_error", retryable=False)
+    failing.stream.side_effect = AdapterError("auth_error", retryable=False)
+
+    def adapter_for(provider, **kwargs):
+        return failing if provider == primary else real_get_adapter(provider, **kwargs)
+
+    conversation = Conversation.objects.create(workspace=workspace, created_by=owner)
+    with mock.patch("ai_core.gateway.get_adapter", side_effect=adapter_for):
+        response = web_client(owner).post(
+            f"/api/v1/ai/conversations/{conversation.id}/messages",
+            {"content": "hi"},
+            format="json",
+        )
+        events = _parse_sse(response)
+    assert events[-1]["type"] == "done"
+    chat_rows = ModelUsage.objects.filter(purpose="chat").order_by("attempt")
+    assert [(r.provider.name, r.is_final, r.success) for r in chat_rows] == [
+        ("cloud-primary", False, False),
+        ("fake-local", True, True),
+    ]
+    assert len({r.call_id for r in chat_rows}) == 1
+    assistant_message = Message.objects.get(role=Message.Role.ASSISTANT)
+    assert assistant_message.model_usage == chat_rows[1]
+    for row in ModelUsage.objects.all():
+        assert secret not in str(row.context_report) + row.error_type + row.routing_reason
+
+
 # --- throttling: only the costly POST path is rate-limited ---
 
 
