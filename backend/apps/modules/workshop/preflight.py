@@ -26,6 +26,10 @@ JPEG with an `APP1` segment: FAIL if anything of either survives) and
 `vision` block on a provider without `supports_vision`, zero
 `image.generate` rows with a `reference_image` block on a provider without
 `supports_image_reference` -- FAIL otherwise).
+
+Phase 7b branch 5 (brief D15): `workshop_pack` also notes the studio
+finish's availability per class (an image row that takes a reference
+picture; detail only).
 """
 
 import math
@@ -167,6 +171,7 @@ def _gateway_state():
         )
     vision_status, vision_note = _vision_state()
     notes.append(vision_note)
+    notes.append(_finish_note())
     if vision_status == WARN:
         status = WARN
     for purpose in ("workshop.build", "workshop.change"):
@@ -195,6 +200,19 @@ def _vision_state():
     if not (flags["local"] or flags["any"]) and WorkshopReference.objects.exists():
         return WARN, note + " (pictures were uploaded but no provider row can see them)"
     return PASS, note
+
+
+def _finish_note():
+    """Phase 7b D15 (branch 5): whether a studio finish's card could be
+    served per class -- an image row that takes a reference picture.
+    Detail only (the finish is refused `workshop_finish_unavailable` up
+    front, with nothing stored). A selection probe: no model call, no row."""
+    from apps.modules.workshop.finish import provider_available
+
+    word = {True: "yes", False: "no"}
+    local = word[bool(provider_available("local"))]
+    cloud = word[bool(provider_available("any"))]
+    return f"finish: local {local}, any {cloud}"
 
 
 def candidate_estimates(purpose):

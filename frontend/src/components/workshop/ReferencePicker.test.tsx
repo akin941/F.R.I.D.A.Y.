@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { ReferencePicker } from "@/components/workshop/ReferencePicker";
+import { renderWithClient } from "@/test/render";
 import { ERROR_MESSAGES, tr } from "@/lib/i18n/tr";
 import type { WorkshopReference } from "@/lib/workshop/types";
 
@@ -159,5 +160,66 @@ describe("ReferencePicker", () => {
   it("explains a missing local vision model while the opt-in is off", () => {
     render(<ReferencePicker workspaceId={WS} value={null} onChange={vi.fn()} vision={{ local: false, any: true }} />);
     expect(screen.getByText(copy.noLocalVision)).toBeInTheDocument();
+  });
+});
+
+// Phase 7b branch 5 (D8): "Görseller'den seç" -- the media library listed
+// through `/api/media/images`, the chosen one copied by
+// `POST references/from-media` (no decoding, no re-encoding here).
+describe("ReferencePicker, from the media library", () => {
+  const PNG_IMAGE = "11111111-1111-4111-8111-111111111111";
+  const WEBP_IMAGE = "22222222-2222-4222-8222-222222222222";
+  const image = (id: string, contentType: string) => ({
+    id,
+    created_at: "2026-12-12T10:00:00Z",
+    width: 512,
+    height: 512,
+    size: 1000,
+    content_type: contentType,
+    provider: "fake",
+    cost: "0",
+    kept: false,
+    deleted_at: null,
+    expires_at: null,
+    purge_at: null,
+    prompt: "x",
+    approval_request_id: null,
+  });
+
+  it("lists the owner's images and copies the chosen PNG; WebP is disabled", async () => {
+    fetchMock.mockImplementation(async (url: string, init?: RequestInit) => {
+      if (init?.method === "POST") {
+        return new Response(JSON.stringify({ reference: { ...stored, source: "media" } }), { status: 201 });
+      }
+      expect(url).toBe(`/api/media/images?workspace=${WS}`);
+      return new Response(
+        JSON.stringify({
+          images: [image(PNG_IMAGE, "image/png"), image(WEBP_IMAGE, "image/webp")],
+          storage: { used_bytes: 0, max_bytes: 1 },
+          retention_days: 30,
+          trash_retention_days: 30,
+        }),
+        { status: 200 },
+      );
+    });
+    const onChange = vi.fn();
+    renderWithClient(
+      <ReferencePicker workspaceId={WS} value={null} onChange={onChange} vision={{ local: true, any: true }} />,
+    );
+    await userEvent.click(screen.getByTestId("workshop-reference-from-media"));
+    const choices = await screen.findAllByTestId("workshop-media-choice");
+    expect(choices).toHaveLength(2);
+    expect(choices[0]!.querySelector("img")!.getAttribute("src")).toBe(`/api/media/images/${PNG_IMAGE}`);
+    expect(choices[1]).toBeDisabled();
+    expect(screen.getByText(copy.fromMediaWebp)).toBeInTheDocument();
+    await userEvent.click(choices[0]!);
+    await waitFor(() => expect(onChange).toHaveBeenCalledWith({ ...stored, source: "media" }));
+    const post = fetchMock.mock.calls.find(([, i]) => (i as RequestInit | undefined)?.method === "POST")!;
+    expect(post[0]).toBe(`/api/workshop/references/from-media?workspace=${WS}`);
+    expect(JSON.parse((post[1] as RequestInit).body as string)).toEqual({
+      image_id: PNG_IMAGE,
+      provider_class: "local",
+    });
+    expect(encode.encodeImage).not.toHaveBeenCalled();
   });
 });

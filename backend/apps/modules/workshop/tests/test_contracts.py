@@ -10,7 +10,7 @@ from pathlib import Path
 from django.apps import apps
 from django.conf import settings
 
-from apps.modules.workshop import builder, references, services
+from apps.modules.workshop import builder, finish, references, services
 from core.error_codes import ERROR_CODES, GENERIC_ERROR_CODES, MODULE_PACK_ERROR_CODES
 from ops.extensions import registered_preflight
 
@@ -63,6 +63,8 @@ BRANCH_3_CODES = {
     "workshop_reference_storage_full",
     "workshop_vision_unavailable",
 }
+# Phase 7b D14: branch 5's codes (finish.py).
+BRANCH_5_CODES = {"workshop_finish_pending", "workshop_finish_unavailable"}
 
 
 def _config():
@@ -113,9 +115,13 @@ def test_every_pack_error_code_is_registered():
     assert pack_codes <= MODULE_PACK_ERROR_CODES
     assert BRANCH_1_CODES <= pack_codes
     assert BRANCH_3_CODES <= pack_codes
-    assert {references.WorkshopReferenceInvalid, builder.WorkshopVisionUnavailable} <= set(
-        _subclasses(services.WorkshopError)
-    )
+    assert BRANCH_5_CODES <= pack_codes
+    assert {
+        references.WorkshopReferenceInvalid,
+        builder.WorkshopVisionUnavailable,
+        finish.WorkshopFinishPending,
+        finish.WorkshopFinishUnavailable,
+    } <= set(_subclasses(services.WorkshopError))
     assert emitted - pack_codes <= GENERIC_ERROR_CODES
     assert MODULE_PACK_ERROR_CODES <= ERROR_CODES
     # The owner check's own codes, used as instance codes, are generic.

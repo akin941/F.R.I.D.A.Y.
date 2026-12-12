@@ -265,6 +265,8 @@ def test_the_backend_env_passes_the_workshop_switch_and_caps():
         ("WORKSHOP_REFERENCES_PER_DAY", "30"),
         ("WORKSHOP_REFERENCE_STORAGE_MAX_MB", "200"),
         ("WORKSHOP_REFERENCE_UNATTACHED_HOURS", "24"),
+        # Phase 7b branch 5 (ADR-027 decision 6): the studio finish's note cap.
+        ("WORKSHOP_FINISH_NOTE_MAX_CHARS", "300"),
     ):
         assert f'{name}: "${{{name}:-{default}}}"' in text, name
 

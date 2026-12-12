@@ -22,7 +22,9 @@ import type { WorkshopPart } from "@/lib/workshop/types";
  * forms are cut from its text before the same scan runs, so any other use
  * still fires). Its own test, which must mock those APIs, is excluded by
  * exact path like this file; the helper may be imported only by name and
- * only by `ReferencePicker.tsx` (branch 3).
+ * only by `ReferencePicker.tsx` (branch 3, `encodeImage`) and
+ * `stage/StageGL.tsx` (branch 5, `encodeCanvas` for the studio finish's
+ * snapshot, which `FinishPanel.tsx` only appends to `FormData`).
  *
  * One more exact-path cut, not in the brief's text (reported as a
  * deviation): `WorkshopStage.tsx` has probed for WebGL since Phase 7 with
@@ -38,8 +40,17 @@ const ENCODER = path.join(SRC, "lib/workshop/encode-image.ts");
 const ENCODER_TEST = path.join(SRC, "lib/workshop/encode-image.test.ts");
 /** The exact forms the encoder may use (cut before its scan). */
 const ENCODER_ALLOWED = ["createImageBitmap(", 'getContext("2d")', ".toBlob("];
-/** The only files that may import the encoder (branch 3; branch 5 adds its two). */
-const ENCODER_IMPORTERS = [path.join(SRC, "components/workshop/ReferencePicker.tsx")];
+/**
+ * The only files that may import the encoder, each with the one name it
+ * may import: the picture picker (branch 3) re-encodes a file with
+ * `encodeImage`; the stage (branch 5) composites its snapshot with
+ * `encodeCanvas`. (`FinishPanel.tsx` only receives the stage's snapshot
+ * blob and appends it to `FormData`; it does not import the encoder.)
+ */
+const PICKER = path.join(SRC, "components/workshop/ReferencePicker.tsx");
+const STAGE_GL = path.join(SRC, "components/workshop/stage/StageGL.tsx");
+const FINISH_PANEL = path.join(SRC, "components/workshop/FinishPanel.tsx");
+const ENCODER_IMPORTERS = [PICKER, STAGE_GL];
 const ROOTS = ["app/(shell)/workshop", "components/workshop", "lib/workshop", "app/api/workshop"];
 
 function files(dir: string): string[] {
@@ -244,7 +255,7 @@ describe("Workshop drill, the encoder exception (Phase 7b D12)", () => {
     }
   });
 
-  it("is imported by name only, and only by the picture picker", () => {
+  it("is imported by name only, and only by the picture picker and the stage", () => {
     const importers = files(SRC).filter((file) => {
       // App code only: a test may mock the module by its path.
       if (file === ENCODER || /\.test\.tsx?$/.test(file)) return false;
@@ -253,17 +264,35 @@ describe("Workshop drill, the encoder exception (Phase 7b D12)", () => {
     expect(importers.sort()).toEqual([...ENCODER_IMPORTERS].sort());
     for (const file of importers) {
       const text = readFileSync(file, "utf8");
-      expect(text).toMatch(/import\s*\{[^}]*\bencodeImage\b[^}]*\}\s*from\s*"@\/lib\/workshop\/encode-image"/);
-      expect(text).not.toMatch(/import\s*\*\s*as/);
-      // The encoder's output is a request body only: its blob reaches
-      // `FormData.append` and is never put on a DOM property.
+      expect(text).not.toMatch(/import\s*\*\s*as\s+\w+\s+from\s*"@\/lib\/workshop\/encode-image"/);
+      // The encoder's output is a request body only: never put on a DOM property.
       expect(text).not.toMatch(/\.(src|href|srcset|poster)\s*=(?!=)/);
-      expect(text).not.toMatch(/\b(src|href|srcSet)=\{[^}]*\b(encoded|blob)\b/);
-      const uses = text.match(/\bencoded\.blob\b/g) ?? [];
-      const appended = text.match(/\.append\("image", encoded\.blob,/g) ?? [];
-      expect(uses.length).toBeGreaterThan(0);
-      expect(appended.length).toBe(uses.length);
+      expect(text).not.toMatch(/\b(src|href|srcSet)=\{[^}]*\b(encoded|blob|image|snapshot)\b/);
     }
+    // The picker: `encodeImage` only, its blob only reaches `FormData.append`.
+    const picker = readFileSync(PICKER, "utf8");
+    expect(picker).toMatch(/import\s*\{[^}]*\bencodeImage\b[^}]*\}\s*from\s*"@\/lib\/workshop\/encode-image"/);
+    const uses = picker.match(/\bencoded\.blob\b/g) ?? [];
+    const appended = picker.match(/\.append\("image", encoded\.blob,/g) ?? [];
+    expect(uses.length).toBeGreaterThan(0);
+    expect(appended.length).toBe(uses.length);
+    // The stage: `encodeCanvas` only (PNG, with the background), returned as is.
+    const stage = readFileSync(STAGE_GL, "utf8");
+    expect(stage).toMatch(/import\s*\{\s*encodeCanvas\s*\}\s*from\s*"@\/lib\/workshop\/encode-image"/);
+    expect(stage.match(/\bencodeCanvas\(/g)).toHaveLength(1);
+    expect(stage).toMatch(/return encodeCanvas\(gl\.domElement, \{ type: "image\/png", background \}\);/);
+  });
+
+  it("the finish panel's snapshot blob only reaches FormData.append", () => {
+    const panel = readFileSync(FINISH_PANEL, "utf8");
+    expect(panel).not.toMatch(/encode-image/);
+    // The one call of the snapshot, and its blob appended as the `snapshot` part.
+    expect(panel.match(/\bawait snapshot\(/g)).toHaveLength(1);
+    expect(panel).toMatch(/image = await snapshot\(/);
+    expect(panel).toMatch(/form\.append\("snapshot", image, "snapshot\.png"\);/);
+    expect(panel.match(/\bimage\b[,)]/g)).toHaveLength(1); // only as the append argument
+    expect(panel).not.toMatch(/\.(src|href|srcset|poster)\s*=(?!=)/);
+    expect(panel).not.toMatch(/\b(src|href|srcSet)=\{[^}]*\bimage\b/);
   });
 });
 

@@ -7,6 +7,8 @@ import type {
   WorkshopCall,
   WorkshopDraft,
   WorkshopDraftList,
+  WorkshopFinish,
+  WorkshopFinishList,
   WorkshopMesh,
   WorkshopMode,
   WorkshopProviderClass,
@@ -166,6 +168,47 @@ export async function uploadReference(form: FormData, workspaceId?: string): Pro
 /** Phase 7b D8: move a picture to the trash (ADR-009; "Görseli çıkar"). */
 export function trashReference(referenceId: string, workspaceId?: string): Promise<unknown> {
   return apiPostJson(withQuery(`/api/workshop/references/${id(referenceId)}/trash`, ws(workspaceId)));
+}
+
+/**
+ * Phase 7b branch 5 (D8): copy one of the owner's generated images into a
+ * picture ("Görseller'den seç"); the backend reads it through media's own
+ * service and sanitises it again. No model call.
+ */
+export async function referenceFromMedia(
+  imageId: string,
+  providerClass: WorkshopProviderClass,
+  workspaceId?: string,
+): Promise<WorkshopReference> {
+  const response = await apiPostJson<{ reference: WorkshopReference }>(
+    withQuery("/api/workshop/references/from-media", ws(workspaceId)),
+    { image_id: id(imageId), provider_class: providerClass },
+  );
+  return response.reference;
+}
+
+/**
+ * Phase 7b D11: request a studio finish of a version. `form` carries the
+ * stage `snapshot` and the fields. The backend stores the snapshot and
+ * PROPOSES the gated `image_generate` card -- nothing runs (or costs) until
+ * the owner approves it on `/approvals`.
+ */
+export async function requestFinish(
+  buildId: string,
+  number: number,
+  form: FormData,
+  workspaceId?: string,
+): Promise<WorkshopFinish> {
+  const response = await apiPostForm<{ finish: WorkshopFinish }>(
+    withQuery(`/api/workshop/builds/${id(buildId)}/versions/${versionNumber(number)}/finish`, ws(workspaceId)),
+    form,
+  );
+  return response.finish;
+}
+
+/** Phase 7b D11: the build's studio finishes with their live state. */
+export function fetchFinishes(buildId: string): Promise<WorkshopFinishList> {
+  return apiGetJson(`/api/workshop/builds/${id(buildId)}/finishes`);
 }
 
 /** The BFF URL of a picture's bytes (an `<img src>`), or null for a bad id. */

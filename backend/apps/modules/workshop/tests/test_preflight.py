@@ -152,3 +152,13 @@ def test_pictures_without_any_vision_row_warn(owner, workspace, settings):
     add(owner, workspace)
     row = _rows()["workshop_pack"]
     assert row.status == WARN and "no provider row can see them" in row.detail
+
+
+def test_the_finish_availability_is_noted(db, settings):
+    """Phase 7b branch 5 (D15): detail only, per class."""
+    from apps.modules.workshop.tests.finish_helpers import image_row
+
+    settings.AI_FAKE_PROVIDER = True
+    assert "finish: local no, any no" in _rows()["workshop_pack"].detail
+    image_row()
+    assert "finish: local yes, any yes" in _rows()["workshop_pack"].detail

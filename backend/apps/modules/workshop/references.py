@@ -16,6 +16,9 @@ the owner attaches on `/workshop` for a `workshop.build_from_image` call.
   reversible trash moves. A picture a call is using right now is not
   trashed (`workshop_busy`); a picture whose build is in the trash is
   restored with that build, not alone.
+- `add_from_media()` (Phase 7b branch 5, `POST references/from-media`): the
+  same, for one of the owner's live generated images read through
+  `media.services.read_owned_image` (`source=media`; re-sanitised).
 - Retention (the daily `workshop.tasks.retention`): a live picture no call
   ever used (`build` null) untouched for WORKSHOP_REFERENCE_UNATTACHED_HOURS
   moves to the trash; trashed pictures are purged TRASH_RETENTION_DAYS after
@@ -39,6 +42,7 @@ from apps.modules.workshop import services
 from apps.modules.workshop.models import ProviderClass, WorkshopCall, WorkshopReference
 from audit.models import AuditLog
 from audit.services import record_audit
+from media import services as media_services
 from workspaces.models import Workspace
 
 MiB = 1024 * 1024
@@ -153,6 +157,45 @@ def add_reference(*, actor, workspace, channel, data, provider_class=ProviderCla
     if provider_class not in ProviderClass.values:
         raise services.WorkshopError("Unknown provider class.", reason="provider_class")
     clean, info = _clean(data)
+    return _store(
+        actor=actor,
+        workspace=workspace,
+        clean=clean,
+        info=info,
+        source=WorkshopReference.Source.UPLOAD,
+        provider_class=provider_class,
+    )
+
+
+def add_from_media(*, actor, workspace, channel, image_id, provider_class=ProviderClass.LOCAL):
+    """Phase 7b branch 5 ("Görseller'den seç", D8): copy one of the owner's
+    live generated images into a new picture (`source=media`). The bytes
+    come only through `media.services.read_owned_image` (the owner's live
+    image in a personal workspace, re-checked) -- the pack never reads
+    `media`'s tables -- and are sanitised again like an upload: a WebP
+    generated image is refused `workshop_reference_invalid` (reason
+    `unknown_type`). The media row is untouched. Returns None when the image
+    is not one the owner may read (the view's 404)."""
+    services.require_owner(actor=actor, workspace=workspace, channel=channel)
+    if provider_class not in ProviderClass.values:
+        raise services.WorkshopError("Unknown provider class.", reason="provider_class")
+    owned = media_services.read_owned_image(actor=actor, workspace=workspace, image_id=image_id)
+    if owned is None:
+        return None
+    data, _info = owned
+    clean, info = _clean(data)
+    return _store(
+        actor=actor,
+        workspace=workspace,
+        clean=clean,
+        info=info,
+        source=WorkshopReference.Source.MEDIA,
+        provider_class=provider_class,
+        audit_extra={"media_image_id": str(image_id)},
+    )
+
+
+def _store(*, actor, workspace, clean, info, source, provider_class, audit_extra=None):
     with transaction.atomic():
         # One upload at a time per workspace: the two caps are read and the
         # row written under the workspace row's lock.
@@ -170,7 +213,7 @@ def add_reference(*, actor, workspace, channel, data, provider_class=ProviderCla
             height=info.height,
             size=info.size,
             sha256=_sha256(clean),
-            source=WorkshopReference.Source.UPLOAD,
+            source=source,
             provider_class=provider_class,
         )
         _audit(
@@ -181,6 +224,7 @@ def add_reference(*, actor, workspace, channel, data, provider_class=ProviderCla
             size=reference.size,
             sha256=reference.sha256,
             provider_class=reference.provider_class,
+            **(audit_extra or {}),
         )
     return reference
 

@@ -25,8 +25,61 @@ import {
   placeLabels,
   type Assembly,
 } from "@/components/workshop/stage/scene";
+import { encodeCanvas } from "@/lib/workshop/encode-image";
 import type { DecodedPart } from "@/lib/workshop/mesh";
-import type { WorkshopSpec } from "@/lib/workshop/types";
+import type { StageSnapshot, WorkshopSpec } from "@/lib/workshop/types";
+
+/**
+ * Phase 7b D11/D12 (ADR-027 decisions 6 and 7): the studio finish's
+ * snapshot. Renders ONE frame at a fixed 1024 × 1024 with the labels hidden
+ * (they are an HTML overlay, never canvas pixels, so model-written text is
+ * never in the image; they are hidden anyway while the frame is taken) and
+ * hands the WebGL canvas to the one allowed encoder, `encodeCanvas`, in the
+ * same task as the render (no `preserveDrawingBuffer`): the encoder first
+ * fills a 2D canvas with the solid `background` the style prompt names and
+ * draws the stage over it, so the PNG has no transparency. The previous
+ * size, pixel ratio, camera aspect and label visibility are restored before
+ * this returns. The result is a request body only (`FormData`).
+ */
+export const SNAPSHOT_SIZE = 1024;
+
+export interface SnapshotTarget {
+  gl: Pick<THREE.WebGLRenderer, "getSize" | "getPixelRatio" | "setPixelRatio" | "setSize" | "render" | "domElement">;
+  scene: THREE.Object3D;
+  camera: THREE.Camera;
+  labels: Iterable<HTMLElement>;
+}
+
+export function takeSnapshot({ gl, scene, camera, labels }: SnapshotTarget, background: string): Promise<Blob> {
+  const hidden = [...labels].map((element) => [element, element.style.visibility] as const);
+  const size = gl.getSize(new THREE.Vector2());
+  const ratio = gl.getPixelRatio();
+  const perspective = camera instanceof THREE.PerspectiveCamera ? camera : null;
+  const aspect = perspective?.aspect ?? 1;
+  try {
+    for (const [element] of hidden) element.style.visibility = "hidden";
+    gl.setPixelRatio(1);
+    gl.setSize(SNAPSHOT_SIZE, SNAPSHOT_SIZE, false);
+    if (perspective) {
+      perspective.aspect = 1;
+      perspective.updateProjectionMatrix();
+    }
+    gl.render(scene, camera);
+    // Same task as the render: the drawing buffer is still intact here, and
+    // `encodeCanvas` composites it onto the background synchronously.
+    return encodeCanvas(gl.domElement, { type: "image/png", background });
+  } catch (error) {
+    return Promise.reject(error);
+  } finally {
+    if (perspective) {
+      perspective.aspect = aspect;
+      perspective.updateProjectionMatrix();
+    }
+    gl.setPixelRatio(ratio);
+    gl.setSize(size.x, size.y, false);
+    for (const [element, visibility] of hidden) element.style.visibility = visibility;
+  }
+}
 
 export interface StageGLProps {
   spec: WorkshopSpec;
@@ -41,6 +94,8 @@ export interface StageGLProps {
   onContextLost: () => void;
   /** The accessible name of the focusable stage (arrow keys pan the view). */
   label: string;
+  /** Phase 7b D12: filled with the stage's `snapshot()` while it is mounted. */
+  snapshotRef?: React.RefObject<StageSnapshot | null>;
 }
 
 /** Fixed lighting and exposure: nothing about them comes from a spec. */
@@ -104,13 +159,32 @@ function SceneContent({
   resetToken,
   labelElements,
   hostRef,
+  snapshotRef,
 }: StageGLProps & {
   labelElements: React.RefObject<Map<string, HTMLElement>>;
   hostRef: React.RefObject<HTMLDivElement | null>;
 }) {
   const assembly = useMemo(() => buildAssembly(spec, parts), [spec, parts]);
   const invalidate = useThree((state) => state.invalidate);
+  const getState = useThree((state) => state.get);
   const clock = useRef(0);
+
+  // Phase 7b D12: the snapshot the finish panel asks for (one frame, labels
+  // hidden, then the normal view is drawn again).
+  useEffect(() => {
+    if (!snapshotRef) return;
+    snapshotRef.current = async (background: string) => {
+      const { gl, scene, camera } = getState();
+      try {
+        return await takeSnapshot({ gl, scene, camera, labels: labelElements.current.values() }, background);
+      } finally {
+        invalidate();
+      }
+    };
+    return () => {
+      snapshotRef.current = null;
+    };
+  }, [snapshotRef, getState, invalidate, labelElements]);
 
   useEffect(() => () => disposeAssembly(assembly), [assembly]);
 

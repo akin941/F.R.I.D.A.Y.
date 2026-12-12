@@ -12,6 +12,7 @@ import { PageHeader } from "@/components/ui/page-header";
 import { Skeleton } from "@/components/ui/skeleton";
 import { VIEW_SCROLL_ROOT } from "@/components/shell/view-scroll";
 import { DraftStrip } from "@/components/workshop/DraftStrip";
+import { FinishPanel } from "@/components/workshop/FinishPanel";
 import { PartList } from "@/components/workshop/PartList";
 import { PromptBox } from "@/components/workshop/PromptBox";
 import { ReferencePicker } from "@/components/workshop/ReferencePicker";
@@ -46,6 +47,7 @@ import {
 } from "@/lib/workshop/api";
 import { DEFAULT_MAX_TRIANGLES, MeshRefused, decodeMesh, type DecodedMesh } from "@/lib/workshop/mesh";
 import type {
+  StageSnapshot,
   WorkshopBuild,
   WorkshopCall,
   WorkshopMode,
@@ -116,6 +118,8 @@ function Workshop({ workspaceId, draftId }: { workspaceId: string; draftId: stri
   const [newLocal, setNewLocal] = useState(false);
   // Phase 7b D9: the picture attached to the next (new) build, if any.
   const [picture, setPicture] = useState<WorkshopReference | null>(null);
+  // Phase 7b D12: the stage fills it with its snapshot() (the studio finish).
+  const snapshotRef = useRef<StageSnapshot | null>(null);
   const [localBusy, setLocalBusy] = useState(false);
   const [renaming, setRenaming] = useState(false);
   // Phase 7b D12: the voice draft in the prompt box (from `?draft=` or the
@@ -516,6 +520,7 @@ function Workshop({ workspaceId, draftId }: { workspaceId: string; draftId: stri
                 decoded={decoded}
                 spec={spec}
                 selected={selected}
+                snapshotRef={snapshotRef}
               />
 
               {stl && json ? (
@@ -618,6 +623,21 @@ function Workshop({ workspaceId, draftId }: { workspaceId: string; draftId: stri
             </Card>
           ) : null}
 
+          {openBuild && !openBuild.unfinished ? (
+            <Card>
+              <CardContent>
+                <FinishPanel
+                  workspaceId={workspaceId}
+                  buildId={openBuild.id}
+                  versionNumber={shownNumber}
+                  options={status.data.finish}
+                  snapshotRef={snapshotRef}
+                  stageReady={spec !== null && decoded !== null && typeof decoded === "object"}
+                />
+              </CardContent>
+            </Card>
+          ) : null}
+
           {openBuild ? (
             <Card>
               <CardContent>
@@ -662,6 +682,7 @@ function StageArea({
   decoded,
   spec,
   selected,
+  snapshotRef,
 }: {
   hasBuild: boolean;
   unfinished: boolean;
@@ -670,6 +691,7 @@ function StageArea({
   decoded: DecodedMesh | "too_large" | "invalid" | null;
   spec: WorkshopSpec | null;
   selected: string | null;
+  snapshotRef: React.RefObject<StageSnapshot | null>;
 }) {
   const stage = copy.stage;
   const box = "flex aspect-[4/3] w-full items-center justify-center rounded-lg border border-dashed p-6 text-center text-sm text-muted-foreground sm:aspect-[16/10]";
@@ -703,7 +725,7 @@ function StageArea({
           {stage.skipped(decoded.skipped.length)}
         </p>
       ) : null}
-      <WorkshopStage spec={spec} mesh={decoded} selected={selected} />
+      <WorkshopStage spec={spec} mesh={decoded} selected={selected} snapshotRef={snapshotRef} />
     </div>
   );
 }

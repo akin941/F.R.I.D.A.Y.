@@ -207,8 +207,18 @@ class StatusView(APIView):
                 # selection probe: no model call, no row.)
                 "vision": vision_availability(),
                 "references": _references_limits(workspace),
+                # Phase 7b D11: can a studio finish's card be served for
+                # each class (an image row that takes a reference picture)?
+                # A selection probe as well: no model call, no row.
+                "finish": _finish_availability(),
             }
         )
+
+
+def _finish_availability():
+    from apps.modules.workshop import finish
+
+    return finish.availability()
 
 
 def vision_availability():
