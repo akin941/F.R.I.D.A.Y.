@@ -1,5 +1,21 @@
 import { describe, expect, it } from "vitest";
-import { activeNavHref, NAV_GROUPS } from "@/components/shell/nav";
+import { activeNavHref, NAV_GROUPS, visibleNavGroups } from "@/components/shell/nav";
+
+describe("visibleNavGroups (Phase 7 D12)", () => {
+  const hrefs = (groups: typeof NAV_GROUPS) => groups.flatMap((g) => g.items.map((i) => i.href));
+
+  it("hides a pack's item unless its probe said it is on", () => {
+    expect(hrefs(NAV_GROUPS)).toContain("/workshop");
+    expect(hrefs(visibleNavGroups({}))).not.toContain("/workshop");
+    expect(hrefs(visibleNavGroups({ workshop: false }))).not.toContain("/workshop");
+    expect(hrefs(visibleNavGroups({ workshop: true }))).toContain("/workshop");
+  });
+
+  it("keeps every kernel item regardless", () => {
+    const kernel = hrefs(NAV_GROUPS).filter((href) => href !== "/workshop");
+    expect(hrefs(visibleNavGroups({}))).toEqual(kernel);
+  });
+});
 
 describe("activeNavHref (Phase 8A branch 6)", () => {
   it("lists the sessions page and the morning card", () => {

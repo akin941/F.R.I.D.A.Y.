@@ -427,3 +427,61 @@ module-pack contracts … land together with the first module pack".
   candidate (WARN when none fits the build cap) items into the
   `workshop_pack` row and adds the sweep to `workshop_beat`.
 - **Decision 3 (runtime half, builder).** `tests/test_drill_builder.py`.
+
+### Branch 3 `feat/p7-workshop-ui` (decisions 2 nav, 3 frontend drill, 4 stage)
+- **Page and BFF.** `/workshop` (`src/app/(shell)/workshop/`, listed in
+  `src/proxy.ts`) renders `components/workshop/WorkshopView.tsx`: prompt
+  box (Otomatik / Yeni yapı / Bu yapıyı değiştir, "Yalnızca yerel model"
+  -- the open build's `provider_class` via `PATCH`, or the next new
+  build's), stage, part list, version timeline (view / "Bu sürüme dön"),
+  shelf (raf / son yapılar / çöp kutusu; open, rename, unshelve, trash,
+  restore), cost receipt and the STL/JSON downloads as plain
+  `<a href="/api/workshop/…/export.(stl|json)" download>` links. One BFF
+  route per D7 endpoint under `src/app/api/workshop/`; segments validated
+  before interpolation (UUIDs, version numbers `^[1-9][0-9]{0,5}$`);
+  `POST calls` forwards its 202 `{call}` body (`proxyMutation` gained
+  `acceptedBody` and a validated `query`); the mesh passes through as text
+  with the backend's immutable `Cache-Control`; the downloads stream the
+  backend's bytes only when the type and the fixed
+  `workshop-<8 hex>-v<n>.<ext>` attachment filename are the expected ones
+  (else 502). The page follows a call by polling `GET calls/<id>` (1.5 s,
+  ×1.5, at most 5 s), follows a classify call's `follow_up`, resumes the
+  status probe's `in_flight_call`, and announces outcomes, D8 codes and D3
+  reasons (Turkish, `tr.workshop`) in live regions.
+- **Decision 2 (frontend).** The nav item "Atölye" carries
+  `requires: "workshop"` (`nav.ts` `visibleNavGroups`); the sidebar asks
+  `GET /api/workshop/status` once per session (`queryKeys.workshopProbe`,
+  no retry, no refetch) and shows the item only on a 200. With the pack off
+  the page says so (the probe's 404).
+- **Decision 4 (stage).** `components/workshop/stage/StageGL.tsx` +
+  `scene.ts` are the Workshop's only three.js modules, reached only through
+  `WorkshopStage.tsx`'s dynamic `import()`; `hud-scan.test.ts` and
+  `scripts/check-hud-bundle.mjs` now allow exactly `/hud` and `/workshop`
+  to reach the three.js chunk, lazily. R3F `Canvas` with `dpr={[1, 2]}`,
+  `frameloop="demand"` unless an animation plays (paused by default under
+  `prefers-reduced-motion`), three's `OrbitControls` wired by hand (no
+  drei), ACES filmic with a fixed exposure, constant lights, palette
+  materials only (`lib/workshop/palette.ts`, every component clamped to
+  [0, 1], no emissive), Z-up camera fitted to the bounds, WebGL context loss
+  -> retry button, a focusable stage (arrow keys pan). Guard pass
+  (`lib/workshop/mesh.ts`): base64 -> LE `Float32`/`Uint32` via `DataView`;
+  a part with a non-finite number, an out-of-range index, malformed buffers
+  or disagreeing counts is skipped ("Parça gösterilemedi"); the declared and
+  the decoded triangle totals are checked against `caps.max_triangles`
+  (never above 500 000). Per part the scene graph is `explode · node(T·R) ·
+  anim · scaled(S) · mesh`, so at rest it is the backend's `T·Rx·Ry·Rz·S`
+  (Euler XYZ) down the parent chain; `scene.test.ts` checks three's
+  `matrixWorld` against both golden fixtures' samples within 1e-4 mm.
+  Labels are an HTML overlay of React text children positioned per frame
+  from the projected anchor vertex, hidden behind the camera.
+  **Teardown, as landed:** top-level parts move away from the assembly
+  centre as D12 says; in addition each nested part separates from its
+  parent by half that amount (along the offset between their centres, or
+  +Z when concentric), because most builds hang every part under one base
+  part and a top-level-only teardown would not move anything.
+- **Decision 3 (frontend drill).** `components/workshop/drill.test.tsx`:
+  the static scan of the four Workshop trees (no allowlist; the drill file
+  excluded by exact path), a scanner self-test per rule, and the runtime
+  case (hostile labels are literal `textContent` in the part list and the
+  label overlay, no `img`/`script`/`iframe`, `eval`/`Function` spies never
+  called during the render).

@@ -41,9 +41,15 @@ function summary(w1Pending: number, w2Pending: number, w1Harness = 0) {
   };
 }
 
-function stubSummary(body: unknown) {
+function stubSummary(body: unknown, workshopStatus = 404) {
   const fetchMock = vi.fn(async (input: string) => {
     if (input === "/api/activity/summary") return new Response(JSON.stringify(body));
+    // Phase 7 D12: the Workshop pack's status probe (404 = the pack is off).
+    if (input === "/api/workshop/status") {
+      return new Response(JSON.stringify(workshopStatus === 200 ? { enabled: true } : { detail: "Not found." }), {
+        status: workshopStatus,
+      });
+    }
     throw new Error(`unexpected fetch ${input}`);
   });
   vi.stubGlobal("fetch", fetchMock);
@@ -79,6 +85,20 @@ describe("SidebarContent", () => {
       expect(within(navigation).getByRole("list", { name: group })).toBeInTheDocument();
     }
     expect(within(navigation).getByRole("link", { name: "Sesli" })).toHaveAttribute("href", "/voice");
+  });
+
+  it("hides the Workshop item while the pack's status probe answers 404 (Phase 7 D12)", async () => {
+    const fetchMock = stubSummary(summary(0, 0));
+    renderWithClient(<SidebarContent />);
+    await vi.waitFor(() => expect(fetchMock).toHaveBeenCalledWith("/api/workshop/status", expect.anything()));
+    expect(screen.queryByRole("link", { name: "Atölye" })).not.toBeInTheDocument();
+  });
+
+  it("shows the Workshop item when the pack answers 200", async () => {
+    stubSummary(summary(0, 0), 200);
+    renderWithClient(<SidebarContent />);
+    const work = screen.getByRole("list", { name: "Çalışma" });
+    expect(await within(work).findByRole("link", { name: "Atölye" })).toHaveAttribute("href", "/workshop");
   });
 
   it("offers the voice mute toggle in the shell (A6)", async () => {
