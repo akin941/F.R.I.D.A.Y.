@@ -128,7 +128,6 @@ export function exportUrl(buildId: string, number: number, format: "stl" | "json
   return `/api/workshop/builds/${buildId}/versions/${number}/export.${format}`;
 }
 
-/** Final call states: nothing more will change on the server. */
 /**
  * An API error that asking again will not fix: a 4xx other than a timeout
  * or a rate limit (e.g. 404 -- the pack is off, the call or its build is
@@ -144,6 +143,7 @@ export function isPermanentApiError(error: unknown): boolean {
   );
 }
 
+/** Final call states: nothing more will change on the server. */
 export function isFinalStatus(status: WorkshopCall["status"]): boolean {
   return status !== "pending" && status !== "running";
 }

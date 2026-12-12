@@ -238,3 +238,19 @@ def test_docker_compose_config_merges_the_mac_server_stack(tmp_path):
             assert port.get("host_ip") == "127.0.0.1", (service, port)
         for name in spec.get("environment") or {}:
             assert not name.startswith(BUCKET_PREFIXES), (service, name)
+
+
+def test_the_backend_env_passes_the_workshop_switch_and_caps():
+    """Phase 7 closeout follow-up: runbook workshop.md §2.2 enables the pack
+    by setting WORKSHOP_ENABLED in deploy/docker/.env, which only reaches the
+    containers if compose.yml forwards it (off by default)."""
+    text = (DOCKER_DIR / "compose.yml").read_text()
+    assert 'WORKSHOP_ENABLED: "${WORKSHOP_ENABLED:-false}"' in text
+    for name in (
+        "WORKSHOP_BUILD_CAP_USD",
+        "WORKSHOP_DAILY_CAP_USD",
+        "WORKSHOP_CALLS_PER_DAY",
+        "AI_BUDGET_WORKSHOP_MONTHLY_USD",
+        "AI_BUDGET_WORKSHOP_DAILY_USD",
+    ):
+        assert f'{name}: "${{{name}:-' in text, name
