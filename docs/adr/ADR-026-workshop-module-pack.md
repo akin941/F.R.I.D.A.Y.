@@ -1,0 +1,262 @@
+# ADR-026: Workshop, the First Module Pack (Declarative 3D Builds)
+
+## Status
+Proposed 2026-12-12 — written with the Phase 7 brief
+(`docs/prompts/phase-7-workshop/brief.md`) and committed with it on
+`docs/p7-brief`. Each implementing branch adds an "As landed" note to the
+decision it implements. Becomes Accepted on the owner's review after the
+Phase 7 closeout. **Supersedes** the Workshop design notes in MASTER_PLAN
+"Roadmap update 2026-11-20" → "Backlog" where they differ (the
+sandboxed-iframe law, decision 3 below). **Makes ADR-002's module-pack
+rule concrete** (the first `apps.modules.*` package and its import
+contracts). Builds on ADR-001, ADR-003 (with its 2026-11-20 amendment as
+implemented by ADR-023), ADR-004, ADR-008 (write classes), ADR-009 and
+ADR-016 (unattended deny).
+
+## Context
+Phase 7 "Workshop" — "Friday, bana bir saat mekanizması tasarla" → a live,
+editable 3D model — was kept as number 7 and moved to the backlog on
+2026-11-20 (owner decision d8). The owner scheduled it on 2026-12-12.
+
+The two third-party prompt packs that inspired it ("Give Your Friday a
+Workshop", "Friday 3D Builds: Draft to Showpiece") have the model **write
+JavaScript** that draws the scene, and run it in the browser. The 2026-11-20
+backlog note kept that idea but fenced it: model-written code would run
+only in a sandboxed, separate-origin iframe (`sandbox="allow-scripts"`,
+strict CSP, `connect-src 'none'`, postMessage only) with a drill test that
+fails if `allow-same-origin` ever appears.
+
+Three facts shape the decision:
+
+1. A sandboxed iframe still **executes attacker-influenced code**. The
+   model's output is steered by whatever reaches its prompt; the sandbox is
+   then the only barrier, and its strength depends on browser behaviour,
+   on a separate origin Friday does not have today (the stack serves one
+   origin on 127.0.0.1), on a CSP Friday does not ship today (the current
+   header is `frame-ancestors` only; `frontend/src/lib/security-headers.ts`),
+   and on every future change to the frame keeping all of that intact.
+   Resource abuse (an infinite loop, a GPU hang, a memory bomb) is not
+   stopped by the sandbox at all.
+2. What the owner actually wants from Workshop — mechanisms built from
+   gears, shafts, plates, housings, with labels, simple motion, a teardown
+   view and a printable file — is expressible as **data**: a list of parts
+   from a closed set of primitives with parameters, transforms, a
+   hierarchy, a material and optional labels and motion.
+3. Data can be **validated before anything is drawn**, exported (STL/JSON)
+   and replayed without a browser, versioned as immutable rows and patched
+   part by part. Code can be none of those things cheaply.
+
+There is no `apps/` package yet; `backend/pyproject.toml` notes that "the
+module-pack contracts … land together with the first module pack".
+
+## Decision
+
+1. **Workshop is the first module pack.** It lives in
+   `backend/apps/modules/workshop/` (Django app label `workshop`; new empty
+   packages `backend/apps/__init__.py` and `backend/apps/modules/__init__.py`;
+   `apps` joins import-linter's `root_packages`). Import contracts, added by
+   the pack's first branch:
+   - **every kernel app** (the full `root_packages` list except `config`
+     and `apps`: `core`, `accounts`, `workspaces`, `audit`, `ai_core`,
+     `assistant`, `memory`, `knowledge`, `tasks`, `approvals`, `tools`,
+     `agents`, `skills`, `integrations`, `harness`, `connectors`, `deploys`,
+     `ops`, `voice`, `hud`, `nodes`, `proactive`, `flows`, `channels`,
+     `sandbox`, `mcp_server`, `intents`, `media`, `journey`) **must not
+     import `apps.modules`** (one contract, tests included — a kernel test
+     that needs the pack belongs in the pack);
+   - `ai_core` keeps its own contract and gains `apps` in its forbidden list;
+   - a module pack may import kernel apps (no contract restricts that
+     direction), but **must not import `config`** (the composition root
+     wires the pack, never the reverse);
+   - module packs must not import each other (an `independence` contract
+     over `apps.modules.*`, trivially true with one pack, written now so
+     the second pack inherits it).
+   Only the composition root (`config/settings`, `config/urls.py`,
+   `config/celery.py`) names the pack, and only behind `WORKSHOP_ENABLED`.
+   Where the kernel needs to show something about a pack (a preflight row),
+   it exposes a **registration point** in the kernel (`ops.extensions`) that
+   the pack calls from `AppConfig.ready()`; the kernel never looks the pack
+   up.
+
+2. **The pack is optional and off by default.** `WORKSHOP_ENABLED`
+   (env, default `false` in `base.py`, therefore in dev and prod; `true` in
+   `config/settings/test.py`) adds `apps.modules.workshop` to
+   `INSTALLED_APPS`, mounts its URLs under `/api/v1/workshop/` and its beat
+   entries. With it off the app is not installed: no URLs, no tasks, no
+   preflight row, the frontend hides the nav item (its status probe
+   answers 404), and existing tables are left untouched (turning it back on
+   restores the data). CI runs the full kernel suite a second time with the
+   pack removed (`config.settings.test_kernel_only`, `--ignore=apps`,
+   `manage.py check` and `makemigrations --check`); that job must stay
+   green. Rationale for default-off: Workshop spends money on every build
+   and is a hobby surface; the owner opts in per installation.
+
+3. **Declarative builds; model output is never executed.** The model's
+   only output is JSON: a *part stream* (`friday.workshop/v1`) for a new
+   build, or *patch ops* (`friday.workshop.patch/v1`) for a change. A part
+   has a stable id, a kind from a closed set (`box`, `cylinder`, `sphere`,
+   `cone`, `torus`, `gear`, `extrusion`), numeric parameters, a transform,
+   an optional parent id, a material from a closed palette, an optional
+   text label anchored to the part, and an optional animation from a closed
+   set (`rotate`, `oscillate`). The server validates it against a strict
+   schema with hard caps (part count, numeric ranges, finite numbers only —
+   `NaN`/`Infinity` rejected at parse time — no booleans where numbers are
+   expected, unique ids, parents that exist, no cycles, nesting depth,
+   label length and characters, total JSON size, duplicate keys rejected,
+   unknown keys rejected). Anything invalid is the typed failure
+   `workshop_invalid_output`, and **nothing of it is stored as a version or
+   rendered** — never a partial build.
+
+   **This replaces the sandboxed-iframe law of the 2026-11-20 backlog
+   note.** Nothing the model writes executes, so there is nothing to
+   sandbox. The attack surface is strictly smaller: the worst a hostile or
+   confused model output can do is be (a) refused by the validator, or (b)
+   accepted as a bounded, inert scene — at most `WORKSHOP_MAX_PARTS` parts
+   and `WORKSHOP_MAX_TRIANGLES` triangles of geometry that Friday's own
+   code generates. It cannot run a loop, open a connection, read a cookie,
+   post a message or reach the DOM. No separate origin, CSP or iframe is
+   needed, and none is added. In code:
+   - no `eval`, `new Function`, `Function(...)`, string `setTimeout`/
+     `setInterval`, dynamic `import()` of a computed specifier, `Worker` or
+     `Blob` URL, `<iframe>`/`srcdoc`, `innerHTML`/`outerHTML`/
+     `insertAdjacentHTML`/`document.write` or `dangerouslySetInnerHTML`
+     anywhere in the Workshop frontend; labels are rendered as React text
+     children only;
+   - no `eval`, `exec`, `compile`, `__import__`/`importlib`, `pickle`,
+     `marshal`, `subprocess`, `os.system`, `yaml.load`, Django `Template`
+     or `mark_safe` anywhere in the pack;
+   - a **drill test** on both sides fails the build if any of these sinks
+     appears in Workshop code (static scan) or if a hostile spec (labels
+     such as `<img src=x onerror=alert(1)>`, `</script>`, `{{7*7}}`,
+     `__import__('os')`) reaches the DOM as anything but literal text or
+     makes the server do anything but store inert strings (runtime test).
+
+4. **Geometry is generated by Friday, once, on the server.** A pure-Python
+   tessellator in the pack (standard library only: `math`, `struct`; no
+   new dependency) turns a validated spec into per-part triangle meshes.
+   The stage renders exactly those meshes (fetched as base64 little-endian
+   `Float32`/`Uint32` arrays and decoded into typed arrays — numbers only),
+   and the STL export is written from the same meshes. So the picture and
+   the printable file cannot disagree, the export works without a browser
+   (the shelf can export any saved version), and the geometry is unit
+   tested. Client-side `STLExporter` was rejected: it would make the export
+   depend on a live WebGL scene, put the only geometry code where Python
+   tests cannot reach it, and let three's primitive tessellation drift from
+   what the file contains. Units are millimetres. The STL is binary with a
+   fixed 80-byte header (never the build title) and parts are unioned by
+   concatenation (no boolean CSG in this phase).
+
+5. **Every model call goes through the InferenceGateway** (ADR-003) with
+   one of three purposes — `workshop.classify` (cheap tier: "is this a new
+   build or a change to the open one?"), `workshop.build` (strong tier) and
+   `workshop.change` (mid tier) — each tier-mapped in `AI_PURPOSE_TIERS`.
+   Each call uses a registered `PromptVersion` (`friday_workshop_classify`,
+   `friday_workshop_build`, `friday_workshop_change`, seeded by the pack's
+   own data migration), passes `workspace=`, `actor=` and `prompt_version=`,
+   and is therefore recorded as `ModelUsage` (one row per attempt, one
+   final row, shared `call_id`). The pack stores the final row's `call_id`
+   on its own `WorkshopCall` row; a build's **cost receipt** is the sum of
+   every `ModelUsage` row (attempts included) whose `call_id` belongs to
+   that build's calls — never a number the pack computes itself. The
+   originating web request id is restored in the worker so
+   `ModelUsage.request_id` correlates with the owner's click. Nothing else
+   enters the prompt: no memory, no core blocks, no retrieval, no tools —
+   only the owner's instruction and, for a change, the current spec
+   (fenced as data). Tests mock the gateway (`ai_core.gateway.get_adapter`);
+   a real-LLM test is nightly-only.
+
+6. **Only an explicit owner action starts a model call.** The single entry
+   point is the Workshop web API, gated by `core.owner_web.require_owner_web`
+   (owner, a person, the web channel, a workspace they own) and refusing
+   inside any unattended context. No tool is registered in `tools` for it,
+   the chat router, the agent planner, flows (`flows.llm` remains the only
+   flow purpose), proactive jobs, channels, the MCP server and voice never
+   reach it, and the gateway's own `deny_purpose_if_unattended` denies the
+   three purposes in every unattended context because no allowlist names
+   them. Spending is capped three ways, each refusal a typed code before
+   any provider request:
+   - **per build:** the sum of the build's receipt plus the call's
+     worst-case estimate may not exceed `WORKSHOP_BUILD_CAP_USD`
+     (`workshop_build_cap`); inside one day the gateway enforces the same
+     cap as the `workshop` budget's session window
+     (`budget_session=workshop:<build id>`), so the check holds against
+     concurrent attempts too;
+   - **per workspace per day:** `WORKSHOP_DAILY_CAP_USD` and
+     `WORKSHOP_CALLS_PER_DAY` (`workshop_daily_cap`);
+   - **globally:** the `workshop` `AIBudget` row (monthly/daily/session,
+     created once by the pack's data migration from settings,
+     owner-editable afterwards) and every other active budget that lists
+     these purposes, enforced by the gateway with worst-case reservations
+     (ADR-023); a refusal is `workshop_budget_exceeded`.
+   A paid call is never retried by Workshop beyond the gateway's own
+   retry/fallback; a lost worker marks the call failed and never re-runs
+   it.
+
+7. **Change, never restart; versions are immutable.** A change sends the
+   current spec plus the owner's instruction and gets back patch ops
+   (`add` a part, `update` named fields of a part, `remove` a part with an
+   explicit `cascade`). The server applies them to a copy, validates the
+   whole result, and stores it as a **new immutable version** of the build
+   (`WorkshopVersion` rows refuse updates; `(build, number)` unique). An
+   invalid patch adds no version. Reverting to any earlier version copies
+   that spec into a new version (origin `revert`) with **zero model
+   calls**; history is never rewritten. Opening a saved build from the
+   shelf replays its stored spec and mesh with zero model calls.
+
+8. **Workspace scoping and personal scope.** Every Workshop table carries
+   `workspace_id` and every queryset reaching a view goes through
+   `for_actor()` (ADR-001). In this phase builds live in the owner's
+   **personal** workspace only: a company workspace is refused
+   `personal_only` (the ADR-023 `media` precedent), because a company
+   workspace's data rules (provider locality, members) are not designed
+   for Workshop yet. Objects of another workspace answer 404.
+
+9. **Deletes and retention (ADR-009).** Trashing a build is a reversible
+   move (`deleted_at`; the default manager hides it; restore within
+   `TRASH_RETENTION_DAYS`). Builds the owner never saved to the shelf move
+   to the trash after `WORKSHOP_UNSAVED_RETENTION_DAYS`; trashed builds are
+   purged after `TRASH_RETENTION_DAYS` by the pack's daily retention task —
+   the same retention rule every trash-able kernel row follows. There is
+   **no early purge** in this phase: the gate-class `purge_trash` tool lives
+   in `tools` (kernel), which may not import the pack; a pack hook for it is
+   deferred (Phase 7b). Exports (STL, JSON) are downloads to the owner's
+   own browser, not external sends, so they need no approval card; each is
+   audited (`workshop.exported`).
+
+10. **Local only.** No new host, published port, sidecar, secret, Python
+    or npm dependency, and no model or binary download. The frontend uses
+    the `three` and `@react-three/fiber` versions it already pins (orbit
+    controls from `three/examples/jsm`).
+
+## Consequences
+- New: the `apps` package, the `workshop` app (models `WorkshopBuild`,
+  `WorkshopVersion`, `WorkshopCall`), three purposes and prompt templates,
+  the `workshop` `AIBudget` row, settings `WORKSHOP_*` (documented in
+  `.env.example`), the kernel registration point `ops.extensions` and the
+  `workshop_pack` preflight row, module-pack error codes in
+  `core/error_codes.py` (strings only), a second CI job (kernel only), the
+  `/workshop` page and its BFF routes.
+- The kernel gains no import edge to the pack; the pack's edges into the
+  kernel are `core`, `workspaces`, `accounts`, `audit`, `ai_core` and `ops`
+  (`ops.extensions` only).
+- Threat model (summary). Attacker-influenced input is limited to the text
+  the owner pastes into the prompt box and, on a change, the earlier model
+  output re-sent as the current spec. Such input can make the model produce
+  an invalid spec (refused, the call still costs money and is on the
+  receipt), a valid but unwanted scene (bounded, inert, revertable), or
+  labels with hostile text (rendered as text). It cannot execute anything,
+  start a call without the owner's click, exceed the caps, reach another
+  workspace, or make Friday contact any host other than the configured
+  model provider.
+- Residual risks: (1) money — a determined owner can still spend up to the
+  caps on invalid outputs; the receipt makes it visible. (2) A valid spec
+  can still be heavy (up to the triangle cap); the stage caps pixel ratio
+  and renders on demand. (3) Unioned, overlapping solids in the STL are
+  not a manifold boolean union; most slicers accept them, some warn.
+  (4) The owner's prompt goes to the configured provider (cloud unless the
+  owner picks "local only" for the build); no other personal data is sent.
+- Deferred (Phase 7b or later): picture/floor-plan in (vision), the
+  studio-photo finish through ADR-023's `image.generate`, the voice route,
+  webcam hand tracking, sends to 3D-printing services (an external send,
+  gate-class), spec import, a pack hook for `purge_trash`, company
+  workspaces, CSG booleans, joints/physics, GLB export.
