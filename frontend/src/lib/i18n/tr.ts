@@ -1264,6 +1264,7 @@ export const tr = {
       heading: "Sesli taslaklar",
       prefilled: "Sesli taslak — göndermeden önce kontrol et",
       notFound: "Taslak bulunamadı",
+      gone: "Sesli taslağın süresi doldu; metin kutuda, taslak olmadan gönderebilirsin.",
       open: "Aç",
       dismiss: "Kapat",
       dismissFailed: "Taslak kapatılamadı.",

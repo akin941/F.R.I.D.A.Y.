@@ -457,6 +457,32 @@ describe("WorkshopView voice drafts", () => {
     });
   });
 
+  it("drops a draft that stopped being live, keeps the text and resends without it", async () => {
+    routes["GET /api/workshop/builds"] = () => ({ builds: [], page: 1, has_next: false });
+    routes[`GET /api/workshop/drafts/${DRAFT}`] = () => draftRow("bana bir saat tasarla");
+    let calls = 0;
+    routes["POST /api/workshop/calls"] = () => {
+      calls += 1;
+      return calls === 1
+        ? json({ detail: "The voice draft is not live.", code: "invalid", reason: "draft" }, 400)
+        : json({ call: callRow() }, 202);
+    };
+    routes[`GET /api/workshop/calls/${CALL}`] = () => callRow({ status: "succeeded", result_version: 2 });
+    const user = userEvent.setup();
+    renderWithClient(<WorkshopView draftId={DRAFT} />);
+    const box = await screen.findByLabelText(tr.workshop.prompt.label);
+    await waitFor(() => expect(box).toHaveValue("bana bir saat tasarla"));
+    await user.click(screen.getByRole("button", { name: tr.workshop.prompt.send }));
+    expect(await screen.findByTestId("workshop-draft-gone")).toHaveTextContent(tr.workshop.drafts.gone);
+    expect(box).toHaveValue("bana bir saat tasarla");
+    await user.click(screen.getByRole("button", { name: tr.workshop.prompt.send }));
+    await waitFor(() => expect(posts("/api/workshop/calls")).toHaveLength(2));
+    const bodies = posts("/api/workshop/calls").map(([, init]) => JSON.parse(String((init as RequestInit).body)));
+    expect(bodies[0]).toMatchObject({ draft: DRAFT });
+    expect(bodies[1]).not.toHaveProperty("draft");
+    expect(bodies[1]).toMatchObject({ text: "bana bir saat tasarla", mode: "new" });
+  });
+
   it("lists live drafts; opening one fills the box, dismissing one posts dismiss only", async () => {
     routes["GET /api/workshop/drafts"] = () => ({
       drafts: [draftRow("atölyede bir kutu yap"), draftRow("bir vinç tasarla", DRAFT2)],

@@ -52,6 +52,15 @@ const copy = tr.workshop;
  * `draftId` (Phase 7b D12): `/workshop?draft=<uuid>`, a voice draft to put
  * in the prompt box -- fetched once, never sent (only "Gönder" sends).
  */
+/** `POST calls` refused the named voice draft (no longer live). */
+function isDraftRefusal(error: unknown): boolean {
+  return (
+    error instanceof ApiError &&
+    error.status === 400 &&
+    (error.body as Record<string, unknown>).reason === "draft"
+  );
+}
+
 export function WorkshopView({ draftId = null }: { draftId?: string | null } = {}) {
   const { activeWorkspace } = useWorkspace();
   if (!activeWorkspace) {
@@ -143,6 +152,10 @@ function Workshop({ workspaceId, draftId }: { workspaceId: string; draftId: stri
       ? { key: draft.data.id, text: draft.data.text, notice: copy.drafts.prefilled }
       : null;
   const draftMissing = openDraftId !== null && draft.isError;
+  // A draft that stopped being live between the prefill and "Gönder" (it
+  // expired or was dismissed elsewhere): the backend answers `invalid`
+  // with reason "draft". The text stays in the box; the next send omits it.
+  const [draftGone, setDraftGone] = useState(false);
 
   const build = useQuery({
     queryKey: queryKeys.workshopBuild(workspaceId, openBuildId ?? "-"),
@@ -281,16 +294,27 @@ function Workshop({ workspaceId, draftId }: { workspaceId: string; draftId: stri
 
   async function send({ text, mode }: { text: string; mode: WorkshopMode }) {
     const local = openBuild && mode !== "new" ? openBuild.provider_class === "local" : newLocal;
-    const started = await startCall(
-      {
-        text,
-        mode,
-        build: openBuild && !openBuild.deleted_at ? openBuild.id : null,
-        provider_class: local ? "local" : "any",
-        draft: prefill ? prefill.key : null,
-      },
-      workspaceId,
-    );
+    let started;
+    try {
+      started = await startCall(
+        {
+          text,
+          mode,
+          build: openBuild && !openBuild.deleted_at ? openBuild.id : null,
+          provider_class: local ? "local" : "any",
+          draft: prefill ? prefill.key : null,
+        },
+        workspaceId,
+      );
+    } catch (err) {
+      if (prefill && isDraftRefusal(err)) {
+        setOpenDraftId(null);
+        setDraftGone(true);
+        void queryClient.invalidateQueries({ queryKey: queryKeys.workshopDrafts(workspaceId) });
+      }
+      throw err;
+    }
+    setDraftGone(false);
     if (prefill) {
       // The draft is used now; the strip drops it.
       setOpenDraftId(null);
@@ -514,6 +538,11 @@ function Workshop({ workspaceId, draftId }: { workspaceId: string; draftId: stri
         <div className="flex min-w-0 flex-col gap-6">
           <Card>
             <CardContent className="flex flex-col gap-3">
+              {draftGone ? (
+                <p role="status" className="text-sm text-muted-foreground" data-testid="workshop-draft-gone">
+                  {copy.drafts.gone}
+                </p>
+              ) : null}
               {draftMissing ? (
                 <p role="status" className="text-sm text-muted-foreground" data-testid="workshop-draft-missing">
                   {copy.drafts.notFound}
