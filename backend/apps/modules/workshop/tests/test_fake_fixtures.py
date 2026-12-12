@@ -33,3 +33,11 @@ def test_the_fake_change_is_a_valid_patch_once_and_no_change_twice():
 
 def test_the_fake_classify_is_a_known_intent():
     assert builder._parse_intent(_text(builder.PURPOSE[WorkshopCall.Kind.CLASSIFY])) == "change"
+
+
+def test_the_fake_picture_build_is_a_valid_spec_that_tessellates():
+    """Phase 7b D9: `workshop.build_from_image` answers its own valid spec."""
+    spec = spec_module.parse_output(_text(builder.PURPOSE_BUILD_FROM_IMAGE))
+    clean = spec_module.validate_spec(spec)
+    assert clean["title"] == "Sahte görselden yapı"
+    assert len(write_stl(clean)) > 84

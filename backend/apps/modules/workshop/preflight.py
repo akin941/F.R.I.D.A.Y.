@@ -14,9 +14,23 @@ the gateway's selection would try (WARN when none of their one-attempt
 worst cases fits WORKSHOP_BUILD_CAP_USD); it adds the sweep to the beat
 row. Branch 2b adds the tessellator self-test `workshop_geometry` (the
 golden spec's triangle count and STL byte length).
+
+Phase 7b branch 3 (brief D15): `workshop_pack` also FAILs without the
+build-from-image prompt (it is in `seed.PROMPTS`), WARNs when the
+`workshop` budget row does not list `workshop.build_from_image`, and notes
+the vision availability per class (WARN when pictures were uploaded but no
+vision row exists for either class). New rows: `workshop_sanitizer` (a
+`sanitize_input` self-test on a built-in PNG with a `tEXt` chunk and a
+JPEG with an `APP1` segment: FAIL if anything of either survives) and
+`workshop_vision_usage` (the go/no-go count: zero `ModelUsage` rows with a
+`vision` block on a provider without `supports_vision`, zero
+`image.generate` rows with a `reference_image` block on a provider without
+`supports_image_reference` -- FAIL otherwise).
 """
 
 import math
+import struct
+import zlib
 from datetime import timedelta
 
 from django.conf import settings
@@ -28,7 +42,13 @@ from ops import preflight as ops_preflight
 from ops.preflight import FAIL, PASS, WARN, CheckResult
 
 CHECK_NAME = "workshop_pack"
-PURPOSES = ("workshop.classify", "workshop.change", "workshop.build")
+PURPOSES = (
+    "workshop.classify",
+    "workshop.change",
+    "workshop.build",
+    "workshop.build_from_image",
+)
+BUILD_FROM_IMAGE = "workshop.build_from_image"
 BEAT_TASKS = ("workshop.tasks.retention", "workshop.tasks.sweep_calls")
 
 # The validator self-test's fixtures: one gear pair on a plate (passes), the
@@ -132,12 +152,23 @@ def _gateway_state():
     if missing:
         return FAIL, ["prompt(s) missing or without an active version: " + ", ".join(missing)]
     status, notes = PASS, []
-    if not AIBudget.objects.filter(name=seed.BUDGET_NAME, is_active=True).exists():
+    budget = AIBudget.objects.filter(name=seed.BUDGET_NAME, is_active=True).first()
+    if budget is None:
         status = WARN
         notes.append(
             "the workshop budget row is missing or inactive: the gateway caps are gone; "
             "only the pack's own caps hold (manage.py workshop_seed re-creates it)"
         )
+    elif BUILD_FROM_IMAGE not in (budget.purposes or []):
+        status = WARN
+        notes.append(
+            f"the workshop budget row does not cover {BUILD_FROM_IMAGE}: picture builds "
+            "are bounded by the pack's own caps only"
+        )
+    vision_status, vision_note = _vision_state()
+    notes.append(vision_note)
+    if vision_status == WARN:
+        status = WARN
     for purpose in ("workshop.build", "workshop.change"):
         fits, skipped = candidate_estimates(purpose)
         if skipped:
@@ -149,6 +180,21 @@ def _gateway_state():
                 "set real prices or raise the cap"
             )
     return status, notes
+
+
+def _vision_state():
+    """Phase 7b D15: whether a picture build could run per class (detail);
+    WARN when the owner has uploaded pictures but no vision row exists for
+    either class. A selection probe only: no model call, no row."""
+    from apps.modules.workshop.models import WorkshopReference
+    from apps.modules.workshop.views import vision_availability
+
+    flags = vision_availability()
+    word = {True: "yes", False: "no"}
+    note = f"vision: local {word[bool(flags['local'])]}, any {word[bool(flags['any'])]}"
+    if not (flags["local"] or flags["any"]) and WorkshopReference.objects.exists():
+        return WARN, note + " (pictures were uploaded but no provider row can see them)"
+    return PASS, note
 
 
 def candidate_estimates(purpose):
@@ -265,6 +311,96 @@ def _geometry_row():
     )
 
 
+# --- Phase 7b branch 3: the sanitiser self-test and the vision counting row ------
+
+
+def _png_chunk(kind, body):
+    return (
+        struct.pack(">I", len(body))
+        + kind
+        + body
+        + struct.pack(">I", zlib.crc32(kind + body) & 0xFFFFFFFF)
+    )
+
+
+def _jpeg_segment(marker, body):
+    return bytes([0xFF, marker]) + struct.pack(">H", len(body) + 2) + body
+
+
+# A 32 x 32 grey PNG carrying a `tEXt` chunk, and a 32 x 32 baseline JPEG
+# skeleton carrying an EXIF `APP1` segment (structure only: no pixel is
+# ever decoded, by the sanitiser or here).
+SECRET = b"GPS 41.0082N 28.9784E"
+
+
+def selftest_png():
+    from ai_core import images
+
+    base = images.make_png(32, 32, (90, 90, 90))
+    return base[:-12] + _png_chunk(b"tEXt", b"Comment\x00" + SECRET) + base[-12:]
+
+
+def selftest_jpeg():
+    return (
+        b"\xff\xd8"
+        + _jpeg_segment(0xE0, b"JFIF\x00\x01\x01\x00\x00\x01\x00\x01\x00\x00")
+        + _jpeg_segment(0xE1, b"Exif\x00\x00MM\x00*\x00\x00\x00\x08" + SECRET)
+        + _jpeg_segment(0xDB, b"\x00" + bytes(range(1, 65)))
+        + _jpeg_segment(0xC0, b"\x08\x00\x20\x00\x20\x01\x01\x11\x00")
+        + _jpeg_segment(0xC4, b"\x00\x01" + b"\x00" * 15 + b"\x00")
+        + _jpeg_segment(0xDA, b"\x01\x01\x00\x00\x3f\x00")
+        + b"\x00\x12\x34\x56"
+        + b"\xff\xd9"
+    )
+
+
+def _sanitizer_row():
+    from ai_core import images
+
+    survivors = []
+    for name, raw, marker in (
+        ("png", selftest_png(), b"tEXt"),
+        ("jpeg", selftest_jpeg(), b"Exif"),
+    ):
+        try:
+            clean, _info = images.sanitize_input(raw)
+        except images.InvalidImage as exc:
+            return CheckResult("workshop_sanitizer", FAIL, f"{name} fixture refused ({exc.reason})")
+        if SECRET in clean or marker in clean:
+            survivors.append(name)
+    if survivors:
+        return CheckResult(
+            "workshop_sanitizer", FAIL, "metadata survived in: " + ", ".join(survivors)
+        )
+    return CheckResult("workshop_sanitizer", PASS, "PNG tEXt and JPEG APP1 removed")
+
+
+def _vision_usage_row():
+    from ai_core.models import ModelUsage
+
+    seen = ModelUsage.objects.filter(
+        context_report__has_key="vision",
+        provider__isnull=False,
+        provider__supports_vision=False,
+    ).count()
+    referenced = ModelUsage.objects.filter(
+        purpose="image.generate",
+        context_report__has_key="reference_image",
+        provider__isnull=False,
+        provider__supports_image_reference=False,
+    ).count()
+    if seen or referenced:
+        return CheckResult(
+            "workshop_vision_usage",
+            FAIL,
+            f"{seen} vision row(s) on a provider without supports_vision, "
+            f"{referenced} reference row(s) on a provider without supports_image_reference",
+        )
+    return CheckResult(
+        "workshop_vision_usage", PASS, "every picture went only to a row flagged for it"
+    )
+
+
 def _calls_row():
     from apps.modules.workshop.models import WorkshopCall
 
@@ -295,6 +431,8 @@ def check_workshop():
         _guarded("workshop_validator", _validator_row),
         _guarded("workshop_geometry", _geometry_row),
         _guarded("workshop_calls", _calls_row),
+        _guarded("workshop_sanitizer", _sanitizer_row),
+        _guarded("workshop_vision_usage", _vision_usage_row),
     ]
 
 

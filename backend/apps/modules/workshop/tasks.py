@@ -7,7 +7,7 @@ composition root's beat entries use (`config/celery.py`)."""
 from celery import shared_task
 from django.conf import settings
 
-from apps.modules.workshop import builder, drafts, services
+from apps.modules.workshop import builder, drafts, references, services
 
 # D6: a paid call is never redelivered (`acks_late=False`: a worker crash
 # loses the message and the sweep marks the call lost) and its soft time
@@ -45,7 +45,17 @@ def retention():
     """Beat (daily, 04:45 local): unsaved builds past
     WORKSHOP_UNSAVED_RETENTION_DAYS move to the trash (never deleted here);
     trashed builds past TRASH_RETENTION_DAYS are purged with their versions
-    and calls. No model call; ModelUsage rows are never deleted."""
+    and calls. No model call; ModelUsage rows are never deleted. Phase 7b
+    D8: pictures no call used move to the trash after
+    WORKSHOP_REFERENCE_UNATTACHED_HOURS; trashed pictures are purged after
+    TRASH_RETENTION_DAYS (a build's pictures go with the build)."""
     expired = services.expire_unsaved_builds()
     purged = services.purge_expired_trashed_builds()
-    return {"expired": expired, "purged": purged}
+    references_expired = references.expire_unattached()
+    references_purged = references.purge_expired()
+    return {
+        "expired": expired,
+        "purged": purged,
+        "references_expired": references_expired,
+        "references_purged": references_purged,
+    }

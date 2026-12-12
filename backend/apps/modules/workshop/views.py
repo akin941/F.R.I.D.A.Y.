@@ -203,8 +203,35 @@ class StatusView(APIView):
                     if call is not None
                     else None
                 ),
+                # Phase 7b D9: can a picture build run for each class? (A
+                # selection probe: no model call, no row.)
+                "vision": vision_availability(),
+                "references": _references_limits(workspace),
             }
         )
+
+
+def vision_availability():
+    """`{local, any}`: whether the gateway would find a `supports_vision`
+    row for `workshop.build_from_image` with the class's flags."""
+    from ai_core.gateway import InferenceGateway
+    from apps.modules.workshop.builder import PURPOSE_BUILD_FROM_IMAGE
+
+    gateway = InferenceGateway()
+    return {
+        "local": gateway.has_eligible_provider(
+            purpose=PURPOSE_BUILD_FROM_IMAGE, personal_data=True, local_only=True, vision=True
+        ),
+        "any": gateway.has_eligible_provider(
+            purpose=PURPOSE_BUILD_FROM_IMAGE, personal_data=False, local_only=False, vision=True
+        ),
+    }
+
+
+def _references_limits(workspace):
+    from apps.modules.workshop import references
+
+    return references.limits(workspace)
 
 
 class BuildListView(APIView):

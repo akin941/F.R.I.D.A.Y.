@@ -261,6 +261,10 @@ def test_the_backend_env_passes_the_workshop_switch_and_caps():
         ("WORKSHOP_DRAFT_TTL_HOURS", "24"),
         ("WORKSHOP_MAX_LIVE_DRAFTS", "20"),
         ("ASSISTANT_PACK_ROUTE_SLOW_MS", "200"),
+        # Phase 7b branch 3 (ADR-027 decision 5): the picture caps.
+        ("WORKSHOP_REFERENCES_PER_DAY", "30"),
+        ("WORKSHOP_REFERENCE_STORAGE_MAX_MB", "200"),
+        ("WORKSHOP_REFERENCE_UNATTACHED_HOURS", "24"),
     ):
         assert f'{name}: "${{{name}:-{default}}}"' in text, name
 

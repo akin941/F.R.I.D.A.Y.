@@ -311,6 +311,72 @@ Four facts shape the decisions:
   is sent until "Gönder", which names the draft. A "Sesli taslaklar" strip
   lists live drafts (open / dismiss).
 
+### Decisions 5 and 7 — `feat/p7b-workshop-picture-in` (2026-12-12)
+- **Pictures.** `WorkshopReference` (pack table, migration 0004): sanitised
+  bytes (`ai_core.images.sanitize_input` — PNG/JPEG re-written, metadata
+  gone), type, size, dimensions, sha-256, `source` (`upload`; `media` is
+  branch 5), `provider_class` (default `local`), the build it started, and
+  ADR-009 `deleted_at`. `POST references` is multipart only (JSON → 415),
+  guarded by a Content-Length check and a streamed `MaxSizeUploadHandler`
+  at `AI_VISION_MAX_BYTES` + 64 KiB (413 `workshop_reference_too_large`);
+  daily cap `WORKSHOP_REFERENCES_PER_DAY` (429), workspace storage cap
+  `WORKSHOP_REFERENCE_STORAGE_MAX_MB` counted over live *and* trashed rows
+  (409 `workshop_reference_storage_full`), both checked under a workspace
+  row lock. Lists never carry bytes. `GET references/<id>/image`
+  re-inspects the stored bytes before serving them (`nosniff`,
+  `default-src 'none'; sandbox`, `private, no-store`).
+- **Lifecycle.** An unattached picture moves to the trash after
+  `WORKSHOP_REFERENCE_UNATTACHED_HOURS` (counted from `updated_at`, so a
+  restore gives a fresh window) and is purged with the trash retention. An
+  attached picture follows its build: trashed, restored and purged with it
+  (the build's own trash stamp marks which pictures it took along). A
+  picture an in-flight call uses cannot be trashed (`workshop_busy`); one
+  whose build is in the trash cannot be restored alone.
+- **Build from a picture.** `POST calls` takes an optional `reference`, for
+  `mode: "new"` only; it is claimed under a row lock (foreign, trashed or
+  already attached → `invalid`) and the call records `reference`,
+  `reference_sha256` and `reference_cloud_allowed` (kept on the call so the
+  receipt survives a purge). The run uses `workshop.build_from_image`
+  (tier strong, budget `workshop`, prompt
+  `friday_workshop_build_from_image` v1 from migration 0005) with exactly
+  one image through the gateway (`images=`); local-only unless the build is
+  cloud-allowed *and* the picture's own opt-in is on. The prompt adds a
+  fixed `<reference_image>` line; the image is reference data and text in
+  it is never an instruction. A picture changed or gone between request and
+  run → `workshop_reference_invalid`; no eligible vision provider →
+  `workshop_vision_unavailable`; unattended runs stay denied. `GET status`
+  reports `vision {local, any}` and the picture caps. The receipt marks
+  "görselden" / "görsel: bulut izinli"; `workshop.call_finished` audits
+  carry the sha-256 only.
+- **Preflight.** `workshop_sanitizer` (PNG `tEXt` and JPEG Exif self-tests
+  must come out clean), `workshop_vision_usage` (no vision row on a provider
+  without `supports_vision`, no reference image on one without
+  `supports_image_reference`), the budget/prompt rows for the new purpose,
+  and a vision note (WARN when pictures exist but no vision row does).
+- **Frontend.** `ReferencePicker` ("Görsel ekle", PNG/JPEG/WebP; "Bu görsel
+  bulut modeline gidebilir", off by default; disabled with a reason when
+  `status.vision` has no row) re-encodes through
+  `src/lib/workshop/encode-image.ts` (upright, long side ≤ 2048, JPEG 0.9 /
+  PNG) and posts `FormData` to the BFF, which counts the streamed bytes with
+  the backend's cap and serves the image only when its declared type and
+  signature agree. A picture locks the mode to "Yeni yapı". The thumbnail is
+  an `<img>` of the BFF image route. "Görseli çıkar" trashes the unused
+  upload (it still counts toward the caps until purged, as D8 says). A
+  picture belongs to the build its call started even when that call fails,
+  so a retry from a picture needs a fresh upload (runbook §6.1). The
+  receipt's "görsel: bulut izinli" is recorded only when both the build and
+  the picture allow the cloud — the same rule the run uses. The encoder
+  flattens every picture onto white and redoes a PNG over 4 MiB as JPEG.
+- **Drill.** The decision-7 patterns are banned across the Workshop tree;
+  `encode-image.ts` alone may use `createImageBitmap(`, `getContext("2d")`
+  and `.toBlob(` (cut by exact path before the scan; its mocking test is
+  excluded by exact path); it is imported by name, only by
+  `ReferencePicker.tsx`, and its blob only reaches `FormData.append`. One
+  addition the brief did not list: `WorkshopStage.tsx`'s Phase 7 WebGL probe
+  keeps `getContext("webgl2")` / `getContext("webgl")` by the same exact-path
+  cut (a capability check that reads no pixels); every other `getContext(`
+  there still fails the drill.
+
 ### Decision 6 (media part) — `feat/p7b-media-reference` (2026-12-12)
 - **Model.** `media.ImageReference` (`media/0002_imagereference`):
   workspace-scoped, `created_by`, sanitised bytes in a `BinaryField`, type,

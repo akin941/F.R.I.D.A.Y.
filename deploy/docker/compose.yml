@@ -134,6 +134,12 @@ services:
       WORKSHOP_DRAFT_TTL_HOURS: "${WORKSHOP_DRAFT_TTL_HOURS:-24}"
       WORKSHOP_MAX_LIVE_DRAFTS: "${WORKSHOP_MAX_LIVE_DRAFTS:-20}"
       ASSISTANT_PACK_ROUTE_SLOW_MS: "${ASSISTANT_PACK_ROUTE_SLOW_MS:-200}"
+      # Phase 7b branch 3 (ADR-027 decision 5): Workshop pictures -- uploads
+      # per day, their storage cap (trash included) and the hours before a
+      # picture no call used moves to the trash.
+      WORKSHOP_REFERENCES_PER_DAY: "${WORKSHOP_REFERENCES_PER_DAY:-30}"
+      WORKSHOP_REFERENCE_STORAGE_MAX_MB: "${WORKSHOP_REFERENCE_STORAGE_MAX_MB:-200}"
+      WORKSHOP_REFERENCE_UNATTACHED_HOURS: "${WORKSHOP_REFERENCE_UNATTACHED_HOURS:-24}"
       # Obsidian vault export (MVP 5 §3): the STRING value is shared by both
       # containers (web validates it, tier 1, with zero filesystem access at
       # request time) but only `worker` actually has anything bind-mounted

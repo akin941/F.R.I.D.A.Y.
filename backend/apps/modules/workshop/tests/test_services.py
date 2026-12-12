@@ -249,7 +249,12 @@ def test_retention_moves_unsaved_builds_to_the_trash(owner, workspace, settings)
     WorkshopCall.objects.create(
         workspace=workspace, build=active, kind="change", status="failed", requested_by=owner
     )
-    assert retention() == {"expired": 2, "purged": 0}
+    assert retention() == {
+        "expired": 2,
+        "purged": 0,
+        "references_expired": 0,
+        "references_purged": 0,
+    }
     live = set(WorkshopBuild.objects.values_list("pk", flat=True))
     assert live == {shelved.pk, young.pk, busy.pk, active.pk}
     trashed = AuditLog.objects.filter(action="workshop.trashed")
@@ -257,7 +262,12 @@ def test_retention_moves_unsaved_builds_to_the_trash(owner, workspace, settings)
     # A restored expired build goes to the shelf so the sweep leaves it.
     services.restore_build(build=old, actor=owner, channel=CHANNEL_WEB)
     assert WorkshopBuild.objects.get(pk=old.pk).on_shelf
-    assert retention() == {"expired": 0, "purged": 0}
+    assert retention() == {
+        "expired": 0,
+        "purged": 0,
+        "references_expired": 0,
+        "references_purged": 0,
+    }
 
 
 def test_the_trash_is_purged_after_its_window_and_usage_rows_stay(owner, workspace):
@@ -272,7 +282,12 @@ def test_the_trash_is_purged_after_its_window_and_usage_rows_stay(owner, workspa
     )
     fresh = new_build(owner, workspace)
     services.trash_build(build=fresh, actor=owner, channel=CHANNEL_WEB)
-    assert retention() == {"expired": 0, "purged": 1}
+    assert retention() == {
+        "expired": 0,
+        "purged": 1,
+        "references_expired": 0,
+        "references_purged": 0,
+    }
     assert list(WorkshopBuild.all_objects.values_list("pk", flat=True)) == [fresh.pk]
     assert not WorkshopVersion.objects.filter(build_id=stale.pk).exists()
     assert not WorkshopCall.objects.filter(pk=call.pk).exists()

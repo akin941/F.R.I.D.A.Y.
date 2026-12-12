@@ -500,6 +500,7 @@ def test_the_prompts_carry_their_output_caps():
         "friday_workshop_classify": ("workshop.classify", 64),
         "friday_workshop_change": ("workshop.change", 8000),
         "friday_workshop_build": ("workshop.build", 24000),
+        "friday_workshop_build_from_image": ("workshop.build_from_image", 24000),
     }
     for name, (purpose, cap) in expected.items():
         template = PromptTemplate.objects.get(name=name)
@@ -520,8 +521,12 @@ def test_the_migration_table_equals_the_seed_table():
     import importlib
 
     migration = importlib.import_module("apps.modules.workshop.migrations.0002_prompts_and_budget")
-    assert migration.PROMPTS == seed.PROMPTS
-    assert migration.PURPOSES == list(seed.PURPOSES)
+    # Phase 7b D9: 0005 adds the fourth prompt and appends its purpose.
+    picture = importlib.import_module("apps.modules.workshop.migrations.0005_build_from_image")
+    assert {**migration.PROMPTS, **picture.PROMPTS} == seed.PROMPTS
+    assert [*migration.PURPOSES, picture.PURPOSE] == list(seed.PURPOSES)
+    for name in picture.PROMPTS:
+        assert seed.CHANGELOGS[name] == "Initial version (Phase 7b branch 3)."
 
 
 def test_the_prompt_examples_are_valid_specs():

@@ -737,6 +737,9 @@ AI_PURPOSE_TIERS = {
     "workshop.classify": "cheap",
     "workshop.change": "mid",
     "workshop.build": "strong",
+    # Phase 7b D9 (ADR-027 decision 5): a new build from one attached
+    # picture (a vision call: only `supports_vision` rows are selected).
+    "workshop.build_from_image": "strong",
 }
 # The brief's `UNTIERED_PURPOSES` (D11): purposes that deliberately have no
 # tier. Embeddings are pinned by their stored vector dimension (a tier swap
@@ -1044,6 +1047,26 @@ for _name, _value, _low, _high in (
     ("ASSISTANT_PACK_ROUTE_SLOW_MS", ASSISTANT_PACK_ROUTE_SLOW_MS, 10, 5000),
     ("WORKSHOP_DRAFT_TTL_HOURS", WORKSHOP_DRAFT_TTL_HOURS, 1, 168),
     ("WORKSHOP_MAX_LIVE_DRAFTS", WORKSHOP_MAX_LIVE_DRAFTS, 1, 100),
+):
+    if not _low <= _value <= _high:
+        raise ImproperlyConfigured(f"{_name} must be between {_low} and {_high}.")
+del _name, _value, _low, _high
+
+# --- Phase 7b branch 3: Workshop picture-in (ADR-027 decision 5) ---
+# A picture the owner attaches on /workshop (sanitised, stored in Postgres):
+# at most WORKSHOP_REFERENCES_PER_DAY uploads per workspace per local day;
+# the workspace's live + trashed pictures together stay within
+# WORKSHOP_REFERENCE_STORAGE_MAX_MB (Friday never deletes to make room); a
+# picture no call used moves to the trash after
+# WORKSHOP_REFERENCE_UNATTACHED_HOURS (purged TRASH_RETENTION_DAYS later).
+# Read whether or not the pack is installed; no secret, no URL.
+WORKSHOP_REFERENCES_PER_DAY = env.int("WORKSHOP_REFERENCES_PER_DAY", default=30)
+WORKSHOP_REFERENCE_STORAGE_MAX_MB = env.int("WORKSHOP_REFERENCE_STORAGE_MAX_MB", default=200)
+WORKSHOP_REFERENCE_UNATTACHED_HOURS = env.int("WORKSHOP_REFERENCE_UNATTACHED_HOURS", default=24)
+for _name, _value, _low, _high in (
+    ("WORKSHOP_REFERENCES_PER_DAY", WORKSHOP_REFERENCES_PER_DAY, 1, 200),
+    ("WORKSHOP_REFERENCE_STORAGE_MAX_MB", WORKSHOP_REFERENCE_STORAGE_MAX_MB, 10, 2000),
+    ("WORKSHOP_REFERENCE_UNATTACHED_HOURS", WORKSHOP_REFERENCE_UNATTACHED_HOURS, 1, 720),
 ):
     if not _low <= _value <= _high:
         raise ImproperlyConfigured(f"{_name} must be between {_low} and {_high}.")

@@ -90,3 +90,34 @@ urlpatterns += [
         name="workshop-draft-dismiss",
     ),
 ]
+
+# Phase 7b branch 3: the pictures (views_references.py).
+from apps.modules.workshop.views_references import (  # noqa: E402
+    ReferenceImageView,
+    ReferenceListView,
+    ReferenceRestoreView,
+    ReferenceTrashListView,
+    ReferenceTrashView,
+)
+
+urlpatterns += [
+    path("references", ReferenceListView.as_view(), name="workshop-reference-list"),
+    path(
+        "references/trash", ReferenceTrashListView.as_view(), name="workshop-reference-trash-list"
+    ),
+    path(
+        "references/<uuid:reference_id>/image",
+        ReferenceImageView.as_view(),
+        name="workshop-reference-image",
+    ),
+    path(
+        "references/<uuid:reference_id>/trash",
+        ReferenceTrashView.as_view(),
+        name="workshop-reference-trash",
+    ),
+    path(
+        "references/<uuid:reference_id>/restore",
+        ReferenceRestoreView.as_view(),
+        name="workshop-reference-restore",
+    ),
+]

@@ -14,6 +14,7 @@ import { VIEW_SCROLL_ROOT } from "@/components/shell/view-scroll";
 import { DraftStrip } from "@/components/workshop/DraftStrip";
 import { PartList } from "@/components/workshop/PartList";
 import { PromptBox } from "@/components/workshop/PromptBox";
+import { ReferencePicker } from "@/components/workshop/ReferencePicker";
 import { ReceiptPanel } from "@/components/workshop/ReceiptPanel";
 import { RenameForm, Shelf, useBuildListsRefresh } from "@/components/workshop/Shelf";
 import { VersionTimeline } from "@/components/workshop/VersionTimeline";
@@ -44,7 +45,13 @@ import {
   updateBuild,
 } from "@/lib/workshop/api";
 import { DEFAULT_MAX_TRIANGLES, MeshRefused, decodeMesh, type DecodedMesh } from "@/lib/workshop/mesh";
-import type { WorkshopBuild, WorkshopCall, WorkshopMode, WorkshopSpec } from "@/lib/workshop/types";
+import type {
+  WorkshopBuild,
+  WorkshopCall,
+  WorkshopMode,
+  WorkshopReference,
+  WorkshopSpec,
+} from "@/lib/workshop/types";
 
 const copy = tr.workshop;
 
@@ -107,6 +114,8 @@ function Workshop({ workspaceId, draftId }: { workspaceId: string; draftId: stri
   const [callError, setCallError] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
   const [newLocal, setNewLocal] = useState(false);
+  // Phase 7b D9: the picture attached to the next (new) build, if any.
+  const [picture, setPicture] = useState<WorkshopReference | null>(null);
   const [localBusy, setLocalBusy] = useState(false);
   const [renaming, setRenaming] = useState(false);
   // Phase 7b D12: the voice draft in the prompt box (from `?draft=` or the
@@ -303,6 +312,7 @@ function Workshop({ workspaceId, draftId }: { workspaceId: string; draftId: stri
           build: openBuild && !openBuild.deleted_at ? openBuild.id : null,
           provider_class: local ? "local" : "any",
           draft: prefill ? prefill.key : null,
+          reference: picture ? picture.id : null,
         },
         workspaceId,
       );
@@ -315,6 +325,8 @@ function Workshop({ workspaceId, draftId }: { workspaceId: string; draftId: stri
       throw err;
     }
     setDraftGone(false);
+    // The picture now belongs to the build the call started.
+    setPicture(null);
     if (prefill) {
       // The draft is used now; the strip drops it.
       setOpenDraftId(null);
@@ -557,6 +569,16 @@ function Workshop({ workspaceId, draftId }: { workspaceId: string; draftId: stri
                 onLocalChange={(value) => void setLocal(value)}
                 onSend={send}
                 prefill={prefill}
+                lockNew={picture !== null}
+                picture={
+                  <ReferencePicker
+                    workspaceId={workspaceId}
+                    value={picture}
+                    onChange={setPicture}
+                    disabled={inFlight}
+                    vision={status.data.vision}
+                  />
+                }
               />
               <DraftStrip
                 workspaceId={workspaceId}

@@ -34,7 +34,12 @@ from core.owner_web import OwnerWebRequired, require_owner_web
 from core.unattended import deny_if_unattended
 from workspaces.models import Workspace
 
-PURPOSES = ("workshop.classify", "workshop.change", "workshop.build")
+PURPOSES = (
+    "workshop.classify",
+    "workshop.change",
+    "workshop.build",
+    "workshop.build_from_image",
+)
 
 
 # --- errors (brief D8: branch 1 codes) --------------------------------------
@@ -135,6 +140,14 @@ def personal_only_error():
     return WorkshopPermissionDenied(
         "Workshop builds live in the personal workspace only.", reason="personal_only"
     )
+
+
+def _references():
+    """`apps.modules.workshop.references` (Phase 7b D8), imported late: it
+    builds on this module's errors and owner check."""
+    from apps.modules.workshop import references
+
+    return references
 
 
 def in_flight_calls(workspace):
@@ -349,6 +362,7 @@ def trash_build(*, build, actor, channel):
     row.deleted_at = timezone.now()
     row.save(update_fields=["deleted_at", "updated_at"])
     _audit(row, "workshop.trashed", actor, retention_days=settings.TRASH_RETENTION_DAYS)
+    _references().trash_with_build(row, deleted_at=row.deleted_at, actor=actor)
     return row
 
 
@@ -358,6 +372,7 @@ def restore_build(*, build, actor, channel):
     shelf so the next retention sweep does not move it straight back."""
     require_owner(actor=actor, workspace=build.workspace, channel=channel)
     row = _locked(build, trashed=True)
+    trashed_at = row.deleted_at
     row.deleted_at = None
     fields = ["deleted_at", "updated_at"]
     if not row.on_shelf and _last_activity(row) <= _unsaved_cutoff():
@@ -365,6 +380,7 @@ def restore_build(*, build, actor, channel):
         fields.append("on_shelf")
     row.save(update_fields=fields)
     _audit(row, "workshop.restored", actor, on_shelf=row.on_shelf)
+    _references().restore_with_build(row, deleted_at=trashed_at, actor=actor)
     return row
 
 
@@ -419,6 +435,7 @@ def expire_unsaved_builds(now=None):
                 reason="retention",
                 retention_days=settings.WORKSHOP_UNSAVED_RETENTION_DAYS,
             )
+            _references().trash_with_build(row, deleted_at=now, actor=None)
             moved += 1
     return moved
 
@@ -434,6 +451,8 @@ def _purge(build):
         versions=build.versions.count(),
         calls=build.calls.count(),
     )
+    # Phase 7b D8: the build's pictures go with it (calls keep the sha256).
+    _references().purge_with_build(build)
     # `current_version` is PROTECT: unhook it before the cascade.
     WorkshopBuild.all_objects.filter(pk=build.pk).update(current_version=None)
     build.delete()
