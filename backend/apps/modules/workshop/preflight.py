@@ -7,9 +7,13 @@ caps within their hard ceilings), `workshop_beat` (the retention task on
 the worker beat), `workshop_validator` (the self-test: the golden spec
 passes, a `NaN` fixture and a cycle fixture fail) and `workshop_calls` (no
 call `running` longer than WORKSHOP_CALL_TIMEOUT_S, else WARN). Branch 2a
-adds the prompt, budget, sweep and candidate rows; branch 2b the
-tessellator self-test `workshop_geometry` (the golden spec's triangle count
-and STL byte length).
+folds its items into `workshop_pack` (the brief's D13 lists them under that
+check): the three prompt templates with active versions (else FAIL), the
+`workshop` budget row active (else WARN), and per purpose the candidates
+the gateway's selection would try (WARN when none of their one-attempt
+worst cases fits WORKSHOP_BUILD_CAP_USD); it adds the sweep to the beat
+row. Branch 2b adds the tessellator self-test `workshop_geometry` (the
+golden spec's triangle count and STL byte length).
 """
 
 import math
@@ -25,7 +29,7 @@ from ops.preflight import FAIL, PASS, WARN, CheckResult
 
 CHECK_NAME = "workshop_pack"
 PURPOSES = ("workshop.classify", "workshop.change", "workshop.build")
-BEAT_TASKS = ("workshop.tasks.retention",)
+BEAT_TASKS = ("workshop.tasks.retention", "workshop.tasks.sweep_calls")
 
 # The validator self-test's fixtures: one gear pair on a plate (passes), the
 # same spec with a NaN and with a parent cycle (both must fail).
@@ -88,12 +92,108 @@ def _pack_row():
         value = getattr(settings, name)
         if not (math.isfinite(value) and low <= value <= high):
             return CheckResult(CHECK_NAME, FAIL, f"{name} outside {low}..{high}")
-    return CheckResult(
-        CHECK_NAME,
-        PASS,
+    status, notes = _gateway_state()
+    if status == FAIL:
+        return CheckResult(CHECK_NAME, FAIL, "; ".join(notes))
+    detail = (
         f"installed; caps: build {settings.WORKSHOP_BUILD_CAP_USD} USD, "
-        f"day {settings.WORKSHOP_DAILY_CAP_USD} USD, {settings.WORKSHOP_CALLS_PER_DAY} calls/day",
+        f"day {settings.WORKSHOP_DAILY_CAP_USD} USD, {settings.WORKSHOP_CALLS_PER_DAY} calls/day"
     )
+    return CheckResult(CHECK_NAME, status, "; ".join([detail, *notes]))
+
+
+# --- branch 2a: prompts, the budget row, the gateway's candidates ------------------
+
+
+def _gateway_state():
+    """`(status, notes)`: FAIL for a missing prompt, WARN for a missing or
+    inactive budget row or a purpose none of whose candidates fits the
+    build cap; candidates that would be skipped are listed as detail only."""
+    from ai_core.models import AIBudget, PromptTemplate
+    from apps.modules.workshop import seed
+
+    missing = [
+        name
+        for name in seed.PROMPTS
+        if not PromptTemplate.objects.filter(name=name, active_version__isnull=False).exists()
+    ]
+    if missing:
+        return FAIL, ["prompt(s) missing or without an active version: " + ", ".join(missing)]
+    status, notes = PASS, []
+    if not AIBudget.objects.filter(name=seed.BUDGET_NAME, is_active=True).exists():
+        status = WARN
+        notes.append(
+            "the workshop budget row is missing or inactive: the gateway caps are gone; "
+            "only the pack's own caps hold (manage.py workshop_seed re-creates it)"
+        )
+    for purpose in ("workshop.build", "workshop.change"):
+        fits, skipped = candidate_estimates(purpose)
+        if skipped:
+            notes.append(f"{purpose} would skip: " + ", ".join(skipped))
+        if fits is False:
+            status = WARN
+            notes.append(
+                f"{purpose}: every call would be refused workshop_call_over_cap; "
+                "set real prices or raise the cap"
+            )
+    return status, notes
+
+
+def candidate_estimates(purpose):
+    """For `purpose`, the candidates the gateway's selection would try (the
+    read-only selection `media.services` uses, cooldowns off) and each one's
+    worst-case reservation of one attempt (D5). Returns `(fits, skipped)`:
+    `fits` is True when one of them is <= WORKSHOP_BUILD_CAP_USD, False when
+    none is, None when there is no candidate (the kernel's provider rows say
+    so); `skipped` names the candidates that would not fit."""
+    from decimal import Decimal
+
+    from ai_core import budgets, metering
+    from ai_core.gateway import InferenceGateway
+    from ai_core.models import ModelProvider, PromptTemplate
+    from apps.modules.workshop import seed
+
+    template = (
+        PromptTemplate.objects.select_related("active_version")
+        .filter(name=seed.PROMPT_FOR_PURPOSE[purpose])
+        .first()
+    )
+    version = template.active_version if template else None
+    params = dict(version.model_params) if version else {}
+    texts = [version.content if version else "", "x" * int(settings.WORKSHOP_MAX_PROMPT_CHARS)]
+    if purpose == "workshop.change":
+        texts.append("x" * int(settings.WORKSHOP_MAX_SPEC_BYTES))
+    input_tokens = metering.estimate_tokens(texts) + 64
+    capability = ModelProvider.Capability.CHAT
+    skip = None
+    if budgets.budgets_for(purpose):
+
+        def skip(provider):
+            return metering.unbudgetable_reason(provider, capability=capability, params=params)
+
+    rows = InferenceGateway()._select_providers(
+        capability=capability,
+        purpose=purpose,
+        personal_data=False,
+        local_only=False,
+        skip_reason=skip,
+        apply_cooldown=False,
+    )
+    if not rows:
+        return None, []
+    cap = Decimal(str(settings.WORKSHOP_BUILD_CAP_USD))
+    fits, skipped = False, []
+    for row in rows:
+        estimate = Decimal("0")
+        if metering.is_metered(row):
+            estimate = metering.token_estimate(
+                row, capability=capability, input_tokens=input_tokens, params=params
+            )
+        if estimate <= cap:
+            fits = True
+        else:
+            skipped.append(f"{row.name} ({estimate} USD)")
+    return fits, skipped
 
 
 def _beat_row():

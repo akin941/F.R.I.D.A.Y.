@@ -14,6 +14,7 @@ from apps.modules.workshop.views import (
     VersionListView,
     VersionRevertView,
 )
+from apps.modules.workshop.views_calls import CallDetailView, CallListView, ReceiptView
 
 urlpatterns = [
     path("status", StatusView.as_view(), name="workshop-status"),
@@ -38,6 +39,13 @@ urlpatterns = [
         "builds/<uuid:build_id>/versions/<int:number>/revert",
         VersionRevertView.as_view(),
         name="workshop-version-revert",
+    ),
+    path("calls", CallListView.as_view(), name="workshop-call-list"),
+    path("calls/<uuid:call_id>", CallDetailView.as_view(), name="workshop-call-detail"),
+    path(
+        "builds/<uuid:build_id>/receipt",
+        ReceiptView.as_view(),
+        name="workshop-build-receipt",
     ),
 ]
 

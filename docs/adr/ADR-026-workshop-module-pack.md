@@ -384,3 +384,46 @@ module-pack contracts … land together with the first module pack".
   the re-read row (a test stores a `-0.0` spec, re-reads it and compares
   the hash and the JSON export).
 
+### Branch 2a `feat/p7-workshop-builder` (decisions 3 runtime drill, 5, 6)
+- **Decision 5.** `builder.py` makes every call through
+  `InferenceGateway.complete` with `workshop.classify|build|change`, the
+  active `PromptVersion`, the build's workspace, the owner as actor,
+  `context_report["workshop"]` (`build`, `call`, `op`; `build` is null for
+  a classify call, which may lead to a new build) and
+  `budget_session="workshop:<build id>"`; `provider_class=local` sets
+  `personal_data` and `local_only`. The worker restores the originating web
+  request id (`core.context.request_id_var`). The pack's own fence
+  neutralises both block tags in both blocks and the prompt copy of the
+  spec escapes `<`, `>`, `&`. Prompts are `prompts/<name>.md`, seeded with
+  `max_tokens` 64 / 8000 / 24000 by `0002_prompts_and_budget`, which also
+  creates the `workshop` budget (`get_or_create` from settings) and adds
+  `WorkshopCall.routed_by` (the classify call a follow-up build/change call
+  came from, so the client can follow an `auto` request).
+  `manage.py workshop_seed` re-creates deleted rows and never edits one.
+  The receipt (`GET builds/<id>/receipt`) is every `ModelUsage` row of the
+  build's workspace whose `call_id` is one of the build's calls or whose
+  `context_report["workshop"]` names the build or one of its calls (lost
+  calls included), grouped per call and per provider; it also reports the
+  effective daily cap (the lower of `WORKSHOP_DAILY_CAP_USD` and the budget's
+  daily window).
+- **Decision 6.** `POST calls` checks, before any model call: no
+  unattended context (`workshop_unattended_denied`, the denial recorded
+  through the run's recorder), the owner over the web in the personal
+  workspace, the instruction, one call in flight (pre-check plus the
+  partial unique constraint's `IntegrityError`, both `workshop_busy`), the
+  build's receipt and version count, the day's spend, call count and the
+  `workshop` budget's daily window. The task repeats them after its
+  `pending -> running` compare-and-set; `BudgetExceeded` maps session ->
+  `workshop_call_over_cap`, daily -> `workshop_daily_cap`, anything else ->
+  `workshop_budget_exceeded`. `run_call` is `acks_late=False`,
+  `soft_time_limit` = timeout - 60 s, `time_limit` = timeout - 30 s; the
+  outcome lands only through a compare-and-set from `running`. The minute
+  sweep (`workshop.tasks.sweep_calls`) fails a lost running call, and a
+  pending call older than the timeout (its re-publish lost as well),
+  `workshop_call_lost`; a pending call older than 60 s is re-published once
+  (a re-publish moves the row's `updated_at` off its `created_at`). A
+  no-op patch and the version cap end the call `refused`, a moved base
+  `failed`. Preflight folds the prompt (FAIL), budget (WARN) and gateway
+  candidate (WARN when none fits the build cap) items into the
+  `workshop_pack` row and adds the sweep to `workshop_beat`.
+- **Decision 3 (runtime half, builder).** `tests/test_drill_builder.py`.

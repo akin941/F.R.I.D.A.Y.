@@ -21,6 +21,7 @@ import uuid
 from datetime import timedelta
 
 from django.conf import settings
+from django.db.models import Count, Exists, OuterRef
 from rest_framework import serializers, status
 from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
@@ -84,7 +85,12 @@ def _builds(request, *, trashed=False):
     )
     if trashed:
         queryset = queryset.filter(deleted_at__isnull=False)
-    return queryset.select_related("workspace", "current_version")
+    # One query per page, not three per build: the version count and the
+    # in-flight flag are annotated (branch 1 review follow-up).
+    in_flight = WorkshopCall.objects.filter(build=OuterRef("pk"), status__in=WorkshopCall.IN_FLIGHT)
+    return queryset.select_related("workspace", "current_version").annotate(
+        version_total=Count("versions", distinct=True), call_in_flight=Exists(in_flight)
+    )
 
 
 def _build(request, build_id, *, trashed=False):
@@ -114,7 +120,12 @@ def _purge_at(build):
 
 def build_payload(build, *, in_flight=None):
     if in_flight is None:
+        in_flight = getattr(build, "call_in_flight", None)
+    if in_flight is None:
         in_flight = build.calls.filter(status__in=WorkshopCall.IN_FLIGHT).exists()
+    version_count = getattr(build, "version_total", None)
+    if version_count is None:
+        version_count = build.versions.count()
     return {
         "id": str(build.pk),
         # Data, shown as plain text by the client; never a prompt.
@@ -123,7 +134,7 @@ def build_payload(build, *, in_flight=None):
         "provider_class": build.provider_class,
         "unfinished": build.current_version_id is None,
         "current_version": version_summary(build.current_version),
-        "version_count": build.versions.count(),
+        "version_count": version_count,
         "call_in_flight": in_flight,
         "created_at": build.created_at.isoformat(),
         "updated_at": build.updated_at.isoformat(),
