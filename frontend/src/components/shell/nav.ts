@@ -3,6 +3,7 @@ import {
   Building2,
   Cable,
   CalendarCheck,
+  Cog,
   Gauge,
   Brain,
   Image as ImageIcon,
@@ -33,7 +34,14 @@ export interface NavItem {
   label: string;
   icon: LucideIcon;
   badge?: NavBadge;
+  /**
+   * An optional module pack's item (ADR-002/026): rendered only when the
+   * pack answers its status probe (Phase 7 D12: a 404 means it is off).
+   */
+  requires?: NavRequirement;
 }
+
+export type NavRequirement = "workshop";
 
 export interface NavGroup {
   id: keyof typeof tr.nav.groups;
@@ -59,6 +67,8 @@ export const NAV_GROUPS: NavGroup[] = [
       { href: "/approvals", label: items.approvals, icon: ShieldCheck, badge: "approvals" },
       { href: "/harness", label: items.harness, icon: Terminal, badge: "harness" },
       { href: "/sessions", label: items.sessions, icon: TerminalSquare },
+      // Phase 7 D12: the Workshop pack, only while it is installed.
+      { href: "/workshop", label: items.workshop, icon: Cog, requires: "workshop" },
     ],
   },
   {
@@ -105,6 +115,17 @@ export const NAV_GROUPS: NavGroup[] = [
     ],
   },
 ];
+
+/** The groups with every pack-gated item whose pack is off removed. */
+export function visibleNavGroups(
+  available: Partial<Record<NavRequirement, boolean>>,
+  groups: NavGroup[] = NAV_GROUPS,
+): NavGroup[] {
+  return groups.map((group) => ({
+    ...group,
+    items: group.items.filter((item) => !item.requires || available[item.requires] === true),
+  }));
+}
 
 /** Whether `href` is the current section (a detail route counts too). */
 export function isActivePath(pathname: string, href: string): boolean {

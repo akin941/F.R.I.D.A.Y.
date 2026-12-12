@@ -29,6 +29,7 @@ export const SHELL_PATHS = [
   "/today",
   "/trash",
   "/voice",
+  "/workshop",
   "/workspaces",
 ];
 
@@ -87,6 +88,7 @@ export const config = {
     "/today/:path*",
     "/trash/:path*",
     "/voice/:path*",
+    "/workshop/:path*",
     "/workspaces/:path*",
   ],
 };
