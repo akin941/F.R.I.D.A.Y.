@@ -317,6 +317,55 @@ FAKE_HARNESS_DIFF_SUMMARY_RESPONSE = (
 )
 
 
+# Purpose-aware fixtures for the Workshop pack (Phase 7 closeout): a valid
+# `friday.workshop/v1` spec for `workshop.build`, a valid patch for
+# `workshop.change` (the hour gear turns steel; applied twice it is the
+# pack's `workshop_no_change`) and a `change` intent for `workshop.classify`
+# -- so `/workshop` works end to end with AI_FAKE_PROVIDER (the Playwright
+# e2e). Hand-written literals for the same ai_core-must-not-import-a-pack
+# reason as above; `apps/modules/workshop/tests/test_fake_fixtures.py`
+# validates them with the pack's own validator, so a schema change that
+# breaks them fails there.
+FAKE_WORKSHOP_CLASSIFY_RESPONSE = '{"intent": "change"}'
+FAKE_WORKSHOP_BUILD_RESPONSE = json.dumps(
+    {
+        "schema": "friday.workshop/v1",
+        "title": "Sahte saat mekanizması",
+        "units": "mm",
+        "parts": [
+            {
+                "id": "base_plate",
+                "kind": "box",
+                "params": {"x": 120, "y": 120, "z": 4},
+                "parent": None,
+                "transform": {"position": [0, 0, 0], "rotation": [0, 0, 0], "scale": [1, 1, 1]},
+                "material": "brass",
+                "label": {"text": "Taban plakası", "anchor": "top"},
+                "animation": None,
+            },
+            {
+                "id": "hour_gear",
+                "kind": "gear",
+                "params": {"teeth": 48, "module": 1.0, "thickness": 3, "bore_radius": 2},
+                "parent": "base_plate",
+                "transform": {"position": [0, 0, 6], "rotation": [0, 0, 0], "scale": [1, 1, 1]},
+                "material": "brass",
+                "label": {"text": "Akrep dişlisi", "anchor": "center"},
+                "animation": {"kind": "rotate", "axis": "z", "rpm": 0.5},
+            },
+        ],
+    },
+    ensure_ascii=False,
+)
+FAKE_WORKSHOP_CHANGE_RESPONSE = json.dumps(
+    {
+        "schema": "friday.workshop.patch/v1",
+        "title": None,
+        "ops": [{"op": "update", "id": "hour_gear", "set": {"material": "steel"}}],
+    }
+)
+
+
 def _latest_user_content(messages):
     for message in reversed(messages or []):
         if message.get("role") == "user":
@@ -403,6 +452,12 @@ class FakeAdapter(BaseAdapter):
             return FAKE_HARNESS_REVIEW_RESPONSE
         if purpose == "harness.diff_summary":
             return FAKE_HARNESS_DIFF_SUMMARY_RESPONSE
+        if purpose == "workshop.classify":
+            return FAKE_WORKSHOP_CLASSIFY_RESPONSE
+        if purpose == "workshop.build":
+            return FAKE_WORKSHOP_BUILD_RESPONSE
+        if purpose == "workshop.change":
+            return FAKE_WORKSHOP_CHANGE_RESPONSE
         return FAKE_RESPONSE
 
     def _result(self, messages, purpose):

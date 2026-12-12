@@ -606,3 +606,24 @@ on the audit view.
   ADR-009 trash and retention. ADR-026 (Proposed). Vision in, the
   studio-photo finish, the voice route, hand tracking and print-service
   sends are deferred to Phase 7b. Next: `feat/p7-workshop-pack`.
+- 2026-12-12: **Phase 7 (Workshop) complete** on `integ/phase-13`
+  (ADR-026, Proposed until the owner's review): brief `docs/p7-brief`
+  (merge `b7c4f210`), `feat/p7-workshop-pack` (`084ae878`: the first
+  module pack `apps.modules.workshop` behind `WORKSHOP_ENABLED`, the
+  kernel-never-imports contracts and the `backend-kernel-only` CI job, the
+  part-stream validator and patch applier, immutable versions, revert,
+  shelf, trash and retention, `ops.extensions` and `workshop_pack`),
+  `feat/p7-workshop-geometry` (`de2ba782`: pure-Python tessellation, the
+  mesh endpoint, binary STL and JSON exports), `feat/p7-workshop-builder`
+  (`31ad52d0`: `workshop.classify|build|change` through the gateway, the
+  `workshop` budget, `POST calls` with per-build/per-day caps, the run
+  task, the lost-call sweep, the cost receipt), `feat/p7-workshop-ui`
+  (`aa3467c5`: `/workshop`, the lazy three.js stage, BFF routes, the
+  frontend drill); closeout `chore/p7-closeout` (the backend e2e
+  `test_workshop_e2e.py` with a mocked gateway and the Playwright
+  `frontend/e2e/workshop.e2e.ts` against the fake provider, FakeAdapter
+  fixtures for the three purposes, the review follow-ups of 1–3, runbook
+  `docs/runbooks/workshop.md`). Deferred (7b): vision in, the studio-photo
+  finish, the voice route, hand tracking, print-service sends. Enabling
+  the pack, checking the caps, the first real build (it costs money), the
+  slicer check and the two-week go/no-go are the owner's steps.

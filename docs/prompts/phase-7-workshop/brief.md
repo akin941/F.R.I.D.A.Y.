@@ -26,6 +26,29 @@ reservations (a pack-side maximum over all eligible rows would refuse
 builds the gateway serves), with the new code `workshop_call_over_cap`;
 combining-mark runs capped in the text rules.
 
+Status (2026-12-12): **Complete.** All branches are merged (or, for the
+closeout, proposed for merge) on `integ/phase-13` after independent
+review: the brief `docs/p7-brief` (merge `b7c4f210`), 1
+`feat/p7-workshop-pack` (`084ae878`: the pack, its contracts and the
+kernel-only job, the models, the validator and patch applier, revert,
+shelf, trash and retention, `ops.extensions` and `workshop_pack`), 2b
+`feat/p7-workshop-geometry` (`de2ba782`: the tessellator, the mesh
+endpoint, the STL and JSON exports, `workshop_validator` /
+`workshop_geometry`), 2a `feat/p7-workshop-builder` (`31ad52d0`: the
+three gateway purposes, prompts and the `workshop` budget, `POST calls`
+and its caps, the run task, the sweep, the receipt), 3
+`feat/p7-workshop-ui` (`aa3467c5`: `/workshop`, the stage, the BFF routes,
+the frontend drill) and 4 `chore/p7-closeout` (the backend e2e
+`test_workshop_e2e.py` and the Playwright `frontend/e2e/workshop.e2e.ts`
+with FakeAdapter fixtures for the three purposes; the review follow-ups of
+1–3 recorded in ADR-026 "Closeout"; runbook `docs/runbooks/workshop.md`).
+Deferred: unchanged (see Deferred below). **Owner steps remain**
+(`docs/runbooks/workshop.md` §2): review ADR-026 (Proposed); enable
+(`WORKSHOP_ENABLED=true`, `make migrate`, restart, `make preflight`
+PASS); check the caps and the `workshop` budget row; run the first real
+build, one change and one revert (it costs money) and read the receipt;
+open one exported STL in the slicer; the two-week go/no-go.
+
 ## Goal
 "Friday, bana bir saat mekanizması tasarla" → a live, editable 3D model,
 inside Friday's rules:
