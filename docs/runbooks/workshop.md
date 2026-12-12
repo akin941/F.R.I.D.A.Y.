@@ -139,6 +139,13 @@ Trashed builds are purged after `TRASH_RETENTION_DAYS` (the kernel's) by
 the pack's own daily `workshop.tasks.retention`. A value outside its hard
 range stops the process at start-up.
 
+In the Docker Compose stack only `WORKSHOP_ENABLED` and the five caps above
+it (`WORKSHOP_BUILD_CAP_USD` … `AI_BUDGET_WORKSHOP_DAILY_USD`) are forwarded
+from `deploy/docker/.env` (`deploy/docker/compose.yml`, `&backend_env`). The
+validator limits and the remaining settings keep their defaults there;
+setting them in `deploy/docker/.env` has no effect unless they are added to
+`&backend_env` too.
+
 ## 4. Reading the receipt
 
 "Maliyet makbuzu" lists **every** `ModelUsage` row of the build — retries,

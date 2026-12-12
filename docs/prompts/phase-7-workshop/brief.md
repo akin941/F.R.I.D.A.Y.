@@ -714,7 +714,7 @@ already exists. The kernel-only CI job still passes
   escaped, so each block still closes exactly once. Branch 2b asserts the
   same hostile title and labels never appear in the STL bytes (fixed
   header) or a download filename.
-- **Frontend drill** (`src/components/workshop/drill.test.ts`, branch 3):
+- **Frontend drill** (`src/components/workshop/drill.test.tsx`, branch 3):
   a static scan of `src/app/(shell)/workshop/**`,
   `src/components/workshop/**`, `src/lib/workshop/**` and
   `src/app/api/workshop/**` fails on `eval(`, `new Function`, `Function(`,

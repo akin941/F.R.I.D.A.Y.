@@ -116,6 +116,16 @@ services:
       IMAGE_RETENTION_DAYS: "${IMAGE_RETENTION_DAYS:-90}"
       IMAGE_STORAGE_MAX_MB: "${IMAGE_STORAGE_MAX_MB:-512}"
       IMAGE_MAX_PER_DAY: "${IMAGE_MAX_PER_DAY:-20}"
+      # Workshop module pack (Phase 7, ADR-026; docs/runbooks/workshop.md
+      # §2.2-§3): off unless the owner sets WORKSHOP_ENABLED=true in
+      # deploy/docker/.env. The caps below are the owner-tunable ones; the
+      # validator limits keep their settings defaults.
+      WORKSHOP_ENABLED: "${WORKSHOP_ENABLED:-false}"
+      WORKSHOP_BUILD_CAP_USD: "${WORKSHOP_BUILD_CAP_USD:-1.50}"
+      WORKSHOP_DAILY_CAP_USD: "${WORKSHOP_DAILY_CAP_USD:-3.00}"
+      WORKSHOP_CALLS_PER_DAY: "${WORKSHOP_CALLS_PER_DAY:-60}"
+      AI_BUDGET_WORKSHOP_MONTHLY_USD: "${AI_BUDGET_WORKSHOP_MONTHLY_USD:-15}"
+      AI_BUDGET_WORKSHOP_DAILY_USD: "${AI_BUDGET_WORKSHOP_DAILY_USD:-3}"
       # Obsidian vault export (MVP 5 §3): the STRING value is shared by both
       # containers (web validates it, tier 1, with zero filesystem access at
       # request time) but only `worker` actually has anything bind-mounted
