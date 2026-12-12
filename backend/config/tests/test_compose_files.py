@@ -267,3 +267,11 @@ def test_the_backend_env_passes_the_workshop_switch_and_caps():
         ("WORKSHOP_REFERENCE_UNATTACHED_HOURS", "24"),
     ):
         assert f'{name}: "${{{name}:-{default}}}"' in text, name
+
+
+def test_the_backend_env_passes_the_media_reference_retention():
+    """Phase 7b branch 4 (brief D16): the owner-tunable reference retention
+    reaches the containers with its settings default."""
+    text = (DOCKER_DIR / "compose.yml").read_text()
+    name = "IMAGE_REFERENCE_RETENTION_DAYS"
+    assert f'{name}: "${{{name}:-30}}"' in text

@@ -12,16 +12,60 @@
   list, restore and purge. An image not `kept` moves to the trash after
   `IMAGE_RETENTION_DAYS` (a trash move, never a delete).
 
+- `ImageReference` (Phase 7b D10, ADR-027 decision 6): one sanitised
+  reference picture (PNG/JPEG, `ai_core.images.sanitize_input`) an
+  `image_generate` card may carry. Not listed in the media library; served
+  only for the card. Counts toward `IMAGE_STORAGE_MAX_MB`. A job links to
+  it with `SET_NULL` and keeps `reference_sha256`: jobs are never deleted
+  and `GeneratedImage.job` is `PROTECT`, so a protecting link would make
+  every used reference permanent.
+
 Neither row carries the prompt text: it lives on the approval request's
 payload, which the owner already sees (`prompt_sha256` binds the job to it).
 """
 
 from decimal import Decimal
 
+from django.conf import settings
 from django.db import models
 
 from core.db import LiveWorkspaceScopedManager, WorkspaceScopedManager, WorkspaceScopedModel
 from core.models import TimestampedModel
+
+
+class ImageReference(WorkspaceScopedModel, TimestampedModel):
+    class Source(models.TextChoices):
+        # The Workshop's studio finish (Phase 7b branch 5).
+        WORKSHOP = "workshop"
+
+    created_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        null=True,
+        blank=True,
+        on_delete=models.SET_NULL,
+        related_name="image_references_created",
+    )
+    image = models.BinaryField()
+    content_type = models.CharField(max_length=20)
+    width = models.PositiveIntegerField()
+    height = models.PositiveIntegerField()
+    size = models.PositiveIntegerField()
+    sha256 = models.CharField(max_length=64)
+    source = models.CharField(max_length=20, choices=Source.choices)
+    deleted_at = models.DateTimeField(null=True, blank=True)
+
+    objects = LiveWorkspaceScopedManager()
+    all_objects = WorkspaceScopedManager()
+
+    class Meta:
+        ordering = ["-created_at"]
+        indexes = [
+            models.Index(fields=["workspace", "created_at"], name="media_ref_ws_idx"),
+            models.Index(fields=["deleted_at"], name="media_ref_trash_idx"),
+        ]
+
+    def __repr__(self):
+        return f"<ImageReference {self.pk} {self.content_type} {self.width}x{self.height}>"
 
 
 class ImageJob(WorkspaceScopedModel, TimestampedModel):
@@ -53,6 +97,16 @@ class ImageJob(WorkspaceScopedModel, TimestampedModel):
     cost = models.DecimalField(max_digits=12, decimal_places=6, default=Decimal("0"))
     started_at = models.DateTimeField(null=True, blank=True)
     finished_at = models.DateTimeField(null=True, blank=True)
+    # Phase 7b D10: the card's reference picture. SET_NULL (see the module
+    # docstring); the sha256 stays for the audit trail and the card.
+    reference = models.ForeignKey(
+        ImageReference,
+        null=True,
+        blank=True,
+        on_delete=models.SET_NULL,
+        related_name="jobs",
+    )
+    reference_sha256 = models.CharField(max_length=64, blank=True, default="")
 
     class Meta:
         indexes = [

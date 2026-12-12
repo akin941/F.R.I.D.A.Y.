@@ -370,3 +370,43 @@ Four facts shape the decisions:
   keeps `getContext("webgl2")` / `getContext("webgl")` by the same exact-path
   cut (a capability check that reads no pixels); every other `getContext(`
   there still fails the drill.
+
+### Decision 6 (media part) — `feat/p7b-media-reference` (2026-12-12)
+- **Model.** `media.ImageReference` (`media/0002_imagereference`):
+  workspace-scoped, `created_by`, sanitised bytes in a `BinaryField`, type,
+  dimensions, size, sha256, closed `source` (`workshop`), `deleted_at`.
+  `ImageJob.reference` is `SET_NULL`; `ImageJob.reference_sha256` is copied
+  from the card's snapshot and survives the purge.
+- **Services.** `store_reference(*, workspace, actor, data, source)`: owner,
+  personal workspace, never unattended; `sanitize_input`; counted with the
+  generated images against `IMAGE_STORAGE_MAX_MB` (per-workspace row lock;
+  `MediaStorageFull`, nothing deleted); audited `media.reference_stored`.
+  `read_owned_image(*, actor, workspace, image_id)`: a live generated image
+  the actor owns in a personal workspace, re-`inspect`ed, else `None`; not
+  audited.
+- **The card.** Optional `reference_image` (UUID); `clean_arguments` omits
+  it when absent (an older pending card cleans to its stored arguments and
+  still approves — tested with a fixture in the old payload shape). The
+  payload gains `reference_sha256` only with a reference. Refusals before a
+  card: `reference_unavailable` (missing, trashed, foreign),
+  `reference_not_allowed` (any unattended context, checked in both
+  `precheck_request` and `prepare_payload`), `no_provider` (no
+  `supports_image_reference` candidate for the class). At approval and at
+  claim the reference must be live with the bound sha256, and the bytes are
+  re-checked through `vision.attachment_from_bytes` with their sha256
+  compared — else the job ends `snapshot_changed`. `ImageDraftArgs` is
+  unchanged (so flow fingerprints do not drift). Audit rows carry
+  `reference_sha256` (`""` without one).
+- **Retention.** The daily `media.tasks.retention` also trashes references
+  older than `IMAGE_REFERENCE_RETENTION_DAYS` (30, 1–365) that no pending
+  card names and no pending/running job holds, and purges them
+  `TRASH_RETENTION_DAYS` after the trash move (`media.reference_expired`,
+  `media.reference_purged`); the pending-card lookup reaches the approval
+  model through `ImageJob`'s string FK, so `media` still never imports
+  `approvals`.
+- **API / frontend.** `GET /api/v1/media/references/<id>` (owner web; live
+  only; re-checked by `inspect_input`; image headers; company workspace →
+  403 `personal_only`). BFF `GET /api/media/references/[referenceId]`
+  (PNG/JPEG only, ≤ 5 MiB, signature must match) through a shared
+  `lib/image-passthrough.ts`; the card shows "Referans görsel" as an `<img>`
+  of that route, or a notice when the reference is gone.

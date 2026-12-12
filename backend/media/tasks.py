@@ -37,7 +37,16 @@ def recover_image_jobs():
 def retention():
     """Beat (daily): un-kept images past IMAGE_RETENTION_DAYS move to the
     trash (never deleted here); trashed images past TRASH_RETENTION_DAYS are
-    purged."""
+    purged. Phase 7b D10: reference images no card or unfinished job needs
+    move to the trash after IMAGE_REFERENCE_RETENTION_DAYS and are purged
+    the same way (a job keeps its `reference_sha256` and its image)."""
     expired = services.expire_images()
     purged = services.purge_expired_trashed_images()
-    return {"expired": expired, "purged": purged}
+    references_expired = services.expire_references()
+    references_purged = services.purge_expired_trashed_references()
+    return {
+        "expired": expired,
+        "purged": purged,
+        "references_expired": references_expired,
+        "references_purged": references_purged,
+    }

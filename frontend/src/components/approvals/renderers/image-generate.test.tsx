@@ -70,6 +70,88 @@ describe("image_generate renderer", () => {
     expect(screen.getByTestId("image-generate-budget")).toHaveTextContent("$2.25");
   });
 
+  // Phase 7b D10: the reference picture, from the owner-only BFF route.
+  const REF_ID = "44444444-4444-4444-4444-444444444444";
+
+  it("shows the reference picture from the BFF route with text-only labels", () => {
+    const request = approvalRequest({
+      tool_name: "image_generate",
+      display_summary: summary({
+        reference_image_id: REF_ID,
+        reference_image: {
+          id: REF_ID,
+          available: true,
+          content_type: "image/png",
+          width: 1024,
+          height: 768,
+          size: 2048,
+        },
+      }),
+    });
+    const { Summary } = rendererFor("image_generate");
+    const { container } = render(<Summary request={request} />);
+    const img = screen.getByTestId("image-generate-reference-image");
+    expect(img).toHaveAttribute("src", `/api/media/references/${REF_ID}`);
+    expect(img).toHaveAttribute("alt", "Bu kartın referans görseli");
+    expect(img).toHaveAttribute("referrerpolicy", "no-referrer");
+    expect(screen.getByText("Referans görsel")).toBeInTheDocument();
+    expect(screen.getByText(/1024×768/)).toBeInTheDocument();
+    expect(container.querySelectorAll("img")).toHaveLength(1);
+    expect(container.querySelector("a")).toBeNull();
+  });
+
+  it("never renders a reference image for a malformed id or a gone reference", () => {
+    const { Summary } = rendererFor("image_generate");
+    const { container, unmount } = render(
+      <Summary
+        request={approvalRequest({
+          tool_name: "image_generate",
+          display_summary: summary({
+            reference_image: {
+              id: "../auth/x",
+              available: true,
+              content_type: "image/png",
+              width: 64,
+              height: 64,
+              size: 10,
+            },
+          }),
+        })}
+      />,
+    );
+    expect(container.querySelector("img")).toBeNull();
+    unmount();
+    render(
+      <Summary
+        request={approvalRequest({
+          tool_name: "image_generate",
+          display_summary: summary({
+            reference_image_id: REF_ID,
+            reference_image: {
+              id: REF_ID,
+              available: false,
+              content_type: "",
+              width: null,
+              height: null,
+              size: null,
+            },
+          }),
+        })}
+      />,
+    );
+    expect(screen.queryByTestId("image-generate-reference-image")).toBeNull();
+    expect(screen.getByTestId("image-generate-reference-gone")).toHaveTextContent("Referans görsel artık yok");
+  });
+
+  it("a card without a reference shows no reference block", () => {
+    const { Summary } = rendererFor("image_generate");
+    const { container } = render(
+      <Summary request={approvalRequest({ tool_name: "image_generate", display_summary: summary() })} />,
+    );
+    expect(screen.queryByTestId("image-generate-reference")).toBeNull();
+    expect(container.querySelector("img")).toBeNull();
+  });
+
   it("says when no budget is set", () => {
     const request = approvalRequest({
       tool_name: "image_generate",

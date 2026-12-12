@@ -7,6 +7,7 @@ from media.views import (
     ImageRestoreView,
     ImageTrashView,
     MediaOptionsView,
+    ReferenceDetailView,
 )
 
 urlpatterns = [
@@ -19,5 +20,11 @@ urlpatterns = [
         "media/images/<uuid:image_id>/restore",
         ImageRestoreView.as_view(),
         name="media-image-restore",
+    ),
+    # Phase 7b D10: a reference picture's bytes, for the image card.
+    path(
+        "media/references/<uuid:reference_id>",
+        ReferenceDetailView.as_view(),
+        name="media-reference-detail",
     ),
 ]

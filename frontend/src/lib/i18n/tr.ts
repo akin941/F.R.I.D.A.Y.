@@ -1960,7 +1960,18 @@ export const tr = {
         provider_error: "Sağlayıcı hata verdi — görsel üretilmedi",
         worker_lost: "Çalışan kayboldu — sonuç bilinmiyor",
         unknown: "Sonuç bilinmiyor",
+        // Phase 7b D10/D14: the reference picture's refusal codes.
+        snapshot_changed: "Kart onaydan sonra değişti — görsel üretilmedi",
+        reference_unavailable: "Referans görsel artık yok — kart oluşturulmadı",
+        reference_not_allowed: "Otomatik akışlar referans görsel kullanamaz — kart oluşturulmadı",
       } as Record<string, string>,
+      // Phase 7b D10: the card's reference picture.
+      reference: "Referans görsel",
+      referenceAlt: "Bu kartın referans görseli",
+      referenceInfo: (width: number, height: number, size: string) => `${width}×${height} · ${size}`,
+      referenceGone: "Referans görsel artık yok; bu kart onaylansa da görsel üretilmez.",
+      referenceNote:
+        "Görsel bu resim temel alınarak üretilir; resim yalnızca referans görseli destekleyen bir sağlayıcıya gider.",
     },
     // Phase 17 D9: a task proposed over Friday's MCP endpoint.
     taskCreate: {
