@@ -8,7 +8,9 @@ decision it implements. Revised the same day after the brief's
 independent review (REVISE): decisions 1, 2, 4, 5 and 6 sharpened (no
 `independence` contract until a second pack, the pack physically removed
 in the kernel-only job, one owner of the triangle counts, explicit output
-caps, worst-case cap checks). Becomes Accepted on the owner's review after the
+caps, worst-case cap checks); re-reviewed the same day: decision 6's
+pack checks are spend-only and the per-call worst case is the gateway's
+(new code `workshop_call_over_cap`). Becomes Accepted on the owner's review after the
 Phase 7 closeout. **Supersedes** the Workshop design notes in MASTER_PLAN
 "Roadmap update 2026-11-20" → "Backlog" where they differ (the
 sandboxed-iframe law, decision 3 below). **Makes ADR-002's module-pack
@@ -198,20 +200,28 @@ module-pack contracts … land together with the first module pack".
    three purposes in every unattended context because no allowlist names
    them. Spending is capped three ways, each refusal a typed code before
    any provider request:
-   - **per build:** the build's receipt **plus the call's worst-case
-     estimate** (the most expensive eligible row, the gateway's own
-     estimate rule) may not exceed `WORKSHOP_BUILD_CAP_USD` (default 1.50
-     USD; `workshop_build_cap`). The pack checks this over the build's
-     whole life; inside one day the gateway enforces the same cap again as
-     the `workshop` budget's session window
-     (`budget_session=workshop:<build id>`), so it also holds against
-     concurrent attempts. The default is sized so a first build's own
-     reservation (≈ 0.38 USD at 3 / 15 USD per million tokens and 24 000
-     output tokens) and several worst-case changes (≈ 0.20 USD each) fit;
-     preflight warns when a row's worst case exceeds the cap;
-   - **per workspace per day:** today's spend plus the worst-case estimate
-     against `WORKSHOP_DAILY_CAP_USD` (3.00), and `WORKSHOP_CALLS_PER_DAY`
-     (`workshop_daily_cap`);
+   - **per build:** the pack refuses a call when the build's receipt has
+     reached `WORKSHOP_BUILD_CAP_USD` (default 1.50 USD;
+     `workshop_build_cap`), over the build's whole life. The per-call part
+     is the gateway's alone: the `workshop` budget's session window
+     (`budget_session=workshop:<build id>`, limit = the build cap)
+     reserves every attempt at its worst case, skips a candidate that does
+     not fit and tries the next, and refuses only when no candidate the
+     call's selection would try fits — `workshop_call_over_cap`, a
+     distinct code. The pack does not compute a worst case itself: a
+     maximum over all eligible rows would refuse builds the gateway serves
+     (a 15 / 75 USD placeholder row would make every build "cost"
+     ≈ 1.88 USD although the gateway routes to a 3 / 15 USD row at
+     ≈ 0.38). Because the session window looks one day back, a build can
+     end above its cap by at most one call, whose own reservation is ≤ the
+     cap. The default is sized so a first build (≈ 0.38 USD reserved at
+     3 / 15 USD per million tokens and 24 000 output tokens) and several
+     worst-case changes (≈ 0.20 USD each) fit; preflight warns when none
+     of the candidates the gateway would try fits;
+   - **per workspace per day:** the pack refuses once today's spend has
+     reached `WORKSHOP_DAILY_CAP_USD` (3.00) or `WORKSHOP_CALLS_PER_DAY`
+     calls were made (`workshop_daily_cap`); the per-call part is the
+     `workshop` budget's daily window in the gateway;
    - **globally:** the `workshop` `AIBudget` row (monthly/daily/session,
      created once by the pack's own data migration from settings — the
      ai_core `0023` precedent; not by the kernel's `seed_ai_defaults`, which

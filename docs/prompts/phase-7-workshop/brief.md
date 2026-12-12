@@ -19,7 +19,12 @@ triangle formulas (D3, D11), a kernel-only CI job that really deletes
 `backend/apps` and test settings that install the pack themselves (D1),
 worst-case cap wording, the in-flight constraint, late-result handling,
 the pack's own fence, sharper drills, the gear and hard-edge geometry, and
-per-branch test files and error codes.
+per-branch test files and error codes. Re-reviewed the same day (one new
+major): the per-build and per-day pack checks are receipt/spend-only and
+the per-call worst case is left to the gateway's own selection and
+reservations (a pack-side maximum over all eligible rows would refuse
+builds the gateway serves), with the new code `workshop_call_over_cap`;
+combining-mark runs capped in the text rules.
 
 ## Goal
 "Friday, bana bir saat mekanizması tasarla" → a live, editable 3D model,
@@ -320,7 +325,9 @@ shape. Every object rejects unknown keys.
   frontend's constants; the model never supplies a colour value.
 - **Text rules** (spec `title`, label `text`, the build row's `title`):
   NFC-normalised first; then only Unicode categories L, M (combining marks,
-  so decomposed or diacritic-heavy text survives), N, P, S and Zs; no
+  so decomposed or diacritic-heavy text survives), N, P, S and Zs, with
+  **at most 4 consecutive M characters** after a base character and no M
+  at the start (no "zalgo" stacks that overdraw the stage's labels); no
   control (Cc), format (Cf, including bidi overrides), surrogate,
   private-use or unassigned characters and no line breaks; no leading or
   trailing whitespace. Lengths are counted in code points after
@@ -489,17 +496,25 @@ shape. Every object rejects unknown keys.
   after a typical build), the session window of the `workshop` budget is
   the same 1.50, and the per-workspace daily cap is 3.00. A row with the
   conservative placeholder ceiling (e.g. `openrouter`, 15 / 75 USD) has a
-  build worst case of ≈ 1.88 USD and would be refused by its own
-  reservation: the `workshop_pack` preflight row (D13) computes the build
-  and change worst cases for every eligible row
-  (`InferenceGateway().eligible_providers(...)` +
-  `ai_core.metering.token_estimate`) and WARNs, naming the row, when one
-  exceeds `WORKSHOP_BUILD_CAP_USD` ("set the row's real price or raise the
-  cap"). **Test (branch 2a):** with a priced row at 3 / 15 USD and the
-  default caps, a first build is not refused by its own reservation, and a
-  change after a 0.40 USD receipt is not refused either; with the cap set
-  to 0.30 the build is refused `workshop_build_cap` before any adapter
-  request.
+  build worst case of ≈ 1.88 USD. That does **not** refuse builds: the
+  gateway reserves per attempt, and a candidate whose reservation does not
+  fit the session window is skipped and the next candidate is tried
+  (ADR-023); only when **no** candidate the call's selection would try
+  fits does the gateway refuse. The pack therefore does **not** estimate
+  the per-call worst case itself (D6.4): the per-call part of every cap is
+  left to the gateway's own selection and reservations, which are the only
+  correct source. **Tests (branch 2a):** (a) with a priced row at 3 / 15
+  USD and the default caps, a first build is not refused by its own
+  reservation, and a change after a 0.40 USD receipt is not refused
+  either; (b) with that row **and** an active, keyed `openrouter`-style
+  row at 15 / 75 USD both eligible, a build under the default caps is
+  served (by the row that fits) — never refused `workshop_build_cap` or
+  `workshop_call_over_cap`; (c) with only the 3 / 15 row and
+  `WORKSHOP_BUILD_CAP_USD` = 0.30 (session limit 0.30), the build is
+  refused **`workshop_call_over_cap`** by the gateway: one `budget_exceeded`
+  `ModelUsage` row (the gateway's own), zero adapter requests, no version;
+  (d) a build whose receipt is already ≥ the cap is refused
+  `workshop_build_cap` by the service with zero `ModelUsage` rows.
 - **Receipt** (`GET /api/v1/workshop/builds/<id>/receipt`): every
   `ModelUsage` row whose `call_id` is in the build's `WorkshopCall.call_id`
   set (all attempts, failed ones included), grouped per call: kind, status,
@@ -519,18 +534,34 @@ race between two tabs):
    characters stripped (else `workshop_prompt_too_long` / `invalid`).
 3. One call in flight per workspace (`pending`/`running`) — else
    `workshop_busy` (409); enforced by the partial unique constraint (D2).
-4. Per build: **receipt total + this call's worst-case estimate >
-   `WORKSHOP_BUILD_CAP_USD`** (1.50) → `workshop_build_cap`. The estimate is
-   the maximum over the eligible rows (`eligible_providers` +
-   `metering.token_estimate`, the gateway's own rule), so this lifetime
-   check never lets a build end over its cap, also across days (the
-   gateway's session window only looks one day back). Version count at the
-   cap → `workshop_version_limit`.
-5. Per workspace per day (local midnight, `TIME_ZONE`): today's
-   `ModelUsage` total over the three purposes and this workspace **+ the
-   worst-case estimate > `WORKSHOP_DAILY_CAP_USD`** (3.00), or
-   `WorkshopCall` rows today ≥ `WORKSHOP_CALLS_PER_DAY` (60) →
-   `workshop_daily_cap`.
+4. Per build, **receipt only:** the build's receipt total (D5) ≥
+   `WORKSHOP_BUILD_CAP_USD` (1.50) → `workshop_build_cap`, checked over
+   the build's whole life, before the gateway (zero `ModelUsage` rows).
+   The pack does **not** estimate the next call's worst case: which rows a
+   call would try, in which order, and which of them fit is the gateway's
+   selection plus per-attempt reservation (a row that does not fit is
+   skipped, the next is tried), and a pack-side "maximum over eligible
+   rows" would refuse builds the gateway would serve (e.g. a 15 / 75 USD
+   placeholder row that the gateway would simply skip). The per-call part
+   is the gateway's: the `workshop` budget's session window
+   (`budget_session=workshop:<build id>`, limit = the build cap) reserves
+   each attempt at its worst case against today's spend of this build;
+   when no candidate fits, the refusal is **`workshop_call_over_cap`**
+   ("this call's worst-case estimate does not fit in the build's remaining
+   cap"), distinct from `workshop_build_cap` ("the build has spent its
+   cap"). **Bounded overshoot:** the session window looks one day back, so
+   across days a build can end above its cap by at most one call's cost,
+   and that call's own reservation is ≤ the cap (worst case < 2 × the cap
+   over the build's life); the next call is then refused
+   `workshop_build_cap`. Version count at the cap →
+   `workshop_version_limit`.
+5. Per workspace per day (local midnight, `TIME_ZONE`), **spend only:**
+   today's `ModelUsage` total over the three purposes and this workspace ≥
+   `WORKSHOP_DAILY_CAP_USD` (3.00), or `WorkshopCall` rows today ≥
+   `WORKSHOP_CALLS_PER_DAY` (60) → `workshop_daily_cap`. The per-call part
+   is the `workshop` budget's daily window in the gateway (installation
+   wide, which for a single owner includes this workspace); a workspace can
+   end a day above its own daily cap by at most one call.
 6. The gateway: the `workshop` `AIBudget` row (`purposes` = the three
    purposes; `monthly_limit_usd` = `AI_BUDGET_WORKSHOP_MONTHLY_USD` (15),
    `daily_limit_usd` = `AI_BUDGET_WORKSHOP_DAILY_USD` (3),
@@ -543,9 +574,13 @@ race between two tabs):
    `seed_ai_defaults`, because that command is kernel code and must not
    carry a pack's rows; the pack also ships an idempotent `manage.py
    workshop_seed` that re-creates the row (and the three prompt templates)
-   if the owner deleted them, and never changes an existing row. `BudgetExceeded` maps to
-   `workshop_build_cap` (window `session`), `workshop_daily_cap` (`daily`)
-   or `workshop_budget_exceeded` (`monthly`, or another row).
+   if the owner deleted them, and never changes an existing row.
+   `BudgetExceeded` from the `workshop` row maps to
+   `workshop_call_over_cap` (window `session`: step 4 has already refused a
+   spent build, so a session refusal always means this call's own estimate
+   does not fit), `workshop_daily_cap` (`daily`) or
+   `workshop_budget_exceeded` (`monthly`); from any other row,
+   `workshop_budget_exceeded`.
    `NoProviderAvailable` → `workshop_provider_unavailable`; another
    `GatewayError` → `workshop_provider_error` (status `failed`).
 - Caps are validated at boot (`ImproperlyConfigured` outside: build cap
@@ -617,8 +652,8 @@ green at every merge):
 
 | branch | codes |
 |---|---|
-| 1 `feat/p7-workshop-pack` | `workshop_invalid_output` (validator / patch applier), `workshop_no_change` (revert to the current version; empty patch), `workshop_stale_base` (patch applier), `workshop_version_limit` (revert at the cap), `workshop_busy` (trash while a call is in flight; the in-flight constraint) |
-| 2a `feat/p7-workshop-builder` | `workshop_classify_failed`, `workshop_build_cap`, `workshop_daily_cap`, `workshop_budget_exceeded`, `workshop_prompt_too_long`, `workshop_unattended_denied`, `workshop_provider_unavailable`, `workshop_provider_error`, `workshop_call_lost` |
+| 1 `feat/p7-workshop-pack` | `workshop_invalid_output` (validator / patch applier), `workshop_no_change` (revert to the current version; empty patch), `workshop_stale_base` (patch applier), `workshop_version_limit` (revert at the cap), `workshop_busy` — branch 1 raises it on the trash path (a build with a call in flight) and defines the partial unique constraint; branch 2a maps that constraint's `IntegrityError` to `workshop_busy` for `POST calls` |
+| 2a `feat/p7-workshop-builder` | `workshop_classify_failed`, `workshop_build_cap`, `workshop_call_over_cap`, `workshop_daily_cap`, `workshop_budget_exceeded`, `workshop_prompt_too_long`, `workshop_unattended_denied`, `workshop_provider_unavailable`, `workshop_provider_error`, `workshop_call_lost` |
 | 2b `feat/p7-workshop-geometry` | none (a trashed or foreign version is a plain 404) |
 
 There is no "workshop disabled" code: with the pack off its URLs are not
@@ -815,11 +850,16 @@ already exists. The kernel-only CI job still passes
   beat; validator self-test (the golden spec passes, a `NaN` fixture and a
   cycle fixture fail) and tessellator self-test (golden triangle count and
   STL byte length); no call `running` for more than
-  `WORKSHOP_CALL_TIMEOUT_S` (else WARN); for every row eligible for
-  `workshop.build` / `workshop.change`, the worst-case reservation of one
-  attempt (D5) is at most `WORKSHOP_BUILD_CAP_USD` (else WARN naming the
-  row: "a build would be refused by its own reservation; set the row's
-  real price or raise the cap"). With the pack off there is no row
+  `WORKSHOP_CALL_TIMEOUT_S` (else WARN); for `workshop.build` and
+  `workshop.change` separately, the candidates **the gateway's selection
+  would try** — the same read-only selection `media.services` already uses
+  (`InferenceGateway()._select_providers(...)` with the purpose, the
+  provider-class flags and `apply_cooldown=False`), not every eligible
+  row — and each one's worst-case reservation of one attempt (D5): WARN
+  when **none** of them is ≤ `WORKSHOP_BUILD_CAP_USD` ("every build would
+  be refused `workshop_call_over_cap`; set real prices or raise the cap"),
+  and list, as detail only, the candidates that would be skipped (e.g. a
+  15 / 75 USD placeholder row) without warning for them. With the pack off there is no row
   (nothing registered), which is correct.
 
 ### D14 — Settings summary (branch 1 adds all; `.env.example` documents all)
@@ -927,9 +967,11 @@ refuses `workshop_unattended_denied` and the gateway denies the purposes
 (zero rows); `tools.registry` lists no workshop tool; the lost-call sweep
 never re-runs a started call, and a result that arrives after the sweep
 marked the call `workshop_call_lost` is discarded (compare-and-set from
-`running`; no version, receipt still shows its rows); the D5 reservation
-test (a build at 3 / 15 USD per million tokens is not refused by its own
-reservation under the default caps); the prompt versions carry the D5
+`running`; no version, receipt still shows its rows); the D5 cap tests
+(a)–(d): a 3 / 15 USD build fits the default caps, a 15 / 75 USD
+placeholder row next to it never makes a build refused, a 0.30 cap gives
+the gateway's `workshop_call_over_cap`, a spent receipt gives the service's
+`workshop_build_cap`; the prompt versions carry the D5
 `max_tokens`; the D5 fence cases (`tests/test_drill_builder.py`); the
 purpose coverage test passes; `tests/test_permissions_calls.py` covers
 `POST calls`, `GET calls/<id>` and the receipt.
