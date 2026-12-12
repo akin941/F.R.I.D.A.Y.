@@ -4,6 +4,7 @@ throttle counters and the Telegram relay limiter must never reach a real
 Redis from the test suite (root conftest.py clears this cache per test)."""
 
 import base64
+import importlib.util
 import secrets
 
 from .dev import *  # noqa: F403
@@ -31,3 +32,15 @@ CHANNELS_BLOCK_NETWORK = True
 # switch this back to the real alias. `DATABASES["ai_reservations"]` still
 # exists (it mirrors `default`: no second test database), so they can.
 AI_RESERVATION_DB_ALIAS = "default"
+
+# Phase 7 D1 (ADR-026): the test suite installs the Workshop module pack.
+# `base.py` has already built INSTALLED_APPS by now (setting the flag here
+# would be too late), so the app is appended here as well.
+# `test_kernel_only.py` filters it back out. Only when the pack is present in
+# the checkout (a lookup, not an import): the kernel-only CI job deletes
+# backend/apps, and a subprocess there that loads these settings directly
+# (config/tests/test_settings.py) must still boot.
+if importlib.util.find_spec("apps") is not None:
+    WORKSHOP_ENABLED = True
+    if "apps.modules.workshop" not in INSTALLED_APPS:  # noqa: F405
+        INSTALLED_APPS = [*INSTALLED_APPS, "apps.modules.workshop"]  # noqa: F405

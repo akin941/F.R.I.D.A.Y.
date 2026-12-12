@@ -138,3 +138,11 @@ urlpatterns = [
 # password is accepted nowhere else.
 if settings.DJANGO_ADMIN_ENABLED:
     urlpatterns.insert(0, path("admin/", admin.site.urls))
+
+# Module packs (ADR-002, ADR-026 decision 1): mounted only when the app is
+# installed -- keyed on INSTALLED_APPS, not on the flag, so whichever settings
+# module installed it also routes it. A string include, never an import: the
+# composition root works with `backend/apps` physically removed.
+# Phase 7: Workshop (owner, web; personal workspace only).
+if "apps.modules.workshop" in settings.INSTALLED_APPS:
+    urlpatterns.append(path("api/v1/workshop/", include("apps.modules.workshop.urls")))

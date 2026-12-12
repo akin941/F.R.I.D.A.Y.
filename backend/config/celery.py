@@ -326,11 +326,41 @@ _BEAT_SCHEDULE = {
 # host holding the deploy SSH key.
 _RUNNER_SCAN_PREFIXES = ("harness.tasks.", "deploys.tasks.")
 
+# Module packs (ADR-002, ADR-026 decision 1): a pack's beat entries are
+# scheduled only while its app is installed (keyed on INSTALLED_APPS, not on
+# a flag). Task names are strings: nothing here imports the pack.
+_MODULE_PACK_BEAT_SCHEDULES = {
+    # Phase 7 D10 (ADR-026 decision 9): unsaved builds past
+    # WORKSHOP_UNSAVED_RETENTION_DAYS move to the trash; trashed builds past
+    # TRASH_RETENTION_DAYS are purged with their versions and calls. No
+    # model call; ModelUsage rows are never deleted.
+    "apps.modules.workshop": {
+        "workshop-retention-daily": {
+            "task": "workshop.tasks.retention",
+            "schedule": crontab(minute=45, hour=4),
+        },
+    },
+}
+
+
+def _installed_module_pack_entries():
+    # Settings are read each time a schedule is built (including the build
+    # at this module's import), so tests that override INSTALLED_APPS and
+    # call build_beat_schedule() see their own value.
+    from django.conf import settings
+
+    entries = {}
+    for app_name, schedule in _MODULE_PACK_BEAT_SCHEDULES.items():
+        if app_name in settings.INSTALLED_APPS:
+            entries.update(schedule)
+    return entries
+
 
 def build_beat_schedule(*, runner_mode):
+    schedule = {**_BEAT_SCHEDULE, **_installed_module_pack_entries()}
     return {
         name: entry
-        for name, entry in _BEAT_SCHEDULE.items()
+        for name, entry in schedule.items()
         if entry["task"].startswith(_RUNNER_SCAN_PREFIXES) == runner_mode
     }
 

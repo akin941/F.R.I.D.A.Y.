@@ -115,6 +115,9 @@ testpaths = [
     "media",
     # Phase 18 D7.
     "journey",
+    # Phase 7 (ADR-026): module packs (absent in the kernel-only CI job,
+    # which removes backend/apps; a missing testpath is skipped).
+    "apps",
 ]
 
 [tool.importlinter]
@@ -163,13 +166,33 @@ root_packages = [
     # subpackage -- import-linter cannot forbid a subpackage of an external
     # package. No contract constrains the SDK's own internal imports.
     "mcp",
+    # Phase 7 (ADR-002, ADR-026 decision 1): module packs, `apps.modules.*`.
+    # The first is Workshop (`apps.modules.workshop`).
+    "apps",
 ]
 
-# The kernel-level contracts are below. The module-pack contracts (kernel apps
-# never import apps.modules.*; apps.modules.* may import kernel apps, one-way)
-# land together with the first module pack -- no apps.modules package exists
-# yet, so there is nothing for import-linter to check. ai_core's contract is
-# already here.
+# Module packs (ADR-002; ADR-026 decision 1, Phase 7 branch 1): the one-way
+# rule is enforced by the two contracts below -- kernel apps never import
+# `apps.modules.*` (no exemption: a kernel test that needs a pack lives in the
+# pack), and a pack never imports the composition root `config` (config wires
+# the pack, by string, never the reverse). A pack may import kernel apps; no
+# contract restricts that direction. `ai_core`'s own contract forbids `apps`
+# too. There is no `independence` contract between packs yet: with a single
+# pack there is nothing for it to check -- the branch that adds the second
+# pack writes it, listing both.
+[[tool.importlinter.contracts]]
+name = "kernel apps must not import module packs (ADR-002, ADR-026)"
+type = "forbidden"
+source_modules = ["core", "accounts", "workspaces", "audit", "ai_core", "assistant", "memory", "knowledge", "tasks", "approvals", "tools", "agents", "skills", "integrations", "harness", "connectors", "deploys", "ops", "voice", "hud", "nodes", "proactive", "flows", "channels", "sandbox", "mcp_server", "intents", "media", "journey"]
+forbidden_modules = ["apps.modules"]
+
+[[tool.importlinter.contracts]]
+name = "module packs must not import the composition root (ADR-026)"
+type = "forbidden"
+source_modules = ["apps.modules"]
+forbidden_modules = ["config"]
+
+# The kernel-level contracts are below.
 [[tool.importlinter.contracts]]
 name = "core (shared infrastructure) must not depend on the Django project config"
 type = "forbidden"
@@ -205,7 +228,7 @@ ignore_imports = [
 name = "ai_core must not import business apps"
 type = "forbidden"
 source_modules = ["ai_core"]
-forbidden_modules = ["accounts", "workspaces", "audit", "assistant", "memory", "knowledge", "tasks", "approvals", "tools", "agents", "skills", "integrations", "harness", "connectors", "deploys", "voice", "hud", "nodes", "proactive", "flows", "sandbox", "mcp_server", "intents", "journey", "media"]
+forbidden_modules = ["accounts", "workspaces", "audit", "assistant", "memory", "knowledge", "tasks", "approvals", "tools", "agents", "skills", "integrations", "harness", "connectors", "deploys", "voice", "hud", "nodes", "proactive", "flows", "sandbox", "mcp_server", "intents", "journey", "media", "apps"]
 ignore_imports = [
     "ai_core.tests.* -> accounts.*",
     # D5 (Phase 5 branch 2): flipping `personal_data_allowed` must be

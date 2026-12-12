@@ -104,6 +104,12 @@ COMPRESSION_BYPASS = frozenset(
         # Phase 18 D4: the learn job's answer is strict JSON ({name,
         # description, index}) checked in code; the page follows it fenced
         "skills.learn",
+        # Phase 7 D3/D5 (ADR-026): the Workshop's answers are a strict part
+        # stream or patch checked in code against the exact current spec
+        # they were given; the classifier answers one closed word
+        "workshop.classify",
+        "workshop.change",
+        "workshop.build",
         # preflight probes a provider; its payload must be exactly as written
         "ops.preflight",
     }

@@ -15,7 +15,7 @@ FRONTEND := cd frontend &&
 
 .PHONY: up up-daily up-home up-mac-server up-local-tls local-tls down logs secrets test lint fmt shell migrate makemigrations \
 	harness-images harness-smoke harness-runner deploy-smoke preflight preflight-owner \
-	test-backend test-frontend test-e2e lint-backend lint-frontend \
+	test-backend test-kernel-only test-frontend test-e2e lint-backend lint-frontend \
 	frontend-install frontend-dev frontend-build e2e-install voice-models \
 	friday-voice-test friday-voice-e2e friday-voice-install friday-voice-ca voice-models-node \
 	linux-node-test linux-node-conformance linux-node-install
@@ -67,6 +67,26 @@ test: test-backend test-frontend
 
 test-backend:
 	$(BACKEND) uv run pytest
+
+# Phase 7 D1 (ADR-026): the kernel without any module pack. Mirrors the CI
+# `backend-kernel-only` job on a scratch copy of the repo (kernel tests read
+# docs/, deploy/ and frontend/ files) without backend/apps (the CI job deletes
+# backend/apps from its own checkout; here that would delete your work),
+# reusing backend/.venv. Same order as CI: the string-reference grep, then
+# check, makemigrations --check and pytest (PYTEST_ARGS narrows the run).
+test-kernel-only:
+	@set -e; scratch=$$(mktemp -d); \
+	  rsync -a --exclude .git --exclude .venv --exclude node_modules --exclude __pycache__ \
+	    --exclude .pytest_cache --exclude /backend/apps ./ "$$scratch/"; \
+	  bad=$$(cd backend && grep -rln --include='*.py' --exclude-dir=.venv "apps\.modules" . | sed 's|^\./||' | grep -v -e '^config/' -e '^apps/' || true); \
+	  if [ -n "$$bad" ]; then echo "apps.modules referenced outside config/ and apps/: $$bad"; exit 1; fi; \
+	  test ! -e "$$scratch/backend/apps"; \
+	  cd "$$scratch/backend"; \
+	  export UV_PROJECT_ENVIRONMENT="$(CURDIR)/backend/.venv" DJANGO_SETTINGS_MODULE=config.settings.test_kernel_only WORKSHOP_ENABLED=false; \
+	  uv run python manage.py check; \
+	  uv run python manage.py makemigrations --check --dry-run; \
+	  uv run pytest $(PYTEST_ARGS); \
+	  echo "kernel-only run in $$scratch (a temp copy; safe to delete)"
 
 test-frontend:
 	$(FRONTEND) npm test

@@ -427,6 +427,24 @@ export const ERROR_MESSAGES = {
     message: "Rolün bu çalışma alanını düzenlemeye yetmiyor.",
     specific: true,
   },
+  // Module packs: Workshop (Phase 7, ADR-026).
+  workshop_invalid_output: {
+    message: "Modelin çıktısı yapı kurallarına uymadı; hiçbir şey kaydedilmedi.",
+    specific: true,
+  },
+  workshop_no_change: { message: "Değişecek bir şey yok: bu zaten güncel sürüm.", specific: true },
+  workshop_stale_base: {
+    message: "Yapı bu istekten sonra değişti; isteği güncel sürüm üzerinden yeniden gönder.",
+    specific: true,
+  },
+  workshop_version_limit: {
+    message: "Bu yapı sürüm sınırına ulaştı; yeni bir yapıyla devam et.",
+    specific: true,
+  },
+  workshop_busy: {
+    message: "Atölyede zaten süren bir istek var; bitmesini bekle.",
+    specific: true,
+  },
 } as const satisfies Record<string, { message: string; specific: boolean }>;
 
 export type ErrorCode = keyof typeof ERROR_MESSAGES;
