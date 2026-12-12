@@ -304,3 +304,43 @@ module-pack contracts … land together with the first module pack".
   webcam hand tracking, sends to 3D-printing services (an external send,
   gate-class), spec import, a pack hook for `purge_trash`, company
   workspaces, CSG booleans, joints/physics, GLB export.
+
+## As landed
+
+### Branch 1 `feat/p7-workshop-pack` (decisions 1, 2, 3 static drill, 7, 8, 9)
+- **Decision 1.** `backend/apps/` + `apps/modules/` (empty packages) and
+  `apps.modules.workshop` (label `workshop`). `pyproject.toml`: `apps` in
+  `root_packages` and `testpaths`; contracts "kernel apps must not import
+  module packs" (all 29 kernel root packages, no `ignore_imports`) and
+  "module packs must not import the composition root"; `ai_core`'s
+  contract forbids `apps`. No `independence` contract (one pack). A probe
+  `from apps.modules.workshop import models` in `ops/extensions.py` breaks
+  `lint-imports` (tried locally, reverted). The kernel registration point
+  is `ops/extensions.py` (`register_preflight`, `registered_preflight`);
+  `manage.py preflight` runs `ops.preflight.run_registered_checks()` after
+  the kernel checks. The root `conftest.py` empties that registry for tests
+  outside `apps/`, so a kernel test sees the same preflight output with or
+  without the pack (the kernel-only job's condition).
+- **Decision 2.** `WORKSHOP_ENABLED` (default false) appends the app in
+  `base.py`; `config/urls.py` and `config/celery.py` key on
+  `INSTALLED_APPS` with string references only (the beat entries are read
+  when a schedule is built). `config/settings/test.py` installs the pack
+  only when `apps` exists in the checkout (`importlib.util.find_spec`, no
+  import), so a subprocess loading the test settings still boots in the
+  kernel-only job; `test_kernel_only.py` filters `apps.modules.*` out. CI:
+  the main job's `makemigrations --check` runs with `WORKSHOP_ENABLED=true`;
+  the new `backend-kernel-only` job greps for `apps.modules` outside
+  `config/` and `apps/`, runs `rm -rf apps`, then `check`, `makemigrations
+  --check` and `pytest`. `make test-kernel-only` runs the same on a
+  scratch copy of the repository without `backend/apps`.
+- **Decision 3 (static half).** `tests/test_drill.py` scans every non-test
+  module of the pack; the runtime drills are branches 2a/2b/3.
+- **Decisions 7-9.** Models and `0001_initial` as the brief's D2 (plus
+  `WorkshopCall.error_reason`/`error_path` for the D3 reason and path);
+  the partial unique constraint `workshop_one_call_in_flight`;
+  `WorkshopVersion.save()` refuses updates and its queryset refuses
+  `update()`/`bulk_update()`. `spec.py` is the validator, the triangle
+  budget's single owner and the patch applier. Revert is zero model calls;
+  trash/restore/retention as decision 9 (the purge unhooks the PROTECT
+  `current_version` first; `ModelUsage` rows stay).
+

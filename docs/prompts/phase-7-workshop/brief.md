@@ -1076,3 +1076,43 @@ owner records it); at least one exported STL accepted by the owner's
 slicer; the kernel-only CI job green throughout; `workshop_pack` PASS in
 `make preflight`. **No-go** options: keep the pack off (one setting), or
 re-scope 7b before continuing.
+
+## Review notes (final review minors, recorded by branch 1)
+These sharpen the branch 1 / 2a contracts above; where they differ, they win.
+1. **The receipt includes lost calls (D5, branch 2a).** A call that never
+   wrote its `call_id` (a worker lost mid-call, a sweep that got there
+   first) still has `ModelUsage` rows. The receipt is built from every
+   `ModelUsage` row whose `call_id` is in the build's `WorkshopCall.call_id`
+   set **or** whose `context_report["workshop"]["build"]` is the build's id
+   (equivalently `context_report["budget_session"] == "workshop:<build
+   id>"`), de-duplicated by row id. Implemented in 2a.
+2. **D5 test (b) exercises the gateway's skip path (branch 2a).** The
+   15 / 75 USD row must be the one the gateway tries **first** (a better
+   priority, or the `strong` tier while the 3 / 15 row is not), so the
+   build is served only because the gateway skipped the candidate whose
+   reservation does not fit and fell through to the 3 / 15 row.
+3. **The effective daily bound (D6.5, D14).** The daily ceiling a
+   workspace meets is the **lower** of the gateway's installation-wide
+   `workshop` budget daily window (`AI_BUDGET_WORKSHOP_DAILY_USD`) and the
+   pack's per-workspace `WORKSHOP_DAILY_CAP_USD`.
+
+Branch 1 interpretations (recorded for the reviewer):
+- A company workspace is refused with code `permission_denied` and
+  `reason: personal_only` (the `media`/`journey` precedent: `personal_only`
+  is a reason, not a code); a failed owner check carries the owner check's
+  own code (`channel_forbidden`, `owner_required`).
+- Depth (D3) is the number of ancestors: a top-level part is 0, so a chain
+  of 9 parts (8 ancestors) passes and a 10th part (depth 9) is refused.
+- A text-rule failure of the spec title uses reason `label` (the closed
+  reason set has no `title`); the path (`$.title`) tells them apart.
+- An extrusion profile with three consecutive collinear vertices is refused
+  `profile` (a straight-through vertex would hand the tessellator a
+  zero-area ear; 2b asserts no degenerate triangle).
+- A patch whose validated result equals its base is `workshop_no_change`
+  too, and a revert to a version whose spec the current version already
+  has (same `spec_sha256`) is `workshop_no_change`.
+- A revert's `parent` is the version it copied (a change's is its base).
+- Restoring a build whose unsaved-retention window has passed puts it on
+  the shelf, so the next sweep does not move it straight back (the `media`
+  `kept` precedent).
+- `GET builds` pages with `?page=n` (50 a page, `has_next`).
