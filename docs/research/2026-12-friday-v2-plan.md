@@ -627,3 +627,29 @@ on the audit view.
   finish, the voice route, hand tracking, print-service sends. Enabling
   the pack, checking the caps, the first real build (it costs money), the
   slicer check and the two-week go/no-go are the owner's steps.
+- 2026-12-12: **Phase 7b brief written** (branch `docs/p7b-brief`,
+  `docs/prompts/phase-7b-workshop-followups/brief.md`; ADR-027 Proposed).
+  The owner chose the Workshop follow-ups Phase 7 deferred by name: (1) the
+  voice route — a kernel registration point for pack-contributed wake
+  routes (`assistant/extensions.py`, code matchers only, tried after every
+  kernel route, `read`/`proposal` only, never `direct_home`) and a
+  code-only `handoff` intent whose card links `/workshop?draft=<uuid>`;
+  Workshop's `workshop.design` route stores the transcript as a 24-hour
+  draft and the page prefills it, never submitting (zero `ModelUsage` and
+  zero `WorkshopCall` rows from voice); (2) picture / floor-plan in — a new
+  gateway image-input path (`complete(images=…)`, per-row
+  `supports_vision`, fail-closed `vision_required`, a per-image worst-case
+  token estimate in reservations, a `vision` block on every row, no
+  bytes), stdlib PNG/JPEG metadata stripping (no Pillow, no server-side
+  decoding), pack references with caps, trash and retention, and the
+  purpose `workshop.build_from_image` (local by default; cloud only when
+  the owner opts in per picture); (3) the studio-photo finish —
+  `generate_image(reference_image=…)` behind `supports_image_reference`,
+  `media.ImageReference` and an optional `reference_image` on the gated
+  `image_generate` card, proposed from a label-free stage snapshot and
+  approved on `/approvals`. The Workshop frontend drill gains one
+  exact-path exception (`src/lib/workshop/encode-image.ts`). Branches:
+  `feat/p7b-pack-routes` ∥ `feat/p7b-vision-gateway`, then
+  `feat/p7b-workshop-picture-in` ∥ `feat/p7b-media-reference`, then
+  `feat/p7b-studio-finish`, `chore/p7b-closeout`. Next:
+  `feat/p7b-pack-routes` and `feat/p7b-vision-gateway`.
