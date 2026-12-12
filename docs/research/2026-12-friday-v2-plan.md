@@ -202,7 +202,8 @@ Legend: **have** = shipped on `integ/phase-13`; **partial**; **gap**;
 
 ## D. Phases
 
-Numbering continues after 13b; Phase 7 (Workshop) stays in the backlog.
+Numbering continues after 13b; Phase 7 (Workshop) stays in the backlog
+(scheduled by the owner on 2026-12-12, see §G).
 Each phase ends in a go/no-go checkpoint like the 3.0 phases. Branches
 follow `feat/pN-<topic>`; every branch gets an independent Sonnet review
 before merging into the integration branch `integ/phase-13` (renamed only
@@ -584,3 +585,24 @@ on the audit view.
   `issues: read`, the sidecar rebuild, the first pin check and its
   expected version-3 schema commit, the probe and the two-week go/no-go
   are the owner's steps.
+- 2026-12-12: Phase 7 brief written
+  (`docs/prompts/phase-7-workshop/brief.md`, branch `docs/p7-brief`),
+  "Workshop" (the owner's choice; kept as number 7 since d8 moved it to the
+  backlog): the first module pack, `backend/apps/modules/workshop/` (app
+  label `workshop`, off by default behind `WORKSHOP_ENABLED`, the
+  kernel-never-imports-`apps.modules` contracts and a kernel-only CI job);
+  declarative builds -- the model returns a strictly validated JSON part
+  stream (closed primitive set incl. gears and extruded profiles, closed
+  palette, text-only labels anchored to a real vertex, closed animations)
+  or patch ops by part id, never code, so the backlog's sandboxed-iframe
+  idea is replaced and a drill on both sides fails on any execution sink;
+  `workshop.classify` / `workshop.build` / `workshop.change` through the
+  gateway with registered prompt versions and a per-build cost receipt
+  summed from `ModelUsage` by `call_id`; owner-web-only starts with
+  per-build, per-day and `workshop` budget caps; immutable versions with
+  model-free revert; a shelf that replays with zero model calls;
+  server-side pure-Python tessellation feeding both the
+  react-three-fiber stage and a binary STL export, plus JSON export;
+  ADR-009 trash and retention. ADR-026 (Proposed). Vision in, the
+  studio-photo finish, the voice route, hand tracking and print-service
+  sends are deferred to Phase 7b. Next: `feat/p7-workshop-pack`.
