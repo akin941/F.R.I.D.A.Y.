@@ -357,6 +357,48 @@ FAKE_WORKSHOP_BUILD_RESPONSE = json.dumps(
     },
     ensure_ascii=False,
 )
+# Phase 7b D9: `workshop.build_from_image` (a picture build) answers its own
+# valid spec -- a plate with two walls, as if read from a floor plan.
+FAKE_WORKSHOP_BUILD_FROM_IMAGE_RESPONSE = json.dumps(
+    {
+        "schema": "friday.workshop/v1",
+        "title": "Sahte görselden yapı",
+        "units": "mm",
+        "parts": [
+            {
+                "id": "floor",
+                "kind": "box",
+                "params": {"x": 200, "y": 150, "z": 4},
+                "parent": None,
+                "transform": {"position": [0, 0, 0], "rotation": [0, 0, 0], "scale": [1, 1, 1]},
+                "material": "wood",
+                "label": {"text": "Zemin", "anchor": "top"},
+                "animation": None,
+            },
+            {
+                "id": "north_wall",
+                "kind": "box",
+                "params": {"x": 200, "y": 4, "z": 60},
+                "parent": "floor",
+                "transform": {"position": [0, 73, 32], "rotation": [0, 0, 0], "scale": [1, 1, 1]},
+                "material": "plastic_white",
+                "label": None,
+                "animation": None,
+            },
+            {
+                "id": "west_wall",
+                "kind": "box",
+                "params": {"x": 4, "y": 150, "z": 60},
+                "parent": "floor",
+                "transform": {"position": [-98, 0, 32], "rotation": [0, 0, 0], "scale": [1, 1, 1]},
+                "material": "plastic_white",
+                "label": None,
+                "animation": None,
+            },
+        ],
+    },
+    ensure_ascii=False,
+)
 FAKE_WORKSHOP_CHANGE_RESPONSE = json.dumps(
     {
         "schema": "friday.workshop.patch/v1",
@@ -458,6 +500,8 @@ class FakeAdapter(BaseAdapter):
             return FAKE_WORKSHOP_BUILD_RESPONSE
         if purpose == "workshop.change":
             return FAKE_WORKSHOP_CHANGE_RESPONSE
+        if purpose == "workshop.build_from_image":
+            return FAKE_WORKSHOP_BUILD_FROM_IMAGE_RESPONSE
         return FAKE_RESPONSE
 
     def _result(self, messages, purpose):

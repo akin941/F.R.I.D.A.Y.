@@ -10,7 +10,7 @@ from pathlib import Path
 from django.apps import apps
 from django.conf import settings
 
-from apps.modules.workshop import services
+from apps.modules.workshop import builder, references, services
 from core.error_codes import ERROR_CODES, GENERIC_ERROR_CODES, MODULE_PACK_ERROR_CODES
 from ops.extensions import registered_preflight
 
@@ -52,6 +52,16 @@ BRANCH_1_CODES = {
     "workshop_stale_base",
     "workshop_version_limit",
     "workshop_busy",
+}
+
+
+# Phase 7b D14: branch 3's codes (references.py and builder.py).
+BRANCH_3_CODES = {
+    "workshop_reference_invalid",
+    "workshop_reference_too_large",
+    "workshop_reference_daily_cap",
+    "workshop_reference_storage_full",
+    "workshop_vision_unavailable",
 }
 
 
@@ -102,6 +112,10 @@ def test_every_pack_error_code_is_registered():
     pack_codes = {code for code in emitted if code.startswith("workshop_")}
     assert pack_codes <= MODULE_PACK_ERROR_CODES
     assert BRANCH_1_CODES <= pack_codes
+    assert BRANCH_3_CODES <= pack_codes
+    assert {references.WorkshopReferenceInvalid, builder.WorkshopVisionUnavailable} <= set(
+        _subclasses(services.WorkshopError)
+    )
     assert emitted - pack_codes <= GENERIC_ERROR_CODES
     assert MODULE_PACK_ERROR_CODES <= ERROR_CODES
     # The owner check's own codes, used as instance codes, are generic.
@@ -113,6 +127,7 @@ def test_purposes_are_tiered():
     assert tiers["workshop.classify"] == "cheap"
     assert tiers["workshop.change"] == "mid"
     assert tiers["workshop.build"] == "strong"
+    assert tiers["workshop.build_from_image"] == "strong"
 
 
 def test_the_preflight_check_is_registered():

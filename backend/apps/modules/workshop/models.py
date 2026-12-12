@@ -8,9 +8,13 @@
   existing row and its queryset offers no `update()`; a change or a revert
   is always a new row (`(build, number)` unique).
 - `WorkshopCall`: one gateway call the owner asked for (classify, build,
-  change) -- the receipt's key (`call_id` = the gateway call's ModelUsage
-  rows). At most one call per workspace is in flight (`pending`/`running`):
-  a partial unique constraint, not only a service check.
+  change; a build may start from a picture, Phase 7b D9) -- the receipt's
+  key (`call_id` = the gateway call's ModelUsage rows). At most one call
+  per workspace is in flight (`pending`/`running`): a partial unique
+  constraint, not only a service check.
+- `WorkshopReference` (Phase 7b D8): a picture the owner uploaded for a
+  `build_from_image` call -- the sanitised bytes in Postgres (ADR-005),
+  trash and retention like a build (ADR-009), following its build.
 
 Every row carries `workspace` (ADR-001); views reach them through
 `for_actor()` in the owner's personal workspace only.
@@ -183,6 +187,18 @@ class WorkshopCall(WorkspaceScopedModel, TimestampedModel):
     # Phase 7b D4: the voice draft the owner's `POST calls` named (a plain
     # UUID, no foreign key: drafts are swept a day after they are used).
     draft_id = models.UUIDField(null=True, blank=True)
+    # Phase 7b D8/D9: the picture a `build_from_image` call used. The link
+    # is SET_NULL (a purged picture leaves the call); the sha256 and whether
+    # the owner let the picture go to a cloud model stay for the receipt.
+    reference = models.ForeignKey(
+        "WorkshopReference",
+        null=True,
+        blank=True,
+        on_delete=models.SET_NULL,
+        related_name="calls",
+    )
+    reference_sha256 = models.CharField(max_length=64, blank=True, default="")
+    reference_cloud_allowed = models.BooleanField(default=False)
 
     class Meta:
         indexes = [
@@ -238,3 +254,58 @@ class WorkshopDraft(WorkspaceScopedModel, TimestampedModel):
 
     def __repr__(self):
         return f"<WorkshopDraft {self.pk}>"
+
+
+class WorkshopReference(WorkspaceScopedModel, TimestampedModel):
+    """Phase 7b D8 (ADR-027 decision 5): one picture the owner attached on
+    `/workshop` -- a sketch, a photo, a floor plan. `image` holds the bytes
+    AFTER `ai_core.images.sanitize_input` (metadata gone; PNG or JPEG only):
+    Postgres is the source of truth (ADR-005), nothing is written under
+    MEDIA_ROOT. Every non-serving queryset defers `image`.
+
+    `provider_class` is the owner's per-picture choice at upload: `local`
+    (the default -- a photo of a home is personal) or `any` ("Bu görsel
+    bulut modeline gidebilir"). `build` is set when a call first uses the
+    picture; an attached picture is trashed, restored and purged with its
+    build; an unattached one moves to the trash after
+    WORKSHOP_REFERENCE_UNATTACHED_HOURS. Trash: `deleted_at` (ADR-009)."""
+
+    class Source(models.TextChoices):
+        UPLOAD = "upload"
+        # Phase 7b branch 5 ("Görseller'den seç"); the value exists now so
+        # this table needs no migration later.
+        MEDIA = "media"
+
+    created_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL, on_delete=models.CASCADE, related_name="workshop_references"
+    )
+    image = models.BinaryField()
+    content_type = models.CharField(max_length=20)
+    width = models.PositiveIntegerField()
+    height = models.PositiveIntegerField()
+    size = models.PositiveIntegerField()
+    sha256 = models.CharField(max_length=64)
+    source = models.CharField(max_length=10, choices=Source.choices, default=Source.UPLOAD)
+    provider_class = models.CharField(
+        max_length=10, choices=ProviderClass.choices, default=ProviderClass.LOCAL
+    )
+    build = models.ForeignKey(
+        WorkshopBuild,
+        null=True,
+        blank=True,
+        on_delete=models.SET_NULL,
+        related_name="references",
+    )
+    deleted_at = models.DateTimeField(null=True, blank=True)
+
+    objects = LiveWorkspaceScopedManager()
+    all_objects = WorkspaceScopedManager()
+
+    class Meta:
+        indexes = [
+            models.Index(fields=["workspace", "-created_at"], name="workshop_ref_ws_idx"),
+            models.Index(fields=["deleted_at"], name="workshop_ref_trash_idx"),
+        ]
+
+    def __repr__(self):
+        return f"<WorkshopReference {self.pk}>"

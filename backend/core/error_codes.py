@@ -196,6 +196,15 @@ MODULE_PACK_ERROR_CODES = frozenset(
         "workshop_provider_unavailable",
         "workshop_provider_error",
         "workshop_call_lost",
+        # Phase 7b branch 3 (Workshop picture-in, brief D14): a refused
+        # picture (reason: one of `ai_core.images.REASONS`), an upload over
+        # AI_VISION_MAX_BYTES, the per-day and storage caps, and no
+        # vision-capable provider row for the call's class.
+        "workshop_reference_invalid",
+        "workshop_reference_too_large",
+        "workshop_reference_daily_cap",
+        "workshop_reference_storage_full",
+        "workshop_vision_unavailable",
     }
 )
 

@@ -46,6 +46,11 @@ def call_payload(call):
         "routed_by": str(call.routed_by_id) if call.routed_by_id else None,
         "follow_up": str(follow_up) if follow_up else None,
         "draft": str(call.draft_id) if call.draft_id else None,
+        # Phase 7b D9: the picture a `build_from_image` call used (its id
+        # while it exists; the sha256 and the cloud flag stay).
+        "reference": str(call.reference_id) if call.reference_id else None,
+        "from_image": bool(call.reference_sha256),
+        "image_cloud_allowed": call.reference_cloud_allowed,
         "created_at": call.created_at.isoformat(),
         "started_at": call.started_at.isoformat() if call.started_at else None,
         "finished_at": call.finished_at.isoformat() if call.finished_at else None,
@@ -63,12 +68,16 @@ class CallRequestSerializer(serializers.Serializer):
     )
     # Phase 7b D4: the live voice draft the text came from (marked used).
     draft = serializers.UUIDField(required=False, allow_null=True)
+    # Phase 7b D9: a picture (`POST references`) for a new build (`mode: new`).
+    reference = serializers.UUIDField(required=False, allow_null=True)
 
 
 class CallListView(APIView):
     """`POST calls`: `{text, mode: auto|new|change, build?, provider_class?,
-    draft?}` -> 202 `{call}`. A `draft` that is not the workspace's live
-    draft is `invalid` (400); nothing is created."""
+    draft?, reference?}` -> 202 `{call}`. A `draft` that is not the
+    workspace's live draft is `invalid` (400); so is a `reference` that is
+    not the workspace's live, usable picture, or one with a mode other than
+    `new`; nothing is created."""
 
     permission_classes = _PERMISSIONS
 
@@ -99,6 +108,7 @@ class CallListView(APIView):
                 provider_class=data["provider_class"],
                 request_id=get_request_id() or "",
                 draft=data.get("draft"),
+                reference=data.get("reference"),
             )
         except services.WorkshopError as exc:
             return _error(exc)

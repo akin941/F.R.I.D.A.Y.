@@ -110,6 +110,8 @@ COMPRESSION_BYPASS = frozenset(
         "workshop.classify",
         "workshop.change",
         "workshop.build",
+        # Phase 7b D9: a picture build answers the same strict part stream
+        "workshop.build_from_image",
         # preflight probes a provider; its payload must be exactly as written
         "ops.preflight",
     }
