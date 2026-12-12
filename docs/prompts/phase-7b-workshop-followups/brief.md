@@ -1,5 +1,15 @@
 # Phase 7b — Workshop follow-ups (brief)
 
+**Status: Complete 2026-12-13** (`chore/p7b-closeout`, on `integ/phase-13`
+after `feat/p7b-pack-routes`, `feat/p7b-vision-gateway`,
+`feat/p7b-media-reference`, `feat/p7b-workshop-picture-in` and
+`feat/p7b-studio-finish`). Runbook: `docs/runbooks/workshop.md` §12;
+ADR-027 stays **Proposed** ("As landed" notes and "Closeout"). **Owner
+steps remain** (below, and runbook §12.4): review ADR-027; the first voice
+draft; choose a vision row; the first picture build and the first studio
+finish (both cost money); a reference-image row; the two-week go/no-go.
+The original status line follows.
+
 Status: written 2026-12-12 after Phase 7 closed on `integ/phase-13` (tip
 `68176bc0`, "Merge fix/p7-compose-wiring into integ/phase-13";
 `docs/research/2026-12-friday-v2-plan.md` §G). The owner chose **Phase 7b —
