@@ -48,6 +48,73 @@ export interface WorkshopStatus {
   vision?: { local: boolean; any: boolean };
   /** Phase 7b D8: the picture caps. */
   references?: WorkshopReferenceLimits;
+  /** Phase 7b D11: can a studio finish's card be served for each class? */
+  finish?: WorkshopFinishOptions;
+}
+
+// --- Phase 7b D11: the studio finish ---
+
+/**
+ * The stage's snapshot (D12): one 1024 x 1024 frame, labels hidden,
+ * composited onto `background` and encoded as PNG -- a request body only.
+ */
+export type StageSnapshot = (background: string) => Promise<Blob>;
+
+export type WorkshopFinishStyle = "studio" | "miniature";
+
+export interface WorkshopFinishOptions {
+  local: boolean;
+  any: boolean;
+  styles: WorkshopFinishStyle[];
+  sizes: string[];
+  default_size: string;
+  note_max_chars: number;
+  /** The solid background the style template names (the snapshot is composited onto it). */
+  background: string;
+}
+
+export type WorkshopFinishState =
+  | "pending"
+  | "approved"
+  | "running"
+  | "done"
+  | "failed"
+  | "rejected"
+  | "expired"
+  | "gone";
+
+/** One studio finish; its state is read live from the card and media's job. */
+export interface WorkshopFinish {
+  id: string;
+  build: string;
+  version: number;
+  style: WorkshopFinishStyle;
+  size: string;
+  provider_class: WorkshopProviderClass;
+  created_at: string;
+  approval_request: string | null;
+  state: WorkshopFinishState;
+  outcome: string;
+  /** The media image (an `<img>` of `/api/media/images/<id>`), when done. */
+  image_id: string | null;
+  image_trashed: boolean;
+  cost: string | null;
+}
+
+export interface WorkshopFinishList {
+  build: string;
+  finishes: WorkshopFinish[];
+  options: WorkshopFinishOptions;
+}
+
+export interface WorkshopReceiptFinish {
+  finish: string;
+  version: number;
+  style: WorkshopFinishStyle;
+  state: WorkshopFinishState;
+  cost: string;
+  /** Always "image": media's budget, not the Workshop's. */
+  budget: "image";
 }
 
 export interface WorkshopVersionSummary {
@@ -262,4 +329,7 @@ export interface WorkshopReceipt {
   today_workspace_usd: string;
   calls_today: number;
   caps: WorkshopCaps;
+  /** Phase 7b D11: the studio finishes' card costs (the `image` budget's). */
+  finishes?: WorkshopReceiptFinish[];
+  finishes_total_usd?: string;
 }

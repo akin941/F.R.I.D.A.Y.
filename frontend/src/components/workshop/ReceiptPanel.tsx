@@ -86,6 +86,26 @@ export function ReceiptPanel({ receipt }: { receipt: WorkshopReceipt }) {
           ))}
         </ol>
       )}
+      {receipt.finishes && receipt.finishes.length > 0 ? (
+        // Phase 7b D11: studio finishes are charged to the image budget (media's job).
+        <div className="flex flex-col gap-1" data-testid="workshop-receipt-finishes">
+          <h3 className="text-sm font-medium">{copy.finishesHeading}</h3>
+          <ul className="flex flex-col gap-0.5 text-xs text-muted-foreground">
+            {receipt.finishes.map((line) => (
+              <li key={line.finish} className="flex justify-between gap-2">
+                <span>
+                  {copy.finishLine(
+                    line.version,
+                    tr.workshop.finish.styles[line.style] ?? line.style,
+                    tr.workshop.finish.states[line.state] ?? line.state,
+                  )}
+                </span>
+                <span className="tabular-nums">{formatUsd(line.cost)}</span>
+              </li>
+            ))}
+          </ul>
+        </div>
+      ) : null}
       <p className="text-xs text-muted-foreground">{copy.estimate}</p>
     </section>
   );

@@ -15,6 +15,10 @@
 - `WorkshopReference` (Phase 7b D8): a picture the owner uploaded for a
   `build_from_image` call -- the sanitised bytes in Postgres (ADR-005),
   trash and retention like a build (ADR-009), following its build.
+- `WorkshopFinish` (Phase 7b D11): one "Stüdyo fotoğrafı" request -- the
+  link from a version to the gated `image_generate` card it proposed and the
+  media reference picture that card carries. The pack keeps no copy of the
+  card's state or of the photograph: both are read live from `media`.
 
 Every row carries `workspace` (ADR-001); views reach them through
 `for_actor()` in the owner's personal workspace only.
@@ -309,3 +313,56 @@ class WorkshopReference(WorkspaceScopedModel, TimestampedModel):
 
     def __repr__(self):
         return f"<WorkshopReference {self.pk}>"
+
+
+class WorkshopFinish(WorkspaceScopedModel, TimestampedModel):
+    """Phase 7b D11 (ADR-027 decision 6): a studio finish the owner asked for
+    on one version. Created in the same transaction as the media reference
+    (`media.services.store_reference`) and the `image_generate` card
+    (`approvals.services.create_request`), so a refused card leaves neither
+    row behind. The status shown is read live from the card and from
+    `media.image_generate.describe_execution` -- never copied here. Goes with
+    its build (CASCADE through the build and the version); the generated
+    photograph is an ordinary media image (keep, trash, retention: ADR-023).
+    The links to the card and the reference are SET_NULL (media purges a
+    used reference after its retention; the sha256 stays here)."""
+
+    class Style(models.TextChoices):
+        STUDIO = "studio"
+        MINIATURE = "miniature"
+
+    build = models.ForeignKey(WorkshopBuild, on_delete=models.CASCADE, related_name="finishes")
+    version = models.ForeignKey(WorkshopVersion, on_delete=models.CASCADE, related_name="finishes")
+    style = models.CharField(max_length=12, choices=Style.choices)
+    size = models.CharField(max_length=16)
+    provider_class = models.CharField(
+        max_length=10, choices=ProviderClass.choices, default=ProviderClass.LOCAL
+    )
+    approval_request = models.ForeignKey(
+        "approvals.ApprovalRequest",
+        null=True,
+        blank=True,
+        on_delete=models.SET_NULL,
+        related_name="+",
+    )
+    reference = models.ForeignKey(
+        "media.ImageReference",
+        null=True,
+        blank=True,
+        on_delete=models.SET_NULL,
+        related_name="+",
+    )
+    reference_sha256 = models.CharField(max_length=64, blank=True, default="")
+    created_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL, on_delete=models.CASCADE, related_name="workshop_finishes"
+    )
+
+    objects = WorkspaceScopedManager()
+
+    class Meta:
+        indexes = [
+            models.Index(fields=["build", "-created_at"], name="workshop_finish_build_idx"),
+        ]
+
+    def __repr__(self):
+        return f"<WorkshopFinish {self.pk}>"

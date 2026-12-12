@@ -416,3 +416,71 @@ Four facts shape the decisions:
   (PNG/JPEG only, ≤ 5 MiB, signature must match) through a shared
   `lib/image-passthrough.ts`; the card shows "Referans görsel" as an `<img>`
   of that route, or a notice when the reference is gone.
+
+### Decisions 6 and 7 (Workshop part) — `feat/p7b-studio-finish` (2026-12-12)
+- **Model.** `WorkshopFinish` (pack migration `0006_workshopfinish`, after
+  `media/0002`): workspace-scoped; `build` and `version` CASCADE (a finish
+  goes with its build's purge); `style` (`studio` | `miniature`), `size`,
+  `provider_class`; `approval_request` and `reference` are string FKs,
+  `SET_NULL`, with `reference_sha256` kept on the row. The card's and the
+  job's state are never copied: `GET builds/<id>/finishes` reads them live
+  (`pending`, `approved`, `running`, `done` + media `image_id`, `failed` +
+  outcome, `rejected`, `expired` — a pending card past its TTL counts as
+  expired — or `gone`).
+- **Request** (`finish.request_finish`, `POST builds/<id>/versions/<n>/finish`,
+  multipart, the `POST references` size guard): owner + web + personal +
+  never unattended (`services.require_owner`; the view also carries
+  `IsWebChannel` + `IsOwner` + `for_actor`, because `store_reference` takes
+  no channel); a live build and one of its versions (any version); the
+  fields (closed style; note ≤ `WORKSHOP_FINISH_NOTE_MAX_CHARS`, 0–1000,
+  default 300, `image_generate`'s prompt rules; `IMAGE_SIZES`; class
+  `local` default); one finish in progress per build →
+  409 `workshop_finish_pending` (pending card, or an approved card whose job
+  has not finished); then the provider probe
+  (`has_eligible_provider(capability=image, reference=True)`) → 409
+  `workshop_finish_unavailable` with nothing stored; then ONE transaction:
+  build row lock + pending re-check, `store_reference(source="workshop")`,
+  `create_request(image_generate, origin="human", channel=web)`, the row,
+  audit `workshop.finish_requested` (style, size, class, card id, reference
+  sha256, note length — never the note). A refusal inside it rolls the
+  reference back: media's `no_provider` → `workshop_finish_unavailable`;
+  `storage_full`, `daily_limit` and any other card refusal → 400 `invalid`
+  with the closed code as `reason` (the generic validation case is
+  `card_refused`); a refused snapshot → `workshop_reference_invalid`.
+  `image_generate.precheck_request` therefore runs inside the caller's
+  transaction on this path (it only reads rows; no model call).
+- **Prompt.** Friday's template per style ("Ekteki 3B modelin, nötr gri
+  fonda, yumuşak stüdyo ışığında çekilmiş gerçekçi bir ürün fotoğrafı." /
+  the miniature variant) plus the owner's note — never the build's title or
+  labels (tested with canary title/label fixtures).
+- **From the media library.** `POST references/from-media {image_id,
+  provider_class?}` → `references.add_from_media`: bytes only through
+  `media.services.read_owned_image`, re-sanitised (WebP → 400
+  `workshop_reference_invalid`, reason `unknown_type`), the same daily and
+  storage caps as an upload, `source=media`, audit `workshop.reference_added`
+  with `media_image_id`; anything the owner may not read is a 404.
+- **Status, receipt, preflight.** `GET status` gains `finish {local, any,
+  styles, sizes, default_size, note_max_chars, background}`; the receipt
+  gains `finishes` (each card's job cost, `budget: "image"`) and
+  `finishes_total_usd`, outside the Workshop's own `total_usd`;
+  `workshop_pack` notes `finish: local yes|no, any yes|no` (detail only).
+- **Frontend.** `FinishPanel.tsx` (style, note, size, "Bulut modeli
+  kullanılabilir"; the button is the only trigger; the list links pending
+  cards to `/approvals` and shows a done photograph as an `<img>` of
+  `/api/media/images/<id>`). `StageGL` fills a `snapshotRef` with
+  `snapshot(background)`: `takeSnapshot` hides the label overlay, renders one
+  1024 × 1024 frame at pixel ratio 1, calls `encodeCanvas(gl.domElement,
+  {type: "image/png", background})` once in the same task, and restores
+  size, ratio, camera aspect and labels. The background is the grey the
+  template names (`#8a8f98`, sent by the status block). `ReferencePicker`
+  gains "Görseller'den seç" (lists `/api/media/images`; WebP disabled). BFF:
+  `builds/[buildId]/versions/[number]/finish` (the picture upload's streamed
+  cap), `builds/[buildId]/finishes`, `references/from-media`.
+- **Drill.** The encoder's importers are now exactly `ReferencePicker.tsx`
+  (`encodeImage`) and `stage/StageGL.tsx` (`encodeCanvas`, one call, PNG with
+  the background); `FinishPanel.tsx` does not import it and its snapshot
+  blob only reaches `form.append("snapshot", …)`. The `StageSnapshot` type
+  lives in `lib/workshop/types.ts` so no module but `WorkshopStage`'s
+  dynamic import reaches `StageGL` (the hud-scan rule).
+- **Media.** One comment only in `store_reference`: its storage cap is soft
+  (a finishing image job does not take the workspace lock).

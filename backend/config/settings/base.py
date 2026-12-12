@@ -1072,6 +1072,16 @@ for _name, _value, _low, _high in (
         raise ImproperlyConfigured(f"{_name} must be between {_low} and {_high}.")
 del _name, _value, _low, _high
 
+# --- Phase 7b branch 5: Workshop studio finish (ADR-027 decision 6) ---
+# "Stüdyo fotoğrafı" on a version: the owner's optional note, appended to
+# Friday's fixed style template, is at most WORKSHOP_FINISH_NOTE_MAX_CHARS
+# (0-1000; 0 turns the note off). The card itself is media's
+# `image_generate` (IMAGE_* settings). Read whether or not the pack is
+# installed; no secret, no URL.
+WORKSHOP_FINISH_NOTE_MAX_CHARS = env.int("WORKSHOP_FINISH_NOTE_MAX_CHARS", default=300)
+if not 0 <= WORKSHOP_FINISH_NOTE_MAX_CHARS <= 1000:
+    raise ImproperlyConfigured("WORKSHOP_FINISH_NOTE_MAX_CHARS must be between 0 and 1000.")
+
 # --- Pre-send compression stage (Phase 8B branch 6, brief D11) ---
 # `ai_core/compression.py`: shortens long prior assistant replies through
 # the `compressor` sidecar (Headroom, deploy/compressor/, internal network,

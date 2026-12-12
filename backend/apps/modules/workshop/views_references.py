@@ -21,6 +21,8 @@
   `inline; filename="reference.<ext>"`). Trashed pictures are served too
   (the trash list shows them); anything that no longer passes is a 404.
 - `POST references/<id>/trash` / `restore` -- ADR-009.
+- `POST references/from-media` (branch 5) -- a copy of one of the owner's
+  generated images (`ReferenceFromMediaView`).
 
 The same doors as every Workshop view: the owner's trusted web session only
 (PATs, node secrets and voice tokens are refused by authentication, 401; an
@@ -248,3 +250,44 @@ class ReferenceTrashView(_ReferenceActionView):
 class ReferenceRestoreView(_ReferenceActionView):
     trashed = True
     action = references.restore_reference
+
+
+class ReferenceFromMediaView(APIView):
+    """`POST references/from-media` `{image_id, provider_class?}` -> 201
+    `{reference}` (Phase 7b branch 5, D8 "Görseller'den seç"): a copy of
+    one of the owner's live generated images, read only through
+    `media.services.read_owned_image` and sanitised again (a WebP image is
+    refused `workshop_reference_invalid`, reason `unknown_type`). Anything
+    the owner may not read -- another owner's image, a trashed one, a
+    malformed id -- is a 404. `read_owned_image` takes no channel, so the
+    doors are this view's: the owner's web session (`IsWebChannel`,
+    `IsOwner`), the personal workspace (`personal_only`), never unattended
+    (`references.add_from_media` -> `services.require_owner`)."""
+
+    permission_classes = _PERMISSIONS
+
+    def post(self, request):
+        workspace, error = _owned_workspace(request)
+        if error is not None:
+            return error
+        image_id = request.data.get("image_id")
+        provider_class = request.data.get("provider_class") or ProviderClass.LOCAL
+        if not isinstance(image_id, str) or provider_class not in ProviderClass.values:
+            return Response(
+                {"detail": "An `image_id` and an optional provider class.", "code": "invalid"},
+                status=400,
+            )
+        try:
+            reference = references.add_from_media(
+                actor=request.user,
+                workspace=workspace,
+                channel=request_channel(request),
+                image_id=image_id,
+                provider_class=provider_class,
+            )
+        except services.WorkshopError as exc:
+            return _error(exc)
+        if reference is None:
+            return _not_found()
+        row = _scoped(request).get(pk=reference.pk)
+        return Response({"reference": reference_payload(row)}, status=status.HTTP_201_CREATED)

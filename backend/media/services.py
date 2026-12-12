@@ -405,6 +405,7 @@ def store_reference(*, workspace, actor, data, source):
     with transaction.atomic():
         # One writer at a time per workspace: the cap check and the insert
         # never interleave with another store.
+        # The cap is soft: a finishing image job does not take this lock.
         Workspace.objects.select_for_update().filter(pk=workspace.pk).first()
         if storage_used(workspace) + len(clean) > storage_max_bytes():
             raise MediaStorageFull("The image storage is full.")

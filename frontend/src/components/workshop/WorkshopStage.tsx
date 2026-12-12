@@ -1,13 +1,13 @@
 "use client";
 
-import { Component, useId, useMemo, useState, useSyncExternalStore, type ReactNode } from "react";
+import { Component, useId, useMemo, useState, useSyncExternalStore, type ReactNode, type RefObject } from "react";
 import dynamic from "next/dynamic";
 import { Pause, Play, RotateCcw } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import type { StageLabel } from "@/components/workshop/stage/LabelOverlay";
 import { tr } from "@/lib/i18n/tr";
 import type { DecodedMesh } from "@/lib/workshop/mesh";
-import type { WorkshopSpec } from "@/lib/workshop/types";
+import type { StageSnapshot, WorkshopSpec } from "@/lib/workshop/types";
 
 /**
  * The stage's frame (Phase 7 brief D12): the toolbar (teardown toggle and
@@ -63,9 +63,17 @@ export interface WorkshopStageProps {
   selected: string | null;
   /** Test seam: WebGL detection. */
   webglAvailable?: () => boolean;
+  /** Phase 7b D12: the stage fills it with its `snapshot()` (the studio finish). */
+  snapshotRef?: RefObject<StageSnapshot | null>;
 }
 
-export function WorkshopStage({ spec, mesh, selected, webglAvailable = detectWebgl }: WorkshopStageProps) {
+export function WorkshopStage({
+  spec,
+  mesh,
+  selected,
+  webglAvailable = detectWebgl,
+  snapshotRef,
+}: WorkshopStageProps) {
   const reduced = useSyncExternalStore(subscribeReduced, prefersReducedMotion, () => true);
   const [webgl] = useState(webglAvailable);
   const [explodeOn, setExplodeOn] = useState(false);
@@ -185,6 +193,7 @@ export function WorkshopStage({ spec, mesh, selected, webglAvailable = detectWeb
               resetToken={resetToken}
               onContextLost={() => setLost(true)}
               label={copy.label}
+              snapshotRef={snapshotRef}
             />
           </StageBoundary>
         )}

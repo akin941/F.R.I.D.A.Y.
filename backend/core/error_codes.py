@@ -205,6 +205,11 @@ MODULE_PACK_ERROR_CODES = frozenset(
         "workshop_reference_daily_cap",
         "workshop_reference_storage_full",
         "workshop_vision_unavailable",
+        # Phase 7b branch 5 (Workshop studio finish, brief D14): a finish of
+        # the build still waiting for its card or job, and no image row that
+        # takes a reference picture for the class (media's `no_provider`).
+        "workshop_finish_pending",
+        "workshop_finish_unavailable",
     }
 )
 

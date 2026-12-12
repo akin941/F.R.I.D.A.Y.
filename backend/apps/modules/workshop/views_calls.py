@@ -141,4 +141,8 @@ class ReceiptView(APIView):
         build = _build(request, build_id)
         if build is None:
             return _not_found()
-        return Response(builder.receipt(build))
+        # Phase 7b D11: the studio finishes' card costs, from media's jobs,
+        # labelled as the `image` budget's (not part of `total_usd`).
+        from apps.modules.workshop import finish
+
+        return Response({**builder.receipt(build), **finish.receipt_lines(build)})

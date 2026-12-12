@@ -121,3 +121,26 @@ urlpatterns += [
         name="workshop-reference-restore",
     ),
 ]
+
+# Phase 7b branch 5: the studio finish (views_finish.py) and "from the media
+# library" (views_references.py).
+from apps.modules.workshop.views_finish import FinishListView, FinishRequestView  # noqa: E402
+from apps.modules.workshop.views_references import ReferenceFromMediaView  # noqa: E402
+
+urlpatterns += [
+    path(
+        "references/from-media",
+        ReferenceFromMediaView.as_view(),
+        name="workshop-reference-from-media",
+    ),
+    path(
+        "builds/<uuid:build_id>/versions/<int:number>/finish",
+        FinishRequestView.as_view(),
+        name="workshop-version-finish",
+    ),
+    path(
+        "builds/<uuid:build_id>/finishes",
+        FinishListView.as_view(),
+        name="workshop-build-finishes",
+    ),
+]

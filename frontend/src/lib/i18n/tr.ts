@@ -506,6 +506,15 @@ export const ERROR_MESSAGES = {
     message: "Bu görseli görebilecek bir model yok; ayarlardan görsel destekli bir model aç.",
     specific: true,
   },
+  // Phase 7b branch 5 (Workshop studio finish, brief D14).
+  workshop_finish_pending: {
+    message: "Bu yapının bir stüdyo fotoğrafı isteği hâlâ bekliyor; önce onu onayla ya da reddet.",
+    specific: true,
+  },
+  workshop_finish_unavailable: {
+    message: "Referans görselle çalışabilen bir görsel modeli yok; ayarlardan birini aç.",
+    specific: true,
+  },
 } as const satisfies Record<string, { message: string; specific: boolean }>;
 
 export type ErrorCode = keyof typeof ERROR_MESSAGES;
@@ -1302,6 +1311,15 @@ export const tr = {
       noLocalVision: "Yerel bir görsel modeli yok; bu görsel için bulut iznini açabilirsin.",
       noCloudVision: "Bulutta görsel destekli bir model yok.",
       dimensions: (width: number, height: number) => `${width} × ${height} piksel`,
+      // Phase 7b branch 5 (D8): "Görseller'den seç".
+      fromMedia: "Görseller'den seç",
+      fromMediaHeading: "Görseller'den bir görsel seç",
+      fromMediaClose: "Vazgeç",
+      fromMediaEmpty: "Görseller sayfasında henüz görsel yok.",
+      fromMediaFailed: "Görseller yüklenemedi.",
+      fromMediaWebp: "WebP görseller kullanılamaz; yalnızca PNG ve JPEG.",
+      fromMediaPick: (index: number) => `Görsel ${index}'i seç`,
+      fromMediaAlt: (index: number) => `Görseller sayfasındaki görsel ${index}`,
     },
     // Phase 7b D4/D12: voice drafts (prefill only; never sent on load).
     drafts: {
@@ -1483,6 +1501,52 @@ export const tr = {
       fromImage: "görselden",
       imageCloud: "görsel: bulut izinli",
       updated: (total: string) => `Makbuz güncellendi: yapının toplamı ${total}.`,
+      // Phase 7b D11: studio finishes are charged to the image budget.
+      finishesHeading: "Stüdyo fotoğrafları (Görseller bütçesi)",
+      finishLine: (version: number, style: string, state: string) => `Sürüm ${version} · ${style} · ${state}`,
+    },
+    // Phase 7b D11/D12: the studio finish ("Stüdyo fotoğrafı").
+    finish: {
+      heading: "Stüdyo fotoğrafı",
+      intro:
+        "Sahnenin etiketsiz bir görüntüsü nötr gri fonla alınır ve bir görsel kartı önerilir. Kartı Onaylar sayfasında onaylamadan hiçbir şey üretilmez ve ücret alınmaz.",
+      style: "Biçim",
+      styles: { studio: "Stüdyo fotoğrafı", miniature: "Minyatür maket" } as Record<string, string>,
+      note: "Not (isteğe bağlı)",
+      noteHint: (max: number) => `En fazla ${max} karakter. Yapının adı ve etiketleri isteme eklenmez.`,
+      size: "Boyut",
+      cloud: "Bulut modeli kullanılabilir",
+      request: "Stüdyo fotoğrafı iste",
+      requesting: "Görüntü alınıyor…",
+      requested: "Kart oluşturuldu; Onaylar sayfasında onayla.",
+      failed: "Stüdyo fotoğrafı istenemedi.",
+      snapshotFailed: "Sahnenin görüntüsü alınamadı; sahne açıkken tekrar dene.",
+      noStage: "Önce sahnede bir sürüm aç.",
+      unavailable: "Referans görselle çalışabilen bir görsel modeli yok.",
+      noLocal: "Yerel bir referans görsel modeli yok; bulut iznini açabilirsin.",
+      list: "İstekler",
+      empty: "Bu yapı için henüz stüdyo fotoğrafı yok.",
+      openCard: "Kartı aç",
+      alt: (version: number) => `Sürüm ${version} için üretilen stüdyo fotoğrafı`,
+      trashed: "Fotoğraf çöp kutusunda.",
+      version: (number: number) => `Sürüm ${number}`,
+      states: {
+        pending: "Onay bekliyor",
+        approved: "Onaylandı, sırada",
+        running: "Üretiliyor",
+        done: "Hazır",
+        failed: "Başarısız",
+        rejected: "Reddedildi",
+        expired: "Süresi doldu",
+        gone: "Kart yok",
+      } as Record<string, string>,
+      refused: {
+        storage_full: "Görseller için ayrılan alan dolu.",
+        daily_limit: "Bugünkü görsel sınırına ulaşıldı.",
+        note_too_long: "Not çok uzun.",
+        control_characters: "Notta izin verilmeyen karakterler var.",
+        invisible_characters: "Notta görünmeyen karakterler var.",
+      } as Record<string, string>,
     },
   },
   media: {
