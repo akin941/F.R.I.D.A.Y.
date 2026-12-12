@@ -344,6 +344,45 @@ module-pack contracts … land together with the first module pack".
   trash/restore/retention as decision 9 (the purge unhooks the PROTECT
   `current_version` first; `ModelUsage` rows stay).
 
+### Branch 2b `feat/p7-workshop-geometry` (decision 4, decision 3 runtime drill for exports)
+- **Decision 4.** `apps/modules/workshop/geometry/` (standard library
+  `math` + `struct` only, no Django import): `meshes.py` (one function per
+  kind; box/sphere/torus centred, cylinder/cone/gear/extrusion along +Z
+  from z=0; vertices shared only within a smooth surface, own copies on
+  every flat face and hard edge), `gear.py` (the involute outline, 16
+  points per tooth in strictly increasing angle within `(0, 2π]`, chord
+  below the base circle; the bored gear's annulus strip), `transforms.py`
+  (`T·Rx·Ry·Rz·S` down the parent chain, three's Euler `XYZ`), `stl.py`
+  (fixed 80-byte header `Friday Workshop STL v1`, world transforms baked,
+  `84 + 50 × triangles` bytes), `GEOMETRY_VERSION = 1`. The tessellator
+  imports the `GEAR_*`/`SPHERE_RINGS` constants and `triangle_count` from
+  `spec.py` and raises if a mesh ever differs from it; the tests assert the
+  equality, closed welded meshes (1e-6 mm), outward winding and no
+  degenerate triangle for every kind and parameter edge. Golden fixtures
+  `tests/fixtures/golden_clock.json` and `golden_chain.json` hold the
+  spec, triangle count, STL size and world-space vertex samples (expected
+  values from an independent step-by-step rotation; branch 3's vitest
+  checks three's `matrixWorld` against the same samples within 1e-4 mm).
+  `views_export.py`: `GET …/versions/<n>/mesh` (base64 LE
+  `Float32`/`Uint32`, `label_anchor` as a local `[x, y, z]` vertex — the
+  bounding-box anchor point: Z up, `front` −Y, `back` +Y — `bbox`, totals;
+  `private, max-age=31536000, immutable`; cached in the default cache —
+  Redis in the stack — under `workshop:mesh:g<GEOMETRY_VERSION>:<spec_sha256>`
+  for 7 days; a cache outage only costs a rebuild), `export.stl`
+  (`model/stl`) and `export.json` (the canonical stored spec), both
+  `attachment; filename="workshop-<first 8 hex of the build id>-v<n>.<ext>"`
+  and a `workshop.exported` audit row (`format`, `number`). Preflight row
+  `workshop_geometry` (golden triangle count, STL byte length, header).
+  **Measured** (a spec of exactly 150 000 triangles: five bored 200-tooth
+  gears and three tori; owner's machine, Apple M3, Python 3.12): tessellate
+  0.04 s, STL 0.10 s, total 0.14 s; the uncached mesh request 0.20 s for a
+  5.1 MB body. The test bound is a loose 20 s; the CI timing is printed by
+  the same test (`pytest -s`) and is recorded at closeout.
+- **Branch 1 review follow-up.** `spec.validate_spec` turns every float
+  equal to zero into `0.0` before hashing and storing: Postgres `jsonb` has
+  no negative zero, so a stored `-0.0` would make `spec_sha256` differ from
+  the re-read row (a test stores a `-0.0` spec, re-reads it and compares
+  the hash and the JSON export).
 
 ### Branch 2a `feat/p7-workshop-builder` (decisions 3 runtime drill, 5, 6)
 - **Decision 5.** `builder.py` makes every call through

@@ -646,11 +646,25 @@ def _check_tree(parts, limits):
             raise SpecError("depth", _path("parts", index, "parent"))
 
 
+def _without_negative_zero(value):
+    """`value` with every float equal to zero replaced by `0.0`. Postgres
+    `jsonb` has no negative zero (`'[-0.0]'::jsonb` reads back `[0.0]`), so
+    a `-0.0` kept here would make the stored `spec_sha256` differ from the
+    hash of the row read back."""
+    if isinstance(value, dict):
+        return {key: _without_negative_zero(item) for key, item in value.items()}
+    if isinstance(value, list):
+        return [_without_negative_zero(item) for item in value]
+    if isinstance(value, float) and value == 0:
+        return 0.0
+    return value
+
+
 def validate_spec(spec, limits=DEFAULT_LIMITS):
     """A parsed part stream -> the validated spec (a deep copy with every
-    text NFC-normalised; nothing else is filled in or repaired). Raises
-    `SpecError` for the first problem."""
-    spec = copy.deepcopy(spec)
+    text NFC-normalised and every `-0.0` made `0.0`; nothing else is filled
+    in or repaired). Raises `SpecError` for the first problem."""
+    spec = _without_negative_zero(copy.deepcopy(spec))
     _structure(spec, TOP_SCHEMA, ())
     spec["title"] = normalize_text(spec["title"], TITLE_MAX_CHARS, _path("title"))
     parts = spec["parts"]

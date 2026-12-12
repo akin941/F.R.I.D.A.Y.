@@ -48,3 +48,28 @@ urlpatterns = [
         name="workshop-build-receipt",
     ),
 ]
+
+# Branch 2b: the mesh and the exports (views_export.py).
+from apps.modules.workshop.views_export import (  # noqa: E402
+    VersionJsonView,
+    VersionMeshView,
+    VersionStlView,
+)
+
+urlpatterns += [
+    path(
+        "builds/<uuid:build_id>/versions/<int:number>/mesh",
+        VersionMeshView.as_view(),
+        name="workshop-version-mesh",
+    ),
+    path(
+        "builds/<uuid:build_id>/versions/<int:number>/export.stl",
+        VersionStlView.as_view(),
+        name="workshop-version-export-stl",
+    ),
+    path(
+        "builds/<uuid:build_id>/versions/<int:number>/export.json",
+        VersionJsonView.as_view(),
+        name="workshop-version-export-json",
+    ),
+]
