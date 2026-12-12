@@ -170,6 +170,12 @@ def _read_capped(response, cap):
     return b"".join(chunks)
 
 
+# Characters an IMAGE_EDIT_ENDPOINT_PATHS value may never hold (a host, a
+# parent step, a query, a fragment, a backslash, or any percent-encoding --
+# `%2e%2e`, `%2f` -- that would let one through after decoding).
+EDIT_PATH_REFUSED = (":", "..", "?", "#", "%", "\\", "//")
+
+
 class OpenAICompatibleAdapter(BaseAdapter):
     # Test seam (Phase 6 branch 1): an `httpx` transport -- tests set an
     # `httpx.MockTransport` here so the real `openai` client builds real
@@ -420,11 +426,12 @@ class OpenAICompatibleAdapter(BaseAdapter):
         """Phase 7b D6: `{base_url}/images/edits`, or the row's PATH from
         `IMAGE_EDIT_ENDPOINT_PATHS` -- always on the row's own `base_url`
         (a configured value naming a host or leaving the path is refused,
-        no request)."""
+        no request; so is any percent-encoding, backslash or fragment, so
+        `%2e%2e` / `%2f` cannot spell a `..` or `//` the check misses)."""
         paths = getattr(settings, "IMAGE_EDIT_ENDPOINT_PATHS", None) or {}
         raw = str(paths.get(self.provider.name) or "images/edits")
         path = raw.strip("/")
-        if not path or ":" in path or raw.startswith("//") or ".." in path or "?" in path:
+        if not path or raw.startswith("//") or any(token in path for token in EDIT_PATH_REFUSED):
             raise AdapterError(
                 "invalid_request", retryable=False, safe_message="image edit path refused"
             )

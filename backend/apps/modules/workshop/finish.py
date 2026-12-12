@@ -43,6 +43,7 @@ budget's (`media` reserves and records `ModelUsage` for `image.generate`
 when the approved job runs); the Workshop's receipt lists it from the job.
 """
 
+from datetime import timedelta
 from decimal import Decimal, InvalidOperation
 
 from django.conf import settings
@@ -155,7 +156,22 @@ FAILED = "failed"
 REJECTED = "rejected"
 EXPIRED = "expired"
 GONE = "gone"
+# The job succeeded but its image has since been purged (the receipt keeps
+# the cost; there is nothing left to show) -- not a failure.
+IMAGE_GONE = "image_gone"
+# Approved, yet no job appeared within `stale_after()`: the card's execution
+# never started (a crash between the decision and the job). Not in
+# progress, so it never blocks a new finish.
+STALE = "stale"
 IN_PROGRESS = frozenset({PENDING, APPROVED, RUNNING})
+_UNSET = object()
+
+
+def stale_after():
+    """How long an approved card may wait for its job before it is stale:
+    WORKSHOP_CALL_TIMEOUT_S (media creates the job in the approval's own
+    transaction, so a healthy card never waits this long)."""
+    return timedelta(seconds=int(settings.WORKSHOP_CALL_TIMEOUT_S))
 
 
 def _card_expired(card):
@@ -164,9 +180,17 @@ def _card_expired(card):
     return timezone.now() - card.created_at > approval_ttl(card.tool_name)
 
 
-def live_state(finish):
+def _approved_without_job(card):
+    decided = card.decided_at or card.updated_at
+    if decided is not None and timezone.now() - decided > stale_after():
+        return STALE
+    return APPROVED
+
+
+def live_state(finish, execution=_UNSET):
     """`(state, execution)`: the card's decision and, once approved, the
-    job's progress from `media.image_generate.describe_execution`."""
+    job's progress from `media.image_generate.describe_execution` (or the
+    `execution` a batch read already fetched -- `None` for no job)."""
     card = finish.approval_request
     if card is None:
         return GONE, None
@@ -176,26 +200,47 @@ def live_state(finish):
         return REJECTED, None
     if card.status == "expired":
         return EXPIRED, None
-    execution = image_generate.describe_execution(card)
+    if execution is _UNSET:
+        execution = image_generate.describe_execution(card)
     if execution is None:
-        return APPROVED, None
+        return _approved_without_job(card), None
     job_status = execution.get("status")
     if job_status == "pending":
         return APPROVED, execution
     if job_status == "running":
         return RUNNING, execution
-    if job_status == "succeeded" and execution.get("image_id"):
-        return DONE, execution
+    if job_status == "succeeded":
+        return (DONE if execution.get("image_id") else IMAGE_GONE), execution
     return FAILED, execution
 
 
+def live_states(rows):
+    """`[(row, state, execution)]` for many finishes: the jobs and images
+    of all their cards read in two queries (no per-row lookups)."""
+    rows = list(rows)
+    executions = image_generate.describe_executions(
+        [row.approval_request for row in rows if row.approval_request is not None]
+    )
+    out = []
+    for row in rows:
+        card = row.approval_request
+        execution = executions.get(card.pk) if card is not None else None
+        state, execution = live_state(row, execution)
+        out.append((row, state, execution))
+    return out
+
+
 def _in_progress(build):
-    rows = WorkshopFinish.objects.filter(build=build).select_related("approval_request")
-    return any(live_state(row)[0] in IN_PROGRESS for row in rows.order_by("-created_at")[:50])
+    rows = (
+        WorkshopFinish.objects.filter(build=build)
+        .select_related("approval_request")
+        .order_by("-created_at")[:50]
+    )
+    return any(state in IN_PROGRESS for _, state, _ in live_states(rows))
 
 
-def finish_payload(finish):
-    state, execution = live_state(finish)
+def finish_payload(finish, execution=_UNSET):
+    state, execution = live_state(finish, execution)
     card = finish.approval_request
     return {
         "id": str(finish.pk),
@@ -224,8 +269,7 @@ def receipt_lines(build):
         .select_related("approval_request", "version")
         .order_by("created_at")
     )
-    for row in rows[:200]:
-        state, execution = live_state(row)
+    for row, state, execution in live_states(rows[:200]):
         cost = (execution or {}).get("cost") or "0"
         try:
             amount = Decimal(str(cost))

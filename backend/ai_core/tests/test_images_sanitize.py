@@ -294,6 +294,61 @@ def test_eoi_before_any_scan_is_truncated():
     assert reason_of(sanitize_input, CLEAN_JPEG[:sos] + b"\xff\xd9") == images.TRUNCATED
 
 
+def _first_sos(base=CLEAN_JPEG):
+    return next((start, end) for marker, start, end in jpeg_segments(base) if marker == 0xDA)
+
+
+def _with_sos(body, base=CLEAN_JPEG):
+    start, end = _first_sos(base)
+    return base[:start] + seg(0xDA, body) + base[end:]
+
+
+def test_the_fixture_frames_and_scans_name_matching_components():
+    sof = sof_segment()
+    frame_components = sof[9]
+    frame_ids = {sof[10 + 3 * i] for i in range(frame_components)}
+    start, end = _first_sos()
+    scan = CLEAN_JPEG[start + 4 : end]
+    assert 1 <= scan[0] <= frame_components
+    assert {scan[1 + 2 * i] for i in range(scan[0])} <= frame_ids
+
+
+def test_a_scan_with_more_components_than_the_frame_is_refused():
+    sof = sof_segment()
+    frame_components = sof[9]
+    ids = [sof[10 + 3 * i] for i in range(frame_components)]
+    extra = max(ids) + 1
+    count = frame_components + 1
+    assert count <= 4  # a 3-component fixture; a fourth id the frame lacks
+    body = bytes([count]) + b"".join(bytes([cid, 0x00]) for cid in [*ids, extra]) + b"\x00\x3f\x00"
+    assert reason_of(sanitize_input, _with_sos(body)) == images.MALFORMED
+    assert reason_of(inspect_input, _with_sos(body)) == images.MALFORMED
+
+
+def test_a_scan_naming_a_component_the_frame_lacks_is_refused():
+    sof = sof_segment()
+    ids = [sof[10 + 3 * i] for i in range(sof[9])]
+    body = bytes([1, max(ids) + 7, 0x00]) + b"\x00\x3f\x00"
+    assert reason_of(sanitize_input, _with_sos(body)) == images.MALFORMED
+
+
+def test_a_scan_naming_one_component_twice_is_refused():
+    sof = sof_segment()
+    first = sof[10]
+    body = bytes([2, first, 0x00, first, 0x11]) + b"\x00\x3f\x00"
+    assert reason_of(sanitize_input, _with_sos(body)) == images.MALFORMED
+
+
+def test_a_frame_declaring_one_component_id_twice_is_refused():
+    sof = sof_segment()
+    if sof[9] < 2:
+        pytest.skip("needs a multi-component frame")
+    forged = bytearray(sof)
+    forged[13] = forged[10]  # the second component's id := the first's
+    data = CLEAN_JPEG.replace(sof, bytes(forged), 1)
+    assert reason_of(sanitize_input, data) == images.MALFORMED
+
+
 def test_a_scan_before_the_frame_header_is_refused():
     sof = sof_segment()
     data = CLEAN_JPEG.replace(sof, b"", 1)

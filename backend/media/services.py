@@ -470,31 +470,37 @@ def read_owned_image(*, actor, workspace, image_id):
     return data, info
 
 
-def _references_in_use():
+def _references_in_use(reference_id=None):
     """Ids of the references a pending `image_generate` card names or an
-    unfinished job holds: retention never moves those."""
+    unfinished job holds: retention never moves those. With
+    `reference_id`, only that one is looked up (the per-row re-check)."""
     # `media` never imports `approvals`: the model comes from the string FK.
     approval_model = ImageJob._meta.get_field("approval_request").related_model
     pending = approval_model.objects.filter(
         tool_name="image_generate",
         status="pending",
         payload__arguments__has_key="reference_image",
-    ).values_list("payload__arguments__reference_image", flat=True)
-    in_use = {str(value) for value in pending}
-    in_use |= {
+    )
+    jobs = ImageJob.objects.filter(
+        reference__isnull=False,
+        status__in=(ImageJob.Status.PENDING, ImageJob.Status.RUNNING),
+    )
+    if reference_id is not None:
+        pending = pending.filter(payload__arguments__reference_image=str(reference_id))
+        jobs = jobs.filter(reference_id=reference_id)
+    in_use = {
         str(value)
-        for value in ImageJob.objects.filter(
-            reference__isnull=False,
-            status__in=(ImageJob.Status.PENDING, ImageJob.Status.RUNNING),
-        ).values_list("reference_id", flat=True)
+        for value in pending.values_list("payload__arguments__reference_image", flat=True)
     }
+    in_use |= {str(value) for value in jobs.values_list("reference_id", flat=True)}
     return in_use
 
 
 def expire_references(now=None):
     """Retention (daily): a live reference stored more than
     `IMAGE_REFERENCE_RETENTION_DAYS` ago that no pending card names and no
-    unfinished job holds moves to the trash (audited
+    unfinished job holds (checked for the batch, then again for each row
+    inside its own transaction, under the row lock) moves to the trash (audited
     `media.reference_expired`) -- also a used one whose card is decided and
     whose job finished: the job keeps `reference_sha256`. Returns how many."""
     now = now or timezone.now()
@@ -516,6 +522,10 @@ def expire_references(now=None):
                 .first()
             )
             if row is None:
+                continue
+            # Re-checked under the row lock: a card or job that named this
+            # reference after the batch snapshot above keeps it live.
+            if _references_in_use(reference_id):
                 continue
             row.deleted_at = now
             row.save(update_fields=["deleted_at", "updated_at"])

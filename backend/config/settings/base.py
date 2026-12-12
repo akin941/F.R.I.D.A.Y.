@@ -965,7 +965,14 @@ def _vision_bounds():
         raise ImproperlyConfigured("AI_VISION_MIN_SIDE must not exceed AI_VISION_MAX_SIDE.")
     for name, path in IMAGE_EDIT_ENDPOINT_PATHS.items():
         text = str(path or "")
-        if not text.strip("/") or text.startswith("//") or any(c in text for c in (":", "..", "?")):
+        # Mirrors `openai_compat.EDIT_PATH_REFUSED` (settings import no app):
+        # no host, parent step, query, fragment, backslash or percent-encoding.
+        refused = (":", "..", "?", "#", "%", "\\", "//")
+        if (
+            not text.strip("/")
+            or text.startswith("//")
+            or any(c in text.strip("/") for c in refused)
+        ):
             raise ImproperlyConfigured(
                 f"IMAGE_EDIT_ENDPOINT_PATHS[{name!r}] must be a relative path (no host)."
             )

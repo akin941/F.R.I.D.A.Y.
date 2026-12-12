@@ -238,7 +238,20 @@ def test_the_configured_edit_path_stays_on_the_row_host(monkeypatch, settings):
 
 
 @pytest.mark.parametrize(
-    "path", ["https://evil.example/edits", "//evil.example/edits", "../../edits", "edits?x=1"]
+    "path",
+    [
+        "https://evil.example/edits",
+        "//evil.example/edits",
+        "../../edits",
+        "edits?x=1",
+        "%2e%2e/%2e%2e/edits",
+        "%2E%2E%2Fedits",
+        "images%2f..%2fedits",
+        "images/%2fevil.example",
+        "images\\..\\edits",
+        "images//edits",
+        "images/edits#frag",
+    ],
 )
 def test_an_edit_path_naming_a_host_is_refused_without_a_request(monkeypatch, settings, path):
     settings.IMAGE_EDIT_ENDPOINT_PATHS = {"image-local": path}

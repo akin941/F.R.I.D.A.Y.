@@ -53,6 +53,10 @@
     {"input": "bana bir kutusu olan saati tasarla", "hit": true},
     {"input": "iki dişliler ile bir saat kulesi tasarla", "hit": true},
     {"input": "atölyede bir şey çiz", "hit": true},
-    {"input": "design a robot arm", "hit": true}
+    {"input": "design a robot arm", "hit": true},
+    {"input": "bana bir parçalı grafik tasarla", "hit": false},
+    {"input": "Friday, parçalı bir tablo tasarla", "hit": false},
+    {"input": "bana üç parçalı bir kutu tasarla", "hit": true},
+    {"input": "bana bir parça tasarla", "hit": true}
   ]
 }

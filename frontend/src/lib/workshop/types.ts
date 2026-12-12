@@ -81,7 +81,11 @@ export type WorkshopFinishState =
   | "failed"
   | "rejected"
   | "expired"
-  | "gone";
+  | "gone"
+  /** The job succeeded but its image has since been purged. */
+  | "image_gone"
+  /** Approved, but no job appeared within the bound: never blocks a new finish. */
+  | "stale";
 
 /** One studio finish; its state is read live from the card and media's job. */
 export interface WorkshopFinish {

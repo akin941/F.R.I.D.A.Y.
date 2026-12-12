@@ -67,6 +67,8 @@ export const queryKeys = {
   workshopDrafts: (workspaceId: string) => [workspaceId, "workshop", "drafts"] as const,
   workshopFinishes: (workspaceId: string, buildId: string) =>
     [workspaceId, "workshop", "builds", buildId, "finishes"] as const,
+  // Phase 7b D12: the "from the media library" chooser in the reference picker.
+  workshopMediaChooser: (workspaceId: string) => [workspaceId, "workshop", "media-chooser"] as const,
   conversations: (workspaceId: string) => [workspaceId, "conversations"] as const,
   messages: (workspaceId: string, conversationId: string) =>
     [workspaceId, "conversations", conversationId, "messages"] as const,

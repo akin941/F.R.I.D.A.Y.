@@ -393,6 +393,28 @@ def describe_execution(approval_request):
     if job is None:
         return None
     image = GeneratedImage.all_objects.filter(job=job).defer("image").order_by("created_at").first()
+    return _execution(job, image)
+
+
+def describe_executions(approval_requests):
+    """`describe_execution` for many cards in two queries: `{card pk:
+    execution}`; a card with no job is absent."""
+    ids = [card.pk for card in approval_requests if card is not None]
+    if not ids:
+        return {}
+    jobs = list(ImageJob.objects.filter(approval_request_id__in=ids))
+    first_image = {}
+    images = (
+        GeneratedImage.all_objects.filter(job__in=jobs)
+        .defer("image")
+        .order_by("job_id", "created_at")
+    )
+    for image in images:
+        first_image.setdefault(image.job_id, image)
+    return {job.approval_request_id: _execution(job, first_image.get(job.pk)) for job in jobs}
+
+
+def _execution(job, image):
     return {
         "status": job.status,
         "error_type": "" if job.outcome == DONE else job.outcome,

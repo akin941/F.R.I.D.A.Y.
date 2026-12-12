@@ -487,6 +487,37 @@ def test_a_reference_a_pending_card_or_unfinished_job_needs_is_kept(
     assert ImageReference.objects.count() == 2
 
 
+def test_a_card_named_after_the_batch_snapshot_keeps_the_reference(
+    owner, workspace, reference, monkeypatch
+):
+    """The window between the batch's in-use snapshot and the per-row
+    transaction: a card naming the reference in between keeps it live."""
+    _age(reference, 31)
+    real = services._references_in_use
+    calls = []
+
+    def snapshot_then_card(reference_id=None):
+        calls.append(reference_id)
+        if reference_id is None:
+            in_use = real()
+            card(workspace, owner, args=ref_args(reference.pk))  # lands after the snapshot
+            return in_use
+        return real(reference_id)
+
+    monkeypatch.setattr(services, "_references_in_use", snapshot_then_card)
+    assert services.expire_references() == 0
+    assert calls == [None, reference.pk]
+    reference.refresh_from_db()
+    assert reference.deleted_at is None
+    assert not AuditLog.objects.filter(action="media.reference_expired").exists()
+
+
+def test_the_per_row_check_still_expires_an_unused_reference(owner, workspace, reference):
+    _age(reference, 31)
+    assert services._references_in_use(reference.pk) == set()
+    assert services.expire_references() == 1
+
+
 # --- the reference route ---
 
 
