@@ -40,6 +40,11 @@ export const queryKeys = {
   trashFeeds: (workspaceId: string) => [workspaceId, "trash", "feeds"] as const,
   trashIntents: (workspaceId: string) => [workspaceId, "trash", "intents"] as const,
   trashBrowserHosts: (workspaceId: string) => [workspaceId, "trash", "browser-hosts"] as const,
+  trashAttachments: (workspaceId: string) => [workspaceId, "trash", "attachments"] as const,
+  // Phase 22 D10: limits and model availability; `personal` = for a
+  // conversation that already holds personal data.
+  attachmentStatus: (workspaceId: string, personal: boolean) =>
+    [workspaceId, "attachments", "status", personal] as const,
   // Phase 19 D7: generated images (`trashed` = the trash view) and the form's options.
   mediaImages: (workspaceId: string, trashed: boolean) =>
     [workspaceId, "media", "images", trashed ? "trash" : "live"] as const,

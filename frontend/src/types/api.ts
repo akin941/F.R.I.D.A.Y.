@@ -533,6 +533,9 @@ export interface ApiMessage {
   // Phase 18 D6: the standing intent confirmed from this draft message, or
   // null. Optional for older payloads.
   confirmed_intent?: string | null;
+  // Phase 22 D3: the files sent with this USER message (the owner's reads
+  // only; [] otherwise). Optional for older payloads.
+  attachments?: ApiMessageAttachment[];
   // {chunk_id: document_id} for this reply's chunks_used, resolved in the
   // conversation's scope; a chunk whose document is gone is absent.
   chunk_documents: Record<string, string>;
@@ -548,8 +551,13 @@ export type ChatStreamEvent =
       chunks_used: string[];
       overlay_source_workspaces: Record<string, string>;
       connector_reads?: ApiConnectorRead[];
+      /** Phase 22 D4: the model did not get the whole of an attached document. */
+      attachments_truncated?: boolean;
     }
   | { type: "error"; error_type: string }
+  // Phase 22 D5: an attachment turn waits for its model (at once, then after
+  // every 15 s of silence). Never text.
+  | { type: "status"; state: "waiting_model" }
   // Non-terminal, optional, emitted once (only for a task_draft/tool_request
   // turn with a usable extracted draft) after the streamed chunks and
   // BEFORE `done` -- never instead of it (MVP 6 §3/§4/§5).
@@ -644,6 +652,88 @@ export interface ApiErrorBody {
   // a field literally named `code` makes this a list -- treated as absent.
   code?: unknown;
   [field: string]: unknown;
+}
+
+// --- Chat attachments (Phase 22) ---
+
+export type AttachmentKind = "image" | "document";
+
+/** `POST /api/attachments` and the trash list. `label` is the owner's file name. */
+export interface ApiAttachment {
+  id: string;
+  kind: AttachmentKind;
+  content_type: string;
+  label: string;
+  width: number | null;
+  height: number | null;
+  page_count: number | null;
+  char_count: number | null;
+  truncated: boolean;
+  size: number;
+  created_at: string;
+  attached_at: string | null;
+  deleted_at: string | null;
+  expires_at: string | null;
+  purge_at: string | null;
+}
+
+export interface ApiAttachmentPage {
+  attachments: ApiAttachment[];
+  page: number;
+  has_next: boolean;
+}
+
+/**
+ * One file of a stored message. `available` is false for a trashed file;
+ * after a purge `id` is null too and the label is empty. `cloud_allowed` is
+ * the owner's consent for this file in this message, not where the call went.
+ */
+export interface ApiMessageAttachment {
+  id: string | null;
+  kind: AttachmentKind;
+  label: string;
+  width: number | null;
+  height: number | null;
+  page_count: number | null;
+  truncated: boolean;
+  cloud_allowed: boolean;
+  available: boolean;
+}
+
+export interface ApiAttachmentLimits {
+  image_max_bytes: number;
+  text_max_bytes: number;
+  text_max_chars: number;
+  per_message: number;
+  images_per_message: number;
+  pdf_max_bytes: number;
+  pdf_max_pages: number;
+  per_day: number;
+  today: number;
+  unattached_hours: number;
+  retention_days: number;
+  trash_retention_days: number;
+}
+
+/** Is there a model that could answer? `local`: without cloud consent. */
+export interface ApiAttachmentModels {
+  vision: { local: boolean; cloud: boolean };
+  chat_local: boolean;
+  chat_cloud: boolean;
+}
+
+export interface ApiAttachmentStatus extends ApiAttachmentModels {
+  limits: ApiAttachmentLimits;
+  storage: { used_bytes: number; max_bytes: number };
+  pdf_enabled: boolean;
+}
+
+/** The 409 `attachment_private_ack_required` body: counts and flags only. */
+export interface ApiPrivateAckRequired {
+  already_private: boolean;
+  memories_to_archive: number;
+  suggestions_to_reject: number;
+  personal_data_effect: "limited" | "unavailable";
 }
 
 // --- Knowledge (MVP 3) ---
@@ -768,6 +858,8 @@ export interface ApiPurgeTrashDisplaySummary {
   document_count: number;
   // Phase 19 D7: generated images in the purge (absent on older rows).
   image_count?: number;
+  // Phase 22 D1: chat attachments, named in `titles` by content hash.
+  attachment_count?: number;
   // First few titles of the named rows (truncated server-side).
   titles: string[];
 }

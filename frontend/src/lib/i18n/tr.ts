@@ -6,6 +6,7 @@ import type {
   ApprovalOrigin,
   ApprovalRequestedChannel,
   ApprovalStatus,
+  AttachmentKind,
   CiConclusion,
   CodingSessionStatus,
   ConnectorWriteStatus,
@@ -1036,6 +1037,121 @@ export const tr = {
         "Google bağlantısının yetkisi düşmüş. Sunucuda `manage.py connect_google` ile yeniden bağlan. Hiçbir şey okunmadı.",
     } as Record<string, string>,
     streamFailed: "Asistan beklenmedik bir hatayla karşılaştı. Lütfen tekrar deneyin.",
+    // Phase 22 D15: files sent with a message. File names are the owner's
+    // own text: passed in as values and rendered as plain text only.
+    attachments: {
+      add: "Ekle",
+      addLabel: "Dosya ekle (PNG, JPEG, .txt, .md)",
+      input: "Eklenecek dosyalar",
+      list: "Eklenen dosyalar",
+      dropHere: "Eklemek için dosyayı buraya bırak",
+      kinds: { image: "Görsel", document: "Belge" } satisfies Record<AttachmentKind, string>,
+      uploading: "Yükleniyor…",
+      ready: "Hazır",
+      failed: "Yüklenemedi",
+      uploadFailed: "Dosya yüklenemedi; bağlantını kontrol edip tekrar dene.",
+      remove: (name: string) => `Kaldır: ${name}`,
+      removeShort: "Kaldır",
+      retryUpload: (name: string) => `Yeniden yükle: ${name}`,
+      retryUploadShort: "Yeniden yükle",
+      storedTruncated: "Belge uzun: yalnızca baş kısmı saklandı.",
+      undecodable:
+        "Bu görsel tarayıcıda açılamadı (HEIC ya da bozuk dosya olabilir). PNG ya da JPEG olarak kaydedip ekle.",
+      // `attachment_invalid` reasons; anything else shows the code's own text.
+      invalidReasons: {
+        empty: "Dosya boş.",
+        nul: "Bu dosya düz metin değil.",
+        not_utf8: "Metnin kodlaması okunamadı; dosyayı UTF-8 olarak kaydedip yeniden ekle.",
+        dimensions: "Görselin boyutları desteklenmiyor; daha küçük ya da daha az uzun bir görsel seç.",
+        animated: "Hareketli görseller eklenemiyor; tek kareyi PNG olarak kaydet.",
+        truncated: "Görsel dosyası yarım kalmış.",
+        malformed: "Görsel dosyası bozuk.",
+        unknown_type: "Bu dosya PNG ya da JPEG değil.",
+      } as Record<string, string>,
+      tooMany: (max: number) => `Bir mesaja en fazla ${max} ek koyabilirsin; fazlası eklenmedi.`,
+      tooManyImages: (max: number) =>
+        `Bir mesaja en fazla ${max} görsel koyabilirsin; fazlası eklenmedi.`,
+      refusedFile: (name: string, reason: string) => `“${name}”: ${reason}`,
+      alreadyAdded: "Bu dosya zaten ekli.",
+      live: {
+        uploading: (name: string) => `${name} yükleniyor`,
+        ready: (name: string) => `${name} eklendi`,
+        failed: (name: string, reason: string) => `${name} yüklenemedi. ${reason}`,
+        removed: (name: string) => `${name} kaldırıldı`,
+      },
+      cloud: "Bulut modeli görebilir",
+      cloudFor: (name: string) => `Bulut modeli görebilir: ${name}`,
+      cloudUnavailable: "Bu dosyayı okuyabilecek bir bulut modeli yok.",
+      waitForUploads: "Yükleme bitince gönderebilirsin.",
+      fixFailed: "Yüklenemeyen dosyayı kaldır ya da yeniden yükle.",
+      retention: (hours: number, days: number) =>
+        `Gönderilmeyen dosyalar ${hours} saat, gönderilenler ${days} gün sonra çöp kutusuna taşınır.`,
+      privacyNotice: "Bu ek yalnızca yerel modele gider ve bu sohbeti kalıcı olarak özel yapar.",
+      mixedConsent:
+        "Bulut izni olmayan bir ek var; bu yüzden mesajın tamamı yalnızca yerel modele gider.",
+      models: {
+        imageNeedsConsent:
+          "Görsele bakabilecek yerel bir model yok. Sormak için bütün eklerde bulut iznini aç.",
+        documentNeedsConsent:
+          "Belgeyi okuyabilecek yerel bir model yok. Sormak için bütün eklerde bulut iznini aç.",
+        imageNone: "Şu anda görsele bakabilecek bir model yok; bu mesaj yanıtlanamaz.",
+        documentNone: "Şu anda belgeyi okuyabilecek bir model yok; bu mesaj yanıtlanamaz.",
+      },
+      commandsNotSupported:
+        "Ekler yalnızca düz bir soruyla gönderilebilir; /öğren ve /skill komutlarıyla gönderilemez.",
+      dialog: {
+        title: "Bu sohbet kalıcı olarak özel olacak",
+        titleAlreadyPrivate: "Bu sohbette model seçimi kısıtlanacak",
+        irreversible: "Bu işlem geri alınamaz.",
+        memories: (memories: number, suggestions: number) =>
+          [
+            memories > 0 && suggestions > 0
+              ? `Bu sohbetten öğrenilen ${memories} hafıza kaydı arşivlenecek, bekleyen ${suggestions} öneri reddedilecek.`
+              : memories > 0
+                ? `Bu sohbetten öğrenilen ${memories} hafıza kaydı arşivlenecek.`
+                : suggestions > 0
+                  ? `Bu sohbetten bekleyen ${suggestions} öneri reddedilecek.`
+                  : null,
+            "Bu sohbetten artık yeni hafıza çıkarılmayacak.",
+          ]
+            .filter(Boolean)
+            .join(" "),
+        limited:
+          "Sonraki mesajlarını yalnızca kişisel veriye izin verdiğin modeller yanıtlar. Bu modeller kapalıysa sohbet devam edemez.",
+        unavailable: "Şu anda böyle bir model yok: bu yanıttan sonra sohbete devam edemezsin.",
+        newChat: "Yeni sohbette sor",
+        creatingChat: "Sohbet açılıyor…",
+        proceed: "Devam et",
+      },
+      waiting: {
+        image: "Görsel inceleniyor…",
+        document: "Belge okunuyor…",
+        long: "Bu uzun sürdü; yerel bir model birkaç dakika çalışabilir. Durdurursan yanıtı görmezsin, ama başlamış çağrı sürebilir.",
+      },
+      timeout:
+        "Model süresi içinde yanıt vermedi. Çağrı bir bulut modeline gittiyse yine de ücretlendirilmiş olabilir.",
+      budget: "Ekli mesajlar için ayrılan model bütçesi doldu; daha sonra tekrar dene.",
+      replyTruncated:
+        "Belgenin tamamı modele verilmedi; yanıt yalnızca verilen bölüme dayanıyor.",
+      // In a sent message.
+      sentList: "Mesajın ekleri",
+      imageAlt: (name: string) => `Ekli görsel: ${name}`,
+      unnamed: "adsız dosya",
+      cloudAllowed: "bulut izinli",
+      again: "Tekrar ekle",
+      againFor: (name: string) => `Tekrar ekle: ${name}`,
+      deleted: "Ek silindi",
+      inTrash: "Ek çöp kutusunda",
+      openTrash: "Çöp kutusunu aç",
+      retryRepeats: (cloud: number, total: number) =>
+        cloud === 0
+          ? "Aynı ekleri bulut izni olmadan yeniden gönderir."
+          : cloud === total
+            ? "Aynı ekleri, verdiğin bulut izniyle yeniden gönderir."
+            : `Aynı ekleri yeniden gönderir; ${total} ekten ${cloud} tanesi bulut izinli.`,
+      retryUnavailable:
+        "Mesajın eki artık yok. Tekrar sormak için dosyayı yeniden ekleyip mesajı yeniden yaz.",
+    },
     private: "Özel",
     privateHint: "Özel sohbet: bu sohbetten hafıza çıkarılmaz.",
     channel: {
@@ -1061,7 +1177,7 @@ export const tr = {
     browserCapture: "Tarayıcı ekran görüntüsü",
     personalData: "Kişisel veri",
     personalDataNotice:
-      "Bu sohbete kişisel veri (posta, takvim, ev ya da hassas bir depo) girdi. Sohbet özel yapıldı ve bundan sonra yalnızca kişisel veriye izinli (yerel) modellerle çalışır; bu geri alınamaz.",
+      "Bu sohbete kişisel veri (posta, takvim, ev, hassas bir depo ya da yerel kalan bir ek) girdi. Sohbet özel yapıldı ve bundan sonra yalnızca kişisel veriye izinli (yerel) modellerle çalışır; bu geri alınamaz.",
     rename: "Yeniden adlandır",
     renameTitle: "Sohbeti yeniden adlandır",
     renameLabel: "Sohbet adı",
@@ -1293,6 +1409,11 @@ export const tr = {
     noIntents: "Çöp kutusunda haber isteği yok.",
     intentsNote:
       "İptal edilen haber istekleri bildirim üretmez; geri yükleyebilir ya da kalıcı silme isteğine ekleyebilirsin.",
+    attachments: "Sohbet ekleri",
+    noAttachments: "Çöp kutusunda sohbet eki yok.",
+    attachmentsNote:
+      "Silinen ekler yeni mesajlarda kullanılamaz; geri yükleyebilir ya da kalıcı silme isteğine ekleyebilirsin.",
+    attachmentsMore: (shown: number) => `Yalnızca en son silinen ${shown} ek gösteriliyor.`,
     feedsNote: "Silinen beslemeler okunmaz; geri yükleyebilirsin. Süre dolunca kalıcı olarak silinirler.",
     browserHosts: "Tarayıcı izin listesi",
     noBrowserHosts: "Çöp kutusunda site yok.",
@@ -2256,8 +2377,8 @@ export const tr = {
       },
       purge_trash: {
         approve: "Onaylarsan çöp kutusundaki bu öğeler kalıcı olarak silinir. Bu işlem geri alınamaz.",
-        approveWith: (tasks: number, documents: number) =>
-          `Onaylarsan çöp kutusundaki ${tasks} görev ve ${documents} belge kalıcı olarak silinir. Bu işlem geri alınamaz; bu arada geri yüklenen öğeler silinmez.`,
+        approveWith: (tasks: number, documents: number, attachments = 0) =>
+          `Onaylarsan çöp kutusundaki ${tasks} görev${attachments > 0 ? `, ${documents} belge ve ${attachments} sohbet eki` : ` ve ${documents} belge`} kalıcı olarak silinir. Bu işlem geri alınamaz; bu arada geri yüklenen öğeler silinmez.`,
         reject:
           "Reddedersen öğeler çöp kutusunda kalır; saklama süresi dolunca yine otomatik olarak silinir.",
       },
@@ -2343,6 +2464,9 @@ export const tr = {
     purgeSummary: (tasks: number, documents: number) =>
       `Kalıcı olarak silinecek: ${tasks} görev, ${documents} belge`,
     purgeImages: (images: number) => `, ${images} görsel`,
+    purgeAttachments: (attachments: number) => `, ${attachments} sohbet eki`,
+    purgeAttachmentsHint:
+      "Ekler burada dosya adıyla değil, içerik özetiyle (sha256) listelenir.",
     more: (count: number) => `+${count} daha`,
     openJob: "Uygulama işini aç",
     origin: {

@@ -101,6 +101,31 @@ describe("POST /api/conversations/[conversationId]/messages", () => {
     expect(text).toContain('"type":"chunk"');
   });
 
+  it("passes attachments and the privacy question through unchanged (Phase 22)", async () => {
+    cookiesMock.mockResolvedValue(cookieStore("token"));
+    const refusal = {
+      code: "attachment_private_ack_required",
+      already_private: false,
+      memories_to_archive: 2,
+      suggestions_to_reject: 1,
+      personal_data_effect: "limited",
+    };
+    const fetchMock = vi.fn<(input: string, init?: RequestInit) => Promise<Response>>(
+      async () => new Response(JSON.stringify(refusal), { status: 409 }),
+    );
+    vi.stubGlobal("fetch", fetchMock);
+    const { POST } = await import("@/app/api/conversations/[conversationId]/messages/route");
+    const body = {
+      content: "Bu ne?",
+      attachments: [{ id: "a1", cloud_allowed: false }],
+      acknowledge_private: true,
+    };
+    const response = await POST(postRequest(body), { params: params() });
+    expect(JSON.parse(fetchMock.mock.calls[0]![1]!.body as string)).toEqual(body);
+    expect(response.status).toBe(409);
+    expect(await response.json()).toEqual(refusal);
+  });
+
   it("forwards the Retry-After header on a 429 from the backend", async () => {
     cookiesMock.mockResolvedValue(cookieStore("token"));
     vi.stubGlobal(

@@ -63,6 +63,25 @@ describe("SSEStreamParser", () => {
     ]);
   });
 
+  it("parses the attachment turn's wait and its cut document (Phase 22)", () => {
+    const parser = new SSEStreamParser();
+    const events = parser.push(
+      new Uint8Array([
+        ...frame({ type: "status", state: "waiting_model" }),
+        ...frame({ type: "status", state: "something_new" }),
+        ...frame({ type: "done", message_id: "m1", attachments_truncated: true }),
+        ...frame({ type: "done", message_id: "m2", attachments_truncated: "yes" }),
+      ]),
+    );
+    expect(events.filter((event) => event.type === "status")).toEqual([
+      { type: "status", state: "waiting_model" },
+    ]);
+    const done = events.filter((event) => event.type === "done");
+    expect(done).toHaveLength(2);
+    expect(done[0]).toMatchObject({ message_id: "m1", attachments_truncated: true });
+    expect(done[1]!.attachments_truncated ?? false).toBe(false);
+  });
+
   it("parses memories_used on a done event", () => {
     const parser = new SSEStreamParser();
     const events = parser.push(

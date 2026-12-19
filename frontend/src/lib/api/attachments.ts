@@ -1,0 +1,65 @@
+"use client";
+
+import { apiDelete, apiGetJson, apiPostForm, apiPostJson } from "@/lib/api-client";
+import type { ApiAttachment, ApiAttachmentPage, ApiAttachmentStatus } from "@/types/api";
+
+/**
+ * Chat attachments (Phase 22 D10) over `/api/attachments/*`. None of these
+ * calls reaches a model; a file is used only when a message names it.
+ */
+
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+const ws = (workspaceId: string) => `workspace=${encodeURIComponent(workspaceId)}`;
+
+/** `personal`: for a conversation that already holds personal data. */
+export function fetchAttachmentStatus(
+  workspaceId: string,
+  personal: boolean,
+): Promise<ApiAttachmentStatus> {
+  return apiGetJson(
+    `/api/attachments/status?${ws(workspaceId)}${personal ? "&personal_data=true" : ""}`,
+  );
+}
+
+export function uploadAttachment(
+  workspaceId: string,
+  file: File,
+  signal?: AbortSignal,
+): Promise<ApiAttachment> {
+  const form = new FormData();
+  form.append("file", file, file.name);
+  return apiPostForm(`/api/attachments?${ws(workspaceId)}`, form, { signal });
+}
+
+export function trashAttachment(workspaceId: string, id: string): Promise<void> {
+  return apiDelete(`/api/attachments/${encodeURIComponent(id)}?${ws(workspaceId)}`);
+}
+
+export function restoreAttachment(workspaceId: string, id: string): Promise<ApiAttachment> {
+  return apiPostJson(`/api/attachments/${encodeURIComponent(id)}/restore?${ws(workspaceId)}`);
+}
+
+/** Pages of 50 the trash view reads: as many as one purge request may name. */
+export const TRASH_PAGES_MAX = 4;
+
+/** The trashed attachments, newest first; `more` when not all were read. */
+export async function fetchTrashedAttachments(
+  workspaceId: string,
+): Promise<{ attachments: ApiAttachment[]; more: boolean }> {
+  // By id: a row trashed between two reads moves the others to the next page.
+  const rows = new Map<string, ApiAttachment>();
+  let more = true;
+  for (let page = 1; more && page <= TRASH_PAGES_MAX; page += 1) {
+    const found = await apiGetJson<ApiAttachmentPage>(
+      `/api/attachments/trash?${ws(workspaceId)}&page=${page}`,
+    );
+    for (const row of found.attachments) rows.set(row.id, row);
+    more = found.has_next;
+  }
+  return { attachments: [...rows.values()], more };
+}
+
+/** The BFF URL of a picture (`<img src>`), or null for a malformed id. */
+export function attachmentImageUrl(workspaceId: string, id: string | null): string | null {
+  return id && UUID.test(id) ? `/api/attachments/${id}/image?${ws(workspaceId)}` : null;
+}
