@@ -54,6 +54,7 @@ from attachments.tests.conftest import (  # noqa: F401 -- fixtures
 from attachments.tests.pdf_files import make_pdf
 from audit.models import AuditLog
 from knowledge.models import KnowledgeChunk, KnowledgeDocument
+from memory.models import Memory, MemoryExtractionJob
 
 pytestmark = [pytest.mark.django_db, pytest.mark.usefixtures("inline")]
 
@@ -98,6 +99,9 @@ def test_attachments_from_upload_to_purge(
     assert served.status_code == 200 and served["Content-Type"] == "image/jpeg"
     assert served.content == stored
     assert MARKER.encode() not in stored and b"Exif" not in stored
+    # Still the picture: only the metadata went.
+    assert stored.startswith(b"\xff\xd8") and stored.endswith(b"\xff\xd9")
+    assert len(stored) > len(original) // 2
 
     # 2. The server asks first; nothing is stored or called.
     asked = send(client, conversation, reference(picture), ack=False)
@@ -116,7 +120,7 @@ def test_attachments_from_upload_to_purge(
     models.calls.clear()
     assert talk(conversation, "Teşekkürler")[-1]["type"] == "done"
     [chat] = models.of("chat")
-    assert chat["images"] == ()
+    assert models.of("chat.vision") == []
     assert "[Bu mesajda 1 görsel vardı; içerikleri artık görünmüyor.]" in json.dumps(
         chat["messages"], ensure_ascii=False
     )
@@ -155,6 +159,7 @@ def test_attachments_from_upload_to_purge(
     assert "ZARARLI-EMIR" not in json.dumps(router["messages"], ensure_ascii=False)
     assert not apps.get_model("tasks", "Task").all_objects.exists()
     assert not ApprovalRequest.objects.exists()
+    assert not Memory.objects.exists() and not MemoryExtractionJob.objects.exists()
     asked_by_owner = Message.objects.filter(role=Message.Role.USER)
     assert set(asked_by_owner.values_list("intent", flat=True)) == {Message.Intent.CHAT}
 

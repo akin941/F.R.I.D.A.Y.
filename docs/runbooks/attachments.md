@@ -81,7 +81,8 @@ Commands run in the web container, for example
      `ollama-local` (created when `OLLAMA_API_KEY` is set);
    - *pictures:* a row whose model reads pictures, served by an
      OpenAI-compatible server on this machine. From the container its address is
-     `http://host.docker.internal:<port>/v1`. Then:
+     `http://host.docker.internal:<port>/v1`. Add the row in the admin (Model
+     providers) with that address and the model's name. Then:
      `set_provider_locality <row> --local`,
      `set_provider_personal_data <row> --allow`,
      `set_provider_image_inputs <row> --vision on`.
