@@ -48,12 +48,25 @@ def server(tmp_path):
         "DJANGO_SETTINGS_MODULE": "config.settings.test",
         "DATABASE_URL": f"postgres://{login}@{host}/{database['NAME']}",
         "TMPDIR": str(spool),
+        # One spelling of the backend's path on the child's sys.path: gunicorn
+        # prefers PWD, which may go through a symlink (/tmp on macOS), and
+        # Django refuses an app package found under two paths.
+        "PWD": str(BACKEND_DIR),
+        "PYTHONPATH": os.pathsep.join(
+            entry
+            for entry in os.environ.get("PYTHONPATH", "").split(os.pathsep)
+            if entry and Path(entry).resolve() != BACKEND_DIR
+        ),
     }
     log = tmp_path / "server.log"
     with socket.create_server(("127.0.0.1", 0)) as listener, log.open("wb") as output:
         port = listener.getsockname()[1]
         process = subprocess.Popen(  # noqa: S603 - fixed argv
-            [sys.executable, "-m", "gunicorn", *SERVER, "--bind", f"fd://{listener.fileno()}"],
+            [
+                *(sys.executable, "-m", "gunicorn", *SERVER),
+                *("--chdir", str(BACKEND_DIR)),
+                *("--bind", f"fd://{listener.fileno()}"),
+            ],
             cwd=BACKEND_DIR,
             env=env,
             stdout=output,
