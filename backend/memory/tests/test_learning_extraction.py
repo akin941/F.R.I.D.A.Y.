@@ -7,6 +7,8 @@ import json
 from unittest import mock
 
 import pytest
+from django.db import connection
+from django.test.utils import CaptureQueriesContext
 from django.utils import timezone
 
 from ai_core.models import AIBudget, ModelUsage
@@ -16,6 +18,7 @@ from memory.ingestion.extraction import (
     parse_episode_candidates,
     plan_nightly_extraction,
 )
+from memory.ingestion.scrubber import scrub_value
 from memory.models import (
     Episode,
     EpisodeExtractionJob,
@@ -153,6 +156,32 @@ def test_second_scrub_keeps_a_commit_sha_that_looks_like_pii(git, personal, llm)
     text = payload_text(llm.of("memory.episode_extraction")[0])
     assert f'"sha": "{sha}"' in text
     assert text.count(sha) == 1  # no other metadata value gets the exemption
+
+
+@pytest.mark.parametrize(
+    "metadata", [["13ccc10502245999629390fa21ef57836a78ece4"], "x", 7, None, {}]
+)
+def test_second_scrub_of_metadata_that_is_not_an_object_never_raises(git, personal, metadata):
+    row = Episode.objects.get(pk=episode(git, owner_text=OWNER_LINE))
+    row.metadata = metadata
+    clean, _ = scrub_value(metadata or {})
+    assert extraction.second_scrub(row, ())["metadata"] == json.dumps(clean)
+
+
+def test_the_episode_source_is_not_queried_once_per_episode(git, personal, llm):
+    """The second scrub reads `episode.source.kind`."""
+    fake_provider()
+
+    def source_queries(count):
+        for index in range(count):
+            episode(git, owner_text=f"{OWNER_LINE}, part {count} of item {index}")
+        (job_id,) = plan()
+        with CaptureQueriesContext(connection) as queries:
+            run_all([job_id])
+        assert EpisodeExtractionJob.objects.get(pk=job_id).status == "succeeded"
+        return sum('FROM "memory_ingestionsource"' in q["sql"] for q in queries)
+
+    assert source_queries(1) == source_queries(6)
 
 
 def test_one_model_usage_per_call_with_a_text_free_context_report(git, personal, llm):

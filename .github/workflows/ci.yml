@@ -683,7 +683,10 @@ jobs:
       - name: Start backend (background)
         working-directory: backend
         run: |
-          uv run python manage.py runserver 0.0.0.0:8001 &
+          # Not `uv run`: it would hold uv's cache lock for as long as the
+          # server lives, and setup-uv's post step (`uv cache prune`) waits
+          # five minutes for that lock and then fails the job.
+          .venv/bin/python manage.py runserver 0.0.0.0:8001 &
           for i in $(seq 1 30); do
             curl -sf http://127.0.0.1:8001/healthz && exit 0
             sleep 1

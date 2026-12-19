@@ -29,7 +29,8 @@ def scrub_episode_metadata(metadata, *, source_kind, kind, terms=()):
     commit producer read from git. Used by the port before storage and by
     the second scrub before the gateway. Returns (metadata, report)."""
     metadata = metadata or {}
-    sha = metadata.get(COMMIT_SHA_KEY)
+    # The column is JSON: a row that holds no object is scrubbed as it is.
+    sha = metadata.get(COMMIT_SHA_KEY) if isinstance(metadata, dict) else None
     if source_kind != IngestionSource.Kind.GIT or kind != COMMIT_KIND or not is_git_sha(sha):
         return scrub_value(metadata, terms=terms)
     rest = {key: value for key, value in metadata.items() if key != COMMIT_SHA_KEY}

@@ -394,7 +394,7 @@ A reply to a contact's own message goes out directly. Anything Friday
 - **Who proposes it:** the web chat ("Ayşe'ye Telegram'dan yaz: …" — the
   router fills `peer` from your paired, enabled contacts) or a flow's
   approval step (`{"kind": "approval", "tool": "channel_send", "args":
-  {"peer": "<peer UUID, dashed>", "text": "…"}}`; the peer must be a
+  {"peer": "<peer UUID, dashed, lowercase>", "text": "…"}}`; the peer must be a
   literal, the text may come from earlier steps). A message sent to Friday
   over a channel never creates the card — it only answers as text.
 - **Deciding:** only on the web, only by you (the owner who paired the
