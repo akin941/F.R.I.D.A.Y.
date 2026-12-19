@@ -242,6 +242,11 @@ def test_how_each_ending_is_reported(hostile, ending, reason):
         b'{"limits_missing": [], "status": "ok", "pages": 0, "text": "a"}',
         b'{"limits_missing": [], "status": "ok", "pages": 11, "text": "a"}',
         b'{"limits_missing": [], "status": "ok", "pages": 1, "text": 5}',
+        b'{"limits_missing": [], "status": "ok", "pages": 1.0, "text": "a"}',
+        b'{"limits_missing": [], "status": "ok", "pages": NaN, "text": "a"}',
+        b'{"limits_missing": [], "status": "ok", "pages": ' + b"9" * 5_000 + b', "text": "a"}',
+        b'{"limits_missing": [], "status": "ok", "pages": 1, "text": {"tolist": ["a"]}}',
+        b'{"limits_missing": [["RLIMIT_AS"]], "status": "ok", "pages": 1, "text": "a"}',
         b'{"limits_missing": [], "status": "ok", "pages": 1, "text": "abcdefg"}',
     ],
 )

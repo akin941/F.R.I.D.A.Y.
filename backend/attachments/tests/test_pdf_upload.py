@@ -2,6 +2,7 @@
 lock that lets one PDF be read at a time."""
 
 import hashlib
+import json
 from unittest import mock
 
 import pytest
@@ -9,8 +10,9 @@ from django.db import OperationalError, connection, connections
 
 from attachments import pdf, services
 from attachments.models import Attachment
-from attachments.tests.conftest import BASE, MARKER, add, upload
+from attachments.tests.conftest import BASE, MARKER, add, add_text, upload
 from attachments.tests.pdf_files import encrypted_pdf, make_pdf
+from attachments.views import attachment_payload
 from audit.models import AuditLog
 
 pytestmark = pytest.mark.django_db
@@ -47,6 +49,21 @@ def test_a_pdf_is_stored_as_its_text(owner, workspace, web_client):
     audit = AuditLog.objects.get(action="attachments.added")
     assert audit.metadata["page_count"] == 2
     assert MARKER not in str(audit.metadata)
+
+
+def test_an_answer_holds_plain_json_values_only(owner, workspace):
+    """DRF's encoder asks an unknown object for `tolist()` and encodes the
+    answer again, without an end for an object that always has one. The
+    stdlib encoder here refuses anything but plain values."""
+    rows = [
+        add(owner, workspace),
+        add_text(owner, workspace),
+        add(owner, workspace, pdf.SAMPLE_PDF, name="a.pdf", declared_type=TYPE),
+    ]
+    for row in rows:
+        for found in (row, Attachment.all_objects.get(pk=row.pk)):
+            json.dumps(attachment_payload(found), allow_nan=False)
+    json.dumps(services.status_summary(workspace), allow_nan=False)
 
 
 def test_a_long_pdf_is_cut_and_says_so(owner, workspace, settings):
