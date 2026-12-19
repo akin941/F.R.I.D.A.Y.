@@ -8,6 +8,13 @@ import type { ChatMessageView } from "@/components/chat/types";
 import { VIEW_SCROLL_ROOT } from "@/components/shell/view-scroll";
 import { tr } from "@/lib/i18n/tr";
 import { cn } from "@/lib/utils";
+import type { ApiMessageAttachment } from "@/types/api";
+
+/** "Tekrar dene" under a reply; `note` alone when it cannot be repeated. */
+export interface RetryOffer {
+  run?: () => void;
+  note?: string;
+}
 
 /**
  * A signature that changes only when rendered content changes: message
@@ -21,7 +28,8 @@ function contentSignature(messages: ChatMessageView[], extrasKey: string): strin
   const last = messages.at(-1);
   // The interrupted notice adds content; streaming -> complete does not.
   const interrupted = last?.status === "partial" || last?.status === "failed";
-  return `${messages.length}:${length}:${interrupted}:${extrasKey}`;
+  const notes = `${last?.waitingNote?.length ?? 0}:${last?.contextTruncated ?? false}`;
+  return `${messages.length}:${length}:${interrupted}:${notes}:${extrasKey}`;
 }
 
 export function MessageList({
@@ -32,6 +40,7 @@ export function MessageList({
   footer,
   followSignal,
   retryFor,
+  onAttachAgain,
 }: {
   messages: ChatMessageView[];
   workspaceId: string;
@@ -43,7 +52,8 @@ export function MessageList({
   /** Bumped when the reader sends: always resume following. */
   followSignal: number;
   /** The retry action for a message, if it gets one. */
-  retryFor?: (message: ChatMessageView) => (() => void) | undefined;
+  retryFor?: (message: ChatMessageView) => RetryOffer | undefined;
+  onAttachAgain?: (attachment: ApiMessageAttachment) => void;
 }) {
   const scrollRef = useRef<HTMLDivElement>(null);
   const { showPill, scrollToBottom, onScroll } = useStickToBottom(
@@ -61,16 +71,21 @@ export function MessageList({
         className={cn(VIEW_SCROLL_ROOT, "overscroll-contain")}
       >
         <div className="mx-auto flex w-full max-w-3xl flex-col gap-5 px-4 py-6">
-          {messages.map((message) => (
-            <Fragment key={message.id}>
-              <MessageBubble
-                message={message}
-                workspaceId={workspaceId}
-                onRetry={retryFor?.(message)}
-              />
-              {renderAfter?.(message)}
-            </Fragment>
-          ))}
+          {messages.map((message) => {
+            const retry = retryFor?.(message);
+            return (
+              <Fragment key={message.id}>
+                <MessageBubble
+                  message={message}
+                  workspaceId={workspaceId}
+                  onRetry={retry?.run}
+                  retryNote={retry?.note}
+                  onAttachAgain={onAttachAgain}
+                />
+                {renderAfter?.(message)}
+              </Fragment>
+            );
+          })}
           {footer}
         </div>
       </div>

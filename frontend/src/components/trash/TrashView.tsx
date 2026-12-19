@@ -23,6 +23,7 @@ import { fetchTrashedFlows, restoreFlow, type FlowSummary } from "@/lib/api/flow
 import { fetchCredentials, restoreCredential, type Credential } from "@/lib/api/credentials";
 import { fetchFeeds, restoreFeed, type Feed } from "@/lib/api/feeds";
 import { fetchBrowserHosts, restoreBrowserHost, type BrowserHost } from "@/lib/api/browser";
+import { fetchTrashedAttachments, restoreAttachment } from "@/lib/api/attachments";
 import { fetchIntents, restoreIntent, type StandingIntent } from "@/lib/api/journey";
 import { VIEW_SCROLL_ROOT } from "@/components/shell/view-scroll";
 import { cn } from "@/lib/utils";
@@ -32,7 +33,7 @@ const copy = tr.trash;
 /** `purge_trash`'s per-request cap (backend tools/purge.py MAX_ITEMS). */
 export const PURGE_MAX_ITEMS = 200;
 
-type Kind = "task" | "document" | "flow" | "credential" | "feed" | "browser_host" | "intent";
+type Kind = "task" | "document" | "flow" | "credential" | "feed" | "browser_host" | "intent" | "attachment";
 
 interface TrashItem {
   kind: Kind;
@@ -128,6 +129,15 @@ function Trash({ workspaceId }: { workspaceId: string }) {
     retry: false,
   });
 
+  // Phase 22 D15: trashed chat attachments -- restore, or select for the
+  // gate-class `purge_trash` (`attachment_ids`). Optional like credentials.
+  const attachmentsQuery = useQuery({
+    queryKey: queryKeys.trashAttachments(workspaceId),
+    queryFn: () => fetchTrashedAttachments(workspaceId),
+    enabled: personal,
+    retry: false,
+  });
+
   const taskItems: TrashItem[] = (tasks.data ?? []).map((task) => ({
     kind: "task",
     id: task.id,
@@ -170,9 +180,16 @@ function Trash({ workspaceId }: { workspaceId: string }) {
     title: row.label,
     deletedAt: row.deleted_at ?? row.created_at,
   }));
-  // Tasks, documents and standing intents can be selected for a permanent
-  // purge (`purge_trash`'s task_ids / document_ids / intent_ids).
-  const allItems = [...taskItems, ...documentItems, ...intentItems];
+  const attachmentItems: TrashItem[] = (attachmentsQuery.data?.attachments ?? []).map((row) => ({
+    kind: "attachment",
+    id: row.id,
+    title: row.label || tr.chat.attachments.unnamed,
+    deletedAt: row.deleted_at ?? row.created_at,
+  }));
+  // Tasks, documents, standing intents and chat attachments can be selected
+  // for a permanent purge (`purge_trash`'s task_ids / document_ids /
+  // intent_ids / attachment_ids).
+  const allItems = [...taskItems, ...documentItems, ...intentItems, ...attachmentItems];
   // Only rows still in the trash count (a restored/purged row drops out).
   const selectedItems = allItems.filter((item) => selected.has(selectionKey(item)));
 
@@ -194,6 +211,12 @@ function Trash({ workspaceId }: { workspaceId: string }) {
     } else if (item.kind === "intent") {
       queryClient.setQueryData<StandingIntent[]>(queryKeys.trashIntents(workspaceId), (prev = []) =>
         prev.filter((row) => row.id !== item.id),
+      );
+    } else if (item.kind === "attachment") {
+      queryClient.setQueryData<Awaited<ReturnType<typeof fetchTrashedAttachments>>>(
+        queryKeys.trashAttachments(workspaceId),
+        (prev) =>
+          prev && { ...prev, attachments: prev.attachments.filter((row) => row.id !== item.id) },
       );
     } else if (item.kind === "feed") {
       queryClient.setQueryData<Feed[]>(queryKeys.trashFeeds(workspaceId), (prev = []) =>
@@ -237,6 +260,13 @@ function Trash({ workspaceId }: { workspaceId: string }) {
           ? {
               intent_ids: selectedItems
                 .filter((item) => item.kind === "intent")
+                .map((item) => item.id),
+            }
+          : {}),
+        ...(selectedItems.some((item) => item.kind === "attachment")
+          ? {
+              attachment_ids: selectedItems
+                .filter((item) => item.kind === "attachment")
                 .map((item) => item.id),
             }
           : {}),
@@ -355,6 +385,7 @@ function Trash({ workspaceId }: { workspaceId: string }) {
             selected={selected}
             onToggle={toggle}
             onRestored={removeFromTrash}
+            workspaceId={workspaceId}
           />
           <TrashSection
             title={copy.documents}
@@ -364,6 +395,7 @@ function Trash({ workspaceId }: { workspaceId: string }) {
             selected={selected}
             onToggle={toggle}
             onRestored={removeFromTrash}
+            workspaceId={workspaceId}
           />
           {intentItems.length > 0 ? (
             <TrashSection
@@ -375,6 +407,24 @@ function Trash({ workspaceId }: { workspaceId: string }) {
               selected={selected}
               onToggle={toggle}
               onRestored={removeFromTrash}
+              workspaceId={workspaceId}
+            />
+          ) : null}
+          {attachmentItems.length > 0 ? (
+            <TrashSection
+              title={copy.attachments}
+              empty={copy.noAttachments}
+              note={
+                attachmentsQuery.data?.more
+                  ? `${copy.attachmentsNote} ${copy.attachmentsMore(attachmentItems.length)}`
+                  : copy.attachmentsNote
+              }
+              items={attachmentItems}
+              retentionDays={retentionDays}
+              selected={selected}
+              onToggle={toggle}
+              onRestored={removeFromTrash}
+              workspaceId={workspaceId}
             />
           ) : null}
           {browserHostItems.length > 0 ? (
@@ -387,6 +437,7 @@ function Trash({ workspaceId }: { workspaceId: string }) {
               selected={selected}
               onToggle={toggle}
               onRestored={removeFromTrash}
+              workspaceId={workspaceId}
               selectable={false}
             />
           ) : null}
@@ -400,6 +451,7 @@ function Trash({ workspaceId }: { workspaceId: string }) {
               selected={selected}
               onToggle={toggle}
               onRestored={removeFromTrash}
+              workspaceId={workspaceId}
               selectable={false}
             />
           ) : null}
@@ -413,6 +465,7 @@ function Trash({ workspaceId }: { workspaceId: string }) {
               selected={selected}
               onToggle={toggle}
               onRestored={removeFromTrash}
+              workspaceId={workspaceId}
               selectable={false}
             />
           ) : null}
@@ -426,6 +479,7 @@ function Trash({ workspaceId }: { workspaceId: string }) {
               selected={selected}
               onToggle={toggle}
               onRestored={removeFromTrash}
+              workspaceId={workspaceId}
               selectable={false}
             />
           ) : null}
@@ -445,7 +499,9 @@ function TrashSection({
   onToggle,
   onRestored,
   selectable = true,
+  workspaceId,
 }: {
+  workspaceId: string;
   title: string;
   empty: string;
   note?: string;
@@ -476,6 +532,7 @@ function TrashSection({
               onToggle={() => onToggle(item)}
               onRestored={() => onRestored(item)}
               selectable={selectable}
+              workspaceId={workspaceId}
             />
           ))}
         </ul>
@@ -491,8 +548,10 @@ function TrashRow({
   onToggle,
   onRestored,
   selectable,
+  workspaceId,
 }: {
   item: TrashItem;
+  workspaceId: string;
   selectable: boolean;
   retentionDays: number;
   checked: boolean;
@@ -518,6 +577,8 @@ function TrashRow({
         await restoreBrowserHost(item.id);
       } else if (item.kind === "intent") {
         await restoreIntent(item.id);
+      } else if (item.kind === "attachment") {
+        await restoreAttachment(workspaceId, item.id);
       } else {
         await apiPostJson(
           item.kind === "task"

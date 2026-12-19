@@ -69,6 +69,15 @@ Five facts shape the decisions:
    `attachments.used_in_message` records both, `cloud_allowed` and
    `local_only` (the limit the whole call ran under).
 
+   *As landed (branch 3, `feat/p22-chat-attachments-ui`):* the composer keeps
+   consent on the file chip only: off for every file, also one added again from
+   an old message, gone once the message is sent, and reset when another
+   conversation is opened. "Tekrar dene" repeats the old message's choices and
+   says how many files may go to the cloud. The answer to the private-
+   conversation question is never kept: it goes out once, with the message it
+   was asked about. Model notices from `/status` only advise; the server
+   decides.
+
 4. **An attachment turn only reads and answers.** It skips the router, voice
    and home routes, skills, connectors, drafts and follow-ups. Document text
    is fenced and capped, last in the system message. No new taint mechanism

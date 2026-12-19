@@ -295,6 +295,50 @@ describe("TrashView", () => {
     expect(fetchMock.mock.calls.some(([, init]) => init?.method === "DELETE")).toBe(false);
   });
 
+  it("lists trashed chat attachments for restore and for the gated purge (Phase 22 D15)", async () => {
+    const ATTACHMENT_ID = "66666666-6666-4666-8666-666666666666";
+    const row = {
+      id: ATTACHMENT_ID,
+      kind: "document",
+      label: "<b>mektup</b>.txt",
+      created_at: "2026-09-20T00:00:00Z",
+      deleted_at: "2026-09-21T00:00:00Z",
+    };
+    const fetchMock = stub([], [], (url, init) => {
+      if (url === "/api/attachments/trash?workspace=w1&page=1") {
+        return jsonResponse({ attachments: [row], page: 1, has_next: false });
+      }
+      if (url === "/api/approvals/requests" && init?.method === "POST") {
+        return jsonResponse({ id: "pr3", workspace: "w1", tool_name: "purge_trash", status: "pending" }, 201);
+      }
+      if (url === `/api/attachments/${ATTACHMENT_ID}/restore?workspace=w1` && init?.method === "POST") {
+        return jsonResponse({ ...row, deleted_at: null });
+      }
+      return undefined;
+    });
+    renderWithClient(<TrashView />);
+    const item = await screen.findByTestId(`trash-attachment-${ATTACHMENT_ID}`);
+    expect(item).toHaveTextContent("<b>mektup</b>.txt");
+    expect(screen.getByText("Sohbet ekleri (1)")).toBeInTheDocument();
+    await userEvent.click(within(item).getByRole("checkbox", { name: "Seç: <b>mektup</b>.txt" }));
+    await userEvent.click(screen.getByRole("button", { name: "Seçilenleri kalıcı olarak sil" }));
+    await confirmInDialog("Onay isteği oluştur");
+    await screen.findByRole("link", { name: "Onay isteğini aç" });
+    const post = fetchMock.mock.calls.find(
+      ([url, init]) => url === "/api/approvals/requests" && init?.method === "POST",
+    );
+    expect(JSON.parse(post?.[1]?.body as string).payload).toEqual({
+      task_ids: [],
+      document_ids: [],
+      attachment_ids: [ATTACHMENT_ID],
+    });
+    await userEvent.click(within(item).getByRole("button", { name: "Geri yükle" }));
+    await waitFor(() =>
+      expect(screen.queryByTestId(`trash-attachment-${ATTACHMENT_ID}`)).not.toBeInTheDocument(),
+    );
+    expect(fetchMock.mock.calls.some(([, init]) => init?.method === "DELETE")).toBe(false);
+  });
+
   it("a refused credentials list never hides the other rows", async () => {
     stub([task()], [], (url) =>
       url === "/api/connectors/credentials?workspace=w1&trashed=1"

@@ -1,5 +1,6 @@
 import { toView, type ChatMessageView } from "@/components/chat/types";
-import type { ApiMessage } from "@/types/api";
+import { tr } from "@/lib/i18n/tr";
+import type { ApiMessage, ApiMessageAttachment } from "@/types/api";
 
 /**
  * The live turn: what this tab sent and has streamed so far, kept until
@@ -25,6 +26,22 @@ export interface LiveTurn {
   assistantText: string;
   phase: "streaming" | "done" | "interrupted";
   doneMessageId: string | null;
+  /** Phase 22: the files sent with it. */
+  attachments?: ApiMessageAttachment[];
+  /** `waiting_model` events so far: one at once, then one per 15 s of silence. */
+  waits?: number;
+}
+
+/** From this many `waiting_model` events (about 30 s) the wait is a long one. */
+export const LONG_WAIT_EVENTS = 3;
+
+/** What an attachment turn shows until its first text; null for other turns. */
+export function waitingNote(turn: LiveTurn | null): string | null {
+  if (!turn || turn.phase !== "streaming" || turn.assistantText) return null;
+  if (!turn.attachments?.length) return null;
+  const copy = tr.chat.attachments.waiting;
+  const doing = turn.attachments.some((a) => a.kind === "image") ? copy.image : copy.document;
+  return (turn.waits ?? 0) >= LONG_WAIT_EVENTS ? `${doing} ${copy.long}` : doing;
 }
 
 type TurnRef = Pick<LiveTurn, "baselineIds" | "doneMessageId">;
@@ -66,6 +83,7 @@ export function mergeTurn(server: ApiMessage[], turn: LiveTurn | null): ChatMess
       status: "complete",
       channel: "web",
       local: true,
+      attachments: turn.attachments ?? [],
     });
   }
   if (!hasAssistant) {
@@ -82,6 +100,7 @@ export function mergeTurn(server: ApiMessage[], turn: LiveTurn | null): ChatMess
               ? "partial"
               : "failed",
       local: true,
+      waitingNote: waitingNote(turn),
     });
   }
   return views;
