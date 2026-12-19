@@ -1,11 +1,15 @@
 "use client";
 
 import { useLayoutEffect, useRef } from "react";
-import { ArrowUp, Square } from "lucide-react";
+import { ArrowUp, Paperclip, Square } from "lucide-react";
 import { Textarea } from "@/components/ui/textarea";
 import { Button } from "@/components/ui/button";
+import { AttachmentTray, attachmentsBlock } from "@/components/chat/AttachmentTray";
+import type { ComposerAttachments } from "@/components/chat/useComposerAttachments";
 import { isLearnCommand } from "@/lib/api/skills";
+import { ACCEPTED_FILES } from "@/lib/attachments/files";
 import { tr } from "@/lib/i18n/tr";
+import type { ApiAttachmentStatus } from "@/types/api";
 
 /** Tallest the composer grows before its own content scrolls. */
 export const COMPOSER_MAX_HEIGHT_PX = 192;
@@ -17,6 +21,31 @@ interface ComposerProps {
   onStop: () => void;
   isStreaming: boolean;
   disabled: boolean;
+  /** The text box, for a parent that moves focus to it. */
+  inputRef?: React.RefObject<HTMLTextAreaElement | null>;
+  /** Phase 22 D15: files; absent where there are none (a company workspace). */
+  files?: ComposerFiles;
+}
+
+export interface ComposerFiles {
+  workspaceId: string;
+  attachments: ComposerAttachments;
+  /** Limits and models, once known. */
+  status: ApiAttachmentStatus | null;
+  /** May files be added? Those already here stay visible either way. */
+  canAdd: boolean;
+  personal: boolean;
+}
+
+/**
+ * The files of a paste, or [] when it is a text paste: copied text often
+ * carries a picture of itself, and the owner means the text. A file copied
+ * in a file manager brings only its own name along.
+ */
+export function pastedFiles(data: Pick<DataTransfer, "files" | "getData">): File[] {
+  const files = Array.from(data.files);
+  const text = data.getData("text/plain").trim();
+  return text === "" || files.some((file) => file.name === text) ? files : [];
 }
 
 /**
@@ -43,8 +72,20 @@ export function shouldSendOnKeyDown(event: {
  * stays editable while a reply streams (disabling a focused field would
  * close a phone's keyboard mid-thought); only sending is blocked.
  */
-export function Composer({ value, onChange, onSend, onStop, isStreaming, disabled }: ComposerProps) {
-  const textareaRef = useRef<HTMLTextAreaElement>(null);
+export function Composer({
+  value,
+  onChange,
+  onSend,
+  onStop,
+  isStreaming,
+  disabled,
+  inputRef,
+  files,
+}: ComposerProps) {
+  const ownRef = useRef<HTMLTextAreaElement>(null);
+  const textareaRef = inputRef ?? ownRef;
+  const fileInputRef = useRef<HTMLInputElement>(null);
+  const addButtonRef = useRef<HTMLButtonElement>(null);
 
   // Autosize for browsers without `field-sizing: content`: collapse, then
   // grow to the content height, capped.
@@ -54,9 +95,10 @@ export function Composer({ value, onChange, onSend, onStop, isStreaming, disable
     el.style.height = "auto";
     const next = Math.min(el.scrollHeight, COMPOSER_MAX_HEIGHT_PX);
     if (next > 0) el.style.height = `${next}px`;
-  }, [value]);
+  }, [value, textareaRef]);
 
-  const canSend = !isStreaming && !disabled && value.trim().length > 0;
+  const blocked = files ? attachmentsBlock(files.attachments.items) !== null : false;
+  const canSend = !isStreaming && !disabled && !blocked && value.trim().length > 0;
 
   function handleKeyDown(event: React.KeyboardEvent<HTMLTextAreaElement>) {
     if (!shouldSendOnKeyDown(event)) return;
@@ -64,14 +106,66 @@ export function Composer({ value, onChange, onSend, onStop, isStreaming, disable
     if (canSend) onSend();
   }
 
+  function handlePaste(event: React.ClipboardEvent<HTMLTextAreaElement>) {
+    if (!files?.canAdd) return;
+    const pasted = pastedFiles(event.clipboardData);
+    if (pasted.length === 0) return;
+    event.preventDefault();
+    files.attachments.add(pasted);
+  }
+
   return (
     <div className="sticky bottom-0 z-10 border-t border-border bg-background px-3 pt-3 pb-[max(0.75rem,env(safe-area-inset-bottom))]">
+      {files ? (
+        <AttachmentTray
+          workspaceId={files.workspaceId}
+          attachments={files.attachments}
+          models={files.status}
+          limits={files.status?.limits ?? null}
+          personal={files.personal}
+          onEmptied={() => (addButtonRef.current ?? textareaRef.current)?.focus()}
+        />
+      ) : null}
       <div className="mx-auto flex w-full max-w-3xl items-end gap-2">
+        {files?.canAdd ? (
+          <>
+            {/* Opened by the button, which is the one control people reach. */}
+            <input
+              ref={fileInputRef}
+              type="file"
+              multiple
+              accept={ACCEPTED_FILES}
+              aria-label={tr.chat.attachments.input}
+              tabIndex={-1}
+              className="sr-only"
+              data-testid="attachment-input"
+              onChange={(event) => {
+                files.attachments.add(Array.from(event.target.files ?? []));
+                // The same file can be picked again after "Kaldır".
+                event.target.value = "";
+              }}
+            />
+            <Button
+              ref={addButtonRef}
+              type="button"
+              variant="outline"
+              size="lg"
+              aria-label={tr.chat.attachments.addLabel}
+              title={tr.chat.attachments.addLabel}
+              disabled={disabled}
+              onClick={() => fileInputRef.current?.click()}
+            >
+              <Paperclip aria-hidden />
+              <span className="hidden sm:inline">{tr.chat.attachments.add}</span>
+            </Button>
+          </>
+        ) : null}
         <Textarea
           ref={textareaRef}
           value={value}
           onChange={(e) => onChange(e.target.value)}
           onKeyDown={handleKeyDown}
+          onPaste={handlePaste}
           placeholder={tr.chat.placeholder}
           aria-label={tr.chat.composerLabel}
           disabled={disabled}

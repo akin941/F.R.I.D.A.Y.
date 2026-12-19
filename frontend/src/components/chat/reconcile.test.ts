@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { isTurnSettled, mergeTurn, type LiveTurn } from "@/components/chat/reconcile";
+import { isTurnSettled, mergeTurn, waitingNote, type LiveTurn } from "@/components/chat/reconcile";
 import type { ApiMessage } from "@/types/api";
 
 function row(id: string, role: "user" | "assistant", content = id, status = "complete"): ApiMessage {
@@ -85,5 +85,33 @@ describe("mergeTurn", () => {
 
   it("with no live turn the history renders as is", () => {
     expect(mergeTurn(EARLIER, null).map((v) => v.id)).toEqual(["u0", "a0"]);
+  });
+});
+
+describe("waitingNote", () => {
+  const file = {
+    id: "x",
+    kind: "document" as const,
+    label: "a",
+    width: null,
+    height: null,
+    page_count: null,
+    truncated: false,
+    cloud_allowed: false,
+    available: true,
+  };
+  const empty = { phase: "streaming" as const, assistantText: "" };
+
+  it("only an attachment turn without text yet has one, a long wait a longer one", () => {
+    expect(waitingNote(null)).toBeNull();
+    expect(waitingNote(turn({ ...empty, waits: 5 }))).toBeNull();
+    const short = waitingNote(turn({ ...empty, attachments: [file], waits: 2 }));
+    expect(short).toBe("Belge okunuyor…");
+    expect(waitingNote(turn({ ...empty, attachments: [file], waits: 3 }))).not.toBe(short);
+    expect(waitingNote(turn({ ...empty, attachments: [file, { ...file, kind: "image" }] }))).toBe(
+      "Görsel inceleniyor…",
+    );
+    expect(waitingNote(turn({ ...empty, attachments: [file], assistantText: "a" }))).toBeNull();
+    expect(waitingNote(turn({ ...empty, attachments: [file], phase: "interrupted" }))).toBeNull();
   });
 });

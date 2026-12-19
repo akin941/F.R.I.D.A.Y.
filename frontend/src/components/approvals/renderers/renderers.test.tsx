@@ -7,6 +7,7 @@ import {
   implementSummary,
   pushSummary,
 } from "@/components/approvals/test-fixtures";
+import { tr } from "@/lib/i18n/tr";
 import type { ApiApprovalRequest } from "@/types/api";
 
 function renderSummary(request: ApiApprovalRequest) {
@@ -83,6 +84,23 @@ describe("consequences", () => {
     expect(rendererFor("purge_trash").consequence(request, "reject")).toContain(
       "çöp kutusunda kalır",
     );
+  });
+
+  it("purge names chat attachments, in the card and in the consequence (Phase 22 D11)", () => {
+    const request = approvalRequest({
+      tool_name: "purge_trash",
+      display_summary: {
+        kind: "purge_trash",
+        task_count: 0,
+        document_count: 0,
+        attachment_count: 2,
+        titles: [],
+      },
+    });
+    const { container } = renderSummary(request);
+    expect(container).toHaveTextContent(tr.approvals.purgeAttachments(2).trim());
+    expect(container).toHaveTextContent(tr.approvals.purgeAttachmentsHint);
+    expect(rendererFor("purge_trash").consequence(request, "approve")).toContain("2 sohbet eki");
   });
 
   it("falls back to the tool's own wording without a summary (non-curator)", () => {

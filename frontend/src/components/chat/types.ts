@@ -1,6 +1,7 @@
 import type {
   ApiConnectorRead,
   ApiMessage,
+  ApiMessageAttachment,
   MessageChannel,
   MessageInputMode,
   MessageIntent,
@@ -39,6 +40,12 @@ export interface ChatMessageView {
   overlaySourceWorkspaces?: Record<string, string>;
   // Connector reads supplied as context (Phase 5): bookkeeping only.
   connectorReads?: ApiConnectorRead[];
+  // Phase 22 D15: the files sent with a user message.
+  attachments?: ApiMessageAttachment[];
+  // This tab's running attachment turn: what Friday is doing meanwhile.
+  waitingNote?: string | null;
+  // The model did not get the whole document (known in this tab only).
+  contextTruncated?: boolean;
 }
 
 export function toView(message: ApiMessage): ChatMessageView {
@@ -58,5 +65,6 @@ export function toView(message: ApiMessage): ChatMessageView {
     chunkDocuments: message.chunk_documents ?? {},
     overlaySourceWorkspaces: message.overlay_source_workspaces ?? {},
     connectorReads: message.connector_reads ?? [],
+    attachments: message.attachments ?? [],
   };
 }

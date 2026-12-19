@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
-import { useQueryClient } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { ErrorState } from "@/components/ui/error-state";
@@ -10,7 +10,7 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { ConversationHeader } from "@/components/chat/ConversationHeader";
 import { ConversationList } from "@/components/chat/ConversationList";
 import { ConversationSearch } from "@/components/chat/ConversationSearch";
-import { MessageList } from "@/components/chat/MessageList";
+import { MessageList, type RetryOffer } from "@/components/chat/MessageList";
 import { Composer } from "@/components/chat/Composer";
 import {
   dismissDraft,
@@ -23,8 +23,20 @@ import {
   type TaskDraft,
   type ToolRequestDraft,
 } from "@/components/chat/drafts";
-import { mapErrorType } from "@/components/chat/errors";
-import { isTurnSettled, mergeTurn, type LiveTurn } from "@/components/chat/reconcile";
+import {
+  attachmentRefusal,
+  isAttachmentRefusal,
+  mapAttachmentErrorType,
+  mapErrorType,
+  privateAckEffects,
+} from "@/components/chat/errors";
+import { PrivateAckDialog } from "@/components/chat/PrivateAckDialog";
+import {
+  asMessageAttachment,
+  useComposerAttachments,
+  type ComposerAttachment,
+} from "@/components/chat/useComposerAttachments";
+import { isTurnSettled, mergeTurn, waitingNote, type LiveTurn } from "@/components/chat/reconcile";
 import { TaskDraftCard } from "@/components/chat/TaskDraftCard";
 import { IntentDraftCard } from "@/components/chat/IntentDraftCard";
 import { HandoffCard, type Handoff, validHandoff } from "@/components/chat/HandoffCard";
@@ -32,6 +44,8 @@ import { ToolRequestCard, ToolRequestNotice } from "@/components/chat/ToolReques
 import type { ChatMessageView } from "@/components/chat/types";
 import { localDateString } from "@/components/tasks/TodayView";
 import { useWorkspace } from "@/contexts/workspace-context";
+import { fetchAttachmentStatus } from "@/lib/api/attachments";
+import { DEFAULT_LIMITS } from "@/lib/attachments/files";
 import { apiFetch, apiPostJson, ApiError, errorMessage } from "@/lib/api-client";
 import {
   fetchMessages,
@@ -43,7 +57,15 @@ import {
 import { queryKeys } from "@/lib/query/keys";
 import { tr } from "@/lib/i18n/tr";
 import { SSEStreamParser } from "@/lib/sse";
-import type { ApiApprovalRequest, ApiConversation, ApiMessage, ApiTask } from "@/types/api";
+import type {
+  ApiApprovalRequest,
+  ApiConversation,
+  ApiErrorBody,
+  ApiMessage,
+  ApiMessageAttachment,
+  ApiPrivateAckRequired,
+  ApiTask,
+} from "@/types/api";
 
 /**
  * After a stream ends without its assistant row in the history (abort,
@@ -52,9 +74,26 @@ import type { ApiApprovalRequest, ApiConversation, ApiMessage, ApiTask } from "@
  * the disconnect, which can lag the client's abort.
  */
 export const RECOVERY_DELAYS_MS = [0, 1000, 3000];
+/** An attachment turn notices it only at its next 15 s `waiting_model` event. */
+export const ATTACHMENT_RECOVERY_DELAYS_MS = [...RECOVERY_DELAYS_MS, 15_000];
 
 function sleep(ms: number) {
   return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+/** One message to send: what the owner wrote, or what "Tekrar dene" repeats. */
+interface Question {
+  content: string;
+  attachments: ApiMessageAttachment[];
+  /** The composer's files when it came from there: a refusal puts it back. */
+  drafted: ComposerAttachment[] | null;
+}
+
+/** The server's question before a local attachment marks the conversation. */
+interface AckRequest {
+  question: Question;
+  conversationId: string;
+  effects: ApiPrivateAckRequired;
 }
 
 interface LiveToolDraft {
@@ -74,10 +113,23 @@ export function ChatView() {
   // Keyed by workspace: a switch unmounts the previous workspace's chat --
   // which aborts its stream -- and starts from a clean selection; the query
   // keys isolate the cached rows themselves.
-  return <ChatWorkspace key={activeWorkspace.id} workspaceId={activeWorkspace.id} />;
+  return (
+    <ChatWorkspace
+      key={activeWorkspace.id}
+      workspaceId={activeWorkspace.id}
+      personalWorkspace={activeWorkspace.type === "personal"}
+    />
+  );
 }
 
-function ChatWorkspace({ workspaceId }: { workspaceId: string }) {
+function ChatWorkspace({
+  workspaceId,
+  personalWorkspace,
+}: {
+  workspaceId: string;
+  /** Attachments exist only here (Phase 22 D10). */
+  personalWorkspace: boolean;
+}) {
   const queryClient = useQueryClient();
   const conversations = useConversations(workspaceId);
   const [selectedId, setSelectedId] = useState<string | null>(null);
@@ -104,6 +156,12 @@ function ChatWorkspace({ workspaceId }: { workspaceId: string }) {
   const [sendUnavailable, setSendUnavailable] = useState(false);
   const [creatingChat, setCreatingChat] = useState(false);
   const [followSignal, setFollowSignal] = useState(0);
+  // Phase 22: the open privacy question, the replies whose document was cut
+  // (known only from this tab's `done` events), and a file over the column.
+  const [ackRequest, setAckRequest] = useState<AckRequest | null>(null);
+  const [truncatedReplies, setTruncatedReplies] = useState<ReadonlySet<string>>(new Set());
+  const [dragging, setDragging] = useState(false);
+  const composerRef = useRef<HTMLTextAreaElement>(null);
 
   const abortControllerRef = useRef<AbortController | null>(null);
   // Synchronous double-invocation guards: `isStreaming`/`creatingChat` state
@@ -130,8 +188,37 @@ function ChatWorkspace({ workspaceId }: { workspaceId: string }) {
   const messagesUnavailable = messages.error instanceof ApiError && messages.error.status === 404;
   const unavailable = sendUnavailable || messagesUnavailable;
 
+  // Phase 22 D10: limits and which models could answer in this conversation.
+  // A 403/404 means "not here" (turned off, not the owner): no button then.
+  const personalData = selectedConversation?.personal_data === true;
+  const attachmentStatus = useQuery({
+    queryKey: queryKeys.attachmentStatus(workspaceId, personalData),
+    queryFn: () => fetchAttachmentStatus(workspaceId, personalData),
+    enabled: personalWorkspace && selectedId !== null,
+  });
+  const attachmentsRefused =
+    attachmentStatus.error instanceof ApiError && attachmentStatus.error.status < 500;
+  const attachmentsKnown =
+    !attachmentStatus.isPending ||
+    // The answer for the other kind of conversation: the feature is on.
+    queryClient.getQueryData(queryKeys.attachmentStatus(workspaceId, !personalData)) !== undefined;
+  const canAttach =
+    personalWorkspace && selectedId !== null && !unavailable && attachmentsKnown && !attachmentsRefused;
+  const attachments = useComposerAttachments(
+    workspaceId,
+    attachmentStatus.data?.limits ?? DEFAULT_LIMITS,
+  );
+  // The first file of a message: what the page says about models is current.
+  const hasAttachments = attachments.items.length > 0;
+  const refetchAttachmentStatus = attachmentStatus.refetch;
+  useEffect(() => {
+    if (hasAttachments) void refetchAttachmentStatus();
+  }, [hasAttachments, refetchAttachmentStatus]);
+
   function selectConversation(id: string | null) {
     setSelectedId(id);
+    attachments.resetConsent();
+    setAckRequest(null);
     setTurn(null);
     turnIdRef.current = null;
     setLiveTaskDraft(null);
@@ -149,8 +236,9 @@ function ChatWorkspace({ workspaceId }: { workspaceId: string }) {
     selectConversation(id);
   }
 
-  async function handleNewChat() {
-    if (creatingChatRef.current || isStreaming) return;
+  /** Creates and opens a conversation; null when that failed (and said so). */
+  async function startConversation(): Promise<string | null> {
+    if (creatingChatRef.current || isStreaming) return null;
     creatingChatRef.current = true;
     setCreatingChat(true);
     try {
@@ -158,14 +246,16 @@ function ChatWorkspace({ workspaceId }: { workspaceId: string }) {
         workspace: workspaceId,
         title: "",
       });
-      if (!mountedRef.current) return;
+      if (!mountedRef.current) return null;
       queryClient.setQueryData<ApiConversation[]>(
         queryKeys.conversations(workspaceId),
         (prev = []) => [conversation, ...prev.filter((c) => c.id !== conversation.id)],
       );
       selectConversation(conversation.id);
+      return conversation.id;
     } catch {
       if (mountedRef.current) setBannerError(tr.chat.newChatFailed);
+      return null;
     } finally {
       creatingChatRef.current = false;
       if (mountedRef.current) setCreatingChat(false);
@@ -177,9 +267,10 @@ function ChatWorkspace({ workspaceId }: { workspaceId: string }) {
     conversationId: string,
     turnId: string,
     ref: Pick<LiveTurn, "baselineIds" | "doneMessageId">,
+    delays: number[],
   ) {
     const key = queryKeys.messages(workspaceId, conversationId);
-    for (const delay of RECOVERY_DELAYS_MS) {
+    for (const delay of delays) {
       if (delay > 0) await sleep(delay);
       if (!mountedRef.current || turnIdRef.current !== turnId) return;
       try {
@@ -197,18 +288,39 @@ function ChatWorkspace({ workspaceId }: { workspaceId: string }) {
     }
   }
 
-  async function handleSend(retryContent?: string) {
-    const content = retryContent ?? composerValue;
-    const history = messages.data;
-    if (sendingRef.current || isStreaming || !selectedId || !history || !content.trim()) {
-      return;
-    }
+  function handleSend() {
+    if (!selectedId || !messages.data) return;
+    const drafted = attachments.items;
+    // The composer blocks sending until every file is uploaded or removed.
+    if (drafted.some((item) => item.state !== "ready")) return;
+    void sendQuestion(
+      { content: composerValue, attachments: drafted.map(asMessageAttachment), drafted },
+      { conversationId: selectedId, history: messages.data },
+    );
+  }
+
+  /**
+   * Sends one message and reads its reply. `acknowledge` is the owner's
+   * answer to this very message's privacy question; it is never stored.
+   */
+  async function sendQuestion(
+    question: Question,
+    {
+      conversationId,
+      history,
+      acknowledge = false,
+    }: { conversationId: string; history: ApiMessage[]; acknowledge?: boolean },
+  ) {
+    const { content, attachments: files, drafted } = question;
+    if (sendingRef.current || isStreaming || !content.trim()) return;
     sendingRef.current = true;
-    const conversationId = selectedId;
     const turnId = `local-${Date.now()}`;
     const baselineIds = new Set(history.map((m) => m.id));
 
-    if (retryContent === undefined) setComposerValue("");
+    if (drafted) {
+      setComposerValue("");
+      attachments.clear();
+    }
     setBannerError(null);
     setDisconnected(false);
     // A new turn supersedes the previous turn's live drafts; persisted
@@ -225,6 +337,8 @@ function ChatWorkspace({ workspaceId }: { workspaceId: string }) {
       assistantText: "",
       phase: "streaming",
       doneMessageId: null,
+      attachments: files,
+      waits: 0,
     });
     setFollowSignal((n) => n + 1);
 
@@ -242,24 +356,49 @@ function ChatWorkspace({ workspaceId }: { workspaceId: string }) {
         // client_local_date mirrors /today's own localDateString() convention
         // (MVP 6 §3) -- the reference date a task_draft extraction resolves
         // relative dates against; the server never computes "today" itself.
-        body: JSON.stringify({ content, client_local_date: localDateString(new Date()) }),
+        body: JSON.stringify({
+          content,
+          client_local_date: localDateString(new Date()),
+          ...(files.length > 0
+            ? { attachments: files.map(({ id, cloud_allowed }) => ({ id, cloud_allowed })) }
+            : {}),
+          ...(acknowledge ? { acknowledge_private: true } : {}),
+        }),
         signal: controller.signal,
       });
 
       if (!response.ok) {
         outcome = "rejected";
-        if (retryContent === undefined) setComposerValue(content);
-        if (response.status === 404) {
+        // Nothing was stored: the text and the files are back as they were.
+        if (drafted) {
+          setComposerValue(content);
+          attachments.restore(drafted);
+        }
+        const body = (await response.json().catch(() => ({}))) as ApiErrorBody;
+        if (!mountedRef.current) return;
+        if (body.code === "attachment_private_ack_required" && !acknowledge) {
+          setAckRequest({ question, conversationId, effects: privateAckEffects(body) });
+        } else if (isAttachmentRefusal(body)) {
+          setBannerError(attachmentRefusal(response.status, body, files));
+          // What the page knew is out of date: a file, a model or the switch.
+          refreshHistory();
+          void attachmentStatus.refetch();
+        } else if (response.status === 404) {
           setSendUnavailable(true);
         } else if (response.status === 429) {
           setBannerError(tr.chat.throttled(response.headers.get("Retry-After")));
+        } else if (files.length > 0) {
+          setBannerError(attachmentRefusal(response.status, body, files));
         } else if (response.status === 400) {
-          const body = await response.json().catch(() => ({}));
           setBannerError(errorMessage(new ApiError(response.status, body), tr.chat.sendFailed));
         } else {
           setBannerError(tr.errors.generic);
         }
         return;
+      }
+      if (files.some((file) => !file.cloud_allowed)) {
+        // Stored, and the conversation is marked: its header says so now.
+        refreshConversations();
       }
       if (!response.body) return;
 
@@ -271,20 +410,26 @@ function ChatWorkspace({ workspaceId }: { workspaceId: string }) {
         for (const event of parser.push(value)) {
           if (event.type === "chunk") {
             updateTurn((t) => ({ ...t, assistantText: t.assistantText + event.text }));
+          } else if (event.type === "status") {
+            updateTurn((t) => ({ ...t, waits: (t.waits ?? 0) + 1 }));
           } else if (event.type === "done") {
             outcome = "done";
             doneMessageId = event.message_id;
+            if (event.attachments_truncated) {
+              setTruncatedReplies((prev) => new Set(prev).add(event.message_id));
+            }
             // A personal read turned the conversation private + personal
             // server-side (one-way): refresh its flags for the header.
             if (event.connector_reads?.some((read) => read.data_class === "personal")) {
-              void queryClient.invalidateQueries({
-                queryKey: queryKeys.conversations(workspaceId),
-                exact: true,
-              });
+              refreshConversations();
             }
           } else if (event.type === "error") {
             outcome = "error";
-            setBannerError(mapErrorType(event.error_type));
+            setBannerError(
+              files.length > 0
+                ? mapAttachmentErrorType(event.error_type)
+                : mapErrorType(event.error_type),
+            );
           } else if (event.type === "draft" && event.kind === "task") {
             // Non-terminal -- the stream keeps going until `done` (MVP 6 §5).
             setLiveTaskDraft({
@@ -336,13 +481,71 @@ function ChatWorkspace({ workspaceId }: { workspaceId: string }) {
           doneMessageId,
         }));
         if (outcome === "disconnected") setDisconnected(true);
-        void recover(conversationId, turnId, { baselineIds, doneMessageId });
+        void recover(
+          conversationId,
+          turnId,
+          { baselineIds, doneMessageId },
+          files.length > 0 ? ATTACHMENT_RECOVERY_DELAYS_MS : RECOVERY_DELAYS_MS,
+        );
       }
     }
   }
 
+  /** "Devam et": the same message, with the owner's answer. */
+  function proceedPrivately(request: AckRequest) {
+    setAckRequest(null);
+    void sendQuestion(request.question, {
+      conversationId: request.conversationId,
+      history: messages.data ?? [],
+      acknowledge: true,
+    });
+  }
+
+  /** "Yeni sohbette sor": the same message in a conversation with nothing to lose. */
+  async function askInNewChat({ question }: AckRequest) {
+    const conversationId = await startConversation();
+    if (!mountedRef.current) return;
+    setAckRequest(null);
+    // Not created: the banner says so, and the message is still in the box.
+    if (!conversationId) return;
+    queryClient.setQueryData<ApiMessage[]>(queryKeys.messages(workspaceId, conversationId), []);
+    void sendQuestion(question, { conversationId, history: [], acknowledge: true });
+  }
+
+  /** "Tekrar ekle" on a sent file; the owner still has to ask something. */
+  function attachAgain(attachment: ApiMessageAttachment) {
+    attachments.addAgain(attachment);
+    composerRef.current?.focus();
+  }
+
+  const hasFiles = (event: React.DragEvent) => event.dataTransfer.types.includes("Files");
+
+  function handleDragOver(event: React.DragEvent) {
+    if (!canAttach || !hasFiles(event)) return;
+    event.preventDefault();
+    setDragging(true);
+  }
+
+  function handleDragLeave(event: React.DragEvent<HTMLElement>) {
+    if (!event.currentTarget.contains(event.relatedTarget as Node | null)) setDragging(false);
+  }
+
+  function handleDrop(event: React.DragEvent) {
+    setDragging(false);
+    if (!canAttach || !hasFiles(event)) return;
+    event.preventDefault();
+    attachments.add(Array.from(event.dataTransfer.files));
+  }
+
   function handleStop() {
     abortControllerRef.current?.abort();
+  }
+
+  function refreshConversations() {
+    void queryClient.invalidateQueries({
+      queryKey: queryKeys.conversations(workspaceId),
+      exact: true,
+    });
   }
 
   function refreshHistory() {
@@ -378,7 +581,12 @@ function ChatWorkspace({ workspaceId }: { workspaceId: string }) {
 
   // --- rendering -----------------------------------------------------------
 
-  const visible = selectedId && messages.data ? mergeTurn(messages.data, turn) : [];
+  const visible = (selectedId && messages.data ? mergeTurn(messages.data, turn) : []).map((m) => {
+    const replyId = m.local ? turn?.doneMessageId : m.id;
+    return m.role === "assistant" && replyId && truncatedReplies.has(replyId)
+      ? { ...m, contextTruncated: true }
+      : m;
+  });
   const persistedIds = new Set((messages.data ?? []).map((m) => m.id));
 
   function renderTaskDraft(draft: TaskDraft, confirmedTaskId: string | null) {
@@ -516,7 +724,7 @@ function ChatWorkspace({ workspaceId }: { workspaceId: string }) {
     extraKeys.push(`live-tool:${messageId}`);
   }
 
-  function retryFor(message: ChatMessageView) {
+  function retryFor(message: ChatMessageView): RetryOffer | undefined {
     if (isStreaming || message.role !== "assistant") return undefined;
     if (message.status !== "partial" && message.status !== "failed") return undefined;
     const index = visible.indexOf(message);
@@ -526,7 +734,28 @@ function ChatWorkspace({ workspaceId }: { workspaceId: string }) {
       .reverse()
       .find((m) => m.role === "user");
     if (!prompt) return undefined;
-    return () => void handleSend(prompt.content);
+    const files = prompt.attachments ?? [];
+    if (files.some((file) => !file.available || !file.id)) {
+      return { note: tr.chat.attachments.retryUnavailable };
+    }
+    return {
+      run: () => {
+        if (!selectedId || !messages.data) return;
+        void sendQuestion(
+          { content: prompt.content, attachments: files, drafted: null },
+          { conversationId: selectedId, history: messages.data },
+        );
+      },
+      // The same question, so the same consent (ADR-028 decision 3) -- shown.
+      ...(files.length > 0
+        ? {
+            note: tr.chat.attachments.retryRepeats(
+              files.filter((file) => file.cloud_allowed).length,
+              files.length,
+            ),
+          }
+        : {}),
+    };
   }
 
   const list = (
@@ -534,7 +763,7 @@ function ChatWorkspace({ workspaceId }: { workspaceId: string }) {
       conversations={conversationList}
       selectedId={selectedId}
       onSelect={handleSelect}
-      onNewChat={() => void handleNewChat()}
+      onNewChat={() => void startConversation()}
       loading={conversations.isPending}
       error={conversations.error}
       onRetry={() => void conversations.refetch()}
@@ -565,9 +794,33 @@ function ChatWorkspace({ workspaceId }: { workspaceId: string }) {
         </SheetContent>
       </Sheet>
 
-      <div className="flex min-h-0 min-w-0 flex-1 flex-col">
-        <div aria-live="polite" className="sr-only">
-          {isStreaming ? tr.chat.assistantTyping : ""}
+      <div
+        className="relative flex min-h-0 min-w-0 flex-1 flex-col"
+        data-testid="chat-column"
+        onDragOver={handleDragOver}
+        onDragLeave={handleDragLeave}
+        onDrop={handleDrop}
+      >
+        {/* An extra for the mouse; the "Ekle" button does the same. */}
+        {dragging ? (
+          <div
+            aria-hidden
+            className="pointer-events-none absolute inset-2 z-20 flex items-center justify-center rounded-lg border-2 border-dashed border-primary bg-background/80 text-sm font-medium"
+          >
+            {tr.chat.attachments.dropHere}
+          </div>
+        ) : null}
+        {ackRequest ? (
+          <PrivateAckDialog
+            effects={ackRequest.effects}
+            onNewChat={() => askInNewChat(ackRequest)}
+            onProceed={() => proceedPrivately(ackRequest)}
+            onCancel={() => setAckRequest(null)}
+            onClosed={() => composerRef.current?.focus()}
+          />
+        ) : null}
+        <div aria-live="polite" className="sr-only" data-testid="chat-live">
+          {isStreaming ? (waitingNote(turn) ?? tr.chat.assistantTyping) : ""}
         </div>
         <ConversationHeader
           conversation={selectedConversation}
@@ -638,6 +891,7 @@ function ChatWorkspace({ workspaceId }: { workspaceId: string }) {
             footer={footer.length > 0 ? footer : null}
             followSignal={followSignal}
             retryFor={retryFor}
+            onAttachAgain={canAttach ? attachAgain : undefined}
           />
         )}
 
@@ -645,10 +899,22 @@ function ChatWorkspace({ workspaceId }: { workspaceId: string }) {
           <Composer
             value={composerValue}
             onChange={setComposerValue}
-            onSend={() => void handleSend()}
+            onSend={handleSend}
             onStop={handleStop}
             isStreaming={isStreaming}
             disabled={!messages.data}
+            inputRef={composerRef}
+            files={
+              personalWorkspace
+                ? {
+                    workspaceId,
+                    attachments,
+                    status: attachmentStatus.data ?? null,
+                    canAdd: canAttach,
+                    personal: personalData,
+                  }
+                : undefined
+            }
           />
         ) : null}
       </div>

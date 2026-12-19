@@ -35,7 +35,11 @@ function parseFrame(frame: string): ChatStreamEvent | { type: "protocol_error" }
           memories_used: memoriesUsed,
           chunks_used: chunksUsed,
           overlay_source_workspaces: overlaySourceWorkspaces,
+          ...(payload.attachments_truncated === true ? { attachments_truncated: true } : {}),
         };
+      }
+      if (payload.type === "status" && payload.state === "waiting_model") {
+        return { type: "status", state: "waiting_model" };
       }
       if (payload.type === "error" && typeof payload.error_type === "string") {
         return { type: "error", error_type: payload.error_type };
