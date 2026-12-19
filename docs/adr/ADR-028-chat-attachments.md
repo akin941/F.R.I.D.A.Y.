@@ -60,10 +60,19 @@ Five facts shape the decisions:
    default, recorded on the message link, and never carried to another message;
    retrying the same message repeats its choice.
 
+   *As landed (branch 2, `feat/p22-attachment-turns`):*
+   `assistant.MessageAttachment`, written with the message, the mark and the
+   audit rows in one transaction. One attachment without consent makes the
+   whole message local-only.
+
 4. **An attachment turn only reads and answers.** It skips the router, voice
    and home routes, skills, connectors, drafts and follow-ups. Document text
    is fenced and capped, last in the system message. No new taint mechanism
    is introduced; the turn simply has no step that could act.
+
+   *As landed (branch 2):* `assistant/attachment_turns.py`. Control and
+   format characters (bidi overrides included) are removed from document text
+   when the block is built; the stored text keeps them.
 
 5. **Two purposes, one budget.** `chat.vision` (not streamed; the answer is
    one SSE chunk) and `chat.document` (streamed), both capped at 2 048 output
@@ -73,6 +82,14 @@ Five facts shape the decisions:
    status events while they wait. Without consent every candidate row is
    local, so no retry or fallback reaches the cloud.
 
+   *As landed (branch 2):* such a timeout does not count towards the row's
+   cooldown. It says the request was heavy, not that the row is down, so a
+   slow picture never takes a local model away from ordinary chat; other
+   errors count as before. The helper thread looks at a cancel flag while it
+   waits for room in its queue, so a reader that left cannot hold it. Tests of
+   the thread use committed rows (`django_db(transaction=True)`); all others
+   run its work inline.
+
 6. **Local first, and never re-sent.** Without consent the call is local-only
    and personal, fails closed when no such model exists, and marks the
    conversation personal and private. That mark is permanent. It
@@ -81,6 +98,12 @@ Five facts shape the decisions:
    sees all of this, with counts, and confirms before anything is stored.
    Later turns see only Friday's answer and a line saying attachments
    existed. Asking again means attaching again.
+
+   *As landed (branch 2):* whether consent would help depends on the
+   conversation: in a personal one only cloud rows allowed for personal data
+   count. The 409 therefore carries `cloud_consent_helps`, and
+   `GET /status?personal_data=true` answers for such a conversation. All
+   checks run before anything is stored.
 
 7. **PDF through a contained child process.** `pypdf`, pinned exactly, runs
    only in a separate process with an empty environment and limits on CPU

@@ -204,7 +204,10 @@ per-image ceiling.
 Phase 22 branch 1 (ADR-028, brief D12) adds `check_attachments` (read-only,
 no model call): `attachment_storage` (the fullest personal workspace against
 `ATTACHMENT_STORAGE_MAX_MB`; WARN at 80 %) and `attachment_beat` (both
-retention tasks scheduled; FAIL).
+retention tasks scheduled; FAIL). Branch 2 adds `attachment_models` (a local
+row that can answer about a picture and one about a document; WARN),
+`attachment_locality` (no local-only attachment call ran on a cloud row;
+FAIL) and `attachment_effects` (an attachment message started nothing; FAIL).
 
 Rules this module keeps:
 
@@ -6567,11 +6570,14 @@ ATTACHMENT_STORAGE_WARN_PERCENT = 80
 
 
 def check_attachments():
-    """Phase 22 D12, read-only -- no model call: `attachment_storage` and
-    `attachment_beat`. Sizes and task names only."""
+    """Phase 22 D12, read-only -- no model call. Sizes, counts and task
+    names only."""
     return [
         _guarded("attachment_storage", _check_attachment_storage),
         _guarded("attachment_beat", _check_attachment_beat),
+        _guarded("attachment_models", _check_attachment_models),
+        _guarded("attachment_locality", _check_attachment_locality),
+        _guarded("attachment_effects", _check_attachment_effects),
     ]
 
 
@@ -6596,6 +6602,77 @@ def _check_attachment_beat():
     if problems:
         return CheckResult("attachment_beat", FAIL, "; ".join(problems))
     return CheckResult("attachment_beat", PASS, "attachment expiry and purge are scheduled")
+
+
+def _check_attachment_models():
+    from attachments import services
+
+    available = services.model_availability()
+    missing = [
+        kind
+        for kind, found in (
+            ("pictures (supports_vision)", available["vision"]["local"]),
+            ("documents", available["chat_local"]),
+        )
+        if not found
+    ]
+    if missing:
+        detail = f"no local row allowed for personal data for {' and '.join(missing)}"
+        return CheckResult("attachment_models", WARN, f"{detail}: such a message is refused")
+    return CheckResult("attachment_models", PASS, "pictures and documents have a local model")
+
+
+def _check_attachment_locality():
+    from ai_core.models import ModelUsage
+    from ai_core.routing import LOCAL
+    from attachments.services import PURPOSE_DOCUMENT, PURPOSE_VISION
+
+    # A row of a provider attempt always records its locality.
+    local_only = ModelUsage.objects.filter(
+        purpose__in=[PURPOSE_VISION, PURPOSE_DOCUMENT],
+        context_report__attachments__local_only=True,
+        context_report__has_key="locality",
+    )
+    total = local_only.count()
+    escaped = total - local_only.filter(context_report__locality=LOCAL).count()
+    if escaped:
+        detail = f"{escaped} local-only attachment call(s) ran on a row that is not local"
+        return CheckResult("attachment_locality", FAIL, detail)
+    return CheckResult("attachment_locality", PASS, f"{total} local-only call(s), all local")
+
+
+def _check_attachment_effects():
+    """ADR-028 decision 4: a message with an attachment is read and answered.
+    Anything it started is a violation, however it came about."""
+    from django.db.models import TextField
+    from django.db.models.fields.json import KeyTextTransform
+    from django.db.models.functions import Cast
+
+    from approvals.models import ApprovalRequest
+    from assistant.models import Message, MessageAttachment, PendingFollowUp
+    from tasks.models import Task
+
+    ids = MessageAttachment.objects.values("message_id")
+    sent = Message.objects.filter(pk__in=ids)
+    named = MessageAttachment.objects.values_list(Cast("message_id", TextField()), flat=True)
+    cards = ApprovalRequest.objects.annotate(
+        _source=KeyTextTransform("source_message_id", "payload")
+    ).filter(_source__in=named)
+    found = {
+        "intent": sent.exclude(intent=Message.Intent.CHAT).count(),
+        "intent payload": sent.exclude(intent_payload={}).count(),
+        "route": sent.filter(route__isnull=False).count(),
+        "follow-up": PendingFollowUp.objects.filter(source_message__in=ids).count()
+        + Message.objects.filter(followup_of__in=ids).count(),
+        "task": Task.all_objects.filter(source_message__in=ids).count(),
+        "approval card": cards.count(),
+    }
+    problems = [f"{name} ({count})" for name, count in found.items() if count]
+    if problems:
+        detail = f"attachment messages with an effect: {', '.join(problems)}"
+        return CheckResult("attachment_effects", FAIL, detail)
+    detail = f"{sent.count()} attachment message(s), none started anything"
+    return CheckResult("attachment_effects", PASS, detail)
 
 
 def image_call_rows():
