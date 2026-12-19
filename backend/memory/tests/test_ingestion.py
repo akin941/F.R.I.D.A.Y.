@@ -714,3 +714,58 @@ def test_a_vault_key_never_matches_a_path_rule(hooks, inbox, personal):
     add_rule(hooks, PATH, "/", personal)
     assert resolve_workspace(hooks, "vault:00_Inbox") is None
     assert resolve_workspace(inbox, "path:/x") is None
+
+
+# --- commit shas (ADR-012 note 2026-12-19) -----------------------------------------
+
+PII_SHAPED_SHA = "13ccc10502245999629390fa21ef57836a78ece4"  # holds a Luhn-valid run
+
+
+def _commit_metadata(source, personal, sha, *, key="sha", kind="git.commit"):
+    add_rule(source, REPO, "r1", personal)
+    _record(source, mapping_key="repo:r1", kind=kind, metadata={key: sha})
+    return Episode.objects.get().metadata[key]
+
+
+def test_only_the_commit_producers_sha_field_skips_the_scrubber(sources, personal):
+    git = sources["git"]
+    git.enabled = True
+    git.save()
+    assert _commit_metadata(git, personal, PII_SHAPED_SHA) == PII_SHAPED_SHA
+
+
+@pytest.mark.parametrize(
+    "source_kind, fields",
+    [
+        ("git", {"key": "note"}),
+        ("git", {"kind": "git.other"}),
+        ("harness", {}),
+    ],
+)
+def test_a_sha_anywhere_else_is_scrubbed(sources, personal, source_kind, fields):
+    source = sources[source_kind]
+    source.enabled = True
+    source.save()
+    stored = _commit_metadata(source, personal, PII_SHAPED_SHA, **fields)
+    assert "[PII:card]" in stored
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        PII_SHAPED_SHA + "\n",
+        PII_SHAPED_SHA[:-1],
+        PII_SHAPED_SHA + "a",
+        "x" + PII_SHAPED_SHA[1:],
+        PII_SHAPED_SHA.upper(),
+        "4111111111111111",
+        FAKE_KEY,
+        [PII_SHAPED_SHA],
+    ],
+)
+def test_a_sha_field_that_is_not_exactly_a_sha_is_scrubbed(sources, personal, value):
+    git = sources["git"]
+    git.enabled = True
+    git.save()
+    stored = _commit_metadata(git, personal, value)
+    assert "[PII:" in str(stored) or "[SECRET:" in str(stored)
