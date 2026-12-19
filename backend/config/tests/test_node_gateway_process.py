@@ -62,7 +62,12 @@ def served():
     import uvicorn
 
     from config import asgi_nodes
+    from nodes import events, output
 
+    # Importing the composition root registers its ports once per process;
+    # any earlier test that reset them would leave this gateway without a
+    # scrubber and a hook sink, so register them again here.
+    asgi_nodes.register_node_ports()
     port = _free_port()
     config = uvicorn.Config(
         asgi_nodes.application,
@@ -83,6 +88,8 @@ def served():
     yield asgi_nodes.node_app, port
     server.should_exit = True
     thread.join(10)
+    output.reset_scrubber()
+    events.reset_sinks()
     from django.db import connections
 
     connections.close_all()
