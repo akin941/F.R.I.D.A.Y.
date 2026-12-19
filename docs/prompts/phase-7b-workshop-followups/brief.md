@@ -1284,6 +1284,8 @@ every doc link resolves; full gate green (both CI jobs).
   `n > 1`); a studio finish without a card.
 - Vision for other kernel features (chat attachments, knowledge images):
   the gateway path exists after branch 2, each feature needs its own brief.
+  (2026-12-19: chat attachments are Phase 22,
+  `docs/prompts/phase-22-attachments/brief.md`.)
 - Carried from Phase 7: webcam hand tracking; sends to 3D-printing
   services; spec import; a pack hook for `purge_trash`; company
   workspaces; sharing; CSG booleans; joints/physics; GLB export; a second
