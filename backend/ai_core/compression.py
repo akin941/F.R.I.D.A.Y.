@@ -112,6 +112,10 @@ COMPRESSION_BYPASS = frozenset(
         "workshop.build",
         # Phase 7b D9: a picture build answers the same strict part stream
         "workshop.build_from_image",
+        # Phase 22 D5: the document is already capped and fenced, and a
+        # picture call's text is the owner's question about it
+        "chat.vision",
+        "chat.document",
         # preflight probes a provider; its payload must be exactly as written
         "ops.preflight",
     }

@@ -176,6 +176,8 @@ class _Call:
         "session",
         "all_cooling",
         "key_slot_pin",
+        "read_timeout",
+        "retry_timeouts",
     )
 
     def __init__(
@@ -206,6 +208,10 @@ class _Call:
         # Phase 19 D6: a pinned key slot (`only_key_slot`, preflight's
         # `--pool-calls`): that slot only, no rotation, cooldowns ignored.
         self.key_slot_pin = None
+        # Phase 22 D5: this call's own read timeout (None = the gateway's),
+        # and whether a timeout is tried again on the same row.
+        self.read_timeout = None
+        self.retry_timeouts = True
 
     def next_attempt(self):
         self.count += 1
@@ -359,6 +365,8 @@ class InferenceGateway:
         local_only=False,
         only_key_slot=None,
         images=(),
+        read_timeout=None,
+        retry_timeouts=True,
     ):
         """One chat completion (or, with `stream=True`, a generator of
         chunks). Provider selection -- including the `personal_data` filter
@@ -412,7 +420,16 @@ class InferenceGateway:
         attachment that fails its re-check is a `ValueError` before any row.
         Each picture adds `vision.estimated_tokens` to the worst-case input
         estimate; every row of the call records `context_report["vision"]`
-        (type, dimensions, size, sha256 -- never the bytes)."""
+        (type, dimensions, size, sha256 -- never the bytes).
+
+        `read_timeout` (Phase 22 D5, seconds; None = `AI_TIMEOUT_READ`) is
+        for a call that is known to be slow. With `retry_timeouts=False` a
+        `timeout` (the adapters' code for a failed connection too) ends this
+        row's attempts and the call moves to the next candidate -- of the
+        same selection, so `local_only` still holds. Such a timeout does not
+        count towards the row's cooldown: it says the request was heavy, not
+        that the row is down, and must not take it away from other
+        purposes."""
         deny_purpose_if_unattended(purpose)
         images = self._checked_images(images, stream=stream, messages=messages)
         started = time.monotonic()
@@ -433,6 +450,8 @@ class InferenceGateway:
             on_usage=on_usage,
         )
         call.key_slot_pin = self._key_slot_pin(only_provider, only_key_slot)
+        call.read_timeout = read_timeout
+        call.retry_timeouts = bool(retry_timeouts)
         self._prepare_metering(
             call,
             capability=ModelProvider.Capability.CHAT,
@@ -1068,7 +1087,13 @@ class InferenceGateway:
         else:
             transaction.on_commit(enqueue, using=using)
 
-    def has_eligible_provider(
+    def has_eligible_provider(self, **kwargs):
+        """Pre-flight (D5, Phase 5 branch 4): would a call with these
+        arguments find a provider? `provider_gap` (same arguments) says why
+        not."""
+        return self.provider_gap(**kwargs) is None
+
+    def provider_gap(
         self,
         *,
         purpose,
@@ -1077,15 +1102,17 @@ class InferenceGateway:
         local_only=False,
         vision=False,
         reference=False,
+        params=None,
     ):
-        """Pre-flight (D5, Phase 5 branch 4): would a call with these
-        arguments find a provider? The same selection `complete()` runs --
+        """None when a call with these arguments would find a provider, else
+        the `routing_reason` its `NoProviderAvailable` would carry ("" when no
+        filter explains it; Phase 22 D6). The same selection `complete()` runs --
         including the `personal_data` filter -- but no LLM call is made and
         no `ModelUsage` row is written (nothing was attempted). A connector
         read that must not happen without an allowed provider asks this
         first. Audio capabilities are always personal data (Phase 6 D5).
         Phase 19 D3: a metered row without a ceiling does not count for a
-        budgeted purpose (as in the call itself, with no caller params).
+        budgeted purpose (as in the call itself; `params` are the caller's).
         Phase 19 D5/D6: L3 (`local_only` or `AI_LOCAL_ONLY_PURPOSES`), the
         purpose's chain and cooldowns apply as in the call. Phase 7b D5/D6:
         `vision=True` (a `complete(images=...)` call) counts only
@@ -1101,18 +1128,26 @@ class InferenceGateway:
             base_report={},
             on_usage=None,
         )
-        self._prepare_metering(probe, capability=capability, params={}, session="")
-        return bool(
-            self._select_providers(
-                capability=capability,
-                purpose=purpose,
-                personal_data=personal_data or capability in _AUDIO_CAPABILITIES,
-                skip_reason=self._skip_rule(probe),
-                local_only=bool(local_only) or routing.local_only_purpose(purpose),
-                call=probe,
-                vision=vision,
-                reference=reference,
-            )
+        self._prepare_metering(probe, capability=capability, params=params, session="")
+        personal_data = personal_data or capability in _AUDIO_CAPABILITIES
+        local_only = bool(local_only) or routing.local_only_purpose(purpose)
+        if self._select_providers(
+            capability=capability,
+            purpose=purpose,
+            personal_data=personal_data,
+            skip_reason=self._skip_rule(probe),
+            local_only=local_only,
+            call=probe,
+            vision=vision,
+            reference=reference,
+        ):
+            return None
+        return self._no_provider_reason(
+            probe,
+            personal_data=personal_data,
+            local_only=local_only,
+            vision=vision,
+            reference=reference,
         )
 
     def eligible_providers(
@@ -1781,7 +1816,7 @@ class InferenceGateway:
                 call.summary.append({"provider": provider.name, "skipped": "key_cooldown"})
                 failure.cooling = True
                 continue
-            adapter = self._adapter(provider, cursor.slot)
+            adapter = self._adapter(provider, cursor.slot, call.read_timeout)
             request = 0
             rotated = True
             while rotated:
@@ -1804,13 +1839,16 @@ class InferenceGateway:
                                 call, provider, request, exc, reservation, count_failure=False
                             )
                             if cursor.rotate(exc):
-                                adapter = self._adapter(provider, cursor.slot)
+                                adapter = self._adapter(provider, cursor.slot, call.read_timeout)
                                 rotated = True
                             elif exc.retryable:
                                 routing.note_failure(provider)
                             break
-                        self._record_failed_attempt(call, provider, request, exc, reservation)
-                        if not exc.retryable:
+                        slow = exc.error_type == "timeout" and not call.retry_timeouts
+                        self._record_failed_attempt(
+                            call, provider, request, exc, reservation, count_failure=not slow
+                        )
+                        if slow or not exc.retryable:
                             break
                         time.sleep(self.backoff_seconds * attempt)
                         continue
@@ -1835,8 +1873,9 @@ class InferenceGateway:
         adapter error carries a provider-reported cost today). A metered
         attempt's reserved row is closed (its reservation released).
         A retryable failure also counts towards the provider's cooldown
-        (Phase 19 D6, `ai_core.routing.note_failure`) -- except a pooled
-        row's 429 that rotated to another key (`count_failure=False`)."""
+        (Phase 19 D6, `ai_core.routing.note_failure`) -- except, with
+        `count_failure=False`, a pooled row's 429 that rotated to another key
+        and a timeout of a `retry_timeouts=False` call (Phase 22 D5)."""
         call.summary.append(self._attempt_entry(provider, attempt, exc))
         if exc.retryable and count_failure:
             routing.note_failure(provider)
@@ -2012,16 +2051,13 @@ class InferenceGateway:
         `image_reference_required` (the image filters: the most specific,
         a capability the call cannot do without) -> `local_only_required`
         (L3) -> `personal_data_required` (L1); "" when none applied."""
-        if getattr(call, "all_cooling", False):
-            reason = "all_cooling"
-        elif vision:
-            reason = "vision_required"
-        elif reference:
-            reason = "image_reference_required"
-        elif local_only:
-            reason = "local_only_required"
-        else:
-            reason = "personal_data_required" if personal_data else ""
+        reason = self._no_provider_reason(
+            call,
+            personal_data=personal_data,
+            local_only=local_only,
+            vision=vision,
+            reference=reference,
+        )
         self._record(
             call,
             provider=None,
@@ -2033,8 +2069,24 @@ class InferenceGateway:
         )
         return NoProviderAvailable(routing_reason=reason)
 
-    def _adapter(self, provider, key_slot=0):
-        kwargs = {"connect_timeout": self.connect_timeout, "read_timeout": self.read_timeout}
+    @staticmethod
+    def _no_provider_reason(call, *, personal_data, local_only, vision, reference):
+        """The order above; shared with `provider_gap`."""
+        if getattr(call, "all_cooling", False):
+            return "all_cooling"
+        if vision:
+            return "vision_required"
+        if reference:
+            return "image_reference_required"
+        if local_only:
+            return "local_only_required"
+        return "personal_data_required" if personal_data else ""
+
+    def _adapter(self, provider, key_slot=0, read_timeout=None):
+        kwargs = {
+            "connect_timeout": self.connect_timeout,
+            "read_timeout": self.read_timeout if read_timeout is None else read_timeout,
+        }
         if key_slot:
             # Phase 19 D6: only a non-zero slot is passed, so a row without a
             # pool builds its adapter exactly as before.

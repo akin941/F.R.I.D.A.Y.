@@ -175,6 +175,15 @@ DOMAIN_ERROR_CODES = frozenset(
         "attachment_too_large",
         "attachment_daily_cap",
         "attachment_storage_full",
+        # ... in a message (branch 2, D3-D6); the last four also as the
+        # `error_type` of the SSE error.
+        "attachment_not_supported_here",
+        "attachment_too_many",
+        "attachment_private_ack_required",
+        "attachment_vision_required",
+        "attachment_local_model_required",
+        "attachment_personal_model_required",
+        "attachment_model_cooling",
     }
 )
 
