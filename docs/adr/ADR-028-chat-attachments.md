@@ -206,8 +206,8 @@ owner run on their defaults; no decision has been recorded.
   The branches had already written most of that flow in
   `frontend/e2e/web-attachments.e2e.ts`, so the closeout extends that one
   (re-attach, paste, trash and restore) instead of adding a second that would
-  repeat its setup. The trash step uses a file that was not sent, because the
-  page has no control that trashes a sent one.
+  repeat its setup. It trashes a file that was not sent, and since the
+  follow-up below also a sent one.
 - **Fixed here.** After a PDF was saved on the knowledge page nothing said so
   and focus was lost: a polite live region now does, and focus goes to "Yeni
   belge". The hint there says what happens to the upload. The e2e note is unique
@@ -216,8 +216,10 @@ owner run on their defaults; no decision has been recorded.
   installs a local model; on macOS outside the container the PDF child has no
   memory limit; "Tekrar dene" can stay hidden for up to 10 minutes after a
   dropped long turn; the note that a document was cut *for the turn* is sent
-  with the answer, not stored, and is gone after a reload; a file that was sent
-  can be trashed only through the API or by retention.
+  with the answer, not stored, and is gone after a reload.
+- **Follow-up.** At closeout a file that was sent could be trashed only through
+  the API or by retention. Its card now has "Sil": a confirmation, then the
+  same reversible trash move (ADR-009). The backend did not change.
 - **Not changed.** Decisions 1–9 stand as landed. No new dependency, setting,
   migration, host or port in this branch.
 
