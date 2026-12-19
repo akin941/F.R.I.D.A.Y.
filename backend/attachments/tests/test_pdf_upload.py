@@ -101,7 +101,7 @@ def test_with_pdf_off_a_pdf_is_415_before_it_is_read(owner, workspace, web_clien
     settings.ATTACHMENT_PDF_ENABLED = False
     client = web_client(owner)
     with (
-        mock.patch.object(services, "add_upload") as add_upload,
+        mock.patch.object(services, "add_upload", side_effect=AssertionError) as add_upload,
         mock.patch.object(pdf, "_run_child") as child,
     ):
         response = send(client, workspace, pdf.SAMPLE_PDF)
