@@ -189,6 +189,38 @@ Five facts shape the decisions:
    there. Request paths, types, stack traces and SQL without parameters are
    sent on purpose.
 
+## Closeout (`chore/p22-closeout`, 2026-12-19)
+Status stays **Proposed** until the owner's review (runbook
+`docs/runbooks/attachments.md` §3 step 1). The four points the brief left to the
+owner run on their defaults; no decision has been recorded.
+
+- **Backend e2e.** `backend/assistant/tests/test_attachments_e2e.py`, one story
+  over the owner's routes with doubled model adapters and the real PDF child: a
+  JPEG with GPS data, stored and served without it → a local answer after the
+  question → a follow-up without the picture → the picture again with consent
+  (still local in the private conversation, cloud in a new one) → a hostile
+  document that starts nothing, also on the next turn → a PDF → its text into
+  the knowledge base, private → trash → approved purge. No audit, usage or
+  approval record holds a name or content.
+- **Browser e2e.** The brief named a new file, `attachments.e2e.ts`.
+  The branches had already written most of that flow in
+  `frontend/e2e/web-attachments.e2e.ts`, so the closeout extends that one
+  (re-attach, paste, trash and restore) instead of adding a second that would
+  repeat its setup. The trash step uses a file that was not sent, because the
+  page has no control that trashes a sent one.
+- **Fixed here.** After a PDF was saved on the knowledge page nothing said so
+  and focus was lost: a polite live region now does, and focus goes to "Yeni
+  belge". The hint there says what happens to the upload. The e2e note is unique
+  per run, so a CI retry is not refused as a duplicate.
+- **Known limits, accepted:** no file is answered locally until the owner
+  installs a local model; on macOS outside the container the PDF child has no
+  memory limit; "Tekrar dene" can stay hidden for up to 10 minutes after a
+  dropped long turn; the note that a document was cut *for the turn* is sent
+  with the answer, not stored, and is gone after a reload; a file that was sent
+  can be trashed only through the API or by retention.
+- **Not changed.** Decisions 1–9 stand as landed. No new dependency, setting,
+  migration, host or port in this branch.
+
 ## Consequences
 - The owner can ask about a picture or a letter without it leaving the
   machine, provided a local vision model runs. Without one, Friday refuses
@@ -228,6 +260,8 @@ Five facts shape the decisions:
 
 ## References
 - `docs/prompts/phase-22-attachments/brief.md`
+- `docs/runbooks/attachments.md`
+- `docs/mcp/dependencies/attachments.md`
 - `docs/prompts/phase-7b-workshop-followups/brief.md` (image inputs)
 - `docs/adr/ADR-021-agent-tools-untrusted-web.md` (untrusted content)
 - `docs/adr/ADR-027-workshop-voice-vision-finish.md` (vision, local by default)

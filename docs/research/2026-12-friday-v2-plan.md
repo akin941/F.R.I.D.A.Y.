@@ -692,3 +692,17 @@ on the audit view.
   `feat/p22-attachment-knowledge`, `chore/p22-closeout`. Deferred: pictures
   on Workshop change calls, streamed picture answers, OCR, other channels.
   Next: `feat/p22-attachment-store`.
+- 2026-12-19: **Phase 22 (attachments) complete** on `integ/phase-13`
+  (ADR-028, Proposed until the owner's review): `feat/p22-attachment-store`
+  (merge `d1391664`: the kernel app `attachments`, retention, the purge key),
+  `feat/p22-pdf-text` (`2e703c20`: `pypdf` in a limited child process),
+  `feat/p22-attachment-turns` (`cff4d0e3`: `chat.vision`, `chat.document`,
+  local by default), `feat/p22-chat-attachments-ui` (`7f61de05`),
+  `feat/p22-pdf-ui` (`785089ae`), `feat/p22-attachment-knowledge`
+  (`dae5eaf6`); closeout `chore/p22-closeout` (the backend e2e
+  `test_attachments_e2e.py`, the extended Playwright
+  `frontend/e2e/web-attachments.e2e.ts`, review follow-ups, runbook
+  `docs/runbooks/attachments.md`, ADR-028 "Closeout"). Reviewing ADR-028,
+  installing a local model, the first picture and PDF, the monthly `pypdf`
+  review and the two-week go/no-go are the owner's steps. Deferred as in the
+  brief.

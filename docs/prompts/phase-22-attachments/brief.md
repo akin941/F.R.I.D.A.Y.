@@ -1,5 +1,11 @@
 # Phase 22 — Attachments (brief)
 
+**Status: Complete 2026-12-19** (`chore/p22-closeout`, on `integ/phase-13`).
+Runbook: `docs/runbooks/attachments.md`. ADR-028 stays **Proposed** ("As
+landed" notes and "Closeout"), and the owner steps below remain. Where this
+brief and the ADR's notes differ, the notes are right. The original status
+follows.
+
 Status: written 2026-12-19 after Phase 7b closed on `integ/phase-13` (tip
 `7a561af5`). Every planned phase is implemented there; owner steps and the
 review of the ADRs still marked Proposed remain. This phase uses the
@@ -811,7 +817,8 @@ document; audit without title; dialog texts; the knowledge page's PDF path.
 Backend e2e `backend/assistant/tests/test_attachments_e2e.py` (gateway
 mocked): picture with GPS data → local answer → follow-up without the picture
 → re-attach with consent → hostile document → PDF → knowledge → trash →
-approved purge. Playwright `frontend/e2e/attachments.e2e.ts` with the fake
+approved purge. Playwright (landed in
+`frontend/e2e/web-attachments.e2e.ts`, ADR-028 "Closeout") with the fake
 provider: attach, paste, privacy dialog, answer, reload, re-attach, save to
 knowledge, trash. Runbook `docs/runbooks/attachments.md`; ADR-028 "Closeout";
 MASTER_PLAN and §G. All CI jobs green and every doc link resolves.
