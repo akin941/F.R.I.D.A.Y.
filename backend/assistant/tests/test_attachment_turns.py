@@ -156,7 +156,9 @@ def test_no_step_that_could_act_runs(client, conversation, owner, workspace, loc
         "run_learn_turn",
         "create_followup",
     )
-    with mock.patch.multiple("assistant.views", **{name: mock.DEFAULT for name in steps}) as spies:
+    # Raising, not returning a Mock: the JSON encoder never ends on one.
+    spies = {name: mock.Mock(side_effect=AssertionError(name)) for name in steps}
+    with mock.patch.multiple("assistant.views", **spies):
         sent = events(send(client, conversation, reference(row), content=text))
     assert not [name for name, spy in spies.items() if spy.called]
     assert {e["type"] for e in sent} == {"status", "chunk", "done"}
