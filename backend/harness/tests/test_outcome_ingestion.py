@@ -6,6 +6,7 @@ status, and an ingestion failure never reaches the harness state machine.
 All runner calls are mocked (no git, no Docker)."""
 
 import time
+import uuid
 from unittest import mock
 
 import pytest
@@ -24,6 +25,9 @@ pytestmark = pytest.mark.django_db
 
 PASSWORD = "Str0ngDevPass!42"
 REPO_RULE = WorkspaceMappingRule.RuleType.REPO
+# A fixed id the scrubber leaves alone: about 1 random uuid4 in 220 holds a
+# digit run it reads as PII, and then the external id is stored as a sha256.
+JOB_ID = uuid.UUID("0e6c2a4e-7c1d-4b5a-9f3e-a1b2c3d4e5f6")
 
 
 @pytest.fixture(autouse=True)
@@ -132,7 +136,7 @@ def _episode(job_id, kind="harness.discovery"):
 def test_succeeded_job_goal_is_owner_text_and_briefing_is_context(
     owner, personal, repo, monkeypatch, briefing_prompt, harness_source
 ):
-    job = _run(make_job(personal, repo, created_by=owner), monkeypatch)
+    job = _run(make_job(personal, repo, id=JOB_ID, created_by=owner), monkeypatch)
     assert job.status == HarnessJob.Status.SUCCEEDED
     episode = _episode(job.id)
     assert episode.owner_text == job.goal
@@ -311,6 +315,7 @@ def test_implementation_outcome_records_goal_and_summaries(owner, personal, repo
     job = make_impl(
         personal,
         repo,
+        id=JOB_ID,
         created_by=owner,
         status=HarnessImplementationJob.Status.SUCCEEDED,
         diff_summary="d" * 3000,
