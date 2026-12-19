@@ -105,8 +105,15 @@ Five facts shape the decisions:
    by the only `sentry_sdk.init` call. Its hooks (`core/error_reports.py`)
    also drop what other integrations attach: query strings, request headers,
    outgoing URLs beyond the host, subprocess command lines, log arguments,
-   `sys.argv`, and all but the first line of a message. What remains is an
-   exception's first line: code must not put content there.
+   `sys.argv`, span data and Redis keys. Of an exception or log message the
+   first line stays, without quoted parts, reprs and URLs beyond the host; a
+   `KeyError` keeps only its type.
+
+   *What can remain:* the unquoted words of that line. Text that code puts
+   into a message without quotes, part of a value that itself contains quote
+   marks, or a literal in raw SQL would be sent, so code must not put content
+   there. Request paths, types, stack traces and SQL without parameters are
+   sent on purpose.
 
 ## Consequences
 - The owner can ask about a picture or a letter without it leaving the

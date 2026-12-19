@@ -8,6 +8,7 @@ import json
 import logging
 import subprocess
 import sys
+from datetime import date
 
 import django
 
@@ -19,7 +20,8 @@ import httpx  # noqa: E402
 import sentry_sdk  # noqa: E402
 from celery import Celery  # noqa: E402
 from django.core.wsgi import get_wsgi_application  # noqa: E402
-from django.db import IntegrityError  # noqa: E402
+from django.db import DataError, IntegrityError  # noqa: E402
+from django.db.models import UUIDField  # noqa: E402
 from django.urls import path  # noqa: E402
 from rest_framework.response import Response  # noqa: E402
 from rest_framework.views import APIView  # noqa: E402
@@ -54,6 +56,8 @@ class Fine(Boom):
         with httpx.Client(transport=httpx.MockTransport(lambda _: httpx.Response(200))) as client:
             client.get(f"https://mail.invalid/bot{MARKER}/send?q={MARKER}")
         subprocess.run([sys.executable, "-c", f"'{MARKER}'"], check=True)
+        with sentry_sdk.start_span(op="cache.get", name=f"key-{MARKER}") as span:
+            span.set_data("cache.key", [MARKER])
         return Response({})
 
 
@@ -97,6 +101,39 @@ def process_breadcrumb():
     raise RuntimeError("planted")
 
 
+def fail(call):
+    """One case: what `call` raises is reported."""
+    return lambda: capture(call)
+
+
+def raising(error):
+    def call():
+        raise error
+
+    return fail(call)
+
+
+def redis_span():
+    """An error inside a span: the event's `trace` context describes it."""
+    with (
+        sentry_sdk.start_transaction(name="probe"),
+        sentry_sdk.start_span(op="db.redis", name=f"GET '{MARKER}'") as span,
+    ):
+        span.set_tag("redis.key", MARKER)
+        logging.getLogger("probe").error("failed")
+
+
+def redis_breadcrumb():
+    with sentry_sdk.start_span(op="db.redis", name=f"GET '{MARKER}'") as span:
+        span.set_tag("redis.key", MARKER)
+    raise RuntimeError("planted")
+
+
+def query_breadcrumb():
+    sentry_sdk.add_breadcrumb(message="SELECT %s", category="query", data={"db.params": [MARKER]})
+    raise RuntimeError("planted")
+
+
 def database_detail():
     raise IntegrityError(f"null value violates\nDETAIL:  Failing row contains (1, {MARKER}).")
 
@@ -133,6 +170,22 @@ CASES = {
     "log_arguments": lambda: logging.getLogger("probe").error("failed %s", 1, extra={"x": MARKER}),
     "log_breadcrumb": lambda: capture(log_breadcrumb),
     "asyncio_task": asyncio_task,
+    "redis_span": redis_span,
+    "redis_breadcrumb": fail(redis_breadcrumb),
+    "query_breadcrumb": fail(query_breadcrumb),
+    # The first line of a message that quotes its input.
+    "int_literal": fail(lambda: int(MARKER)),
+    "key_error": fail(lambda: {}[MARKER]),
+    "isoformat": fail(lambda: date.fromisoformat(MARKER)),
+    "missing_path": fail(lambda: open(f"/nonexistent/{MARKER}")),
+    "permission_path": raising(PermissionError(13, "Permission denied", f"/x/{MARKER}")),
+    "bytes_literal": fail(lambda: int(MARKER.encode())),
+    "postgres_uuid": raising(
+        DataError(f'invalid input syntax for type uuid: "{MARKER}"\nLINE 1: ...')
+    ),
+    "django_uuid": fail(lambda: UUIDField().to_python(MARKER)),
+    "quoted_lines": raising(ValueError(f"bad value 'first {MARKER}\nsecond'")),
+    "log_message": lambda: logging.getLogger("probe").error("cannot parse %r", MARKER),
 }
 
 from django.conf import settings  # noqa: E402
