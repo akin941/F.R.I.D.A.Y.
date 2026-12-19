@@ -529,7 +529,8 @@ def _git_status(report, *, workspace, actor, data, terms):
     if outcome.ok:
         output = scrub_output(outcome.output, terms)
         # A whole sha is an identifier: a digit run in it is no phone or card.
-        sha = outcome.output.get("last_commit_sha")
+        raw = outcome.output
+        sha = raw.get("last_commit_sha") if isinstance(raw, dict) else None
         if is_git_sha(sha):
             output["last_commit_sha"] = sha
         lines = [output]
