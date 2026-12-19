@@ -8,6 +8,7 @@ from decimal import Decimal
 from unittest import mock
 
 import pytest
+from django.apps import apps
 from django.core.cache import cache
 
 from ai_core import metering, routing
@@ -45,7 +46,6 @@ from attachments.tests.test_error_reports import report
 from audit.models import AuditLog
 from memory.models import Memory
 from skills.models import ExperienceSource
-from tasks.models import Task
 
 pytestmark = [pytest.mark.django_db, pytest.mark.usefixtures("inline")]
 
@@ -160,7 +160,10 @@ def test_no_step_that_could_act_runs(client, conversation, owner, workspace, loc
         sent = events(send(client, conversation, reference(row), content=text))
     assert not [name for name, spy in spies.items() if spy.called]
     assert {e["type"] for e in sent} == {"status", "chunk", "done"}
-    assert not Task.all_objects.exists() and not ApprovalRequest.objects.exists()
+    assert (
+        not apps.get_model("tasks", "Task").all_objects.exists()
+        and not ApprovalRequest.objects.exists()
+    )
 
 
 # --- the document block ---------------------------------------------------------------
@@ -439,7 +442,10 @@ def test_a_later_turn_sees_only_that_attachments_existed(
     [router] = models.of("router.intent")
     assert "ZARARLI-EMIR" not in json.dumps(router["messages"], ensure_ascii=False)
     assert router["messages"][-1]["content"] == "tamam"
-    assert not Task.all_objects.exists() and not ApprovalRequest.objects.exists()
+    assert (
+        not apps.get_model("tasks", "Task").all_objects.exists()
+        and not ApprovalRequest.objects.exists()
+    )
 
     [chat] = models.of("chat")
     assert chat["images"] == () and MARKER not in json.dumps(chat["messages"])
