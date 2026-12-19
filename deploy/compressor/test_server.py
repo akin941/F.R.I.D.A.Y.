@@ -99,8 +99,11 @@ def test_refuses_a_body_over_one_megabyte():
     calls = []
     httpd = _serve(lambda m, model: calls.append(m) or _fake(m, model))
     try:
-        big = _body([{"role": "assistant", "content": "x" * (server.MAX_BODY_BYTES + 1)}])
-        assert _request(httpd, "POST", "/compress", big)[0] == 413
+        # Only the declared length: the server answers without reading the
+        # body, so a client still sending it may see a broken pipe instead
+        # of the 413.
+        headers = {"Content-Length": str(server.MAX_BODY_BYTES + 1)}
+        assert _request(httpd, "POST", "/compress", headers=headers)[0] == 413
         assert not calls
     finally:
         httpd.shutdown()
