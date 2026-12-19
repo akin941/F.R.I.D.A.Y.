@@ -5,7 +5,9 @@ Proposed 2026-12-19 — written with the Phase 22 brief
 (`docs/prompts/phase-22-attachments/brief.md`) and committed with it on
 `docs/p22-brief`. Each implementing branch adds an "As landed" note to the
 decision it implements. Becomes Accepted on the owner's review after the
-Phase 22 closeout. Builds on ADR-001, ADR-002, ADR-003, ADR-005, ADR-009,
+Phase 22 closeout. Revised the same day after the brief's independent review
+(picture-call timeout, full disclosure before marking, dependency governance,
+error reports). Builds on ADR-001, ADR-002, ADR-003, ADR-005, ADR-009,
 ADR-010 decision 5 (`personal_data`), ADR-012, ADR-015, ADR-016, ADR-021
 decision 1 and ADR-027 decisions 3–5. Amends none of them.
 
@@ -43,7 +45,8 @@ Five facts shape the decisions:
    and used ones after 90 days, through the trash.
 
 3. **Consent is per attachment and per message.** Cloud use is off by
-   default, recorded on the message link, never remembered.
+   default, recorded on the message link, and never carried to another message;
+   retrying the same message repeats its choice.
 
 4. **An attachment turn only reads and answers.** It skips the router, voice
    and home routes, skills, connectors, drafts and follow-ups. Document text
@@ -53,26 +56,36 @@ Five facts shape the decisions:
 5. **Two purposes, one budget.** `chat.vision` (not streamed; the answer is
    one SSE chunk) and `chat.document` (streamed), both capped at 2 048 output
    tokens and covered by an `attachments` budget. Every call writes
-   `ModelUsage` rows as usual.
+   `ModelUsage` rows as usual. Both have a longer read timeout
+   (default 180 s), are not retried on the same row after a timeout, and send
+   status events while they wait. Without consent every candidate row is
+   local, so no retry or fallback reaches the cloud.
 
 6. **Local first, and never re-sent.** Without consent the call is local-only
    and personal, fails closed when no such model exists, and marks the
-   conversation personal and private. That mark is permanent and archives
-   memories learned from the conversation, so the owner confirms it first.
+   conversation personal and private. That mark is permanent. It
+   archives memories learned from the conversation, forgets its experience
+   source and limits later turns to rows allowed for personal data. The owner
+   sees all of this, with counts, and confirms before anything is stored.
    Later turns see only Friday's answer and a line saying attachments
    existed. Asking again means attaching again.
 
 7. **PDF through a contained child process.** `pypdf`, pinned exactly, runs
    only in a separate process with an empty environment and limits on CPU
    time, memory, files, wall clock, pages and output, one at a time.
-   Encrypted files and scans without text are refused. This is one droppable
-   branch with its own off switch.
+   Encrypted files and scans without text are refused. PDF is
+   droppable and has its own off switch. The dependency has a governance file
+   and a dated review that preflight checks.
 
 8. **Knowledge by the owner's click.** An attachment's text becomes a
    knowledge document only through the existing knowledge service, private by
    default. Making it retrievable needs a second confirmation, because its
    text may then reach cloud models. ADR-012's scrubber covers ambient
    sources, not owner uploads; it does not run here, and the dialog says so.
+
+9. **Error reports carry no local variables.** Sentry's
+   `include_local_variables` is turned off for the whole install, because
+   frames on these paths hold file content.
 
 ## Consequences
 - The owner can ask about a picture or a letter without it leaving the
@@ -86,6 +99,8 @@ Five facts shape the decisions:
   cloud row the owner has allowed for personal data. The picture cannot.
 - A hostile document can still make an answer wrong or place a link in it.
   The owner must judge it, as with web results.
+- Error reports lose local variables everywhere, which makes some bugs
+  slower to find.
 - `pypdf` needs regular updates: OSV lists 69 advisories, 63 from 2026,
   nearly all denial of service.
 - The PDF child shares the container's user and network. It limits resource

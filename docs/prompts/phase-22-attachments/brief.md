@@ -1,8 +1,9 @@
 # Phase 22 — Attachments (brief)
 
 Status: written 2026-12-19 after Phase 7b closed on `integ/phase-13` (tip
-`7a561af5`). Every planned phase is complete; this one uses the image-input
-path Phase 7b built and only Workshop uses. It answers two deferred items:
+`7a561af5`). Every planned phase is implemented there; owner steps and the
+review of the ADRs still marked Proposed remain. This phase uses the
+image-input path Phase 7b built and only Workshop uses. It answers two deferred items:
 "Vision for other kernel features (chat attachments, knowledge images)"
 (`docs/prompts/phase-7b-workshop-followups/brief.md:1285`) and PDF
 documents, which Phase 18 left out of learning
@@ -13,8 +14,12 @@ Code subagent on Sonnet 5 (APPROVE) before merge. **ADR-028** (Proposed) is
 written with this brief and lands with this docs change (`docs/p22-brief`);
 each implementing branch adds an "As landed" note to the decision it
 implements. No new host, published port, sidecar, secret or model download.
-**One new Python dependency**, `pypdf`, in one branch that can be dropped
-without touching the others (D8).
+**One new Python dependency**, `pypdf`, in branches that can be dropped
+without touching the others (D8). Revised 2026-12-19 after an independent
+Sonnet 5 review (REVISE: 3 major, 8 minor); each finding was checked against
+the code. Corrected while checking: the chat read timeout is set at
+`openai_compat.py:192`, not `:595`; macOS does enforce the CPU limit; and a
+conversation marked by a local attachment normally still has a model (D6).
 
 ## Goal
 1. **A picture in a chat turn.** The owner attaches, drops or pastes a
@@ -70,6 +75,18 @@ without the owner's own click.
 - `AI_VISION_*` is bounded at boot (`backend/config/settings/base.py:937-960`)
   but **not forwarded by `deploy/docker/compose.yml`**: setting it in `.env`
   has no effect in the container today.
+
+- **Timeouts.** The chat clients use `AI_TIMEOUT_READ`, 60 s
+  (`backend/config/settings/base.py:612`, `backend/ai_core/gateway.py:340`,
+  `backend/ai_core/adapters/openai_compat.py:192`,
+  `backend/ai_core/adapters/anthropic.py:46`). A timeout is retryable, so a
+  row is tried `AI_MAX_RETRIES + 1` = 3 times
+  (`backend/ai_core/gateway.py:1789`), then one fallback row. Image
+  generation already has its own longer limit
+  (`backend/ai_core/adapters/openai_compat.py:492`).
+- `sentry_sdk.init` (`backend/config/settings/base.py:1958`) leaves
+  `include_local_variables` at its default, `True`: an exception report
+  carries the local variables of every frame.
 
 ### A chat turn
 - `ConversationMessageListView.post` (`backend/assistant/views.py:324`)
@@ -144,7 +161,7 @@ nothing about conversations; `assistant` owns the link (D3).
 | `assistant/` | `MessageAttachment`, the turn path, the `<attachment>` block |
 | `tools/purge.py` | key `attachment_ids` (count name `attachment_count`, display `sha256`) |
 | `ops/preflight.py` | D12 rows |
-| `config/` | settings, URLs, two beat entries |
+| `config/` | `INSTALLED_APPS` in `settings/base.py` (inherited by `settings/test.py` and `settings/test_kernel_only.py`, which filters only `apps.modules.*`), settings, URLs, two beat entries |
 
 Import-linter (`backend/pyproject.toml`):
 - `attachments` joins `root_packages` and every "all kernel apps" source or
@@ -185,6 +202,9 @@ manager plus `all_objects`):
   800 000 bytes and fits the knowledge limit.
 - Caps are checked under a lock on the workspace row: per-day count, then
   storage (live + trash). Friday never deletes to make room.
+  `ATTACHMENTS_PER_DAY` counts uploads per workspace since local midnight
+  (`settings.TIME_ZONE`), trashed ones included, as `media` does
+  (`backend/media/services.py:100-111`).
 - **Retention.** Unused for `ATTACHMENT_UNATTACHED_HOURS` → trash. Used, but
   older than `ATTACHMENT_RETENTION_DAYS` since `attached_at` → trash (the
   rule `media` uses, `backend/media/services.py:284`). Trash is purged after
@@ -209,14 +229,15 @@ The existing message route gains two optional body fields:
   (one answer for foreign, trashed and unknown).
 - `content` stays required, as today: the owner always asks something.
 - **Cloud consent belongs to one attachment in one message.** It defaults to
-  false, is never remembered and is never read from the stored row.
+  false and never carries over to another message. "Tekrar dene" repeats the
+  same question, so it repeats that message's choice and shows it.
 - `assistant.MessageAttachment`: `message` (CASCADE), `attachment`
   (`SET_NULL`), `kind`, `ordinal`, `sha256`, `cloud_allowed`. Created in one
   transaction with the user message, with `attached_at` set through
   `attachments.services.mark_attached`. After a purge the message shows
   "Ek silindi".
-- The same attachment may be sent again without a new upload. "Tekrar dene"
-  re-sends the message's attachments with the same consent.
+- The same attachment may be sent again without a new upload. "Tekrar
+  ekle" on an old message starts with consent off.
 - The messages list returns `attachments: [{id, kind, label, width, height,
   page_count, truncated, cloud_allowed, available}]`.
 
@@ -251,6 +272,12 @@ link in it. It cannot start a tool, a card, a fetch, a memory or another
 message, because the turn has no such step. The next turn's router sees only
 the owner's next message.
 
+**Error reports.** `sentry_sdk.init` gains `include_local_variables=False`,
+for the whole install: frames on the upload, extraction, render and gateway
+paths hold file bytes, text and labels, and a per-path scrubber would miss
+the next one. A test raises inside each path with an in-memory Sentry
+transport and searches the event for the marker string (D14).
+
 ### D5 — Purposes, model calls, cost (branch 2; ADR-028 decision 5)
 
 | Purpose | When | Call | `max_tokens` |
@@ -260,12 +287,44 @@ the owner's next message.
 
 - Both use the `friday_system` prompt version with `params={"max_tokens":
   2048}`; no new prompt template.
-- **Picture answers are not streamed.** The call runs inside the SSE
-  generator and the whole answer is one `chunk`, so the browser protocol, the
-  error mapping and the single `Message` write are unchanged. Streaming would
-  change the gateway and every adapter for a cosmetic gain; deferred. The UI
+- **Picture answers are not streamed.** The whole answer is one
+  `chunk`, so the error mapping and the single `Message` write are
+  unchanged. Streaming would change the gateway and every adapter for a
+  cosmetic gain; deferred. The UI
   shows "Görsel inceleniyor…". "Durdur" hides the answer but cannot recall
   the request: the usage row is still written and the call still costs.
+- **Read timeout.** `complete()` gains two keyword arguments, `read_timeout`
+  and `retry_timeouts` (default `True`, today's behaviour). Both
+  purposes pass `max(AI_TIMEOUT_READ, ATTACHMENT_VISION_TIMEOUT_READ)` and
+  `retry_timeouts=False`: a long document also keeps a local model busy for a
+  while before its first word. No adapter method changes: the gateway already
+  hands the value to the adapter it builds.
+- **Retry and fallback.** A timeout (the adapters' code for a failed
+  connection too) is not retried on the same row: a second
+  180 s wait rarely helps, and the local server may still be busy with the
+  first request. The call moves to the fallback row, if selection found one.
+  Other errors keep today's retries. Without cloud consent `local_only` has
+  already removed every non-local row, so **a timeout can never reach the
+  cloud without consent**. A total failure ends with SSE `timeout` and one
+  usage row per attempt. A timed-out cloud call may still be billed by the
+  provider; the UI text says so.
+- **Keeping the connection alive.** For both purposes the gateway work runs
+  in one helper thread, with the request's `contextvars` copied and its own
+  database connections closed in `finally`. It puts the answer (or each
+  streamed piece) on a bounded queue. The SSE generator reads the queue and,
+  at the start and after every 15 s without data, yields a sentinel; the
+  event layer turns it into `{"type": "status", "state": "waiting_model"}`,
+  never into text. The browser parser ignores unknown event types
+  (`frontend/src/lib/sse.ts:120-121`); branch 3 uses this one to show
+  progress. If the browser leaves, the next event notices it and the reply
+  is stored as partial or failed. The helper then closes a document stream,
+  or lets a picture call finish, and the usage row is written either way.
+- **Timeouts around it.** Gunicorn's `--timeout 120`
+  (`deploy/docker/compose.daily.yml:36`) is the worker heartbeat, which a
+  `gthread` worker keeps sending while a request thread waits, so it does
+  not limit the request and is not changed. The BFF's `fetch` sets no limit
+  of its own; Node's default is 300 s without data, and the 15 s events stay
+  far below it. The development server has no limit.
 - Both purposes: `"mid"` in `AI_PURPOSE_TIERS`, listed in
   `COMPRESSION_BYPASS` (`backend/ai_core/compression.py:151-157`), in no
   unattended allowlist.
@@ -286,21 +345,60 @@ the owner's next message.
   personal before the call.
 - **All attachments with consent** → the call follows the conversation's own
   flag, as a normal turn does. Nothing is marked.
-- Marking is one-way and archives memories learned from that conversation.
-  So when it would change an unmarked conversation, the server answers 409
-  `attachment_private_ack_required` unless `acknowledge_private` is true. The
-  UI explains it and offers "Yeni sohbette sor" first.
+- **What the mark does.** `mark_conversation_personal_data`
+  (`backend/assistant/services.py:1490`) is permanent. It makes the
+  conversation private (no more memory extraction), archives its approved
+  memories, rejects its pending ones, forgets its experience source, and
+  limits every later turn to rows with `personal_data_allowed`.
+- **The owner is told all of it before sending.** When the mark would change
+  anything, the server answers 409 `attachment_private_ack_required` unless
+  `acknowledge_private` is true. The body holds counts and flags, no content:
+
+  | Field | Meaning |
+  |---|---|
+  | `already_private` | the conversation is private, only the model limit is new |
+  | `memories_to_archive` | approved memories from this conversation |
+  | `suggestions_to_reject` | pending ones |
+  | `personal_data_effect` | `limited`: later turns use only allowed rows; `unavailable`: no such row for `chat` now |
+
+  `unavailable` is rare here. The pre-check below has already found a local
+  chat row allowed for personal data, and the same row serves later turns;
+  only a routing chain for `chat` that leaves it out gives this result. If
+  the owner later removes or stops that model, the conversation cannot be
+  continued until one is back. The dialog says this too.
+- A conversation that is already personal gets no 409 and no dialog.
 - **Pre-check.** Before anything is stored or marked,
   `has_eligible_provider(vision=…, local_only=…, personal_data=…)` runs
-  (no call, no usage row). No row → 409 `attachment_vision_required` or
-  `attachment_local_model_required`. If the row disappears in between, the
-  gateway still fails closed and the SSE error carries the same code, mapped
-  from `routing_reason`.
+  (no call, no usage row). It gains a sibling that returns the reason, so
+  the pre-check and the gateway share one rule. No row → 409 with the
+  code from this table, before any question about privacy. If the row disappears in between, the gateway
+  still fails closed and the SSE error carries the same code, mapped from
+  `routing_reason`. The gateway reports only the first reason, and
+  `vision_required` comes before `local_only_required`
+  (`backend/ai_core/gateway.py:2015-2024`):
+
+  | `routing_reason` or error | Code |
+  |---|---|
+  | `vision_required` (any turn with a picture) | `attachment_vision_required` |
+  | `local_only_required` (documents only, no consent) | `attachment_local_model_required` |
+  | `personal_data_required` (documents with consent, personal conversation) | `attachment_personal_model_required` |
+  | `all_cooling` | `attachment_model_cooling` |
+  | `""` | `no_provider`, as today |
+  | `budget_exceeded`, `timeout`, other gateway errors | unchanged |
+
+  So a picture never yields the local-model code. To tell "no vision model at
+  all" from "only a cloud one", the UI reads `vision: {local, cloud}` from
+  `GET /status` and offers consent only in the second case.
 - **Later turns never re-send an attachment.** The history holds the owner's
   text and Friday's answer. `build_context` adds a Friday-written line to
   such a user message: "[Bu mesajda 1 görsel, 1 belge vardı; içerikleri artık
   görünmüyor.]". It is not stored and has no label. To ask more about a
   picture the owner presses "Tekrar ekle" on it.
+- **A hostile answer in the history cannot start anything later.** The router
+  gets only the owner's new message
+  (`backend/assistant/services.py:300-303`, `:344-347`), and the completion
+  that sees the history has no tools. At worst it colours later answers. A
+  next-turn test covers this (branch 2).
 - Cost: an attachment is paid for once per message it is sent with. A
   4-picture turn adds 6 400–32 000 estimated input tokens once, not on every
   later turn.
@@ -316,11 +414,12 @@ side and pixel limits, metadata dropped, nothing decoded. Served by
 default-src 'none'; sandbox`, `private, no-store` and
 `BinaryContentNegotiation`.
 
-### D8 — PDF text (branch 4, droppable; ADR-028 decision 7)
+### D8 — PDF text (branches 4a and 4b, droppable; ADR-028 decision 7)
 **Library.** `pypdf`, pinned exactly: BSD-3-Clause, pure Python, no runtime
 dependency on Python 3.12, released several times a month (7.4.2 on
 2026-12-19, PyPI). The OSV database lists **69 advisories for it, 63
-published in 2026**. All but one are endless loops, long run times or
+published in 2026** (read 2026-12-19; branch 4a reads both again and records
+the new numbers). All but one are endless loops, long run times or
 memory exhaustion; the exception needs Pillow, which Friday does not
 install. So: a PDF **will** be able to hang or bloat the parser, and only
 containment helps. `pdfminer.six` was rejected: two 2025 advisories for code
@@ -332,38 +431,60 @@ imports `pypdf` in the web or worker process (a test asserts it):
   its own session; bytes on stdin, one JSON object on stdout, stderr
   discarded;
 - the child sets its limits **itself, before importing pypdf** (a
-  `preexec_fn` is unsafe in a threaded server): `RLIMIT_CPU`, `RLIMIT_AS`,
-  `RLIMIT_FSIZE=0`, `RLIMIT_NOFILE=32`, `RLIMIT_CORE=0`;
-- the parent kills the whole process group at
-  `ATTACHMENT_PDF_TIMEOUT_SECONDS` and reads at most 6 bytes per allowed
-  character plus 64 KiB;
-- one extraction at a time per install (a Postgres advisory lock); a second
-  is 409 `attachment_busy`;
+  `preexec_fn` is unsafe in a threaded server): `RLIMIT_CPU` soft =
+  `ATTACHMENT_PDF_TIMEOUT_SECONDS − 2` and hard one more, so a spinning
+  parser is stopped by the CPU limit before the wall clock; `RLIMIT_AS` =
+  `ATTACHMENT_PDF_MEMORY_MB`; `RLIMIT_FSIZE=0`, `RLIMIT_NOFILE=32`,
+  `RLIMIT_CORE=0`. It also sets `signal.alarm(timeout + 2)`, so it ends by
+  itself if the web process dies;
+- it then installs a `sys.addaudithook` that refuses sockets, new processes
+  (`subprocess`, `os.exec*`, `os.fork`, `os.posix_spawn`, `os.system`) and
+  `ctypes`, also before importing pypdf. This is a second barrier against
+  accidents, not a sandbox;
+- the parent uses `communicate(timeout=…)`, treats `BrokenPipeError` as a
+  child that ended early, kills the whole process group on timeout and
+  always reaps it. The child caps its own output; the parent rejects more
+  than 6 bytes per allowed character plus 64 KiB;
+- one extraction at a time per install: `pg_try_advisory_lock`, released in
+  `finally`; a second upload is 409 `attachment_busy`. If the web process is
+  killed, its database connection closes and Postgres drops the lock;
 - the child calls only `PdfReader(strict=False)`, `is_encrypted`, the page
   count and plain `extract_text()`, page by page until the character cap. No
   outlines, forms, images, attachments, metadata, layout mode or decryption.
 
 It runs inside the upload request, so there is no pending state, queue or
-recovery sweep.
+recovery sweep. With `ATTACHMENT_PDF_ENABLED=false` a `.pdf` is 415
+`attachment_unsupported_type` before the file is read.
 
-| Result | Code (reason) |
+| Result (exit of the child) | Code (reason) |
 |---|---|
-| encrypted | `attachment_invalid` (`encrypted`) |
-| not a PDF, parser error, child crash or bad JSON | `attachment_invalid` (`unreadable`) |
-| over the page limit | `attachment_invalid` (`too_many_pages`) |
-| timeout, CPU or memory limit | `attachment_invalid` (`too_complex`) |
-| no text (a scan) | `attachment_invalid` (`no_text`) |
+| encrypted (0, `status: encrypted`) | `attachment_invalid` (`encrypted`) |
+| not a PDF, parser error, any other exit code, bad or oversized JSON | `attachment_invalid` (`unreadable`) |
+| over the page limit (0, `status`) | `attachment_invalid` (`too_many_pages`) |
+| killed by the parent, `SIGXCPU`, `SIGKILL`, `SIGALRM`, `SIGSEGV`, or `MemoryError` (exit 3) | `attachment_invalid` (`too_complex`) |
+| no text, a scan (0, `status`) | `attachment_invalid` (`no_text`) |
 
 **What containment does not do.** The child runs as the same user in the same
 container, so it has network and could read the parent's environment through
 `/proc`. That matters only if a pure-Python parser allowed code execution;
 no such advisory exists for `pypdf`. The Phase 17 sandbox would be stronger,
 but it needs the Docker socket and its contract lets only `ops` import it.
-`RLIMIT_AS` is not enforced on macOS; the container is Linux, and that one
-test is skipped on macOS.
+macOS refuses `RLIMIT_AS` (checked on macOS 27; the CPU limit does work
+there). The child reports which limits it could set. The parent refuses to
+parse unless all are set when running on Linux; on macOS it parses, and
+`attachment_pdf` warns. The normal stack runs in Linux containers.
 
-**Upkeep.** Renewing the pin is an owner routine (runbook). If it is
-neglected, `ATTACHMENT_PDF_ENABLED=false` turns PDF off without a deploy.
+**Dependency governance.** Branch 4a adds
+`docs/mcp/dependencies/attachments.md`, in the form of
+`docs/mcp/dependencies/node-gateway.md`: the exact pin, licence, sha256
+hashes in `uv.lock`, installation with `uv sync --frozen`, wheel only, the
+surface used, the advisory numbers with their date, and the upgrade rule. An
+upgrade gets its own branch, with the D8 tests and a fresh look at the
+advisories. A constant `PYPDF_REVIEWED_ON` in `attachments/pdf.py` holds the
+date of the last review. `attachment_pdf` shows the installed version and
+warns when it differs from the pin or the date is over 45 days old. A
+neglected pin can be answered with `ATTACHMENT_PDF_ENABLED=false`, without a
+code change.
 
 ### D9 — Into the knowledge base (branch 5; ADR-028 decision 8)
 `POST /attachments/{id}/to-knowledge` with `{title, sensitivity,
@@ -383,6 +504,10 @@ confirm_cloud}`:
 - truncated text can be stored; the dialog says the end is missing;
 - **no scrubber runs**, the same as for knowledge uploads today. The dialog
   says: "Metin olduğu gibi saklanır; parola ve anahtar temizlenmez."
+- when such text is retrieved later, the existing knowledge block fences it
+  (`backend/knowledge/context.py:284-321`). A test stores text with
+  `</knowledge>`, `</chunk>` and `</attachment>` and checks that none closes
+  a fence;
 - The click is the owner's approval. It is reversible (knowledge trash), so
   it is confirm-class and needs no `ApprovalRequest`.
 
@@ -425,7 +550,7 @@ Added to `backend/core/error_codes.py`, Turkish text in `tr.ts`:
 | `attachments_disabled` | 404 | 1 |
 | `attachment_personal_only` | 403 | 1 |
 | `attachment_not_found` | 404 | 1 |
-| `attachment_invalid` (closed `reason`) | 400 | 1, 4 |
+| `attachment_invalid` (closed `reason`) | 400 | 1, 4a |
 | `attachment_unsupported_type` | 415 | 1 |
 | `attachment_too_large` | 413 | 1 |
 | `attachment_daily_cap` | 429 | 1 |
@@ -435,7 +560,9 @@ Added to `backend/core/error_codes.py`, Turkish text in `tr.ts`:
 | `attachment_private_ack_required` | 409 | 2 |
 | `attachment_vision_required` | 409, SSE | 2 |
 | `attachment_local_model_required` | 409, SSE | 2 |
-| `attachment_busy` | 409 | 4 |
+| `attachment_personal_model_required` | 409, SSE | 2 |
+| `attachment_model_cooling` | 409, SSE | 2 |
+| `attachment_busy` | 409 | 4a |
 | `attachment_not_a_document` | 400 | 5 |
 | `attachment_cloud_confirm_required` | 409 | 5 |
 
@@ -450,7 +577,8 @@ Added to `backend/core/error_codes.py`, Turkish text in `tr.ts`:
 | `attachment_beat` | 1 | FAIL when the retention task is not scheduled |
 | `attachment_models` | 2 | WARN without a local vision row or a local chat row allowed for personal data |
 | `attachment_locality` | 2 | FAIL when a `chat.vision` or `chat.document` usage row with `attachments.local_only` ran on a non-local row |
-| `attachment_pdf` | 4 | extracts a built-in one-page PDF through the child; FAIL on error; WARN when disabled |
+| `attachment_effects` | 2 | FAIL when a user message with an attachment has an intent other than `chat`, a non-empty `intent_payload`, a `route`, a follow-up or a task (`source_message`), or is named in an approval's `payload.source_message_id` |
+| `attachment_pdf` | 4a | shows the `pypdf` version; extracts a built-in one-page PDF through the child; FAIL on error; WARN when disabled, not the pinned version, reviewed over 45 days ago, or a limit does not apply |
 
 `ai_image_inputs` (`backend/ops/preflight.py:6572`) is unchanged.
 
@@ -467,21 +595,27 @@ Added to `backend/core/error_codes.py`, Turkish text in `tr.ts`:
 | `ATTACHMENT_RETENTION_DAYS` | 90 | 1–3 650 | 1 |
 | `ATTACHMENT_MAX_PER_TURN` | 4 | 1–8 | 2 |
 | `ATTACHMENT_TURN_MAX_CHARS` | 24 000 | 2 000–200 000 | 2 |
+| `ATTACHMENT_VISION_TIMEOUT_READ` | 180 s | 30–600 | 2 |
 | `AI_BUDGET_ATTACHMENTS_MONTHLY_USD` | 10 | ≥ 0 | 2 |
 | `AI_BUDGET_ATTACHMENTS_DAILY_USD` | 2 | ≥ 0 | 2 |
-| `ATTACHMENT_PDF_ENABLED` | `true` | bool | 4 |
-| `ATTACHMENT_PDF_MAX_BYTES` | 10 485 760 | 65 536–20 971 520 | 4 |
-| `ATTACHMENT_PDF_MAX_PAGES` | 100 | 1–300 | 4 |
-| `ATTACHMENT_PDF_TIMEOUT_SECONDS` | 15 | 5–30 | 4 |
-| `ATTACHMENT_PDF_MEMORY_MB` | 512 | 256–1 024 | 4 |
+| `ATTACHMENT_PDF_ENABLED` | `true` | bool | 4a |
+| `ATTACHMENT_PDF_MAX_BYTES` | 10 485 760 | 65 536–20 971 520 | 4a |
+| `ATTACHMENT_PDF_MAX_PAGES` | 100 | 1–300 | 4a |
+| `ATTACHMENT_PDF_TIMEOUT_SECONDS` | 15 | 5–30 | 4a |
+| `ATTACHMENT_PDF_MEMORY_MB` | 512 | 256–1 024 | 4a |
 
 Out of range is `ImproperlyConfigured` at boot (the `_vision_bounds`
 pattern). **Every setting must be forwarded in
 `deploy/docker/compose.yml`** (`web.environment`, shared with `worker`) and
 documented in both `.env.example` files, by the branch that adds it. Branch
 1 also forwards the seven `AI_VISION_*` settings that are missing today. A
-test in `backend/config/tests/test_compose_files.py` compares the setting
-names with the compose file, so a missing one fails CI.
+test in `backend/config/tests/test_compose_files.py` finds every name in
+`settings/base.py` that starts with `ATTACHMENT_`, `ATTACHMENTS_`,
+`AI_VISION_` or `AI_BUDGET_ATTACHMENTS_` and requires it in the
+`&backend_env` block (`deploy/docker/compose.yml:50`). The same test checks
+the merged Mac stack: `compose.daily.yml`, `compose.home.yml` and
+`compose.mac.yml` only add keys to `web` and `worker`, so the values are
+inherited, and no layer may set these names again.
 
 24 000 characters is about 6 000 tokens, sized for a local model with an
 8k–16k context. The owner raises it for a larger one.
@@ -512,8 +646,26 @@ rows and the approval card for it.
 - **Cloud switch** per attachment, off by default: "Bulut modeli görebilir".
   It is disabled with a reason when no cloud row could serve it, and resets
   for each message.
-- **Privacy notice** (D6) as a dialog with "Yeni sohbette sor", "Devam et"
-  and "Vazgeç"; focus starts on the first.
+- **Privacy notice, before sending.** As soon as the first attachment
+  without cloud consent is added to a conversation that is not yet personal,
+  a line under the composer says: "Bu ek yalnızca yerel modele gider ve bu
+  sohbeti kalıcı olarak özel yapar." It goes away when the attachment is
+  removed or the cloud switch is turned on.
+- **The dialog** opens on the 409 (D6). Title: "Bu sohbet kalıcı olarak özel
+  olacak". Text, only the lines that apply:
+  - "Bu işlem geri alınamaz."
+  - "Bu sohbetten öğrenilen N hafıza kaydı arşivlenecek, bekleyen M öneri
+    reddedilecek. Bu sohbetten artık yeni hafıza çıkarılmayacak."
+  - "Sonraki mesajlarını yalnızca kişisel veriye izin verdiğin modeller
+    yanıtlar. Bu modeller kapalıysa sohbet devam edemez."
+  - for `unavailable`: "Şu anda böyle bir model yok: bu yanıttan sonra
+    sohbete devam edemezsin."
+
+  Buttons: "Yeni sohbette sor" (focused first), "Devam et", "Vazgeç". With
+  `already_private` the title is "Bu sohbette model seçimi kısıtlanacak" and
+  the second line is left out. Zero counts are not shown. "Yeni sohbette
+  sor" moves the text and the attachments to a new conversation, which has
+  nothing to archive, and sends there with the acknowledgement.
 - **Message bubble**: thumbnails and document chips, "Tekrar ekle", "Bilgi
   tabanına ekle" (branch 5), "Ek silindi", the truncation notice and "bulut
   izinli" where it applies. Labels are plain text.
@@ -540,7 +692,8 @@ rows and the approval card for it.
 | Attachment text becomes memory | extraction needs an owner quote; a local attachment stops extraction entirely |
 | A hostile PDF hangs or bloats the server | a limited, killed child, one at a time (D8) |
 | A hostile picture | closed grammar, never decoded on the server |
-| A private picture reaches a cloud model | `local_only` unless allowed for that attachment in that message; fails closed; `attachment_locality` checks it |
+| A private picture reaches a cloud model | `local_only` unless allowed for that attachment in that message; a timeout or failure cannot fall back to the cloud; `attachment_locality` checks it |
+| Content reaches the error tracker | local variables are left out of error reports (D4) |
 | Location or camera data | removed by the sanitiser before storage |
 | File names leak | the label is kept out of prompts, audit, logs and cards |
 | Another user's file | `for_actor()`, 404; personal workspace only |
@@ -556,14 +709,22 @@ rows and the approval card for it.
 | 1 | `feat/p22-attachment-store` | D1, D2, D7, D10 storage, purge, settings | 0 |
 | 2 | `feat/p22-attachment-turns` | D3–D6 | 1 |
 | 3 | `feat/p22-chat-attachments-ui` | D15 except PDF and knowledge | 2 |
-| 4 | `feat/p22-pdf-text` | D8, PDF in the picker | 1 (UI part: 3) |
-| 5 | `feat/p22-attachment-knowledge` | D9 and its UI | 3 (PDF form: 4) |
+| 4a | `feat/p22-pdf-text` | D8, backend only | 1 |
+| 4b | `feat/p22-pdf-ui` | PDF in the picker, chips, BFF size ceiling | 3, 4a |
+| 5 | `feat/p22-attachment-knowledge` | D9 and its UI | 3 (PDF form: 4b) |
 | 6 | `chore/p22-closeout` | e2e, runbook, docs | all |
 
-Branches 2 and 4 can run in parallel: 2 owns `assistant/` and `ai_core/`, 4
-owns `attachments/pdf*.py`. Both edit settings, compose and `preflight.py`;
-the later merge rebases. If branch 4 is dropped, 5 and 6 proceed without
-PDF.
+Branches 2 and 4a can run in parallel, then 3, then 4b and 5. Branch 2 owns
+`assistant/` and `ai_core/`; 4a owns `attachments/pdf*.py` and adds the PDF
+case to the upload service of branch 1; 3 owns the composer, the bubble and
+the BFF routes. **Files more than one branch edits:**
+`backend/config/settings/base.py`, `deploy/docker/compose.yml`, both
+`.env.example` files, `backend/core/error_codes.py`,
+`backend/ops/preflight.py`, `backend/pyproject.toml`, `backend/uv.lock` (4a
+only), `attachments/services.py` and `attachments/views.py` (1, 4a, 5),
+`frontend/src/lib/i18n/tr.ts`, the composer and the BFF upload route (3, 4b,
+5). The later merge rebases and runs the full gate again. If PDF is dropped,
+4a and 4b go and 5 and 6 proceed without it.
 
 ### 1. `feat/p22-attachment-store`
 Acceptance: upload of PNG, JPEG, `.txt` and `.md`; stored bytes have no
@@ -572,7 +733,8 @@ cap store nothing; caps hold under two concurrent uploads; a wrong extension
 or MIME type → 415; label cleaning (path, control and right-to-left
 characters, length); picture headers; trash, restore, expiry, both
 retention rules and the gated purge; the D10 matrix; the marker test (D14);
-compose and `.env.example` tests, including `AI_VISION_*`; import contracts;
+compose and `.env.example` tests, including `AI_VISION_*`; the Sentry test
+(D4); the day boundary of the daily cap; import contracts;
 kernel-only job green. `ATTACHMENTS_ENABLED=false` → 404 on every route while
 retention still runs.
 
@@ -588,11 +750,25 @@ Acceptance (gateway mocked):
   document stay inside the block and the cap;
 - no consent → `local_only` and `personal_data` true, conversation marked
   first; all consented → neither, nothing marked; mixed → local;
-- 409 without the acknowledgement or without a row leaves zero messages, no
-  marking and zero usage rows; a row lost after the check gives the SSE code
+- 409 without the acknowledgement or without a row leaves zero messages,
+  links and usage rows, no mark, no archived memory and the experience
+  source intact; the counts and both effects are right, also for a
+  conversation that is already private; an already personal one gets no 409;
+  a row lost after the check gives the SSE code
   and one final usage row;
 - the next turn's messages contain no bytes, text or label, only the marker
   line;
+- after a turn whose answer repeats a document's order ("görev ekle", a URL,
+  a tool name), the router call of the next turn contains only the owner's
+  new message, and "tamam" starts nothing;
+- **slow local row:** a stub that answers after 70 s (clock and waits
+  patched) succeeds under the 180 s limit and would fail under 60 s; `status`
+  events arrive at once and every 15 s; a timeout is tried once per row; with
+  no consent and a cloud vision row configured, that row is never called;
+  closing the stream early still writes the usage row and leaves no open
+  database connection;
+- every row of the D6 error table; `attachment_effects` fails on each
+  planted violation; the Sentry test for the render and gateway paths;
 - budget refusal, `no_ceiling`, all-local never refused; purpose coverage and
   compression classification tests;
 - a turn without attachments sends byte-identical gateway arguments to today
@@ -600,24 +776,35 @@ Acceptance (gateway mocked):
 
 ### 3. `feat/p22-chat-attachments-ui`
 Acceptance (vitest): button, drop and paste; text paste unchanged; chips,
-remove, upload failure; consent off by default and reset after sending; the
+remove, upload failure; the notice line appears and goes as D15 says; each
+dialog variant, with focus on "Yeni sohbette sor"; consent off by default and reset after sending; the
 privacy dialog and its three outcomes; restore after refusal; retry keeps
 attachments; a hostile label is literal text; no data or object URL; the
 encoder's limits; BFF size, origin and type checks; keyboard-only use; the
 Workshop drill unchanged and green.
 
-### 4. `feat/p22-pdf-text`
+### 4a. `feat/p22-pdf-text`
 Acceptance: text from a small corpus built in the test (Turkish characters,
 several pages); every D8 result; a child that sleeps, spins, allocates,
 writes a file, floods stdout or exits with garbage, each bounded and mapped;
 no child left alive afterwards; empty environment in the child; `pypdf` not
-in `sys.modules` of the parent; the lock; `attachment_pdf` preflight; the pin
-is exact. No live download of sample files.
+in `sys.modules` of the parent; the lock, also after an
+exception and after the holding connection is closed; `attachment_pdf` with
+each warning; the pin is exact and the governance file names the same
+version; the audit hook refuses a socket and a process; the child starts and
+reads the one-page PDF at the lowest allowed memory, 256 MB (Linux; if it
+does not, raise the lower bound); `.pdf` with PDF off → 415. No live download
+of sample files.
+
+### 4b. `feat/p22-pdf-ui`
+Acceptance (vitest): `.pdf` offered only when `pdf_enabled`; page count and
+truncation on the chip; a Turkish message for every PDF reason and for
+`attachment_busy`; the BFF size ceiling.
 
 ### 5. `feat/p22-attachment-knowledge`
 Acceptance: private by default and never embedded; `normal` without
 `confirm_cloud` → 409, nothing created; with it, normal ingestion; duplicate,
-picture, foreign and trashed ids; purging the attachment leaves the knowledge
+picture, foreign and trashed ids; the fence test (D9); purging the attachment leaves the knowledge
 document; audit without title; dialog texts; the knowledge page's PDF path.
 
 ### 6. `chore/p22-closeout`
@@ -643,7 +830,7 @@ MASTER_PLAN and §G. All CI jobs green and every doc link resolves.
 ## Owner steps
 1. **Review ADR-028.** Four points need a decision; the default applies
    until changed:
-   - add `pypdf` as a dependency (default: yes, contained, branch 4);
+   - add `pypdf` as a dependency (default: yes, contained, branch 4a);
    - a local attachment marks the conversation private for good (default:
      yes, after a confirmation);
    - used attachments go to the trash after 90 days (default: yes);
@@ -655,7 +842,8 @@ MASTER_PLAN and §G. All CI jobs green and every doc link resolves.
 3. **Cloud vision row** (optional): flag it after checking its price.
 4. Ask about one picture and one PDF; read the usage rows. A cloud call costs
    money.
-5. Check for a new `pypdf` release monthly (runbook).
+5. Review `pypdf` monthly: advisories, new release, then the date constant
+   (`docs/mcp/dependencies/attachments.md`). Preflight warns after 45 days.
 
 ## Deferred
 - A picture on a Workshop **change** call. It is a different app, card and
@@ -670,7 +858,18 @@ MASTER_PLAN and §G. All CI jobs green and every doc link resolves.
 
 ## Go / no-go (owner)
 After two weeks: at least ten attachment turns, half of them useful without
-re-asking; `attachment_locality` PASS throughout; zero tool, task or approval
-rows whose source message has an attachment; no budget overrun; no PDF child
+re-asking; `attachment_locality` and `attachment_effects` (D12) PASS
+throughout; no budget overrun; no PDF child
 left running; storage under half the cap. **No-go:**
 `ATTACHMENTS_ENABLED=false`, or only `ATTACHMENT_PDF_ENABLED=false`.
+
+## Rollback
+`ATTACHMENTS_ENABLED=false` and a restart turn the feature off: uploads and
+attachment turns are refused, plain chat is unaffected, old messages keep
+their text, and retention keeps emptying the store. Reverting the code is
+safe without reversing migrations: they only add tables and one budget row,
+which older code ignores. Reversing them drops the attachments and their
+links for good, so that is an owner step after a backup. **Not reversible by
+any rollback:** conversations already marked private stay private, and their
+archived memories stay archived. Knowledge documents made from attachments
+are independent and stay.
