@@ -59,6 +59,29 @@ export async function fetchTrashedAttachments(
   return { attachments: [...rows.values()], more };
 }
 
+/** Live files looked through before giving up: 1 000. */
+export const LIVE_PAGES_MAX = 20;
+
+/**
+ * Which of `ids` are no longer live (trashed or purged). There is no read of
+ * one attachment, so this pages through the live list until it has met every
+ * id; empty when the list is too long to be sure.
+ */
+export async function missingAttachments(
+  workspaceId: string,
+  ids: string[],
+): Promise<Set<string>> {
+  const missing = new Set(ids);
+  for (let page = 1; missing.size > 0 && page <= LIVE_PAGES_MAX; page += 1) {
+    const found = await apiGetJson<ApiAttachmentPage>(
+      `/api/attachments?${ws(workspaceId)}&page=${page}`,
+    );
+    for (const row of found.attachments) missing.delete(row.id);
+    if (!found.has_next) return missing;
+  }
+  return new Set();
+}
+
 /** The BFF URL of a picture (`<img src>`), or null for a malformed id. */
 export function attachmentImageUrl(workspaceId: string, id: string | null): string | null {
   return id && UUID.test(id) ? `/api/attachments/${id}/image?${ws(workspaceId)}` : null;

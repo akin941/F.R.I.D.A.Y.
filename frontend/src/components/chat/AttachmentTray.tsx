@@ -20,7 +20,7 @@ export function attachmentNotices(
   models: ApiAttachmentModels | null,
   personal: boolean,
 ): { privacy: string | null; mixed: string | null; model: string | null; cloudUsable: boolean } {
-  const files = items.filter((item) => item.state !== "failed");
+  const files = items.filter((item) => item.state !== "failed" && item.state !== "gone");
   const image = files.some((item) => item.kind === "image");
   // The whole message is one call: one picture makes it a vision call.
   const cloud = !models || (image ? models.vision.cloud : models.chat_cloud);
@@ -43,6 +43,7 @@ export function attachmentNotices(
 export function attachmentsBlock(items: ComposerAttachment[]): string | null {
   if (items.some((item) => item.state === "uploading")) return copy.waitForUploads;
   if (items.some((item) => item.state === "failed")) return copy.fixFailed;
+  if (items.some((item) => item.state === "gone")) return copy.fixGone;
   return null;
 }
 
@@ -160,7 +161,8 @@ function Chip({
   onRemove: () => void;
   removeRef: (element: HTMLButtonElement | null) => void;
 }) {
-  const picture = item.kind === "image" ? attachmentImageUrl(workspaceId, item.id) : null;
+  const usable = item.state === "uploading" || item.state === "ready";
+  const picture = item.kind === "image" && usable ? attachmentImageUrl(workspaceId, item.id) : null;
   const Icon = item.kind === "image" ? ImageIcon : FileText;
   return (
     <li
@@ -189,11 +191,15 @@ function Chip({
         <span className="flex flex-wrap items-center gap-x-1.5 text-muted-foreground">
           <span>{copy.kinds[item.kind]}</span>
           {item.size !== null ? <span>{formatBytes(item.size)}</span> : null}
+          {item.pageCount !== null ? <span>{copy.pages(item.pageCount)}</span> : null}
           <ChipState item={item} />
         </span>
         {item.error ? <span className="break-words text-destructive">{item.error}</span> : null}
+        {item.state === "gone" ? (
+          <span className="break-words text-destructive">{copy.goneHint}</span>
+        ) : null}
         {item.truncated ? <span className="text-warning">{copy.storedTruncated}</span> : null}
-        {item.state !== "failed" ? (
+        {usable ? (
           <label className="flex items-center gap-1.5">
             <input
               type="checkbox"
@@ -244,7 +250,9 @@ function ChipState({ item }: { item: ComposerAttachment }) {
       ? [LoaderCircle, copy.uploading, "motion-safe:animate-spin"]
       : item.state === "failed"
         ? [CircleAlert, copy.failed, "text-destructive"]
-        : [CircleCheck, copy.ready, ""];
+        : item.state === "gone"
+          ? [CircleAlert, copy.gone, "text-destructive"]
+          : [CircleCheck, copy.ready, ""];
   return (
     <span className="inline-flex items-center gap-1">
       <Icon aria-hidden className={`size-3.5 ${className}`} />

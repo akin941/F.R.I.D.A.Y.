@@ -1,4 +1,13 @@
-import type { ChatStreamEvent } from "@/types/api";
+import type { ApiConnectorRead, ChatStreamEvent } from "@/types/api";
+
+function isConnectorRead(value: unknown): value is ApiConnectorRead {
+  return (
+    value !== null &&
+    typeof value === "object" &&
+    typeof (value as ApiConnectorRead).source === "string" &&
+    typeof (value as ApiConnectorRead).data_class === "string"
+  );
+}
 
 const FRAME_BOUNDARY = /\r\n\r\n|\n\n/;
 
@@ -35,6 +44,11 @@ function parseFrame(frame: string): ChatStreamEvent | { type: "protocol_error" }
           memories_used: memoriesUsed,
           chunks_used: chunksUsed,
           overlay_source_workspaces: overlaySourceWorkspaces,
+          // The chat page refreshes the conversation's privacy flags when one
+          // of them read personal data.
+          ...(Array.isArray(payload.connector_reads)
+            ? { connector_reads: payload.connector_reads.filter(isConnectorRead) }
+            : {}),
           ...(payload.attachments_truncated === true ? { attachments_truncated: true } : {}),
         };
       }

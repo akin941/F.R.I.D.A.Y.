@@ -30,6 +30,9 @@ export interface LiveTurn {
   attachments?: ApiMessageAttachment[];
   /** `waiting_model` events so far: one at once, then one per 15 s of silence. */
   waits?: number;
+  /** The stream broke, but the server may still store this turn's reply:
+   *  no "Tekrar dene" yet, it would store the question a second time. */
+  awaitingReply?: boolean;
 }
 
 /** From this many `waiting_model` events (about 30 s) the wait is a long one. */
@@ -53,6 +56,11 @@ function turnRows(server: ApiMessage[], turn: TurnRef) {
     ? server.some((m) => m.id === turn.doneMessageId)
     : fresh.some((m) => m.role === "assistant");
   return { hasUser, hasAssistant };
+}
+
+/** Has the server stored the turn's question? */
+export function isQuestionStored(server: ApiMessage[], turn: TurnRef): boolean {
+  return turnRows(server, turn).hasUser;
 }
 
 /** True once both of the turn's rows are in the server history. */

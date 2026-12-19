@@ -82,6 +82,18 @@ describe("SSEStreamParser", () => {
     expect(done[1]!.attachments_truncated ?? false).toBe(false);
   });
 
+  it("passes the well-formed connector reads of a done event through", () => {
+    const read = { tool: "gmail", source: "google_mail", data_class: "personal", size: 3, truncated: false };
+    const [event] = new SSEStreamParser().push(
+      frame({ type: "done", message_id: "m1", connector_reads: [read, null, "x", { source: 1 }] }),
+    );
+    expect(event).toMatchObject({ connector_reads: [read] });
+    const [other] = new SSEStreamParser().push(
+      frame({ type: "done", message_id: "m1", connector_reads: "x" }),
+    );
+    expect(other).not.toHaveProperty("connector_reads");
+  });
+
   it("parses memories_used on a done event", () => {
     const parser = new SSEStreamParser();
     const events = parser.push(

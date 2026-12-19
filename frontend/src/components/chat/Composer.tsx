@@ -7,7 +7,7 @@ import { Button } from "@/components/ui/button";
 import { AttachmentTray, attachmentsBlock } from "@/components/chat/AttachmentTray";
 import type { ComposerAttachments } from "@/components/chat/useComposerAttachments";
 import { isLearnCommand } from "@/lib/api/skills";
-import { ACCEPTED_FILES } from "@/lib/attachments/files";
+import { acceptedFiles } from "@/lib/attachments/files";
 import { tr } from "@/lib/i18n/tr";
 import type { ApiAttachmentStatus } from "@/types/api";
 
@@ -97,6 +97,7 @@ export function Composer({
     if (next > 0) el.style.height = `${next}px`;
   }, [value, textareaRef]);
 
+  const pdfEnabled = files?.status?.pdf_enabled === true;
   const blocked = files ? attachmentsBlock(files.attachments.items) !== null : false;
   const canSend = !isStreaming && !disabled && !blocked && value.trim().length > 0;
 
@@ -134,7 +135,7 @@ export function Composer({
               ref={fileInputRef}
               type="file"
               multiple
-              accept={ACCEPTED_FILES}
+              accept={acceptedFiles(pdfEnabled)}
               aria-label={tr.chat.attachments.input}
               tabIndex={-1}
               className="sr-only"
@@ -150,8 +151,8 @@ export function Composer({
               type="button"
               variant="outline"
               size="lg"
-              aria-label={tr.chat.attachments.addLabel}
-              title={tr.chat.attachments.addLabel}
+              aria-label={tr.chat.attachments.addLabel(pdfEnabled)}
+              title={tr.chat.attachments.addLabel(pdfEnabled)}
               disabled={disabled}
               onClick={() => fileInputRef.current?.click()}
             >

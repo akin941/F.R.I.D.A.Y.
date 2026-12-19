@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
-import { trashAttachment, uploadAttachment } from "@/lib/api/attachments";
+import { missingAttachments, trashAttachment, uploadAttachment } from "@/lib/api/attachments";
 import { ApiError } from "@/lib/api-client";
 import { UndecodablePictureError } from "@/lib/attachments/encode-picture";
 import {
@@ -23,7 +23,11 @@ export interface ComposerAttachment {
   /** The owner's file name: plain text, never markup. */
   name: string;
   size: number | null;
-  state: "uploading" | "ready" | "failed";
+  pageCount: number | null;
+  /** The picked file, for an upload again; null for "Tekrar ekle". */
+  file: File | null;
+  /** `gone`: uploaded, but trashed or purged since. */
+  state: "uploading" | "ready" | "failed" | "gone";
   error: string | null;
   /** Could the same upload work later? */
   retryable: boolean;
@@ -34,7 +38,7 @@ export interface ComposerAttachment {
   truncated: boolean;
   /** This owner's consent for this file in the message being written. */
   cloudAllowed: boolean;
-  /** Uploaded here and in no message yet: "Kaldır" also trashes it. */
+  /** Uploaded here and surely in no message: "Kaldır" also trashes it. */
   unused: boolean;
 }
 
@@ -46,7 +50,7 @@ export function asMessageAttachment(item: ComposerAttachment): ApiMessageAttachm
     label: item.name,
     width: item.width,
     height: item.height,
-    page_count: null,
+    page_count: item.pageCount,
     truncated: item.truncated,
     cloud_allowed: item.cloudAllowed,
     available: true,
@@ -75,13 +79,16 @@ function uploadError(err: unknown): { error: string; retryable: boolean } {
  * owner sends the message. Consent starts off for every file, also for one
  * added again from an old message, and leaves with the sent message.
  */
-export function useComposerAttachments(workspaceId: string, limits: UploadLimits) {
+export function useComposerAttachments(
+  workspaceId: string,
+  limits: UploadLimits,
+  pdfEnabled: boolean,
+) {
   const [items, setItems] = useState<ComposerAttachment[]>([]);
   const [problems, setProblems] = useState<string[]>([]);
   const [live, setLive] = useState("");
   // The same list for the async upload steps, which outlive a render.
   const itemsRef = useRef<ComposerAttachment[]>([]);
-  const filesRef = useRef(new Map<string, File>());
   const uploadsRef = useRef(new Map<string, AbortController>());
   const nextKeyRef = useRef(0);
   const mountedRef = useRef(true);
@@ -114,11 +121,11 @@ export function useComposerAttachments(workspaceId: string, limits: UploadLimits
 
   async function upload(key: string) {
     const item = itemsRef.current.find((row) => row.key === key);
-    const file = filesRef.current.get(key);
+    const file = item?.file;
     if (!mountedRef.current || !item || !file || uploadsRef.current.has(key)) return;
     const controller = new AbortController();
     uploadsRef.current.set(key, controller);
-    patch(key, { state: "uploading", error: null });
+    patch(key, { state: "uploading", error: null, id: null, unused: false });
     setLive(copy.live.uploading(item.name));
     try {
       const prepared = await prepareUpload(file, item.kind, limits);
@@ -129,7 +136,6 @@ export function useComposerAttachments(workspaceId: string, limits: UploadLimits
         void trashAttachment(workspaceId, row.id).catch(() => undefined);
         return;
       }
-      filesRef.current.delete(key);
       patch(key, {
         state: "ready",
         id: row.id,
@@ -137,6 +143,7 @@ export function useComposerAttachments(workspaceId: string, limits: UploadLimits
         size: row.size,
         width: row.width,
         height: row.height,
+        pageCount: row.page_count,
         truncated: row.truncated,
         unused: true,
       });
@@ -166,6 +173,8 @@ export function useComposerAttachments(workspaceId: string, limits: UploadLimits
       kind,
       name,
       size: null,
+      pageCount: null,
+      file: null,
       state: "uploading",
       error: null,
       retryable: false,
@@ -182,10 +191,15 @@ export function useComposerAttachments(workspaceId: string, limits: UploadLimits
     const refused = new Set<string>();
     const added: ComposerAttachment[] = [];
     for (const file of files) {
-      const kind = attachmentKind(file);
+      const kind = attachmentKind(file, pdfEnabled);
       if (!kind) {
         refused.add(
-          copy.refusedFile(file.name, messageForError("attachment_unsupported_type", 415)),
+          copy.refusedFile(
+            file.name,
+            pdfEnabled
+              ? copy.unsupportedWithPdf
+              : messageForError("attachment_unsupported_type", 415),
+          ),
         );
         continue;
       }
@@ -194,8 +208,7 @@ export function useComposerAttachments(workspaceId: string, limits: UploadLimits
         refused.add(reason);
         continue;
       }
-      const item = { ...blank(kind, file.name || copy.unnamed), size: file.size };
-      filesRef.current.set(item.key, file);
+      const item = { ...blank(kind, file.name || copy.unnamed), size: file.size, file };
       added.push(item);
     }
     setProblems([...refused]);
@@ -220,6 +233,7 @@ export function useComposerAttachments(workspaceId: string, limits: UploadLimits
       id: source.id,
       width: source.width,
       height: source.height,
+      pageCount: source.page_count,
       truncated: source.truncated,
     };
     update((prev) => [...prev, item]);
@@ -231,7 +245,6 @@ export function useComposerAttachments(workspaceId: string, limits: UploadLimits
     if (!item) return;
     uploadsRef.current.get(key)?.abort();
     uploadsRef.current.delete(key);
-    filesRef.current.delete(key);
     update((prev) => prev.filter((row) => row.key !== key));
     setProblems([]);
     setLive(copy.live.removed(item.name));
@@ -248,12 +261,42 @@ export function useComposerAttachments(workspaceId: string, limits: UploadLimits
     setLive("");
   }
 
-  /** The message was refused and nothing was stored: it is back as it was. */
-  function restore(sent: ComposerAttachment[]) {
+  /**
+   * The message was refused: its files are back as they were. `stored`: the
+   * message may have been stored all the same (a server error), so its files
+   * may belong to it, and "Kaldır" must not trash them. An unused one expires
+   * by itself.
+   */
+  function restore(sent: ComposerAttachment[], stored: "no" | "maybe") {
     update((prev) => [
-      ...sent,
+      ...(stored === "no" ? sent : sent.map((item) => ({ ...item, unused: false }))),
       ...prev.filter((item) => !sent.some((row) => row.key === item.key)),
     ]);
+  }
+
+  /** The server missed a file of the message: mark the ones that are gone. */
+  async function markGone() {
+    const ids = itemsRef.current.flatMap((item) =>
+      item.state === "ready" && item.id ? [item.id] : [],
+    );
+    let missing: Set<string>;
+    try {
+      missing = await missingAttachments(workspaceId, ids);
+    } catch {
+      return; // The refusal's own text stands.
+    }
+    const gone = itemsRef.current.filter((item) => item.id && missing.has(item.id));
+    if (!mountedRef.current || gone.length === 0) return;
+    const keys = new Set(gone.map((item) => item.key));
+    update((prev) =>
+      prev.map((item) =>
+        keys.has(item.key)
+          ? // Nothing left to trash; the picked file can be uploaded again.
+            { ...item, state: "gone", unused: false, retryable: item.file !== null }
+          : item,
+      ),
+    );
+    setLive(copy.live.gone(gone.map((item) => item.name).join(", ")));
   }
 
   /** Consent is for one message in one conversation. */
@@ -274,6 +317,7 @@ export function useComposerAttachments(workspaceId: string, limits: UploadLimits
     setCloud: (key: string, cloudAllowed: boolean) => patch(key, { cloudAllowed }),
     clear,
     restore,
+    markGone,
     resetConsent,
   };
 }

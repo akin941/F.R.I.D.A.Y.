@@ -145,6 +145,13 @@ Five facts shape the decisions:
    With `ATTACHMENT_PDF_ENABLED=false` new PDF files are refused; a PDF stored
    earlier is plain text by then and can still be sent with a message.
 
+   *As landed (branch 4b, `feat/p22-pdf-ui`):* the composer offers `.pdf` only
+   when `/status` says `pdf_enabled`. The BFF takes up to 20 MiB for a `.pdf`
+   and 5 MiB for other files, the ceilings of the backend's own limits. After
+   a broken stream the chat page looks for the stored reply for up to 600 s,
+   the most `ATTACHMENT_VISION_TIMEOUT_READ` allows, before it offers "Tekrar
+   dene", because a retry stores the question again.
+
 8. **Knowledge by the owner's click.** An attachment's text becomes a
    knowledge document only through the existing knowledge service, private by
    default. Making it retrievable needs a second confirmation, because its
