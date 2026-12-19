@@ -283,6 +283,54 @@ describe("the reads", () => {
   });
 });
 
+describe("to the knowledge base", () => {
+  const body = { title: "Kombi", sensitivity: "normal", confirm_cloud: true };
+  const send = async (id = ID, init: { origin?: string; type?: string; query?: string; body?: string } = {}) => {
+    const { POST } = await import("@/app/api/attachments/[attachmentId]/to-knowledge/route");
+    const request = new NextRequest(
+      `${ORIGIN}/api/attachments/${id}/to-knowledge${init.query ?? `?workspace=${WS}`}`,
+      {
+        method: "POST",
+        headers: { origin: init.origin ?? ORIGIN, "content-type": init.type ?? "application/json" },
+        body: init.body ?? JSON.stringify(body),
+      },
+    );
+    return POST(request, params(id));
+  };
+
+  it("checks the origin, type, id, workspace, body and session before the backend", async () => {
+    const fetchMock = stubFetch(() => new Response("{}"));
+    expect((await send(ID, { origin: "https://evil.example" })).status).toBe(403);
+    expect((await send(ID, { type: "text/plain" })).status).toBe(403);
+    expect((await send("x")).status).toBe(404);
+    expect((await send(ID, { query: "" })).status).toBe(400);
+    expect((await send(ID, { query: "?workspace=../x" })).status).toBe(400);
+    expect((await send(ID, { body: "{" })).status).toBe(400);
+    cookiesMock.mockResolvedValue(cookieStore());
+    expect((await send()).status).toBe(401);
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it("forwards the choice as it is and passes the answer through", async () => {
+    const fetchMock = stubFetch(() => new Response(JSON.stringify({ document_id: ID }), { status: 201 }));
+    const response = await send();
+    expect([response.status, await response.json()]).toEqual([201, { document_id: ID }]);
+    const [url, init] = fetchMock.mock.calls[0]!;
+    expect(url).toMatch(new RegExp(`/attachments/${ID}/to-knowledge\\?workspace=${WS}$`));
+    expect(init!.method).toBe("POST");
+    expect(JSON.parse(init!.body as string)).toEqual(body);
+
+    stubFetch(
+      () => new Response(JSON.stringify({ code: "attachment_cloud_confirm_required" }), { status: 409 }),
+    );
+    const refused = await send();
+    expect([refused.status, (await refused.json()).code]).toEqual([
+      409,
+      "attachment_cloud_confirm_required",
+    ]);
+  });
+});
+
 describe("trash and restore", () => {
   it("check the origin and the id, then forward without a body", async () => {
     const { DELETE } = await import("@/app/api/attachments/[attachmentId]/route");

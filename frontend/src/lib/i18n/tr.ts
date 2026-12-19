@@ -492,6 +492,15 @@ export const ERROR_MESSAGES = {
     message: "Şu anda başka bir PDF okunuyor; birazdan tekrar dene.",
     specific: true,
   },
+  // Branch 5: into the knowledge base.
+  attachment_not_a_document: {
+    message: "Bilgi tabanına yalnızca belge eklenebilir, görsel eklenemez.",
+    specific: true,
+  },
+  attachment_cloud_confirm_required: {
+    message: "Metnin bulut modellerine gidebileceğini onaylamadan bu seçimle kaydedilemez.",
+    specific: true,
+  },
   // Workspaces
   "workspace.permission_denied": {
     message: "Rolün bu çalışma alanını düzenlemeye yetmiyor.",
@@ -1162,6 +1171,8 @@ export const tr = {
       cloudAllowed: "bulut izni verildi",
       again: "Tekrar ekle",
       againFor: (name: string) => `Tekrar ekle: ${name}`,
+      toKnowledge: "Bilgi tabanına ekle",
+      toKnowledgeFor: (name: string) => `Bilgi tabanına ekle: ${name}`,
       deleted: "Ek silindi",
       inTrash: "Ek çöp kutusunda",
       openTrash: "Çöp kutusunu aç",
@@ -2967,6 +2978,36 @@ export const tr = {
       normal: "Normal",
       private: "Özel",
     } satisfies Record<KnowledgeSensitivity, string>,
+    // Phase 22 D9: a document's text into the knowledge base.
+    save: {
+      title: "Bilgi tabanına ekle",
+      description: (name: string) =>
+        `“${name}” belgesinin metni ayrı bir kopya olarak saklanır. Eki silmek bu kopyayı silmez.`,
+      titleLabel: "Başlık",
+      titleRequired: "Bir başlık yaz.",
+      choice: "Gizlilik",
+      hint: {
+        private: "Saklanır, ama yanıtlarda kullanılmaz ve modellere gönderilmez.",
+        normal: "Yanıtlarda kullanılabilir. Metni bulut modellerine gidebilir.",
+      } satisfies Record<KnowledgeSensitivity, string>,
+      confirmCloud: "Bu metnin bulut modellerine gidebileceğini onaylıyorum.",
+      confirmRequired: "Devam etmek için bulut onayını işaretle ya da “Özel” seç.",
+      verbatim: "Metin olduğu gibi saklanır; parola ve anahtar temizlenmez.",
+      truncated: "Belge uzun olduğu için yalnızca baş kısmı var; sonu bu kayıtta da eksik olacak.",
+      submit: "Ekle",
+      saving: "Ekleniyor…",
+      failed: "Belge bilgi tabanına eklenemedi.",
+      saved: "Bilgi tabanına eklendi.",
+      open: "Belgeyi aç",
+      close: "Kapat",
+    },
+    // The knowledge page's own form, with a PDF chosen.
+    pdf: {
+      next: "Devam",
+      reading: "PDF okunuyor…",
+      hint: "PDF'in yalnızca metni saklanır. Başlığı ve gizliliği sonraki adımda onaylarsın.",
+      noText: "Bu PDF'te okunabilir metin yok (taranmış olabilir).",
+    },
   },
   task: {
     priority: {

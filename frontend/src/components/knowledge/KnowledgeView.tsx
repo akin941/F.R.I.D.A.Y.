@@ -70,6 +70,13 @@ export function KnowledgeView() {
     setCreating(false);
   }
 
+  /** A PDF was stored through the attachment route, which names only its id. */
+  function handleStored(workspaceId: string) {
+    if (activeWorkspaceIdRef.current !== workspaceId) return;
+    setCreating(false);
+    void loadDocuments(workspaceId);
+  }
+
   // `?document=<id>` from a chat "Kaynaklar" link.
   const linkedDocumentId = useDeepLinkTarget("document", !loading && documents.length > 0);
   const visible = documents.filter(
@@ -109,7 +116,9 @@ export function KnowledgeView() {
         <KnowledgeCreateForm
           key={activeWorkspace.id}
           workspaceId={activeWorkspace.id}
+          personal={activeWorkspace.type === "personal"}
           onCreated={handleCreated}
+          onStored={() => handleStored(activeWorkspace.id)}
           onCancel={() => setCreating(false)}
         />
       ) : null}

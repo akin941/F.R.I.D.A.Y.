@@ -1,7 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { render, screen, waitFor } from "@testing-library/react";
+import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { KnowledgeView } from "@/components/knowledge/KnowledgeView";
+import { tr } from "@/lib/i18n/tr";
 import type { ApiKnowledgeDocument } from "@/types/api";
 import { calledWith, confirmInDialog, findConfirmDialog } from "@/test/confirm";
 
@@ -108,6 +109,183 @@ describe("KnowledgeView", () => {
     await userEvent.click(screen.getByRole("button", { name: "Belge oluştur" }));
 
     expect(await screen.findByText("Article")).toBeInTheDocument();
+  });
+
+  describe("a PDF", () => {
+    const save = tr.knowledge.save;
+    const ID = "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee";
+    const PDF = new File(["%PDF-"], "Kira sözleşmesi.pdf", { type: "application/pdf" });
+
+    /** A BFF with PDF support; `upload` and `save` answer those two calls. */
+    function bff({
+      pdfEnabled = true,
+      upload = () => jsonResponse({ id: ID, label: PDF.name, truncated: true }, 201),
+      store = () => jsonResponse({ document_id: "d9" }, 201),
+    }: {
+      pdfEnabled?: boolean;
+      upload?: (init: RequestInit) => Response | Promise<Response>;
+      store?: () => Response;
+    } = {}) {
+      const calls: string[] = [];
+      const saves: unknown[] = [];
+      let stored = false;
+      vi.stubGlobal(
+        "fetch",
+        vi.fn(async (input: string, init?: RequestInit) => {
+          const call = `${init?.method ?? "GET"} ${input}`;
+          if (call === "GET /api/attachments/status?workspace=w1") {
+            return jsonResponse({ pdf_enabled: pdfEnabled, limits: { pdf_max_bytes: 100 } });
+          }
+          if (call.startsWith("GET /api/knowledge/documents?")) {
+            return jsonResponse(stored ? [document({ id: "d9", title: "Kira" })] : []);
+          }
+          calls.push(call);
+          if (call === "POST /api/attachments?workspace=w1") return upload(init!);
+          if (call === `POST /api/attachments/${ID}/to-knowledge?workspace=w1`) {
+            saves.push(JSON.parse(init!.body as string));
+            const answer = store();
+            stored = answer.ok;
+            return answer;
+          }
+          if (call === `DELETE /api/attachments/${ID}?workspace=w1`) {
+            return new Response(null, { status: 204 });
+          }
+          throw new Error(`unexpected ${call}`);
+        }),
+      );
+      return { calls, saves };
+    }
+
+    async function openFileForm() {
+      const view = render(<KnowledgeView />);
+      await userEvent.click(screen.getByRole("button", { name: "Yeni belge" }));
+      await userEvent.click(screen.getByLabelText("Kaynak"));
+      await userEvent.click(await screen.findByRole("option", { name: "Dosya yükle" }));
+      return view;
+    }
+
+    const fileInput = () => screen.getByLabelText<HTMLInputElement>("Dosya");
+
+    async function pickPdf() {
+      await waitFor(() => expect(fileInput().accept).toContain(".pdf"));
+      await userEvent.upload(fileInput(), PDF);
+    }
+
+    it("is read as an attachment, then saved through the same dialog, private by default", async () => {
+      const { calls, saves } = bff();
+      await openFileForm();
+      await pickPdf();
+      // The form's own choice starts at "Normal": it must not apply to a PDF.
+      expect(screen.queryByLabelText("Gizlilik")).not.toBeInTheDocument();
+      expect(screen.getByText(tr.knowledge.pdf.hint)).toBeInTheDocument();
+      await userEvent.click(screen.getByRole("button", { name: tr.knowledge.pdf.next }));
+
+      const dialog = await screen.findByRole("dialog", { name: save.title });
+      expect(within(dialog).getByLabelText(save.titleLabel)).toHaveValue(PDF.name);
+      expect(within(dialog).getByRole("radio", { name: "Özel" })).toBeChecked();
+      expect(dialog).toHaveTextContent(save.truncated);
+      await userEvent.click(within(dialog).getByRole("button", { name: save.submit }));
+
+      expect(await screen.findByText("Kira")).toBeInTheDocument();
+      expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+      expect(screen.queryByLabelText("Dosya")).not.toBeInTheDocument();
+      expect(saves).toEqual([{ title: PDF.name, sensitivity: "private", confirm_cloud: false }]);
+      // The file itself served only this form.
+      expect(calls.at(-1)).toBe(`DELETE /api/attachments/${ID}?workspace=w1`);
+      expect(calls).toHaveLength(3);
+    });
+
+    it("keeps a typed title, and 'Vazgeç' stores nothing and drops the file", async () => {
+      const { calls, saves } = bff();
+      await openFileForm();
+      await userEvent.type(screen.getByLabelText("Başlık"), "Kira 2026");
+      await pickPdf();
+      await userEvent.click(screen.getByRole("button", { name: tr.knowledge.pdf.next }));
+      const dialog = await screen.findByRole("dialog");
+      expect(within(dialog).getByLabelText(save.titleLabel)).toHaveValue("Kira 2026");
+      await userEvent.click(within(dialog).getByRole("button", { name: tr.common.cancel }));
+      expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+      await waitFor(() => expect(fileInput()).toHaveFocus());
+      expect(saves).toEqual([]);
+      expect(calls.at(-1)).toBe(`DELETE /api/attachments/${ID}?workspace=w1`);
+    });
+
+    it.each([
+      [{ code: "attachment_invalid", reason: "no_text" }, 400, tr.knowledge.pdf.noText],
+      [
+        { code: "attachment_invalid", reason: "encrypted" },
+        400,
+        tr.chat.attachments.invalidReasons.encrypted!,
+      ],
+      [{ code: "attachment_busy" }, 409, "Şu anda başka bir PDF okunuyor; birazdan tekrar dene."],
+    ])("says why it could not be read: %j", async (body, status, message) => {
+      const { saves } = bff({ upload: () => jsonResponse(body, status) });
+      await openFileForm();
+      await pickPdf();
+      await userEvent.click(screen.getByRole("button", { name: tr.knowledge.pdf.next }));
+      expect(await screen.findByRole("alert")).toHaveTextContent(message);
+      expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+      expect(screen.getByRole("button", { name: tr.knowledge.pdf.next })).toBeEnabled();
+      expect(saves).toEqual([]);
+    });
+
+    it("stops an upload that is running when the workspace changes", async () => {
+      let signal: AbortSignal | null | undefined;
+      bff({
+        upload: (init) => {
+          signal = init.signal;
+          return new Promise(() => undefined);
+        },
+      });
+      const { rerender } = await openFileForm();
+      await pickPdf();
+      await userEvent.click(screen.getByRole("button", { name: tr.knowledge.pdf.next }));
+      await waitFor(() => expect(signal?.aborted).toBe(false));
+      workspaceHolder.current = { id: "w2", name: "Acme", type: "company", role: "member" };
+      rerender(<KnowledgeView />);
+      expect(signal?.aborted).toBe(true);
+    });
+
+    it("is not offered where the server does not read PDF, nor in a company workspace", async () => {
+      const { calls } = bff({ pdfEnabled: false });
+      const { unmount } = await openFileForm();
+      await waitFor(() =>
+        expect(calledWith(vi.mocked(fetch), "GET", "/api/attachments/status?workspace=w1")).toBe(true),
+      );
+      expect(fileInput().accept).not.toContain("pdf");
+      unmount();
+
+      workspaceHolder.current = { id: "w2", name: "Acme", type: "company", role: "owner" };
+      vi.mocked(fetch).mockClear();
+      await openFileForm();
+      expect(fileInput().accept).not.toContain("pdf");
+      expect(vi.mocked(fetch).mock.calls.some(([url]) => String(url).includes("attachments"))).toBe(false);
+      expect(calls).toEqual([]);
+    });
+
+    it("leaves a text file on the old path", async () => {
+      const sent: FormData[] = [];
+      vi.stubGlobal(
+        "fetch",
+        vi.fn(async (input: string, init?: RequestInit) => {
+          if (input.startsWith("/api/attachments/status")) {
+            return jsonResponse({ pdf_enabled: true, limits: {} });
+          }
+          if (init?.method === "POST" && input === "/api/knowledge/documents/file-upload") {
+            sent.push(init.body as FormData);
+            return jsonResponse(document({ id: "n", title: "Not", source_type: "file_upload" }), 201);
+          }
+          return jsonResponse([]);
+        }),
+      );
+      await openFileForm();
+      await userEvent.type(screen.getByLabelText("Başlık"), "Not");
+      await userEvent.upload(fileInput(), new File(["a"], "a.txt", { type: "text/plain" }));
+      expect(screen.getByLabelText("Gizlilik")).toBeInTheDocument();
+      await userEvent.click(screen.getByRole("button", { name: "Belge oluştur" }));
+      expect(await screen.findByText("Not")).toBeInTheDocument();
+      expect(sent.map((form) => form.get("sensitivity"))).toEqual(["normal"]);
+    });
   });
 
   it("maps a field-keyed validation error to Turkish, never the English field text", async () => {

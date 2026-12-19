@@ -57,7 +57,8 @@ export function asMessageAttachment(item: ComposerAttachment): ApiMessageAttachm
   };
 }
 
-function uploadError(err: unknown): { error: string; retryable: boolean } {
+/** Turkish text for a failed upload, and could the same upload work later? */
+export function uploadError(err: unknown): { error: string; retryable: boolean } {
   if (err instanceof UndecodablePictureError) return { error: copy.undecodable, retryable: false };
   if (err instanceof FileTooLargeError) {
     return { error: messageForError("attachment_too_large", 413), retryable: false };
