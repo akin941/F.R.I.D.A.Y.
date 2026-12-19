@@ -50,7 +50,8 @@ from memory.graph.candidates import (
     validate_fact_object,
 )
 from memory.ingestion import services
-from memory.ingestion.scrubber import scrub_text, scrub_value
+from memory.ingestion.git_sha import scrub_episode_metadata
+from memory.ingestion.scrubber import scrub_text
 from memory.models import (
     CoreMemoryBlock,
     Episode,
@@ -431,7 +432,9 @@ def second_scrub(episode, terms, *, max_owner_chars=None):
     leaves for the gateway, so a rule added after ingestion still applies.
     `max_owner_chars` bounds the owner text (the weekly reflection's
     1000); quotes are verified against exactly what was sent."""
-    metadata, _ = scrub_value(episode.metadata or {}, terms=terms)
+    metadata, _ = scrub_episode_metadata(
+        episode.metadata, source_kind=episode.source.kind, kind=episode.kind, terms=terms
+    )
     metadata_text = json.dumps(metadata, sort_keys=True, ensure_ascii=False, default=str)
     owner_text = scrub_text(episode.owner_text, terms=terms).text
     if max_owner_chars is not None:
