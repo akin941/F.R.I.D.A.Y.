@@ -40,7 +40,11 @@ Sources: `docs/adr/ADR-019-owner-approved-flows.md` (decisions 1–10),
    kaydet**. The flow opens on its page as v1, a draft.
 3. **Çalıştır** runs the latest draft by hand while you are there (web
    channel, like a chat turn). Check the run page: notifications, each
-   step's output (scrubbed and size-capped), the error code if any.
+   step's output (scrubbed and size-capped), the error code if any. The
+   scrubber keeps a value that is exactly one lowercase dashed UUID (a
+   contact, flow or page id). Ids without dashes look like API keys and are
+   redacted: in an `approval` step always write the dashed form, or the
+   card ends `card_refused`.
 4. **İncele ve onayla** on the draft: the list shows everything the flow
    may do unattended (read tools, approval cards it may open, the model
    call, notifications). A problem (`unpinned_scope`,

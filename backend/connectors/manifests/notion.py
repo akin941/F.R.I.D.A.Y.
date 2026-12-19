@@ -63,7 +63,10 @@ _PAGE_ID = re.compile(
 def _page_id(value: str) -> str:
     value = (value or "").strip()
     if not _PAGE_ID.match(value):
-        raise serializers.ValidationError("a Notion page id (32 hex digits, dashes optional)")
+        raise serializers.ValidationError(
+            "a Notion page id (32 hex digits, dashes optional; in a flow's approval step "
+            "only the lowercase dashed form 8-4-4-4-12 works)"
+        )
     return value.replace("-", "").lower()
 
 

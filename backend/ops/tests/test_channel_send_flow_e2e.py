@@ -16,11 +16,12 @@ from assistant.services import create_conversation
 from audit.models import AuditLog
 from channels.adapters import get_adapter, register_adapter, unregister_adapter
 from channels.adapters.fake import FakeAdapter
-from channels.models import ChannelAccount, ChannelSend
+from channels.models import ChannelAccount, ChannelPeer, ChannelSend
 from channels.services import pair_linked_peer
 from core.channels import CHANNEL_WEB
 from flows import services as flow_services
 from flows.models import FlowRun
+from memory.ingestion.scrubber import scrub_text
 from workspaces.models import Workspace
 
 pytestmark = pytest.mark.django_db
@@ -141,6 +142,26 @@ def test_a_flow_proposes_channel_send_waits_and_sends_only_after_approval(
     for row in AuditLog.objects.all():
         dumped = json.dumps(row.metadata, default=str)
         assert RAW_ID not in dumped and TEXT not in dumped
+
+
+def test_a_peer_id_that_looks_like_a_phone_number_reaches_the_card_whole(
+    owner, workspace, peer, telegram, committed
+):
+    pk = "0e6c2a4e-7c1d-4b5a-9f3e-5321234567ab"
+    assert scrub_text(pk).hits
+    ChannelPeer.objects.filter(pk=peer.pk).update(id=pk)
+    flow = _approved_flow(owner, workspace, [_step(pk)])
+    run = _run_once(flow, committed)
+    assert run.status == "waiting", run.error_code
+    card = ApprovalRequest.objects.get(pk=run.waiting_request_id)
+    arguments = card.payload["arguments"]
+    assert arguments["peer"] == pk and card.payload["peer_id"] == pk
+    # The card's binding holds at execution: the approved message goes out.
+    with committed():
+        approve_request(approval_request=card, actor=owner, channel=CHANNEL_WEB)
+    assert telegram.sent == [(peer.account_id, RAW_ID, TEXT)]
+    run.refresh_from_db()
+    assert run.status == "succeeded", run.error_code
 
 
 def test_a_rejected_card_sends_nothing(owner, workspace, peer, telegram, committed):

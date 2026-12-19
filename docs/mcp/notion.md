@@ -49,7 +49,7 @@
 
 ## Drafting and flows
 - Reads are flow reads (literal page ids). In a flow's `approval` step
-  the parent id must be a dashed UUID: card arguments pass the flow
+  the parent id must be a lowercase dashed UUID: card arguments pass the flow
   scrubber, which redacts 32 bare hex characters as a possible secret
   (the card is refused: fail closed). The write is drafted by the
   chat router or a flow's `approval` step (`draft_arguments`,

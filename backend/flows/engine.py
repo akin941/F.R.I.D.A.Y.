@@ -177,9 +177,23 @@ MAX_DEPTH = 8
 MAX_KEY_CHARS = 64
 
 
+# One canonical lowercase UUID and nothing else: a peer, flow, run or resource
+# id. Bare 32 hex (a Notion id without dashes) looks like an API key and is
+# not exempt.
+_ID_VALUE = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}")
+
+
+def _scrub_string(text):
+    """`scrub_text`, except for a string that is exactly one UUID. About 1
+    random uuid4 in 220 holds a digit run the scrubber reads as a phone, card
+    or TCKN; redacting it breaks the id (a card for a peer that does not
+    exist). A UUID inside longer text is scrubbed like the rest of it."""
+    return text if _ID_VALUE.fullmatch(text) else scrub_text(text).text
+
+
 def _scrubbed(value, _depth=0):
     """Scrub a JSON value, keeping its structure: every string and every
-    dict key goes through `scrub_text`; keys are cut to 64 characters;
+    dict key goes through `_scrub_string`; keys are cut to 64 characters;
     containers deeper than `MAX_DEPTH` become `None`. Non-finite floats
     and non-JSON scalars are normalised like `scrub_value` does."""
     if value is None or isinstance(value, (bool, int)):
@@ -187,17 +201,17 @@ def _scrubbed(value, _depth=0):
     if isinstance(value, float):
         return scrub_value(value)[0]
     if isinstance(value, str):
-        return scrub_text(value).text
+        return _scrub_string(value)
     if _depth >= MAX_DEPTH:
         return None
     if isinstance(value, dict):
         return {
-            truncate_scrubbed(scrub_text(str(key)).text, MAX_KEY_CHARS): _scrubbed(item, _depth + 1)
+            truncate_scrubbed(_scrub_string(str(key)), MAX_KEY_CHARS): _scrubbed(item, _depth + 1)
             for key, item in value.items()
         }
     if isinstance(value, (list, tuple)):
         return [_scrubbed(item, _depth + 1) for item in value]
-    return scrub_text(str(value)).text
+    return _scrub_string(str(value))
 
 
 def compare(left, op, right) -> bool:

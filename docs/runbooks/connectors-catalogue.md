@@ -119,7 +119,7 @@ flow's `approval` step can only propose the card.
   connector `notion`, name `api_token`, the secret. Switch **Notion** on.
   Reads and writes take a page id (the 32 hex characters at the end of
   the page's URL). **In a flow's `approval` step, write the parent id as
-  a dashed UUID** (`1a2b3c4d-5e6f-4071-8293-a4b5c6d7e8f9`): card
+  a lowercase dashed UUID** (`1a2b3c4d-5e6f-4071-8293-a4b5c6d7e8f9`): card
   arguments pass the flow scrubber, which treats 32 bare hex characters
   as a possible secret and redacts them, so the card is refused
   (`card_refused`). Either form works in reads and in chat.

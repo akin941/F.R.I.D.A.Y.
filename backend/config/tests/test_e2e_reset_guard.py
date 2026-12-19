@@ -3,6 +3,7 @@ GitHub Actions on the e2e job's throwaway one. Here `uv` is a stub and
 `psycopg` a fake: no case can reach a real database."""
 
 import os
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -109,6 +110,21 @@ def test_refuses_when_the_server_reports_another_database(reset):
     assert result.returncode == 1
     assert "connected to jarvis; nothing was erased" in result.stderr
     assert "DROP" not in calls and "manage.py" not in calls
+
+
+def test_no_ci_job_leaves_uv_running_in_the_background():
+    """`uv run` holds uv's cache lock until its command exits, so one left in
+    the background makes setup-uv's post step (`uv cache prune`) wait five
+    minutes and fail the job. Start servers with `.venv/bin/python`."""
+    jobs = yaml.safe_load((ROOT / ".github" / "workflows" / "ci.yml").read_text())["jobs"]
+    background = [
+        line.strip()
+        for job in jobs.values()
+        for step in job["steps"]
+        for line in step.get("run", "").splitlines()
+        if re.search(r"(?<!&)&\s*$", line)
+    ]
+    assert background == [".venv/bin/python manage.py runserver 0.0.0.0:8001 &"]
 
 
 def test_runs_with_the_e2e_jobs_own_environment(reset):

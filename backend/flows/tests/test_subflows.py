@@ -675,6 +675,24 @@ def test_the_parent_resumes_with_the_childs_output(owner, workspace, fake_reads)
     assert finished.metadata["parent_run"] == str(run.pk)
 
 
+def test_ids_cross_a_subflow_call_whole_in_both_directions(owner, workspace):
+    """A uuid4 the shared scrubber reads as a phone number is still an id."""
+    value = "0e6c2a4e-7c1d-4b5a-9f3e-5321234567ab"
+    callee = approved(
+        owner,
+        workspace,
+        callee_trigger(["id"], "t"),
+        {"id": "t", "kind": "transform", "set": {"id": "{{ input.id }}"}},
+    )
+    root = approved(owner, workspace, SCHEDULE, call(callee, id=value), name="Kök")
+    run = start(root)
+    assert run.status == "succeeded", run.error_code
+    child = child_of(run)
+    assert child.input == {"id": value}
+    assert child.subflow["result"] == {"id": value}
+    assert step_row(run).output["output"] == {"id": value}
+
+
 def test_an_oversize_result_returns_null_and_truncated(owner, workspace, settings):
     settings.FLOWS_SUBFLOW_OUTPUT_MAX_BYTES = 64
     callee = approved(
