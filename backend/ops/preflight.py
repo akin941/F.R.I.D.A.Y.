@@ -208,6 +208,9 @@ retention tasks scheduled; FAIL). Branch 2 adds `attachment_models` (a local
 row that can answer about a picture and one about a document; WARN),
 `attachment_locality` (no local-only attachment call ran on a cloud row;
 FAIL) and `attachment_effects` (an attachment message started nothing; FAIL).
+Branch 4a adds `attachment_pdf`: a built-in one-page PDF read through the
+contained child; FAIL on an error, WARN when PDF is off, pypdf is not the
+pinned or recently reviewed version, or a limit does not apply (macOS).
 
 Rules this module keeps:
 
@@ -6570,14 +6573,15 @@ ATTACHMENT_STORAGE_WARN_PERCENT = 80
 
 
 def check_attachments():
-    """Phase 22 D12, read-only -- no model call. Sizes, counts and task
-    names only."""
+    """Phase 22 D12, read-only -- no model call. Sizes, counts, versions, dates,
+    task and limit names only."""
     return [
         _guarded("attachment_storage", _check_attachment_storage),
         _guarded("attachment_beat", _check_attachment_beat),
         _guarded("attachment_models", _check_attachment_models),
         _guarded("attachment_locality", _check_attachment_locality),
         _guarded("attachment_effects", _check_attachment_effects),
+        _guarded("attachment_pdf", _check_attachment_pdf),
     ]
 
 
@@ -6673,6 +6677,37 @@ def _check_attachment_effects():
         return CheckResult("attachment_effects", FAIL, detail)
     detail = f"{sent.count()} attachment message(s), none started anything"
     return CheckResult("attachment_effects", PASS, detail)
+
+
+def _check_attachment_pdf():
+    from django.utils import timezone
+
+    from attachments import pdf
+
+    version = pdf.installed_version()
+    detail = f"pypdf {version}, reviewed {pdf.PYPDF_REVIEWED_ON.isoformat()}"
+    if not settings.ATTACHMENT_PDF_ENABLED:
+        return CheckResult("attachment_pdf", WARN, f"{detail}: PDF is off (ATTACHMENT_PDF_ENABLED)")
+    try:
+        found = pdf.extract(pdf.SAMPLE_PDF)
+    except pdf.PdfBusy:
+        return CheckResult("attachment_pdf", WARN, f"{detail}: a PDF is being read, run again")
+    except pdf.PdfRefused as exc:
+        limits = ", ".join(exc.limits_missing)
+        why = f"limits not applied: {limits}" if limits else exc.reason
+        return CheckResult("attachment_pdf", FAIL, f"{detail}: built-in PDF not read ({why})")
+    if (found.text, found.page_count) != (pdf.SAMPLE_TEXT, 1):
+        return CheckResult("attachment_pdf", FAIL, f"{detail}: built-in PDF read wrongly")
+    warnings = []
+    if version != pdf.PYPDF_PIN:
+        warnings.append(f"not the pinned {pdf.PYPDF_PIN}")
+    if (timezone.localdate() - pdf.PYPDF_REVIEWED_ON).days > pdf.PYPDF_REVIEW_DAYS:
+        warnings.append(f"review is over {pdf.PYPDF_REVIEW_DAYS} days old")
+    if found.limits_missing:
+        warnings.append(f"limits not applied: {', '.join(found.limits_missing)}")
+    if warnings:
+        return CheckResult("attachment_pdf", WARN, f"{detail}: {'; '.join(warnings)}")
+    return CheckResult("attachment_pdf", PASS, detail)
 
 
 def image_call_rows():

@@ -41,6 +41,10 @@ dependencies = [
     # entity resolution off (`connectors/bridges/web_fetch.py`).
     "readability-lxml==0.9",
     "lxml==6.2.1",
+    # Phase 22 branch 4a (D8, docs/mcp/dependencies/attachments.md): PDF text,
+    # exact pin. Only `attachments/pdf_child.py` may import it: it runs in a
+    # child process with resource limits, never in the web or worker process.
+    "pypdf==7.4.2",
 ]
 
 [dependency-groups]

@@ -303,7 +303,7 @@ def test_status_shows_limits_storage_and_models(
     assert body["storage"] == {"used_bytes": len(clean_png()), "max_bytes": 256 * 1024 * 1024}
     assert (body["limits"]["per_day"], body["limits"]["today"]) == (100, 1)
     assert (body["limits"]["per_message"], body["limits"]["images_per_message"]) == (4, 4)
-    assert body["pdf_enabled"] is False
+    assert body["pdf_enabled"] is True
     assert models() == (False, False, False, False)
     # The `attachments` budget skips a cloud row whose price is unknown.
     unpriced = _row("cloud-unpriced", "cloud", supports_vision=True)

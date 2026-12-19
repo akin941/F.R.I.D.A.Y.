@@ -185,6 +185,8 @@ DOMAIN_ERROR_CODES = frozenset(
         "attachment_personal_model_required",
         "attachment_model_cooling",
         "no_provider",
+        # Branch 4a: one PDF is read at a time.
+        "attachment_busy",
     }
 )
 

@@ -114,7 +114,8 @@ def test_identical_uploads_are_two_rows(owner, workspace):
         ("a.webp", "image/webp"),
         ("a.heic", "image/heic"),
         ("a.html", "text/html"),
-        ("a.pdf", "application/pdf"),  # until branch 4a
+        ("a.pdf", "text/plain"),
+        ("a.pdf", "application/octet-stream"),
         ("a.docx", "application/octet-stream"),
         ("noextension", "image/png"),
         ("a.png.exe", "image/png"),
@@ -194,9 +195,11 @@ def test_received_bytes_over_the_cap_abort_whatever_the_header_says(
     """The guard counts by itself. (A chunked body never gets this far: see
     test_chunked_upload.py.)"""
     settings.AI_VISION_MAX_BYTES = settings.ATTACHMENT_TEXT_MAX_BYTES = 64 * 1024
+    settings.ATTACHMENT_PDF_MAX_BYTES = 64 * 1024
     with (
         mock.patch.object(services, "max_request_bytes", return_value=10_000_000),
-        mock.patch.object(services, "add_upload") as add_upload,
+        # An exception, not a Mock row: the JSON encoder never ends on one.
+        mock.patch.object(services, "add_upload", side_effect=AssertionError) as add_upload,
     ):
         response = upload(web_client(owner), workspace, big_png(200 * 1024))
     add_upload.assert_not_called()

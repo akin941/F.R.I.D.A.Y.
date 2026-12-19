@@ -1001,6 +1001,9 @@ _vision_bounds()
 # a message for ATTACHMENT_UNATTACHED_HOURS, or first used more than
 # ATTACHMENT_RETENTION_DAYS ago: to the trash, deleted TRASH_RETENTION_DAYS
 # later. Every name here is forwarded by deploy/docker/compose.yml.
+# PDF (D8): text only, read by a child process limited in wall clock (its CPU
+# time is 2 s less), memory and pages. ATTACHMENT_PDF_ENABLED=false: a .pdf is
+# refused as an unsupported type.
 ATTACHMENTS_ENABLED = env.bool("ATTACHMENTS_ENABLED", default=True)
 ATTACHMENT_TEXT_MAX_BYTES = env.int("ATTACHMENT_TEXT_MAX_BYTES", default=1_000_000)
 ATTACHMENT_TEXT_MAX_CHARS = env.int("ATTACHMENT_TEXT_MAX_CHARS", default=200_000)
@@ -1015,6 +1018,11 @@ ATTACHMENT_RETENTION_DAYS = env.int("ATTACHMENT_RETENTION_DAYS", default=90)
 ATTACHMENT_MAX_PER_TURN = env.int("ATTACHMENT_MAX_PER_TURN", default=4)
 ATTACHMENT_TURN_MAX_CHARS = env.int("ATTACHMENT_TURN_MAX_CHARS", default=24_000)
 ATTACHMENT_VISION_TIMEOUT_READ = env.int("ATTACHMENT_VISION_TIMEOUT_READ", default=180)
+ATTACHMENT_PDF_ENABLED = env.bool("ATTACHMENT_PDF_ENABLED", default=True)
+ATTACHMENT_PDF_MAX_BYTES = env.int("ATTACHMENT_PDF_MAX_BYTES", default=10_485_760)
+ATTACHMENT_PDF_MAX_PAGES = env.int("ATTACHMENT_PDF_MAX_PAGES", default=100)
+ATTACHMENT_PDF_TIMEOUT_SECONDS = env.int("ATTACHMENT_PDF_TIMEOUT_SECONDS", default=15)
+ATTACHMENT_PDF_MEMORY_MB = env.int("ATTACHMENT_PDF_MEMORY_MB", default=512)
 
 
 def _attachment_bounds():
@@ -1028,6 +1036,10 @@ def _attachment_bounds():
         ("ATTACHMENT_MAX_PER_TURN", ATTACHMENT_MAX_PER_TURN, 1, 8),
         ("ATTACHMENT_TURN_MAX_CHARS", ATTACHMENT_TURN_MAX_CHARS, 2_000, 200_000),
         ("ATTACHMENT_VISION_TIMEOUT_READ", ATTACHMENT_VISION_TIMEOUT_READ, 30, 600),
+        ("ATTACHMENT_PDF_MAX_BYTES", ATTACHMENT_PDF_MAX_BYTES, 65_536, 20_971_520),
+        ("ATTACHMENT_PDF_MAX_PAGES", ATTACHMENT_PDF_MAX_PAGES, 1, 300),
+        ("ATTACHMENT_PDF_TIMEOUT_SECONDS", ATTACHMENT_PDF_TIMEOUT_SECONDS, 5, 30),
+        ("ATTACHMENT_PDF_MEMORY_MB", ATTACHMENT_PDF_MEMORY_MB, 256, 1_024),
     )
     for name, value, low, high in ranges:
         if not low <= value <= high:

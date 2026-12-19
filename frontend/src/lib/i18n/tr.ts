@@ -486,6 +486,11 @@ export const ERROR_MESSAGES = {
       "Şu anda yapılandırılmış bir yapay zeka sağlayıcısı yok. Lütfen daha sonra tekrar deneyin.",
     specific: true,
   },
+  // Branch 4a: one PDF is read at a time.
+  attachment_busy: {
+    message: "Şu anda başka bir PDF okunuyor; birazdan tekrar dene.",
+    specific: true,
+  },
   // Workspaces
   "workspace.permission_denied": {
     message: "Rolün bu çalışma alanını düzenlemeye yetmiyor.",

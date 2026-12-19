@@ -20,6 +20,9 @@ Upload size is checked three times: the declared Content-Length before
 parsing, the bytes actually received (`MaxSizeUploadHandler`), and the type's
 own limit in `services.add_upload`. A chunked body has no Content-Length:
 Django's WSGI request then reads nothing of it, so it is a 400 (no `file`).
+
+A PDF is read inside the request by a child process, for at most
+ATTACHMENT_PDF_TIMEOUT_SECONDS and one at a time (409 `attachment_busy`).
 """
 
 import uuid
@@ -190,6 +193,8 @@ class AttachmentListView(_AttachmentView):
             upload = request.FILES.get("file")
             if upload is None or len(parts) != 1:
                 raise ValidationError({"file": ["Send exactly one `file` part."]})
+            # Before the content is read: a refused type costs nothing more.
+            services.require_type(upload.name, upload.content_type)
             return upload.read(limit + 1), upload.name, upload.content_type
         finally:
             for part in parts:
