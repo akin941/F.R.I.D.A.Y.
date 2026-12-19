@@ -12,11 +12,13 @@ import { enroll } from "./voice-helpers";
  * privacy notice -> the first local send asks, "Yeni sohbette sor" in focus
  * -> "Devam et" -> the fake's answer about a picture -> the files on the
  * stored message after a reload, the served picture without its metadata ->
+ * the note saved to the knowledge base, private ->
  * a second message without files -> a PDF with its page count and a broken one. Every
  * browser request stays on the app's own origin.
  *
  * The file sorts after smoke.e2e.ts on purpose: that one needs a pristine
- * workspace, and this one leaves a conversation behind. Nothing is trashed.
+ * workspace, and this one leaves a conversation and a private knowledge
+ * document behind. Nothing is trashed.
  */
 
 const CANARY = "CANARY-E2E GPS 41.0082N 28.9784E";
@@ -108,6 +110,21 @@ test("a picture and a note in the chat, kept local after the owner's answer", as
   }, (await picture.getAttribute("src"))!);
   expect(served.type).toBe("image/png");
   expect(served.text).not.toContain("CANARY");
+
+  // 4b. The note into the knowledge base: private unless chosen otherwise.
+  await message.getByRole("button", { name: "Bilgi tabanına ekle: not.md" }).click();
+  const save = page.getByRole("dialog", { name: "Bilgi tabanına ekle" });
+  await expect(save.getByRole("radio", { name: "Özel" })).toBeChecked();
+  const saving = page.waitForRequest((request) => request.url().includes("/to-knowledge?"));
+  await save.getByRole("button", { name: "Ekle", exact: true }).click();
+  expect((await saving).postDataJSON()).toEqual({
+    title: "not.md",
+    sensitivity: "private",
+    confirm_cloud: false,
+  });
+  await expect(save).toContainText("Bilgi tabanına eklendi.", { timeout: 15_000 });
+  await save.getByRole("button", { name: "Kapat" }).first().click();
+  await expect(save).toHaveCount(0);
 
   // 5. A follow-up without files is an ordinary turn: no question, no files.
   await composer.fill("Teşekkürler");

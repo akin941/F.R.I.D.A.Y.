@@ -2,7 +2,7 @@
 
 import { useState } from "react";
 import Link from "next/link";
-import { Cloud, FileText, FileX, ImageIcon, Paperclip } from "lucide-react";
+import { BookPlus, Cloud, FileText, FileX, ImageIcon, Paperclip } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { attachmentImageUrl } from "@/lib/api/attachments";
 import { tr } from "@/lib/i18n/tr";
@@ -19,11 +19,14 @@ export function MessageAttachments({
   attachments,
   workspaceId,
   onAgain,
+  onToKnowledge,
 }: {
   attachments: ApiMessageAttachment[];
   workspaceId: string;
   /** "Tekrar ekle": the file joins the message being written. */
   onAgain?: (attachment: ApiMessageAttachment) => void;
+  /** "Bilgi tabanına ekle", for documents: opens the dialog (D9). */
+  onToKnowledge?: (attachment: ApiMessageAttachment) => void;
 }) {
   if (attachments.length === 0) return null;
   return (
@@ -39,6 +42,7 @@ export function MessageAttachments({
           attachment={attachment}
           workspaceId={workspaceId}
           onAgain={onAgain}
+          onToKnowledge={onToKnowledge}
         />
       ))}
     </ul>
@@ -49,10 +53,12 @@ function SentAttachment({
   attachment,
   workspaceId,
   onAgain,
+  onToKnowledge,
 }: {
   attachment: ApiMessageAttachment;
   workspaceId: string;
   onAgain?: (attachment: ApiMessageAttachment) => void;
+  onToKnowledge?: (attachment: ApiMessageAttachment) => void;
 }) {
   const [broken, setBroken] = useState(false);
   const name = attachment.label || copy.unnamed;
@@ -116,6 +122,19 @@ function SentAttachment({
         >
           <Paperclip aria-hidden />
           {copy.again}
+        </Button>
+      ) : null}
+      {available && attachment.kind === "document" && onToKnowledge ? (
+        <Button
+          type="button"
+          variant="ghost"
+          size="xs"
+          className="self-start"
+          aria-label={copy.toKnowledgeFor(name)}
+          onClick={() => onToKnowledge(attachment)}
+        >
+          <BookPlus aria-hidden />
+          {copy.toKnowledge}
         </Button>
       ) : null}
     </li>

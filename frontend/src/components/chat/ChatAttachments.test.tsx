@@ -132,6 +132,7 @@ function bff(
     uploads: [] as File[],
     sends: [] as { url: string; body: SentBody }[],
     deletes: [] as string[],
+    saves: [] as { url: string; body: unknown }[],
     created: 0,
     statusUrls: [] as string[],
     livePages: [] as number[],
@@ -172,6 +173,10 @@ function bff(
         truncated: false,
       };
       return json(row, 201);
+    }
+    if (url.includes("/to-knowledge?") && method === "POST") {
+      state.saves.push({ url, body: JSON.parse(init!.body as string) });
+      return json({ document_id: uuid(700) }, 201);
     }
     if (url.startsWith("/api/attachments/") && method === "DELETE") {
       state.deletes.push(url);
@@ -1318,6 +1323,61 @@ describe("files of sent messages", () => {
   });
 });
 
+describe("a sent document into the knowledge base", () => {
+  const save = tr.knowledge.save;
+
+  it("is offered for live documents only, and saves privately by default", async () => {
+    const state = bff({
+      messages: {
+        c1: [
+          msg({
+            id: "u1",
+            content: "Bu ne?",
+            attachments: [
+              sent(),
+              sent({ id: uuid(901), kind: "document", label: "sözleşme.pdf", truncated: true }),
+              sent({ id: uuid(902), kind: "document", label: "çöpte.txt", available: false }),
+              sent({ id: null, kind: "document", label: "", available: false }),
+            ],
+          }),
+        ],
+      },
+    });
+    await open();
+    const buttons = await screen.findAllByRole("button", { name: /^Bilgi tabanına ekle/ });
+    expect(buttons.map((button) => button.getAttribute("aria-label"))).toEqual([
+      copy.toKnowledgeFor("sözleşme.pdf"),
+    ]);
+    await userEvent.click(buttons[0]!);
+    const dialog = screen.getByRole("dialog", { name: save.title });
+    expect(dialog).toHaveTextContent("“sözleşme.pdf”");
+    expect(dialog).toHaveTextContent(save.truncated);
+    await userEvent.click(within(dialog).getByRole("button", { name: save.submit }));
+    expect(await within(dialog).findByText(new RegExp(save.saved))).toBeInTheDocument();
+    expect(state.saves).toEqual([
+      {
+        url: `/api/attachments/${uuid(901)}/to-knowledge?workspace=w1`,
+        body: { title: "sözleşme.pdf", sensitivity: "private", confirm_cloud: false },
+      },
+    ]);
+    await userEvent.click(within(dialog).getAllByRole("button", { name: save.close })[0]!);
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    await waitFor(() => expect(buttons[0]).toHaveFocus());
+    expect(state.deletes).toEqual([]);
+    expect(state.sends).toEqual([]);
+  });
+
+  it("is not offered while attachments are turned off", async () => {
+    bff({
+      status: () => json({ code: "attachments_disabled" }, 404),
+      messages: { c1: [msg({ id: "u1", attachments: [sent({ kind: "document", label: "a.txt" })] })] },
+    });
+    await open();
+    expect(await screen.findByTestId("message-attachment")).toHaveTextContent("a.txt");
+    expect(screen.queryByRole("button", { name: /Bilgi tabanına ekle/ })).not.toBeInTheDocument();
+  });
+});
+
 describe("accessibility and sinks", () => {
   it("has no axe violations with files in every state", async () => {
     bff({
@@ -1343,6 +1403,8 @@ describe("accessibility and sinks", () => {
       "components/chat/useComposerAttachments.ts",
       "components/chat/Composer.tsx",
       "components/chat/ChatView.tsx",
+      "components/knowledge/SaveToKnowledgeDialog.tsx",
+      "components/knowledge/KnowledgeCreateForm.tsx",
       "lib/api/attachments.ts",
       "lib/attachments/files.ts",
       "lib/attachments/encode-picture.ts",

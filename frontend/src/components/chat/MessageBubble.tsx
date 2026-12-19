@@ -38,6 +38,7 @@ export function MessageBubble({
   onRetry,
   retryNote,
   onAttachAgain,
+  onToKnowledge,
 }: {
   message: ChatMessageView;
   workspaceId: string;
@@ -47,6 +48,8 @@ export function MessageBubble({
   retryNote?: string;
   /** "Tekrar ekle" on a sent file. */
   onAttachAgain?: (attachment: ApiMessageAttachment) => void;
+  /** "Bilgi tabanına ekle" on a sent document. */
+  onToKnowledge?: (attachment: ApiMessageAttachment) => void;
 }) {
   if (message.role === "user") {
     return (
@@ -55,6 +58,7 @@ export function MessageBubble({
           attachments={message.attachments ?? []}
           workspaceId={workspaceId}
           onAgain={onAttachAgain}
+          onToKnowledge={onToKnowledge}
         />
         <div className="max-w-[85%] rounded-2xl bg-primary px-4 py-2 text-sm break-words whitespace-pre-wrap text-primary-foreground">
           {message.content}

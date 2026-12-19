@@ -48,6 +48,7 @@ import { IntentDraftCard } from "@/components/chat/IntentDraftCard";
 import { HandoffCard, type Handoff, validHandoff } from "@/components/chat/HandoffCard";
 import { ToolRequestCard, ToolRequestNotice } from "@/components/chat/ToolRequestCard";
 import type { ChatMessageView } from "@/components/chat/types";
+import { SaveToKnowledgeDialog, type SavableDocument } from "@/components/knowledge/SaveToKnowledgeDialog";
 import { localDateString } from "@/components/tasks/TodayView";
 import { useWorkspace } from "@/contexts/workspace-context";
 import { fetchAttachmentStatus } from "@/lib/api/attachments";
@@ -174,6 +175,8 @@ function ChatWorkspace({
   const [ackRequest, setAckRequest] = useState<AckRequest | null>(null);
   const [truncatedReplies, setTruncatedReplies] = useState<ReadonlySet<string>>(new Set());
   const [dragging, setDragging] = useState(false);
+  /** The sent document whose "Bilgi tabanına ekle" dialog is open. */
+  const [saving, setSaving] = useState<SavableDocument | null>(null);
   const composerRef = useRef<HTMLTextAreaElement>(null);
 
   const abortControllerRef = useRef<AbortController | null>(null);
@@ -550,6 +553,11 @@ function ChatWorkspace({
   function attachAgain(attachment: ApiMessageAttachment) {
     attachments.addAgain(attachment);
     composerRef.current?.focus();
+  }
+
+  /** "Bilgi tabanına ekle" on a sent document (D9): the dialog asks the rest. */
+  function saveToKnowledge({ id, label, truncated }: ApiMessageAttachment) {
+    if (id) setSaving({ id, label, truncated });
   }
 
   const hasFiles = (event: React.DragEvent) => event.dataTransfer.types.includes("Files");
@@ -933,6 +941,7 @@ function ChatWorkspace({
             followSignal={followSignal}
             retryFor={retryFor}
             onAttachAgain={canAttach ? attachAgain : undefined}
+            onToKnowledge={canAttach ? saveToKnowledge : undefined}
           />
         )}
 
@@ -959,6 +968,14 @@ function ChatWorkspace({
           />
         ) : null}
       </div>
+      {/* Here, not in the message: a bubble is replaced when its stored row arrives. */}
+      {saving ? (
+        <SaveToKnowledgeDialog
+          workspaceId={workspaceId}
+          source={saving}
+          onClose={() => setSaving(null)}
+        />
+      ) : null}
     </div>
   );
 }

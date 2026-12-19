@@ -11,14 +11,17 @@ For other apps (`assistant`, `tools.purge`, `ops`) and later branches:
 - `get_live()`: the owner's live attachments by id, or `AttachmentNotFound`.
 - `mark_attached()`: a message used these attachments.
 - `read_image()`: a picture's bytes, checked again before they leave.
+- `save_to_knowledge()`: the owner's click that copies a document's text into
+  the knowledge base (ADR-028 decision 8).
 - `trash_attachment()` / `restore_attachment()`: ADR-009.
 - `purgeable_attachments()` / `purge_trashed_attachment()`: the gated
   `purge_trash` key `attachment_ids`.
 - `expire_attachments()` / `purge_expired_trashed_attachments()`: the beats.
   They run with ATTACHMENTS_ENABLED=false too, so the store keeps emptying.
 
-Audit rows (`attachments.added|trashed|restored|expired|purged`) carry ids,
-kind, type, size, sha256 and counts -- never the label, the text or the bytes.
+Audit rows (`attachments.added|trashed|restored|expired|purged|
+saved_to_knowledge`) carry ids, kind, type, size, sha256 and counts -- never the
+label, a title, the text or the bytes.
 `attachments.used_in_message` is written by the caller of `mark_attached`,
 which knows the message and the consent.
 """
@@ -45,6 +48,8 @@ from audit.models import AuditLog
 from audit.services import record_audit
 from core.owner_web import require_owner_web
 from core.unattended import deny_if_unattended
+from knowledge.models import KnowledgeDocument
+from knowledge.services import create_pasted_text_document
 from workspaces.models import Workspace
 
 MiB = 1024 * 1024
@@ -157,6 +162,19 @@ class AttachmentBusy(AttachmentServiceError):
     """Another PDF is being read (one at a time per install)."""
 
     code = "attachment_busy"
+    status = 409
+
+
+class AttachmentNotADocument(AttachmentServiceError):
+    """Only a document's text can be saved to the knowledge base."""
+
+    code = "attachment_not_a_document"
+
+
+class AttachmentCloudConfirmRequired(AttachmentServiceError):
+    """A document used in answers may reach cloud models: confirm that first."""
+
+    code = "attachment_cloud_confirm_required"
     status = 409
 
 
@@ -496,6 +514,55 @@ def mark_attached(attachments, *, now=None):
     Attachment.objects.filter(pk__in=ids, attached_at__isnull=True).update(
         attached_at=now, updated_at=now
     )
+
+
+@transaction.atomic
+def save_to_knowledge(
+    *,
+    attachment,
+    actor,
+    channel,
+    title,
+    sensitivity=KnowledgeDocument.Sensitivity.PRIVATE,
+    confirm_cloud=False,
+):
+    """Copy a live document's text into the knowledge base, as the owner asked
+    (ADR-028 decision 8), and return the new `KnowledgeDocument`.
+
+    Everything about the copy is `knowledge`'s own: role, duplicate and size
+    checks (a `KnowledgeServiceError`), chunks, embedding, trash. It does not
+    depend on the attachment afterwards. `private` text is stored but never
+    embedded or retrieved. Anything else may reach cloud embedding and chat
+    models, so it needs `confirm_cloud`. No scrubber runs (the dialog says so).
+    `title` is the owner's: the label is never filled in here.
+
+    The row stays locked until the copy is stored, so a file that is trashed
+    or purged at the same moment is either copied whole or not found."""
+    require_access(actor=actor, workspace=attachment.workspace, channel=channel)
+    row = _locked(attachment, trashed=False)
+    if row.created_by_id != actor.pk:
+        raise AttachmentNotFound()
+    if row.kind != Attachment.Kind.DOCUMENT:
+        raise AttachmentNotADocument()
+    if sensitivity != KnowledgeDocument.Sensitivity.PRIVATE and confirm_cloud is not True:
+        raise AttachmentCloudConfirmRequired()
+    document = create_pasted_text_document(
+        workspace=row.workspace,
+        actor=actor,
+        title=title,
+        content=row.text,
+        sensitivity=sensitivity,
+    )
+    _audit(
+        row,
+        "attachments.saved_to_knowledge",
+        actor,
+        document_id=str(document.pk),
+        sensitivity=document.sensitivity,
+        cloud_allowed=document.sensitivity != KnowledgeDocument.Sensitivity.PRIVATE,
+        truncated=row.truncated,
+    )
+    return document
 
 
 def _locked(attachment, *, trashed):

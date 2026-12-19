@@ -1,11 +1,17 @@
 "use client";
 
 import { apiDelete, apiGetJson, apiPostForm, apiPostJson } from "@/lib/api-client";
-import type { ApiAttachment, ApiAttachmentPage, ApiAttachmentStatus } from "@/types/api";
+import type {
+  ApiAttachment,
+  ApiAttachmentPage,
+  ApiAttachmentStatus,
+  KnowledgeSensitivity,
+} from "@/types/api";
 
 /**
- * Chat attachments (Phase 22 D10) over `/api/attachments/*`. None of these
- * calls reaches a model; a file is used only when a message names it.
+ * Chat attachments (Phase 22 D10) over `/api/attachments/*`. Only one of these
+ * calls can lead to a model: a document saved as "normal" knowledge is
+ * embedded, which is why that needs `confirm_cloud`.
  */
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
@@ -37,6 +43,16 @@ export function trashAttachment(workspaceId: string, id: string): Promise<void> 
 
 export function restoreAttachment(workspaceId: string, id: string): Promise<ApiAttachment> {
   return apiPostJson(`/api/attachments/${encodeURIComponent(id)}/restore?${ws(workspaceId)}`);
+}
+
+/** D9: a copy of a document's text in the knowledge base. `normal` without
+ *  `confirm_cloud` is refused (409). */
+export function saveAttachmentToKnowledge(
+  workspaceId: string,
+  id: string,
+  body: { title: string; sensitivity: KnowledgeSensitivity; confirm_cloud: boolean },
+): Promise<{ document_id: string }> {
+  return apiPostJson(`/api/attachments/${encodeURIComponent(id)}/to-knowledge?${ws(workspaceId)}`, body);
 }
 
 /** Pages of 50 the trash view reads: as many as one purge request may name. */

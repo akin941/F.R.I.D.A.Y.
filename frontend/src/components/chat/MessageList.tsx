@@ -41,6 +41,7 @@ export function MessageList({
   followSignal,
   retryFor,
   onAttachAgain,
+  onToKnowledge,
 }: {
   messages: ChatMessageView[];
   workspaceId: string;
@@ -54,6 +55,7 @@ export function MessageList({
   /** The retry action for a message, if it gets one. */
   retryFor?: (message: ChatMessageView) => RetryOffer | undefined;
   onAttachAgain?: (attachment: ApiMessageAttachment) => void;
+  onToKnowledge?: (attachment: ApiMessageAttachment) => void;
 }) {
   const scrollRef = useRef<HTMLDivElement>(null);
   const { showPill, scrollToBottom, onScroll } = useStickToBottom(
@@ -81,6 +83,7 @@ export function MessageList({
                   onRetry={retry?.run}
                   retryNote={retry?.note}
                   onAttachAgain={onAttachAgain}
+                  onToKnowledge={onToKnowledge}
                 />
                 {renderAfter?.(message)}
               </Fragment>

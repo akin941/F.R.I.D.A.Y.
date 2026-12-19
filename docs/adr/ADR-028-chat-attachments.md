@@ -158,6 +158,17 @@ Five facts shape the decisions:
    text may then reach cloud models. ADR-012's scrubber covers ambient
    sources, not owner uploads; it does not run here, and the dialog says so.
 
+   *As landed (branch 5, `feat/p22-attachment-knowledge`):*
+   `attachments.services.save_to_knowledge` holds the attachment's row lock
+   until the copy is stored, so a file trashed at the same moment is either
+   copied whole or not found. Without `confirm_cloud` the answer is 409 and
+   nothing is created. The audit row `attachments.saved_to_knowledge` names
+   the document's id and the choice, never the title. A `normal` copy is
+   embedded like any other knowledge document, also when the file came from a
+   private conversation: the second confirmation is what allows that. The
+   knowledge page sends a PDF through the attachment store and the same
+   dialog, then moves the file to the trash, because only its text was wanted.
+
 9. **Error reports carry no local variables and no request bodies.** Sentry's
    `include_local_variables` is turned off for the whole install, because
    frames on these paths hold file content. `max_request_body_size` is
