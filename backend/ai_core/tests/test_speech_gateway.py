@@ -610,6 +610,8 @@ def test_seed_local_speech_rows_with_voice_key_and_idempotent(monkeypatch):
         "skills_curate_weekly",
         # Phase 12 D17 (ai_core 0013): the playbook distiller's daily cap.
         "skills_playbook_daily",
+        # Phase 22 D5 (ai_core 0026): chat turns with attachments.
+        "attachments",
         # Phase 18 D3 (ai_core 0017): the experience review's daily cap.
         "skills_propose_daily",
         # Phase 18 D4 (ai_core 0018): the learn jobs' daily cap.

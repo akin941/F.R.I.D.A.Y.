@@ -61,14 +61,6 @@ QUEUE_SIZE = 32
 PUT_POLL_SECONDS = 0.5
 THREAD_NAME = "friday-attachment-turn"
 
-# `routing_reason` -> error code (brief D6); "" stays `no_provider`.
-MODEL_CODES = {
-    "vision_required": "attachment_vision_required",
-    "local_only_required": "attachment_local_model_required",
-    "personal_data_required": "attachment_personal_model_required",
-    "all_cooling": "attachment_model_cooling",
-}
-
 
 class AttachmentNotSupportedHere(store.AttachmentServiceError):
     """Attachments work only in a typed message in the web chat."""
@@ -85,12 +77,46 @@ class AttachmentTooMany(store.AttachmentServiceError):
 class AttachmentModelUnavailable(store.AttachmentServiceError):
     """No model may answer this message."""
 
+    code = "no_provider"
     status = 409
 
-    def __init__(self, code, extra):
+    def __init__(self, extra):
         super().__init__()
-        self.code = code
         self.extra = extra
+
+
+class AttachmentVisionRequired(AttachmentModelUnavailable):
+    """No allowed model reads pictures."""
+
+    code = "attachment_vision_required"
+
+
+class AttachmentLocalModelRequired(AttachmentModelUnavailable):
+    """No local model may answer, and the cloud is not allowed."""
+
+    code = "attachment_local_model_required"
+
+
+class AttachmentPersonalModelRequired(AttachmentModelUnavailable):
+    """No model is allowed for personal data."""
+
+    code = "attachment_personal_model_required"
+
+
+class AttachmentModelCooling(AttachmentModelUnavailable):
+    """Every allowed model is pausing after errors."""
+
+    code = "attachment_model_cooling"
+
+
+# The gateway's `routing_reason` -> error (brief D6); any other reason is the
+# plain `no_provider`.
+MODEL_ERRORS = {
+    "vision_required": AttachmentVisionRequired,
+    "local_only_required": AttachmentLocalModelRequired,
+    "personal_data_required": AttachmentPersonalModelRequired,
+    "all_cooling": AttachmentModelCooling,
+}
 
 
 class AttachmentPrivateAckRequired(store.AttachmentServiceError):
@@ -195,8 +221,7 @@ def _require_model(conversation, *, images, local_only):
     gap = gateway.provider_gap(**probe, local_only=local_only, personal_data=local_only or personal)
     if gap is None:
         return
-    raise AttachmentModelUnavailable(
-        MODEL_CODES.get(gap, "no_provider"),
+    raise MODEL_ERRORS.get(gap, AttachmentModelUnavailable)(
         {
             # Would the same message find a model if every attachment were
             # allowed to reach the cloud? Answered for THIS conversation, so
@@ -405,8 +430,8 @@ def _relay(pieces):
 
 def _as_reply_error(exc):
     """The row the pre-check found is gone: the same code as the 409."""
-    if isinstance(exc, NoProviderAvailable) and exc.routing_reason in MODEL_CODES:
-        return GatewayError(MODEL_CODES[exc.routing_reason], retryable=exc.retryable)
+    if isinstance(exc, NoProviderAvailable) and exc.routing_reason in MODEL_ERRORS:
+        return GatewayError(MODEL_ERRORS[exc.routing_reason].code, retryable=exc.retryable)
     return exc
 
 

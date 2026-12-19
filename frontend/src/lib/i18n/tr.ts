@@ -481,6 +481,11 @@ export const ERROR_MESSAGES = {
     message: "Model art arda hata verdi; bir dakika sonra tekrar dene.",
     specific: true,
   },
+  no_provider: {
+    message:
+      "Şu anda yapılandırılmış bir yapay zeka sağlayıcısı yok. Lütfen daha sonra tekrar deneyin.",
+    specific: true,
+  },
   // Workspaces
   "workspace.permission_denied": {
     message: "Rolün bu çalışma alanını düzenlemeye yetmiyor.",
