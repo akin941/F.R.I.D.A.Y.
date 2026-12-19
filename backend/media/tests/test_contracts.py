@@ -39,6 +39,7 @@ APPS = [
     "mcp_server",
     "intents",
     "journey",
+    "attachments",
 ]
 # `tools`: only `tools.registry` (every other tools module is forbidden by
 # name); `accounts`: not on the brief's forbidden list (workspaces uses it).

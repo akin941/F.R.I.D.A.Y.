@@ -29,6 +29,7 @@ from agents.execution import AgentServiceError
 from approvals.models import ApprovalRequest
 from approvals.services import ApprovalServiceError
 from assistant.wake_aliases import WakeAliasError
+from attachments.services import AttachmentServiceError
 from channels.services import ChannelServiceError
 from connectors.services import ConnectorServiceError
 from core.api_errors import (
@@ -58,6 +59,7 @@ _DOMAIN_BASES = [
     AgentServiceError,
     LabelError,
     ApprovalServiceError,
+    AttachmentServiceError,
     ChannelServiceError,
     ConnectorServiceError,
     DeployServiceError,

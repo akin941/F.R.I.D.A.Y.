@@ -9,7 +9,8 @@ Phase 22 closeout. Revised the same day after the brief's independent review
 (picture-call timeout, full disclosure before marking, dependency governance,
 error reports). Builds on ADR-001, ADR-002, ADR-003, ADR-005, ADR-009,
 ADR-010 decision 5 (`personal_data`), ADR-012, ADR-015, ADR-016, ADR-021
-decision 1 and ADR-027 decisions 3–5. Amends none of them.
+decision 1 and ADR-027 decisions 3–5. Amends none of them; decision 9 is not
+limited to attachments: it applies to the whole install.
 
 ## Context
 The owner can type to Friday but cannot show it anything. Phase 7b added
@@ -37,12 +38,23 @@ Five facts shape the decisions:
    `audit`, `ai_core` and `knowledge`; only `assistant`, `tools.purge` and
    `ops` may import it. The link to a message belongs to `assistant`.
 
+   *As landed (branch 1, `feat/p22-attachment-store`):* as decided, held by
+   two import contracts. `tools.purge` got the key `attachment_ids`; its card
+   shows content hashes, never file names.
+
 2. **Store only what is needed.** Pictures: PNG or JPEG, rewritten by the
    stdlib sanitiser, never decoded. Documents: their text; the PDF file is
    discarded. The file name is a label for the owner and never enters a
    prompt, audit row, log or approval card. Personal workspace, owner, web
    channel only. Deletes are trash moves; unused files expire after 24 hours
    and used ones after 90 days, through the trash.
+
+   *As landed (branch 1):* PNG, JPEG, `.txt` and `.md`; PDF waits for branch
+   4a. The extension and the declared type must agree, then the bytes decide.
+   Both retention windows also count from a restore, so a restored file is not
+   trashed again by the next sweep. The storage cap counts the content held
+   (picture bytes and text), trash included. Retention and the trash purge run
+   even when `ATTACHMENTS_ENABLED=false`.
 
 3. **Consent is per attachment and per message.** Cloud use is off by
    default, recorded on the message link, and never carried to another message;
@@ -83,9 +95,25 @@ Five facts shape the decisions:
    text may then reach cloud models. ADR-012's scrubber covers ambient
    sources, not owner uploads; it does not run here, and the dialog says so.
 
-9. **Error reports carry no local variables.** Sentry's
+9. **Error reports carry no local variables and no request bodies.** Sentry's
    `include_local_variables` is turned off for the whole install, because
-   frames on these paths hold file content.
+   frames on these paths hold file content. `max_request_body_size` is
+   `"never"`, because the SDK attaches small JSON bodies (the chat message)
+   even with `send_default_pii` off.
+
+   *As landed (branch 1):* `SENTRY_OPTIONS` in `config/settings/base.py`, used
+   by the only `sentry_sdk.init` call. Its hooks (`core/error_reports.py`)
+   also drop what other integrations attach: query strings, request headers,
+   outgoing URLs beyond the host, subprocess command lines, log arguments,
+   `sys.argv`, span data and Redis keys. Of an exception or log message the
+   first line stays, without quoted parts, reprs and URLs beyond the host; a
+   `KeyError` keeps only its type.
+
+   *What can remain:* the unquoted words of that line. Text that code puts
+   into a message without quotes, part of a value that itself contains quote
+   marks, or a literal in raw SQL would be sent, so code must not put content
+   there. Request paths, types, stack traces and SQL without parameters are
+   sent on purpose.
 
 ## Consequences
 - The owner can ask about a picture or a letter without it leaving the

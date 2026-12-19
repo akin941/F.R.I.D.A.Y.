@@ -165,6 +165,16 @@ DOMAIN_ERROR_CODES = frozenset(
         "channel.pairing_not_pending",
         "channel.pairing_code_mismatch",
         "channel.pairing_locked",
+        # Chat attachments (Phase 22 branch 1, D11). `attachment_invalid`
+        # carries a closed `reason`.
+        "attachments_disabled",
+        "attachment_personal_only",
+        "attachment_not_found",
+        "attachment_invalid",
+        "attachment_unsupported_type",
+        "attachment_too_large",
+        "attachment_daily_cap",
+        "attachment_storage_full",
     }
 )
 

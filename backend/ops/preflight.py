@@ -201,6 +201,11 @@ the active, keyed rows flagged `supports_vision` / `supports_image_reference`
 vision row without a price or ceiling and a metered reference row without a
 per-image ceiling.
 
+Phase 22 branch 1 (ADR-028, brief D12) adds `check_attachments` (read-only,
+no model call): `attachment_storage` (the fullest personal workspace against
+`ATTACHMENT_STORAGE_MAX_MB`; WARN at 80 %) and `attachment_beat` (both
+retention tasks scheduled; FAIL).
+
 Rules this module keeps:
 
 - Provider calls go through the single door (ADR-003): one minimal
@@ -6554,6 +6559,45 @@ def _check_image_storage():
     return CheckResult("image_storage", PASS, detail)
 
 
+ATTACHMENT_BEAT_TASKS = (
+    ("attachments.tasks.expire_attachments", 60 * 60),
+    ("attachments.tasks.purge_expired_trashed_attachments", None),
+)
+ATTACHMENT_STORAGE_WARN_PERCENT = 80
+
+
+def check_attachments():
+    """Phase 22 D12, read-only -- no model call: `attachment_storage` and
+    `attachment_beat`. Sizes and task names only."""
+    return [
+        _guarded("attachment_storage", _check_attachment_storage),
+        _guarded("attachment_beat", _check_attachment_beat),
+    ]
+
+
+def _check_attachment_storage():
+    from attachments import services
+    from workspaces.models import Workspace
+
+    cap = services.storage_max_bytes()
+    used = max(
+        map(services.storage_used, Workspace.objects.filter(type=Workspace.Type.PERSONAL)),
+        default=0,
+    )
+    percent = (used * 100) // cap
+    detail = f"{used // (1024 * 1024)} of {cap // (1024 * 1024)} MB used ({percent}%)"
+    if percent >= ATTACHMENT_STORAGE_WARN_PERCENT:
+        return CheckResult("attachment_storage", WARN, f"{detail}: uploads are refused at the cap")
+    return CheckResult("attachment_storage", PASS, detail)
+
+
+def _check_attachment_beat():
+    problems = _worker_beat_problems(ATTACHMENT_BEAT_TASKS)
+    if problems:
+        return CheckResult("attachment_beat", FAIL, "; ".join(problems))
+    return CheckResult("attachment_beat", PASS, "attachment expiry and purge are scheduled")
+
+
 def image_call_rows():
     """The cloud image rows the owner's `--image-calls` would call: active,
     keyed, effectively cloud image rows."""
@@ -6640,6 +6684,7 @@ CHECKS = (
     ("pools", check_provider_pools),
     ("image", check_image),
     ("ai_image_inputs", check_ai_image_inputs),
+    ("attachments", check_attachments),
     ("mcp_pins", check_mcp_pins),
     ("frontend_build", check_frontend_build),
     ("browser_secrets", check_browser_secrets),

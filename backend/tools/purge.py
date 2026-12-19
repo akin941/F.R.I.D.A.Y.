@@ -23,7 +23,9 @@ closes windows and hides rows; this approved request deletes the repo's
 `intent_ids`: trashed standing intents (`intents.services`, the one edge
 `tools` has into `intents`). Phase 19 D7 adds `image_ids`: trashed
 generated images (`media.services`, the one edge `tools` has into
-`media`).
+`media`). Phase 22 D1 adds `attachment_ids`: trashed chat attachments
+(`attachments.services`, the one edge `tools` has into `attachments`), shown
+by content hash, never by file name.
 
 The purge itself happens in `create_execution`, i.e. inside the approval
 decision's own transaction: a handful of row deletes needs no worker, and
@@ -41,6 +43,7 @@ import uuid
 
 from django.db import transaction
 
+from attachments.services import purge_trashed_attachment, purgeable_attachments
 from intents.services import purge_trashed_intent, purgeable_intents
 from knowledge.models import KnowledgeDocument
 from knowledge.services import purge_trashed_document
@@ -114,6 +117,12 @@ def _purge_image(row, actor, request_id):
     return purge_trashed_image(row, reason="approval", actor=actor, approval_request_id=request_id)
 
 
+def _purge_attachment(row, actor, request_id):
+    return purge_trashed_attachment(
+        row, reason="approval", actor=actor, approval_request_id=request_id
+    )
+
+
 # key -> (purgeable queryset for a workspace, purge one row, display field);
 # a key whose ids are not the rows' primary keys names its id field in
 # `_ID_FIELDS`.
@@ -131,6 +140,8 @@ _KEYS = {
     "intent_ids": (purgeable_intents, _purge_intent, "label"),
     # Phase 19 D7: trashed generated images (shown by content hash).
     "image_ids": (purgeable_images, _purge_image, "sha256"),
+    # Phase 22 D1: trashed chat attachments (the hash, never the label).
+    "attachment_ids": (purgeable_attachments, _purge_attachment, "sha256"),
 }
 _ID_FIELDS = {"graphify_repo_ids": "repo_ref"}
 _COUNT_NAMES = {
@@ -143,6 +154,7 @@ _COUNT_NAMES = {
     "graphify_repo_ids": "graphify_repo_count",
     "intent_ids": "intent_count",
     "image_ids": "image_count",
+    "attachment_ids": "attachment_count",
 }
 
 

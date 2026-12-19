@@ -118,6 +118,24 @@ services:
       IMAGE_MAX_PER_DAY: "${IMAGE_MAX_PER_DAY:-20}"
       # Phase 7b branch 4 (ADR-027 decision 6): media reference images.
       IMAGE_REFERENCE_RETENTION_DAYS: "${IMAGE_REFERENCE_RETENTION_DAYS:-30}"
+      # Phase 7b branch 2 (ADR-027 decisions 3/4): limits of a picture sent
+      # to a model. Forwarded since Phase 22.
+      AI_VISION_MAX_IMAGES: "${AI_VISION_MAX_IMAGES:-4}"
+      AI_VISION_TOKENS_PER_IMAGE: "${AI_VISION_TOKENS_PER_IMAGE:-1600}"
+      AI_VISION_TOKENS_PER_IMAGE_MAX: "${AI_VISION_TOKENS_PER_IMAGE_MAX:-8000}"
+      AI_VISION_MAX_BYTES: "${AI_VISION_MAX_BYTES:-4194304}"
+      AI_VISION_MIN_SIDE: "${AI_VISION_MIN_SIDE:-32}"
+      AI_VISION_MAX_SIDE: "${AI_VISION_MAX_SIDE:-8000}"
+      AI_VISION_MAX_PIXELS: "${AI_VISION_MAX_PIXELS:-40000000}"
+      # Phase 22 (ADR-028): chat attachments. false = every attachment route
+      # answers 404 (the rollback); retention keeps running.
+      ATTACHMENTS_ENABLED: "${ATTACHMENTS_ENABLED:-true}"
+      ATTACHMENT_TEXT_MAX_BYTES: "${ATTACHMENT_TEXT_MAX_BYTES:-1000000}"
+      ATTACHMENT_TEXT_MAX_CHARS: "${ATTACHMENT_TEXT_MAX_CHARS:-200000}"
+      ATTACHMENTS_PER_DAY: "${ATTACHMENTS_PER_DAY:-100}"
+      ATTACHMENT_STORAGE_MAX_MB: "${ATTACHMENT_STORAGE_MAX_MB:-256}"
+      ATTACHMENT_UNATTACHED_HOURS: "${ATTACHMENT_UNATTACHED_HOURS:-24}"
+      ATTACHMENT_RETENTION_DAYS: "${ATTACHMENT_RETENTION_DAYS:-90}"
       # Workshop module pack (Phase 7, ADR-026; docs/runbooks/workshop.md
       # §2.2-§3): off unless the owner sets WORKSHOP_ENABLED=true in
       # deploy/docker/.env. The caps below are the owner-tunable ones; the
