@@ -246,6 +246,34 @@ class Message(WorkspaceScopedModel, TimestampedModel):
         return f"{self.role} message {self.id}"
 
 
+class MessageAttachment(WorkspaceScopedModel, TimestampedModel):
+    """Phase 22 D3 (ADR-028 decision 3): one attachment the owner sent with
+    one message. Created with the message by `assistant.attachment_turns`,
+    never changed. `cloud_allowed` is the owner's consent for this file in
+    this message only. After a purge `attachment` is null; the kind and hash
+    stay."""
+
+    message = models.ForeignKey(Message, on_delete=models.CASCADE, related_name="attachments")
+    attachment = models.ForeignKey(
+        "attachments.Attachment", null=True, on_delete=models.SET_NULL, related_name="+"
+    )
+    kind = models.CharField(max_length=10, choices=[("image", "Image"), ("document", "Document")])
+    ordinal = models.PositiveSmallIntegerField()
+    sha256 = models.CharField(max_length=64)
+    cloud_allowed = models.BooleanField(default=False)
+
+    class Meta:
+        ordering = ["ordinal"]
+        constraints = [
+            models.UniqueConstraint(
+                fields=["message", "ordinal"], name="assistant_message_attachment_ordinal"
+            )
+        ]
+
+    def __str__(self):
+        return f"{self.kind} {self.ordinal} of message {self.message_id}"
+
+
 class WakeRouteAlias(WorkspaceScopedModel, TimestampedModel):
     """Phase 12 D8: an owner's own phrase for one code-defined wake route.
 

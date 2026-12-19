@@ -24,6 +24,10 @@ from core.context import request_id_var
 from memory.jobs import create_extraction_job
 from memory.services import privatize_conversation_memories
 
+# Phase 22 D5: what a reply stream yields while its model is still silent. The
+# event layer turns it into a `status` event; it is never text.
+MODEL_WAITING = object()
+
 _ROUTER_INTENT_PROMPT_NAME = "friday_router_intent"
 _TASK_DRAFT_PROMPT_NAME = "friday_router_task_draft"
 _CONNECTOR_ARGS_PROMPT_NAME = "friday_router_connector_args"
@@ -1361,7 +1365,8 @@ def fork_conversation(*, source, actor, cut_before_id=None, channel=""):
     chunk ids and plain intents; they keep the source's timestamps, so the
     order is unchanged. No ModelUsage link (the usage belongs to the
     original reply), no overlay provenance (owner-only, web-only), no
-    task-draft/tool-request payloads. The extraction cursor is placed on the
+    task-draft/tool-request payloads, no attachment links (Phase 22: the files
+    stay with the original message). The extraction cursor is placed on the
     last copy: the source already had its chance to extract them.
 
     Returns `(conversation, {source_message_id: copy_id})`.
@@ -1727,6 +1732,7 @@ def iter_assistant_reply_events(
     channel=Message.Channel.WEB,
     connector_reads=None,
     route=None,
+    done_extra=None,
 ):
     """The assistant reply as structured events (Phase 4 branch 6): zero or
     more `{"type": "chunk", "text"}`, then -- only on success -- the
@@ -1773,6 +1779,11 @@ def iter_assistant_reply_events(
     `route` (Phase 12 D8) is the wake route that answered this voice turn
     (`Message.route`), or None. A routed reply that made no model call is
     Friday's own stored text, so it allocates no memory extraction job.
+
+    `done_extra` (Phase 22 D4/D5) is merged into the `done` event of an
+    attachment turn; only such a turn's stream yields `MODEL_WAITING`, sent
+    as `{"type": "status", "state": "waiting_model"}` before and between its
+    chunks.
     """
     token = request_id_var.set(request_id)
     try:
@@ -1788,6 +1799,7 @@ def iter_assistant_reply_events(
             channel,
             connector_reads or [],
             route,
+            done_extra,
         )
     finally:
         request_id_var.reset(token)
@@ -1825,6 +1837,7 @@ def _assistant_reply_events(
     channel=Message.Channel.WEB,
     connector_reads=(),
     route=None,
+    done_extra=None,
 ):
     accumulated = []
     status = Message.Status.FAILED  # defined even if no branch below runs
@@ -1832,6 +1845,9 @@ def _assistant_reply_events(
 
     try:
         for chunk in gateway_stream:
+            if chunk is MODEL_WAITING:
+                yield {"type": "status", "state": "waiting_model"}
+                continue
             accumulated.append(chunk)
             yield {"type": "chunk", "text": chunk}
     except GatewayError as exc:
@@ -1856,6 +1872,7 @@ def _assistant_reply_events(
             "chunks_used": chunk_ids,
             "overlay_source_workspaces": overlay_source_workspaces,
             "connector_reads": list(connector_reads),
+            **(done_extra or {}),
         }
     finally:
         # Single Message write — id is fixed up front, and (per review) the
