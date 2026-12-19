@@ -4,7 +4,9 @@ import {
   holdSpace,
   installVoiceStubs,
   recordVoiceRequests,
+  sendTypedVoiceTurn,
   voiceProbe,
+  withoutLivePanelRead,
 } from "./voice-helpers";
 
 /**
@@ -42,7 +44,8 @@ test("push-to-talk turn, spoken reply per sentence, task draft confirmed by clic
   await expect(status).toHaveText(/Boşluk tuşunu basılı tut/);
   // Nothing about the voice page opens the mic before a press (D6/D7).
   expect((await voiceProbe(page)).getUserMedia).toBe(0);
-  expect(voiceRequests).toHaveLength(0);
+  // ...or sends anything: the page has only read the live-voice panel.
+  expect(withoutLivePanelRead(voiceRequests)).toHaveLength(0);
 
   // --- Turn 1: hold Space, release, the transcript comes back for review.
   const review = page.getByTestId("voice-review");
@@ -98,9 +101,7 @@ test("push-to-talk turn, spoken reply per sentence, task draft confirmed by clic
   // --- Turn 3 (typed on the voice page): a tool request becomes a pending
   // approval only through the card's click.
   await page.goto("/voice");
-  const composer = page.getByPlaceholder("Friday'ye yaz…");
-  await composer.fill(TOOL_TURN);
-  await composer.press("Enter");
+  await sendTypedVoiceTurn(page, TOOL_TURN);
   const requestConfirm = page.getByRole("button", { name: "İsteği onayla" });
   await expect(requestConfirm).toBeVisible({ timeout: 20_000 });
   const created = page.waitForResponse(

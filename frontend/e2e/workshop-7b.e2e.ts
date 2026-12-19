@@ -195,7 +195,19 @@ test("a voice draft, a picture build and an approved studio finish", async ({ pa
   const card = page.getByTestId(`approval-${finish.finish.approval_request}`);
   await expect(card).toBeVisible({ timeout: 15_000 });
   await card.getByRole("button", { name: "Onayla", exact: true }).click();
-  await page.getByRole("alertdialog").getByRole("button", { name: "Evet, onayla" }).click();
+  // Wait for the decision itself. The open dialog hides the rest of the page
+  // from role queries, so "no Onayla button on the card" already holds while
+  // the POST is in flight, and leaving the page then aborts it: the card
+  // stayed pending and no photograph was ever made.
+  const decided = page.waitForResponse(
+    (r) =>
+      new URL(r.url()).pathname === `/api/approvals/requests/${finish.finish.approval_request}/approve` &&
+      r.request().method() === "POST",
+  );
+  const dialog = page.getByRole("alertdialog");
+  await dialog.getByRole("button", { name: "Evet, onayla" }).click();
+  expect((await decided).status()).toBe(200);
+  await expect(dialog).toHaveCount(0);
   await expect(card.getByRole("button", { name: "Onayla", exact: true })).toHaveCount(0, { timeout: 15_000 });
 
   // 8. Back on /workshop: the photograph is listed and served.

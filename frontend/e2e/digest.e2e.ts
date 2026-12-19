@@ -25,8 +25,16 @@ test("a scheduled digest appears on /today and Dinle speaks it", async ({ page }
 
   // Probe content: a task due today.
   await page.goto("/tasks");
-  await page.getByRole("button", { name: "Yeni görev" }).click();
-  await page.getByLabel("Başlık").fill("Brifing görevi");
+  // The server-rendered button is there before React handles it (this is the
+  // run's first page, so it is also the slowest): click until the form opens.
+  const title = page.getByLabel("Başlık");
+  await expect(async () => {
+    if (!(await title.isVisible())) {
+      await page.getByRole("button", { name: "Yeni görev" }).click({ timeout: 2_000 });
+    }
+    await expect(title).toBeVisible({ timeout: 2_000 });
+  }).toPass({ timeout: 30_000 });
+  await title.fill("Brifing görevi");
   await page.getByLabel("Son tarih").fill(todayLocalDate());
   await page.getByRole("button", { name: "Görev oluştur" }).click();
   await expect(page.getByText("Brifing görevi", { exact: true })).toBeVisible({ timeout: 10_000 });

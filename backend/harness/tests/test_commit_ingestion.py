@@ -14,6 +14,7 @@ from django.utils import timezone
 from accounts.services import register_user
 from harness import ingestion, runner
 from harness.models import HarnessImplementationJob, HarnessRepo
+from memory.ingestion.scrubber import scrub_value
 from memory.ingestion.services import ensure_default_sources
 from memory.models import Episode, IngestionCounter, IngestionSource, WorkspaceMappingRule
 from memory.tests.ingestion_helpers import add_rule
@@ -51,6 +52,28 @@ class FixtureRepo:
             text=True,
         ).stdout.strip()
 
+    def _settled_head(self, when):
+        """HEAD's sha, after amending the committer date until the scrubber
+        leaves it alone: about 1 random sha in 220 has a digit run that reads
+        as a phone, card or TCKN and is redacted in the episode's metadata
+        (over-scrubbing, ADR-012), which would fail these tests at random."""
+        for second in range(1, 20):
+            sha = self._git("rev-parse", "HEAD")
+            if scrub_value({"sha": sha})[0] == {"sha": sha}:
+                return sha
+            self._git(
+                "-c",
+                "user.name=Someone",
+                "-c",
+                f"user.email={OWNER_EMAIL}",
+                "commit",
+                "-q",
+                "--amend",
+                "--no-edit",
+                env={"GIT_COMMITTER_DATE": (when - timedelta(seconds=second)).isoformat()},
+            )
+        raise AssertionError("no commit sha the scrubber keeps")
+
     def commit(self, message, *, email=OWNER_EMAIL, ago=timedelta(hours=3), lines=2):
         self.counter += 1
         (self.path / f"file{self.counter}.txt").write_text(
@@ -69,7 +92,7 @@ class FixtureRepo:
             message,
             env={"GIT_AUTHOR_DATE": when, "GIT_COMMITTER_DATE": when},
         )
-        return self._git("rev-parse", "HEAD")
+        return self._settled_head(timezone.now() - ago)
 
     def merge(self, branch, message, *, ago=timedelta(hours=1)):
         when = (timezone.now() - ago).isoformat()
@@ -86,7 +109,7 @@ class FixtureRepo:
             branch,
             env={"GIT_AUTHOR_DATE": when, "GIT_COMMITTER_DATE": when},
         )
-        return self._git("rev-parse", "HEAD")
+        return self._settled_head(timezone.now() - ago)
 
 
 @pytest.fixture

@@ -45,7 +45,8 @@ dependencies = [
 
 [dependency-groups]
 dev = [
-    "pytest>=8.0",
+    # 8.2: `pytest @file`, how CI passes a shard's files.
+    "pytest>=8.2",
     "pytest-django>=4.8",
     "factory-boy>=3.3",
     "ruff>=0.6",
@@ -115,6 +116,10 @@ testpaths = [
     "media",
     # Phase 18 D7.
     "journey",
+    # Phase 16 and Phase 6: were missing here, so a plain `pytest` (and CI)
+    # never ran them; config/tests/test_pytest_shards.py now guards the list.
+    "channels",
+    "hud",
     # Phase 7 (ADR-026): module packs (absent in the kernel-only CI job,
     # which removes backend/apps; a missing testpath is skipped).
     "apps",
