@@ -422,6 +422,36 @@ export const ERROR_MESSAGES = {
     message: "Çok fazla yanlış kod girildi; bu hesapta eşleşme onayları bir saat kilitli.",
     specific: true,
   },
+  // Chat attachments (Phase 22 branch 1)
+  attachments_disabled: { message: "Sohbet ekleri kapalı.", specific: true },
+  attachment_personal_only: {
+    message: "Dosya yalnızca kişisel alanında eklenebilir.",
+    specific: true,
+  },
+  attachment_not_found: {
+    message: "Bu ek bulunamadı; silinmiş olabilir. Dosyayı yeniden ekle.",
+    specific: true,
+  },
+  attachment_invalid: {
+    message: "Bu dosya okunamadı; bozuk, boş ya da desteklenmeyen biçimde olabilir.",
+    specific: true,
+  },
+  attachment_unsupported_type: {
+    message: "Bu dosya türü eklenemiyor; PNG, JPEG, .txt ya da .md dosyası seç.",
+    specific: true,
+  },
+  attachment_too_large: {
+    message: "Dosya çok büyük; daha küçük bir dosya seç.",
+    specific: true,
+  },
+  attachment_daily_cap: {
+    message: "Bugünkü dosya ekleme sınırına ulaşıldı; yarın tekrar dene.",
+    specific: true,
+  },
+  attachment_storage_full: {
+    message: "Ekler için ayrılan alan dolu; çöp kutusundaki ekleri kalıcı olarak silerek yer aç.",
+    specific: true,
+  },
   // Workspaces
   "workspace.permission_denied": {
     message: "Rolün bu çalışma alanını düzenlemeye yetmiyor.",

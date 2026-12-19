@@ -134,6 +134,9 @@ INSTALLED_APPS = [
     # Phase 19 D7 (ADR-023): generated images and the gated image_generate
     # tool. Only tools.purge and ops import it; config routes it.
     "media",
+    # Phase 22 D1 (ADR-028): files attached to a chat turn. Only assistant,
+    # tools.purge and ops may import it (import-linter).
+    "attachments",
 ]
 
 # --- Module packs (ADR-002, ADR-026) ---
@@ -979,6 +982,41 @@ def _vision_bounds():
 
 
 _vision_bounds()
+
+# --- Chat attachments (Phase 22, ADR-028; brief D13) ---
+# ATTACHMENTS_ENABLED=false: every attachment route answers 404, retention
+# keeps emptying the store. Text files (.txt, .md) up to
+# ATTACHMENT_TEXT_MAX_BYTES; stored text is cut at ATTACHMENT_TEXT_MAX_CHARS
+# (pictures: AI_VISION_MAX_BYTES above). At most ATTACHMENTS_PER_DAY uploads
+# per workspace per local day; live and trashed content together within
+# ATTACHMENT_STORAGE_MAX_MB (Friday never deletes to make room). Not used in
+# a message for ATTACHMENT_UNATTACHED_HOURS, or first used more than
+# ATTACHMENT_RETENTION_DAYS ago: to the trash, deleted TRASH_RETENTION_DAYS
+# later. Every name here is forwarded by deploy/docker/compose.yml.
+ATTACHMENTS_ENABLED = env.bool("ATTACHMENTS_ENABLED", default=True)
+ATTACHMENT_TEXT_MAX_BYTES = env.int("ATTACHMENT_TEXT_MAX_BYTES", default=1_000_000)
+ATTACHMENT_TEXT_MAX_CHARS = env.int("ATTACHMENT_TEXT_MAX_CHARS", default=200_000)
+ATTACHMENTS_PER_DAY = env.int("ATTACHMENTS_PER_DAY", default=100)
+ATTACHMENT_STORAGE_MAX_MB = env.int("ATTACHMENT_STORAGE_MAX_MB", default=256)
+ATTACHMENT_UNATTACHED_HOURS = env.int("ATTACHMENT_UNATTACHED_HOURS", default=24)
+ATTACHMENT_RETENTION_DAYS = env.int("ATTACHMENT_RETENTION_DAYS", default=90)
+
+
+def _attachment_bounds():
+    ranges = (
+        ("ATTACHMENT_TEXT_MAX_BYTES", ATTACHMENT_TEXT_MAX_BYTES, 1_000, 5_000_000),
+        ("ATTACHMENT_TEXT_MAX_CHARS", ATTACHMENT_TEXT_MAX_CHARS, 10_000, 250_000),
+        ("ATTACHMENTS_PER_DAY", ATTACHMENTS_PER_DAY, 1, 500),
+        ("ATTACHMENT_STORAGE_MAX_MB", ATTACHMENT_STORAGE_MAX_MB, 16, 4_096),
+        ("ATTACHMENT_UNATTACHED_HOURS", ATTACHMENT_UNATTACHED_HOURS, 1, 168),
+        ("ATTACHMENT_RETENTION_DAYS", ATTACHMENT_RETENTION_DAYS, 1, 3_650),
+    )
+    for name, value, low, high in ranges:
+        if not low <= value <= high:
+            raise ImproperlyConfigured(f"{name} must be between {low} and {high}.")
+
+
+_attachment_bounds()
 
 # --- Workshop module pack (Phase 7, ADR-026; `apps.modules.workshop`) ---
 # Read whether or not the pack is installed (WORKSHOP_ENABLED above): plain
@@ -1952,10 +1990,18 @@ CHANNEL_EMAIL_SEND_PER_ACCOUNT_PER_DAY = env.int(
 
 # Error tracking — active only when a DSN is configured.
 SENTRY_DSN = env("SENTRY_DSN", default="")
+# No local variables in any report (ADR-028 decision 9): a frame can hold an
+# attachment's bytes, text or file name, and a per-path scrubber would miss
+# the next one. Install-wide on purpose.
+SENTRY_OPTIONS = {
+    "traces_sample_rate": 0.1,
+    "send_default_pii": False,
+    "include_local_variables": False,
+}
 if SENTRY_DSN:
     import sentry_sdk
 
-    sentry_sdk.init(dsn=SENTRY_DSN, traces_sample_rate=0.1, send_default_pii=False)
+    sentry_sdk.init(dsn=SENTRY_DSN, **SENTRY_OPTIONS)
 
 # TODO(MVP 1): structlog JSON logging configuration bound to request_id.
 LOGGING = {

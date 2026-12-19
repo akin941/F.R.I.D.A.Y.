@@ -115,6 +115,8 @@ testpaths = [
     "media",
     # Phase 18 D7.
     "journey",
+    # Phase 22 D1 (ADR-028): chat attachments.
+    "attachments",
     # Phase 7 (ADR-026): module packs (absent in the kernel-only CI job,
     # which removes backend/apps; a missing testpath is skipped).
     "apps",
@@ -161,6 +163,8 @@ root_packages = [
     "media",
     # Phase 18 D7 (ADR-022): the learning timeline.
     "journey",
+    # Phase 22 D1 (ADR-028 Proposed): chat attachments.
+    "attachments",
     # The MCP SDK (Phase 5 branch 4, ADR-010 decision 3) is analysed as a
     # root package only so the contract below can name its `mcp.server`
     # subpackage -- import-linter cannot forbid a subpackage of an external
@@ -183,7 +187,7 @@ root_packages = [
 [[tool.importlinter.contracts]]
 name = "kernel apps must not import module packs (ADR-002, ADR-026)"
 type = "forbidden"
-source_modules = ["core", "accounts", "workspaces", "audit", "ai_core", "assistant", "memory", "knowledge", "tasks", "approvals", "tools", "agents", "skills", "integrations", "harness", "connectors", "deploys", "ops", "voice", "hud", "nodes", "proactive", "flows", "channels", "sandbox", "mcp_server", "intents", "media", "journey"]
+source_modules = ["core", "accounts", "workspaces", "audit", "ai_core", "assistant", "memory", "knowledge", "tasks", "approvals", "tools", "agents", "skills", "integrations", "harness", "connectors", "deploys", "ops", "voice", "hud", "nodes", "proactive", "flows", "channels", "sandbox", "mcp_server", "intents", "media", "attachments", "journey"]
 forbidden_modules = ["apps.modules"]
 
 [[tool.importlinter.contracts]]
@@ -203,12 +207,12 @@ forbidden_modules = ["config"]
 name = "core must stay independent of kernel apps"
 type = "forbidden"
 source_modules = ["core"]
-forbidden_modules = ["accounts", "workspaces", "audit", "ai_core", "assistant", "memory", "knowledge", "tasks", "approvals", "tools", "agents", "skills", "integrations", "harness", "connectors", "deploys", "voice", "hud", "nodes", "proactive", "flows", "channels", "sandbox", "mcp_server", "intents", "journey", "media"]
+forbidden_modules = ["accounts", "workspaces", "audit", "ai_core", "assistant", "memory", "knowledge", "tasks", "approvals", "tools", "agents", "skills", "integrations", "harness", "connectors", "deploys", "voice", "hud", "nodes", "proactive", "flows", "channels", "sandbox", "mcp_server", "intents", "journey", "media", "attachments"]
 
 [[tool.importlinter.contracts]]
 name = "kernel apps must not import the Django project config"
 type = "forbidden"
-source_modules = ["accounts", "workspaces", "audit", "ai_core", "assistant", "memory", "knowledge", "tasks", "approvals", "tools", "agents", "skills", "integrations", "harness", "connectors", "deploys", "ops", "voice", "hud", "nodes", "proactive", "flows", "channels", "sandbox", "mcp_server", "intents", "journey", "media"]
+source_modules = ["accounts", "workspaces", "audit", "ai_core", "assistant", "memory", "knowledge", "tasks", "approvals", "tools", "agents", "skills", "integrations", "harness", "connectors", "deploys", "ops", "voice", "hud", "nodes", "proactive", "flows", "channels", "sandbox", "mcp_server", "intents", "journey", "media", "attachments"]
 forbidden_modules = ["config"]
 ignore_imports = [
     "proactive.tests.** -> config.**",
@@ -228,7 +232,7 @@ ignore_imports = [
 name = "ai_core must not import business apps"
 type = "forbidden"
 source_modules = ["ai_core"]
-forbidden_modules = ["accounts", "workspaces", "audit", "assistant", "memory", "knowledge", "tasks", "approvals", "tools", "agents", "skills", "integrations", "harness", "connectors", "deploys", "voice", "hud", "nodes", "proactive", "flows", "sandbox", "mcp_server", "intents", "journey", "media", "apps"]
+forbidden_modules = ["accounts", "workspaces", "audit", "assistant", "memory", "knowledge", "tasks", "approvals", "tools", "agents", "skills", "integrations", "harness", "connectors", "deploys", "voice", "hud", "nodes", "proactive", "flows", "sandbox", "mcp_server", "intents", "journey", "media", "attachments", "apps"]
 ignore_imports = [
     "ai_core.tests.* -> accounts.*",
     # D5 (Phase 5 branch 2): flipping `personal_data_allowed` must be
@@ -265,7 +269,7 @@ ignore_imports = [
 name = "audit must not depend on business apps (one-way: apps call audit)"
 type = "forbidden"
 source_modules = ["audit"]
-forbidden_modules = ["accounts", "workspaces", "assistant", "memory", "knowledge", "tasks", "approvals", "tools", "agents", "harness", "connectors", "deploys", "voice", "hud", "nodes", "proactive", "flows", "sandbox", "mcp_server", "intents", "journey", "media"]
+forbidden_modules = ["accounts", "workspaces", "assistant", "memory", "knowledge", "tasks", "approvals", "tools", "agents", "harness", "connectors", "deploys", "voice", "hud", "nodes", "proactive", "flows", "sandbox", "mcp_server", "intents", "journey", "media", "attachments"]
 # Tests exercise the wired flows end-to-end; the contract targets production code.
 ignore_imports = [
     "audit.tests.* -> accounts.*",
@@ -603,7 +607,7 @@ forbidden_modules = ["config", "core", "accounts", "workspaces", "audit", "ai_co
 [[tool.importlinter.contracts]]
 name = "no other app may import harness (harness is a leaf dependency root)"
 type = "forbidden"
-source_modules = ["accounts", "assistant", "knowledge", "tasks", "approvals", "tools", "agents", "skills", "integrations", "connectors", "deploys", "voice", "hud", "nodes", "proactive", "intents", "journey", "media"]
+source_modules = ["accounts", "assistant", "knowledge", "tasks", "approvals", "tools", "agents", "skills", "integrations", "connectors", "deploys", "voice", "hud", "nodes", "proactive", "intents", "journey", "media", "attachments"]
 forbidden_modules = ["harness"]
 ignore_imports = [
     "proactive.tests.** -> harness.**",
@@ -661,7 +665,7 @@ ignore_imports = [
 [[tool.importlinter.contracts]]
 name = "kernel apps must not import connectors or deploys (ADR-010)"
 type = "forbidden"
-source_modules = ["accounts", "workspaces", "assistant", "memory", "knowledge", "tasks", "approvals", "tools", "agents", "skills", "integrations", "nodes", "proactive", "sandbox", "mcp_server", "intents", "journey", "media"]
+source_modules = ["accounts", "workspaces", "assistant", "memory", "knowledge", "tasks", "approvals", "tools", "agents", "skills", "integrations", "nodes", "proactive", "sandbox", "mcp_server", "intents", "journey", "media", "attachments"]
 forbidden_modules = ["connectors", "deploys"]
 ignore_imports = [
     "proactive.tests.** -> connectors.**",
@@ -711,7 +715,7 @@ allow_indirect_imports = true
 [[tool.importlinter.contracts]]
 name = "no app may import ops (ops is a leaf: operations tooling only)"
 type = "forbidden"
-source_modules = ["core", "accounts", "workspaces", "audit", "ai_core", "assistant", "memory", "knowledge", "tasks", "approvals", "tools", "agents", "skills", "integrations", "harness", "connectors", "deploys", "voice", "hud", "nodes", "proactive", "channels", "sandbox", "mcp_server", "intents", "journey", "media"]
+source_modules = ["core", "accounts", "workspaces", "audit", "ai_core", "assistant", "memory", "knowledge", "tasks", "approvals", "tools", "agents", "skills", "integrations", "harness", "connectors", "deploys", "voice", "hud", "nodes", "proactive", "channels", "sandbox", "mcp_server", "intents", "journey", "media", "attachments"]
 forbidden_modules = ["ops"]
 
 # The MCP SDK (ADR-010 decision 3, brief D2) ships server-side code
@@ -920,7 +924,7 @@ ignore_imports = [
 [[tool.importlinter.contracts]]
 name = "only assistant, hud, ops may import proactive (Phase 12 D19)"
 type = "forbidden"
-source_modules = ["core", "accounts", "workspaces", "audit", "ai_core", "memory", "knowledge", "tasks", "approvals", "tools", "agents", "skills", "integrations", "harness", "connectors", "deploys", "voice", "nodes", "intents", "journey", "media"]
+source_modules = ["core", "accounts", "workspaces", "audit", "ai_core", "memory", "knowledge", "tasks", "approvals", "tools", "agents", "skills", "integrations", "harness", "connectors", "deploys", "voice", "nodes", "intents", "journey", "media", "attachments"]
 forbidden_modules = ["proactive"]
 # The skills tests drive the chat turn with the assistant's shared wake-route
 # fixtures (which seed digest rows); production `skills` never reaches it.
@@ -959,7 +963,7 @@ ignore_imports = [
 [[tool.importlinter.contracts]]
 name = "only assistant, hud, ops may import flows (Phase 14 D1)"
 type = "forbidden"
-source_modules = ["core", "accounts", "workspaces", "audit", "ai_core", "memory", "knowledge", "tasks", "approvals", "tools", "agents", "skills", "integrations", "harness", "connectors", "deploys", "voice", "nodes", "proactive", "channels", "sandbox", "mcp_server", "intents", "journey", "media"]
+source_modules = ["core", "accounts", "workspaces", "audit", "ai_core", "memory", "knowledge", "tasks", "approvals", "tools", "agents", "skills", "integrations", "harness", "connectors", "deploys", "voice", "nodes", "proactive", "channels", "sandbox", "mcp_server", "intents", "journey", "media", "attachments"]
 forbidden_modules = ["flows"]
 
 [[tool.importlinter.contracts]]
@@ -980,7 +984,7 @@ forbidden_modules = ["config", "assistant", "knowledge", "tasks", "approvals.vie
 [[tool.importlinter.contracts]]
 name = "assistant, approvals, agents, tools, connectors, flows must not import channels (Phase 16 D1)"
 type = "forbidden"
-source_modules = ["assistant", "approvals", "agents", "tools", "connectors", "flows", "intents", "journey", "media"]
+source_modules = ["assistant", "approvals", "agents", "tools", "connectors", "flows", "intents", "journey", "media", "attachments"]
 forbidden_modules = ["channels"]
 
 [[tool.importlinter.contracts]]
@@ -1019,7 +1023,7 @@ ignore_imports = [
 [[tool.importlinter.contracts]]
 name = "no app imports sandbox but ops (Phase 17 D8)"
 type = "forbidden"
-source_modules = ["core", "accounts", "workspaces", "audit", "ai_core", "assistant", "memory", "knowledge", "tasks", "approvals", "tools", "agents", "skills", "integrations", "harness", "connectors", "deploys", "voice", "hud", "nodes", "proactive", "flows", "channels", "mcp_server", "intents", "journey", "media"]
+source_modules = ["core", "accounts", "workspaces", "audit", "ai_core", "assistant", "memory", "knowledge", "tasks", "approvals", "tools", "agents", "skills", "integrations", "harness", "connectors", "deploys", "voice", "hud", "nodes", "proactive", "flows", "channels", "mcp_server", "intents", "journey", "media", "attachments"]
 forbidden_modules = ["sandbox"]
 
 # The runner runs alone in its sidecar image (one file, the stdlib): it
@@ -1054,7 +1058,7 @@ ignore_imports = [
 [[tool.importlinter.contracts]]
 name = "no app imports mcp_server (Phase 17 D9)"
 type = "forbidden"
-source_modules = ["core", "accounts", "workspaces", "audit", "ai_core", "assistant", "memory", "knowledge", "tasks", "approvals", "tools", "agents", "skills", "integrations", "harness", "connectors", "deploys", "ops", "voice", "hud", "nodes", "proactive", "flows", "channels", "sandbox", "intents", "journey", "media"]
+source_modules = ["core", "accounts", "workspaces", "audit", "ai_core", "assistant", "memory", "knowledge", "tasks", "approvals", "tools", "agents", "skills", "integrations", "harness", "connectors", "deploys", "ops", "voice", "hud", "nodes", "proactive", "flows", "channels", "sandbox", "intents", "journey", "media", "attachments"]
 forbidden_modules = ["mcp_server"]
 
 # Phase 18 D1/D6 (ADR-022 decision 5): `intents` (standing intents) may
@@ -1086,7 +1090,7 @@ ignore_imports = [
 [[tool.importlinter.contracts]]
 name = "only assistant, journey, ops and tools.purge may import intents (Phase 18 D1)"
 type = "forbidden"
-source_modules = ["core", "accounts", "workspaces", "audit", "ai_core", "memory", "knowledge", "tasks", "approvals", "tools", "agents", "skills", "integrations", "harness", "connectors", "deploys", "voice", "hud", "nodes", "proactive", "flows", "channels", "sandbox", "mcp_server", "media"]
+source_modules = ["core", "accounts", "workspaces", "audit", "ai_core", "memory", "knowledge", "tasks", "approvals", "tools", "agents", "skills", "integrations", "harness", "connectors", "deploys", "voice", "hud", "nodes", "proactive", "flows", "channels", "sandbox", "mcp_server", "media", "attachments"]
 forbidden_modules = ["intents"]
 # Direct imports only: `assistant` (an allowed importer) is itself imported
 # by other apps' tests and by `channels`/`voice`, which reach `intents` only
@@ -1121,7 +1125,7 @@ ignore_imports = [
 [[tool.importlinter.contracts]]
 name = "only ops may import journey (Phase 18 D1)"
 type = "forbidden"
-source_modules = ["core", "accounts", "workspaces", "audit", "ai_core", "assistant", "memory", "knowledge", "tasks", "approvals", "tools", "agents", "skills", "integrations", "harness", "connectors", "deploys", "voice", "hud", "nodes", "proactive", "flows", "channels", "sandbox", "mcp_server", "intents", "media"]
+source_modules = ["core", "accounts", "workspaces", "audit", "ai_core", "assistant", "memory", "knowledge", "tasks", "approvals", "tools", "agents", "skills", "integrations", "harness", "connectors", "deploys", "voice", "hud", "nodes", "proactive", "flows", "channels", "sandbox", "mcp_server", "intents", "media", "attachments"]
 forbidden_modules = ["journey"]
 
 # Phase 19 D1/D7 (ADR-023 decision 7): `media` (generated images and the
@@ -1134,7 +1138,7 @@ forbidden_modules = ["journey"]
 name = "media may import only core, workspaces, audit, ai_core, tools.registry (Phase 19 D1)"
 type = "forbidden"
 source_modules = ["media"]
-forbidden_modules = ["config", "assistant", "memory", "knowledge", "tasks", "approvals", "agents", "skills", "integrations", "harness", "connectors", "deploys", "ops", "voice", "hud", "nodes", "proactive", "flows", "channels", "sandbox", "mcp_server", "intents", "journey", "mcp", "tools.admin", "tools.apps", "tools.coding_sessions", "tools.export", "tools.home_ports", "tools.memory_graph", "tools.models", "tools.node_action_ports", "tools.node_action_reads", "tools.node_actions", "tools.node_reads", "tools.owner_reads", "tools.purge", "tools.tasks", "tools.transcript_ingest", "tools.transcript_node_port", "tools.vault_entities", "tools.vault_frontmatter", "tools.vault_inbox", "tools.vault_paths", "tools.work_log", "tools.management"]
+forbidden_modules = ["config", "assistant", "memory", "knowledge", "tasks", "approvals", "agents", "skills", "integrations", "harness", "connectors", "deploys", "ops", "voice", "hud", "nodes", "proactive", "flows", "channels", "sandbox", "mcp_server", "intents", "journey", "attachments", "mcp", "tools.admin", "tools.apps", "tools.coding_sessions", "tools.export", "tools.home_ports", "tools.memory_graph", "tools.models", "tools.node_action_ports", "tools.node_action_reads", "tools.node_actions", "tools.node_reads", "tools.owner_reads", "tools.purge", "tools.tasks", "tools.transcript_ingest", "tools.transcript_node_port", "tools.vault_entities", "tools.vault_frontmatter", "tools.vault_inbox", "tools.vault_paths", "tools.work_log", "tools.management"]
 ignore_imports = [
     "media.tests.** -> approvals.**",
     "media.tests.** -> tools.**",
@@ -1149,11 +1153,44 @@ ignore_imports = [
 [[tool.importlinter.contracts]]
 name = "only tools.purge and ops may import media (Phase 19 D1)"
 type = "forbidden"
-source_modules = ["core", "accounts", "workspaces", "audit", "ai_core", "assistant", "memory", "knowledge", "tasks", "approvals", "tools", "agents", "skills", "integrations", "harness", "connectors", "deploys", "voice", "hud", "nodes", "proactive", "flows", "channels", "sandbox", "mcp_server", "intents", "journey"]
+source_modules = ["core", "accounts", "workspaces", "audit", "ai_core", "assistant", "memory", "knowledge", "tasks", "approvals", "tools", "agents", "skills", "integrations", "harness", "connectors", "deploys", "voice", "hud", "nodes", "proactive", "flows", "channels", "sandbox", "mcp_server", "intents", "journey", "attachments"]
 forbidden_modules = ["media"]
 # Direct imports only: `tools` (whose `purge` module is the allowed edge) is
 # itself imported by most apps.
 allow_indirect_imports = true
 ignore_imports = [
     "tools.purge -> media.services",
+]
+
+# Phase 22 D1 (ADR-028 decision 1): `attachments` (files attached to a chat:
+# storage, cleaning, trash, retention) may import core, workspaces, accounts,
+# audit, ai_core (the stdlib picture checks and the selection probe) and
+# knowledge (the "save to knowledge" click) only. It knows nothing about
+# conversations: `assistant` owns the link to a message. Its tests drive the
+# gated purge end to end.
+[[tool.importlinter.contracts]]
+name = "attachments may import only core, workspaces, accounts, audit, ai_core, knowledge (Phase 22 D1)"
+type = "forbidden"
+source_modules = ["attachments"]
+forbidden_modules = ["config", "assistant", "memory", "tasks", "approvals", "tools", "agents", "skills", "integrations", "harness", "connectors", "deploys", "ops", "voice", "hud", "nodes", "proactive", "flows", "channels", "sandbox", "mcp_server", "intents", "journey", "media", "mcp"]
+# Direct imports only: `knowledge` (allowed) itself imports `memory`.
+allow_indirect_imports = true
+ignore_imports = [
+    "attachments.tests.** -> approvals.**",
+    "attachments.tests.** -> tools.**",
+]
+
+# ...and only `assistant` (the chat turn), `tools.purge` (the `purge_trash`
+# `attachment_ids` key) and `ops` (the preflight rows) import it; the
+# composition root `config` routes it.
+[[tool.importlinter.contracts]]
+name = "only assistant, tools.purge and ops may import attachments (Phase 22 D1)"
+type = "forbidden"
+source_modules = ["core", "accounts", "workspaces", "audit", "ai_core", "memory", "knowledge", "tasks", "approvals", "tools", "agents", "skills", "integrations", "harness", "connectors", "deploys", "voice", "hud", "nodes", "proactive", "flows", "channels", "sandbox", "mcp_server", "intents", "journey", "media"]
+forbidden_modules = ["attachments"]
+# Direct imports only: `tools` (whose `purge` module is the allowed edge) is
+# itself imported by most apps.
+allow_indirect_imports = true
+ignore_imports = [
+    "tools.purge -> attachments.services",
 ]

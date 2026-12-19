@@ -118,6 +118,17 @@ _BEAT_SCHEDULE = {
         "task": "media.tasks.retention",
         "schedule": crontab(minute=35, hour=4),
     },
+    # Phase 22 D2 (ADR-028): attachments no message used, and used ones past
+    # their retention, move to the trash; trashed ones past
+    # TRASH_RETENTION_DAYS are deleted. No model call.
+    "attachment-expiry": {
+        "task": "attachments.tasks.expire_attachments",
+        "schedule": 60 * 60.0,
+    },
+    "trash-retention-purge-attachments": {
+        "task": "attachments.tasks.purge_expired_trashed_attachments",
+        "schedule": 24 * 60 * 60.0,
+    },
     "connector-pin-check": {
         "task": "connectors.tasks.check_connector_pins",
         "schedule": 15 * 60.0,

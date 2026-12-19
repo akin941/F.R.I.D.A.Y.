@@ -295,3 +295,44 @@ def test_the_edit_path_check_refuses_encoded_and_host_paths(monkeypatch, path):
         base._vision_bounds()
     monkeypatch.setattr(base, "IMAGE_EDIT_ENDPOINT_PATHS", {"image-local": "/images/edit-v2/"})
     base._vision_bounds()
+
+
+# --- Phase 22 (ADR-028) ---
+
+
+def test_error_reports_carry_no_local_variables():
+    """Decision 9, install-wide: what the real `sentry_sdk.init` was given."""
+    code = (
+        "import django; django.setup(); import sentry_sdk; "
+        "o = sentry_sdk.get_client().options; "
+        "print(o['include_local_variables'], o['send_default_pii'])"
+    )
+    result = _run(code, **PROD_ENV, SENTRY_DSN="https://key@sentry.invalid/1")
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.strip().splitlines()[-1] == "False False"
+
+
+_ATTACHMENT_RANGES = {
+    "ATTACHMENT_TEXT_MAX_BYTES": (1_000, 5_000_000),
+    "ATTACHMENT_TEXT_MAX_CHARS": (10_000, 250_000),
+    "ATTACHMENTS_PER_DAY": (1, 500),
+    "ATTACHMENT_STORAGE_MAX_MB": (16, 4_096),
+    "ATTACHMENT_UNATTACHED_HOURS": (1, 168),
+    "ATTACHMENT_RETENTION_DAYS": (1, 3_650),
+}
+
+
+@pytest.mark.parametrize("name", sorted(_ATTACHMENT_RANGES))
+def test_an_attachment_setting_out_of_range_refuses_to_boot(name):
+    low, high = _ATTACHMENT_RANGES[name]
+    for value in (low - 1, high + 1):
+        result = _run("import django; django.setup()", **PROD_ENV, **{name: str(value)})
+        assert result.returncode != 0
+        assert f"{name} must be between {low} and {high}." in result.stderr
+
+
+@pytest.mark.parametrize("bound", [0, 1], ids=["lowest", "highest"])
+def test_the_attachment_bounds_themselves_boot(bound):
+    values = {name: str(bounds[bound]) for name, bounds in _ATTACHMENT_RANGES.items()}
+    result = _run("import django; django.setup()", **PROD_ENV, **values)
+    assert result.returncode == 0, result.stderr

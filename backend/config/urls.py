@@ -70,6 +70,8 @@ urlpatterns = [
     path("api/v1/", include("journey.urls")),
     # Phase 19 D7 (ADR-023): generated images (owner, web).
     path("api/v1/", include("media.urls")),
+    # Phase 22 (ADR-028): chat attachments (owner, web).
+    path("api/v1/", include("attachments.urls")),
     # Phase 17 D9 (ADR-021 decision 10): Friday as an MCP server for a local
     # coding agent (`mcp` tokens only; off unless MCP_SERVER_ENABLED).
     path("api/v1/", include("mcp_server.urls")),

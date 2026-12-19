@@ -44,6 +44,7 @@ KERNEL = [
     "mcp_server",
     "intents",
     "media",
+    "attachments",
     "journey",
 ]
 BRANCH_1_CODES = {

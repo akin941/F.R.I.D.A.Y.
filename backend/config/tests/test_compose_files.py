@@ -277,3 +277,43 @@ def test_the_backend_env_passes_the_media_reference_retention():
     text = (DOCKER_DIR / "compose.yml").read_text()
     name = "IMAGE_REFERENCE_RETENTION_DAYS"
     assert f'{name}: "${{{name}:-30}}"' in text
+
+
+# Phase 22 (brief D13): settings the owner tunes in deploy/docker/.env. The
+# prefixes, not a list, so a new setting cannot be forgotten here.
+_FORWARDED_PREFIXES = ("ATTACHMENT_", "ATTACHMENTS_", "AI_VISION_", "AI_BUDGET_ATTACHMENTS_")
+
+
+def _forwarded_settings():
+    """Every env name with such a prefix that settings/base.py reads."""
+    source = (Path(__file__).resolve().parents[1] / "settings" / "base.py").read_text()
+    names = re.findall(r"""\benv(?:\.\w+)?\(\s*["']([A-Z0-9_]+)["']""", source)
+    return {name for name in names if name.startswith(_FORWARDED_PREFIXES)}
+
+
+def test_the_backend_env_forwards_every_attachment_and_vision_setting():
+    from django.conf import settings
+
+    names = _forwarded_settings()
+    assert {"ATTACHMENTS_ENABLED", "ATTACHMENT_RETENTION_DAYS", "AI_VISION_MAX_BYTES"} <= names
+    web = _yaml("compose.yml")["services"]["web"]["environment"]
+    for name in sorted(names):
+        match = re.fullmatch(rf"\$\{{{name}:-(.+)\}}", web.get(name, ""))
+        assert match, f"{name} is not forwarded with a default"
+        if name not in os.environ:
+            assert match.group(1) == str(getattr(settings, name)).lower(), name
+    # The merged Mac stack: web and worker inherit them, no layer sets one.
+    merged = merged_mac_server_stack()
+    for service in ("web", "worker"):
+        environment = merged[service]["environment"]
+        assert {name: environment.get(name) for name in names} == {n: web[n] for n in names}
+    for layer in MAC_SERVER_FILES[1:]:
+        for service, spec in (_yaml(layer).get("services") or {}).items():
+            assert not names & set(_env_dict((spec or {}).get("environment"))), (layer, service)
+
+
+@pytest.mark.parametrize("folder", [DOCKER_DIR, DOCKER_DIR.parents[1]], ids=["docker", "root"])
+def test_env_example_documents_every_attachment_and_vision_setting(folder):
+    text = (folder / ".env.example").read_text()
+    for name in sorted(_forwarded_settings()):
+        assert re.search(rf"^#? ?{name}=", text, re.MULTILINE), name
