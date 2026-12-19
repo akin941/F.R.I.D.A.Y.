@@ -1,4 +1,5 @@
-import { execSync } from "node:child_process";
+import { execFileSync, execSync } from "node:child_process";
+import path from "node:path";
 
 /**
  * How the e2e run reaches the backend's `manage.py` (Phase 4 branch 2): the
@@ -24,6 +25,23 @@ export function issuePairingCode(): string {
     );
   }
   return code;
+}
+
+/**
+ * Empty the backend's database and set it up again (`reset-backend.sh`), so
+ * a retry of a test that needs a pristine workspace can pass. Only where the
+ * environment says the database is disposable (CI); anywhere else the retry
+ * stops here at once instead of waiting out the test's whole timeout on the
+ * failed attempt's leftovers.
+ */
+export function resetDisposableBackend() {
+  if (process.env.E2E_DISPOSABLE_DATABASE !== "1") {
+    throw new Error(
+      "This test cannot be retried on the database its first attempt used. Set " +
+        "E2E_DISPOSABLE_DATABASE=1 only where that database may be ERASED (CI does).",
+    );
+  }
+  execFileSync("bash", [path.join(__dirname, "reset-backend.sh")], { stdio: "inherit" });
 }
 
 /**

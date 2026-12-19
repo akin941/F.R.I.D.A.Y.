@@ -1,6 +1,6 @@
 import { test, expect } from "@playwright/test";
 import type { Page } from "@playwright/test";
-import { issuePairingCode } from "./manage";
+import { issuePairingCode, resetDisposableBackend } from "./manage";
 
 // FakeAdapter's fixed reply (backend/ai_core/adapters/fake.py) — deterministic,
 // no network call, so this string is a safe, stable assertion target.
@@ -77,6 +77,15 @@ test("enroll, chat with the fake provider, curated memory, Today, logout, route 
   // message's persistence) -- bumped to 340s.
   test.setTimeout(340_000);
 
+  // This test asserts exact counts and strict single matches from an empty
+  // workspace on (one pending card, one "Fake extracted preference", an
+  // empty trash), so whatever a failed attempt left behind would fail the
+  // retry too: a retry starts from a fresh database instead.
+  if (testInfo.retry > 0) {
+    test.setTimeout(340_000 + 180_000);
+    resetDisposableBackend();
+  }
+
   // Device trust (Phase 4 branch 2): no signup -- this browser is enrolled
   // as a trusted device of the owner with a host-issued pairing PIN
   // (global-setup.ts). A retry needs a fresh one (codes are single-use).
@@ -116,7 +125,7 @@ test("enroll, chat with the fake provider, curated memory, Today, logout, route 
   // Curated memory happy path (MVP 2 §6): the extraction fixture above
   // seeded a pending suggestion — curate it, then confirm the next chat
   // turn's `memories_used` picks it up as context.
-  await page.getByRole("link", { name: "Hafıza" }).click();
+  await page.getByRole("link", { name: "Hafıza", exact: true }).click();
   await expect(page).toHaveURL(/\/memory$/);
 
   // CardTitle (frontend/src/components/ui/card.tsx) is a plain <div>, not a
@@ -135,7 +144,7 @@ test("enroll, chat with the fake provider, curated memory, Today, logout, route 
   await expect(page.getByText("İncelemeyi bekleyen bir şey yok.")).toBeVisible();
   await expect(memoryCard.getByText("Onaylandı", { exact: true })).toBeVisible();
 
-  await page.getByRole("link", { name: "Sohbet" }).click();
+  await page.getByRole("link", { name: "Sohbet", exact: true }).click();
   await expect(page).toHaveURL(/\/chat$/);
   await page.getByRole("button", { name: "Adsız sohbet" }).click();
   await expect(composer).toBeEnabled();
@@ -168,7 +177,7 @@ test("enroll, chat with the fake provider, curated memory, Today, logout, route 
   const KNOWLEDGE_QUERY_TEXT = "What lantern mode does Friday OS support when camping offline?";
   const KNOWLEDGE_DOC_TITLE = "Lantern mode notes";
 
-  await page.getByRole("link", { name: "Bilgi" }).click();
+  await page.getByRole("link", { name: "Bilgi", exact: true }).click();
   await expect(page).toHaveURL(/\/knowledge$/);
 
   await page.getByRole("button", { name: "Yeni belge" }).click();
@@ -195,7 +204,7 @@ test("enroll, chat with the fake provider, curated memory, Today, logout, route 
     });
   }).toPass({ timeout: 20_000 });
 
-  await page.getByRole("link", { name: "Sohbet" }).click();
+  await page.getByRole("link", { name: "Sohbet", exact: true }).click();
   await expect(page).toHaveURL(/\/chat$/);
   await page.getByRole("button", { name: "Adsız sohbet" }).click();
   await expect(composer).toBeEnabled();
@@ -252,7 +261,7 @@ test("enroll, chat with the fake provider, curated memory, Today, logout, route 
   });
 
   // Back to the same conversation for the remaining router intents.
-  await page.getByRole("link", { name: "Sohbet" }).click();
+  await page.getByRole("link", { name: "Sohbet", exact: true }).click();
   await expect(page).toHaveURL(/\/chat$/);
   await page.getByRole("button", { name: "Adsız sohbet" }).click();
 
@@ -344,7 +353,7 @@ test("enroll, chat with the fake provider, curated memory, Today, logout, route 
     return `${year}-${month}-${day}`;
   }
 
-  await page.getByRole("link", { name: "Görevler" }).click();
+  await page.getByRole("link", { name: "Görevler", exact: true }).click();
   await expect(page).toHaveURL(/\/tasks$/);
   // Codex finding: if the initial `GET /api/tasks` (issued on mount) is
   // still in flight when the create form is submitted, it can resolve
@@ -365,7 +374,7 @@ test("enroll, chat with the fake provider, curated memory, Today, logout, route 
   // a plain <div>, located by text, not an ARIA heading role.
   await expect(page.getByText(TASK_TITLE, { exact: true })).toBeVisible({ timeout: 10_000 });
 
-  await page.getByRole("link", { name: "Bugün" }).click();
+  await page.getByRole("link", { name: "Bugün", exact: true }).click();
   await expect(page).toHaveURL(/\/today$/);
   await expect(page.getByRole("heading", { name: "Bugün" })).toBeVisible();
 
@@ -374,12 +383,14 @@ test("enroll, chat with the fake provider, curated memory, Today, logout, route 
   const todayTaskCard = todayTaskTitle.locator("../..");
   await todayTaskCard.getByRole("button", { name: "Tamamla" }).click();
 
-  await expect(page.getByText("Bugün vadesi gelen bir şey yok. Keyfini çıkar.")).toBeVisible();
+  // This task is gone from the list, not "the list is empty": digest.e2e.ts
+  // runs first and leaves its own task due today.
+  await expect(todayTaskTitle).toHaveCount(0);
 
   // Trash (ADR-009, Phase 4 branch 5): deleting asks for confirmation
   // (naming the task and the retention window), moves the task to the
   // trash, and the trash restores it.
-  await page.getByRole("link", { name: "Görevler" }).click();
+  await page.getByRole("link", { name: "Görevler", exact: true }).click();
   await expect(page).toHaveURL(/\/tasks$/);
   const doneTaskCard = page.getByText(TASK_TITLE, { exact: true }).locator("../..");
   await doneTaskCard.getByRole("button", { name: "Sil" }).click();
@@ -388,7 +399,7 @@ test("enroll, chat with the fake provider, curated memory, Today, logout, route 
   await trashDialog.getByRole("button", { name: "Çöp kutusuna taşı" }).click();
   await expect(page.getByText(TASK_TITLE, { exact: true })).toHaveCount(0);
 
-  await page.getByRole("link", { name: "Çöp kutusu" }).click();
+  await page.getByRole("link", { name: "Çöp kutusu", exact: true }).click();
   await expect(page).toHaveURL(/\/trash$/);
   const trashedRow = page.locator("li", { hasText: TASK_TITLE });
   await expect(trashedRow).toBeVisible();
@@ -407,7 +418,7 @@ test("enroll, chat with the fake provider, curated memory, Today, logout, route 
   // the approve call resolves -- the reload-poll loop below is just the
   // same defensive convention the memory/knowledge sections above use for
   // anything backed by a Celery-dispatched job.
-  await page.getByRole("link", { name: "Hafıza" }).click();
+  await page.getByRole("link", { name: "Hafıza", exact: true }).click();
   await expect(page).toHaveURL(/\/memory$/);
   await page.getByRole("button", { name: "Obsidian vault'a aktar" }).click();
   await expect(
@@ -483,7 +494,7 @@ test("enroll, chat with the fake provider, curated memory, Today, logout, route 
   const AGENT_TASK_DRAFT_STEP = "Draft a follow-up task";
   const AGENT_TOOL_REQUEST_STEP = "Export the vault";
 
-  await page.getByRole("link", { name: "Ajanlar" }).click();
+  await page.getByRole("link", { name: "Ajanlar", exact: true }).click();
   await expect(page).toHaveURL(/\/agents$/);
 
   await page.getByRole("button", { name: "Yeni ajan" }).click();
@@ -540,7 +551,7 @@ test("enroll, chat with the fake provider, curated memory, Today, logout, route 
 
   // Approving resumes the engine (agents/signals.py), which runs the tool
   // step and, since it's the plan's last step, completes the whole agent.
-  await page.getByRole("link", { name: "Ajanlar" }).click();
+  await page.getByRole("link", { name: "Ajanlar", exact: true }).click();
   await expect(page).toHaveURL(/\/agents$/);
   await openAgentDetail(page, AGENT_GOAL);
   await expect(page.getByText("Tamamlandı", { exact: true })).toBeVisible({ timeout: 20_000 });
@@ -606,7 +617,7 @@ test("enroll, chat with the fake provider, curated memory, Today, logout, route 
   }, skillToolRequestId);
   expect(skillApproveStatus).toBe(200);
 
-  await page.getByRole("link", { name: "Ajanlar" }).click();
+  await page.getByRole("link", { name: "Ajanlar", exact: true }).click();
   await expect(page).toHaveURL(/\/agents$/);
   await openAgentDetail(page, SKILL_MATCHED_GOAL);
   await expect(page.getByText("Tamamlandı", { exact: true })).toBeVisible({ timeout: 20_000 });
@@ -868,7 +879,7 @@ test("enroll, chat with the fake provider, curated memory, Today, logout, route 
 
   // ...until it is forgotten: "Bu cihazı unut" revokes it for good, and the
   // next visit asks for a pairing code again.
-  await page.getByRole("link", { name: "Cihazlar" }).click();
+  await page.getByRole("link", { name: "Cihazlar", exact: true }).click();
   await page.getByRole("button", { name: "Bu cihazı unut" }).click();
   await page.getByRole("alertdialog").getByRole("button", { name: "Evet, unut" }).click();
   await expect(page).toHaveURL(/\/enroll$/);
