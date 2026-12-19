@@ -743,6 +743,9 @@ AI_PURPOSE_TIERS = {
     # Phase 7b D9 (ADR-027 decision 5): a new build from one attached
     # picture (a vision call: only `supports_vision` rows are selected).
     "workshop.build_from_image": "strong",
+    # Phase 22 D5 (ADR-028 decision 5): a chat turn with an attachment.
+    "chat.vision": "mid",
+    "chat.document": "mid",
 }
 # The brief's `UNTIERED_PURPOSES` (D11): purposes that deliberately have no
 # tier. Embeddings are pinned by their stored vector dimension (a tier swap
@@ -881,6 +884,11 @@ AI_BUDGET_INTENTS_MONTHLY_USD = env("AI_BUDGET_INTENTS_MONTHLY_USD", default="1"
 # so IMAGE_MAX_PER_DAY caps their count instead.
 AI_BUDGET_IMAGE_MONTHLY_USD = env("AI_BUDGET_IMAGE_MONTHLY_USD", default="3")
 AI_BUDGET_IMAGE_DAILY_USD = env("AI_BUDGET_IMAGE_DAILY_USD", default="0.5")
+# Phase 22 D5 (ADR-028 decision 5): the `attachments` cap over `chat.vision`
+# and `chat.document` (the `attachments` row, ai_core migration 0026;
+# seed_ai_defaults creates it too). An all-local call is never refused.
+AI_BUDGET_ATTACHMENTS_MONTHLY_USD = env("AI_BUDGET_ATTACHMENTS_MONTHLY_USD", default="10")
+AI_BUDGET_ATTACHMENTS_DAILY_USD = env("AI_BUDGET_ATTACHMENTS_DAILY_USD", default="2")
 
 # --- Generated images (Phase 19 D7, ADR-023; `media` app) ---
 # Output checks are stdlib only (`ai_core.images`): PNG/JPEG/WebP by
@@ -1003,6 +1011,13 @@ ATTACHMENTS_PER_DAY = env.int("ATTACHMENTS_PER_DAY", default=100)
 ATTACHMENT_STORAGE_MAX_MB = env.int("ATTACHMENT_STORAGE_MAX_MB", default=256)
 ATTACHMENT_UNATTACHED_HOURS = env.int("ATTACHMENT_UNATTACHED_HOURS", default=24)
 ATTACHMENT_RETENTION_DAYS = env.int("ATTACHMENT_RETENTION_DAYS", default=90)
+# One message (branch 2): how many attachments (pictures also within
+# AI_VISION_MAX_IMAGES), how many characters of its documents reach the model
+# together, and the read timeout in seconds of the model call (a local model
+# can take minutes over a picture; AI_TIMEOUT_READ still applies if longer).
+ATTACHMENT_MAX_PER_TURN = env.int("ATTACHMENT_MAX_PER_TURN", default=4)
+ATTACHMENT_TURN_MAX_CHARS = env.int("ATTACHMENT_TURN_MAX_CHARS", default=24_000)
+ATTACHMENT_VISION_TIMEOUT_READ = env.int("ATTACHMENT_VISION_TIMEOUT_READ", default=180)
 ATTACHMENT_PDF_ENABLED = env.bool("ATTACHMENT_PDF_ENABLED", default=True)
 ATTACHMENT_PDF_MAX_BYTES = env.int("ATTACHMENT_PDF_MAX_BYTES", default=10_485_760)
 ATTACHMENT_PDF_MAX_PAGES = env.int("ATTACHMENT_PDF_MAX_PAGES", default=100)
@@ -1018,6 +1033,9 @@ def _attachment_bounds():
         ("ATTACHMENT_STORAGE_MAX_MB", ATTACHMENT_STORAGE_MAX_MB, 16, 4_096),
         ("ATTACHMENT_UNATTACHED_HOURS", ATTACHMENT_UNATTACHED_HOURS, 1, 168),
         ("ATTACHMENT_RETENTION_DAYS", ATTACHMENT_RETENTION_DAYS, 1, 3_650),
+        ("ATTACHMENT_MAX_PER_TURN", ATTACHMENT_MAX_PER_TURN, 1, 8),
+        ("ATTACHMENT_TURN_MAX_CHARS", ATTACHMENT_TURN_MAX_CHARS, 2_000, 200_000),
+        ("ATTACHMENT_VISION_TIMEOUT_READ", ATTACHMENT_VISION_TIMEOUT_READ, 30, 600),
         ("ATTACHMENT_PDF_MAX_BYTES", ATTACHMENT_PDF_MAX_BYTES, 65_536, 20_971_520),
         ("ATTACHMENT_PDF_MAX_PAGES", ATTACHMENT_PDF_MAX_PAGES, 1, 300),
         ("ATTACHMENT_PDF_TIMEOUT_SECONDS", ATTACHMENT_PDF_TIMEOUT_SECONDS, 5, 30),

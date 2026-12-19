@@ -295,25 +295,39 @@ def test_status_shows_limits_storage_and_models(
 
     def models():
         body = client.get(url).data
-        return body["vision"]["local"], body["vision"]["cloud"], body["chat_local"]
+        vision = body["vision"]
+        return vision["local"], vision["cloud"], body["chat_local"], body["chat_cloud"]
 
     add(owner, workspace)
     body = client.get(url).data
     assert body["storage"] == {"used_bytes": len(clean_png()), "max_bytes": 256 * 1024 * 1024}
     assert (body["limits"]["per_day"], body["limits"]["today"]) == (100, 1)
+    assert (body["limits"]["per_message"], body["limits"]["images_per_message"]) == (4, 4)
     assert body["pdf_enabled"] is True
-    assert models() == (False, False, False)
-    _row("cloud-text", "cloud")
-    assert models() == (False, False, False)
-    _row("cloud-vision", "cloud", supports_vision=True, priority=90)
-    assert models() == (False, True, False)
+    assert models() == (False, False, False, False)
+    # The `attachments` budget skips a cloud row whose price is unknown.
+    unpriced = _row("cloud-unpriced", "cloud", supports_vision=True)
+    assert models() == (False, False, False, False)
+    unpriced.delete()
+    price = {"input_price_per_mtok": 1, "output_price_per_mtok": 1}
+    _row("cloud-text", "cloud", **price)
+    assert models() == (False, False, False, True)
+    _row("cloud-vision", "cloud", supports_vision=True, priority=90, **price)
+    assert models() == (False, True, False, True)
     local = _row("local-a", "local", supports_vision=True, priority=1)
     _row("local-b", "local", supports_vision=True, priority=2)
     # Local but not allowed for personal data; local rows never hide the cloud one.
-    assert models() == (False, True, False)
+    assert models() == (False, True, False, True)
     local.personal_data_allowed = True
     local.save()
-    assert models() == (True, True, True)
+    assert models() == (True, True, True, True)
+    # A conversation that is already personal: no cloud row is allowed there.
+    url += "&personal_data=true"
+    assert models() == (True, False, True, False)
+    # A purpose the owner keeps local has no cloud row to offer.
+    ModelProvider.objects.update(personal_data_allowed=True)
+    settings.AI_LOCAL_ONLY_PURPOSES = ["chat.vision"]
+    assert models() == (True, False, True, True)
     assert not ModelUsage.objects.exists()
 
 

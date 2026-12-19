@@ -309,6 +309,18 @@ def record_work_log(*, workspace, title, content, sensitivity=Memory.Sensitivity
     return memory
 
 
+def conversation_memory_counts(conversation):
+    """`(approved, pending)`: what `privatize_conversation_memories` would
+    archive and reject now (Phase 22 D6: the owner is told before it runs)."""
+    statuses = list(
+        Memory.objects.filter(source_conversation=conversation).values_list("status", flat=True)
+    )
+    return (
+        statuses.count(Memory.Status.APPROVED),
+        statuses.count(Memory.Status.PENDING_APPROVAL),
+    )
+
+
 @transaction.atomic
 def privatize_conversation_memories(*, conversation, actor):
     """Cascade half of marking a conversation private (Phase 1

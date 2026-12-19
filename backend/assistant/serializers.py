@@ -123,6 +123,12 @@ class MessageSerializer(serializers.ModelSerializer):
         return str(consumed) if consumed and obj.intent == "standing_intent" else None
 
 
+class AttachmentReferenceSerializer(serializers.Serializer):
+    # Not a UUIDField: a malformed id is the same 404 as an unknown one.
+    id = serializers.CharField(max_length=64)
+    cloud_allowed = serializers.BooleanField(required=False, default=False)
+
+
 class MessageCreateSerializer(serializers.Serializer):
     # DRF's default trim_whitespace=True would silently rewrite meaningful
     # leading/trailing whitespace (e.g. indented code); reject whitespace-only
@@ -145,6 +151,11 @@ class MessageCreateSerializer(serializers.Serializer):
     input_mode = serializers.ChoiceField(
         choices=Message.InputMode.choices, required=False, default=Message.InputMode.TEXT
     )
+
+    # Phase 22 D3: files of the attachment store sent with this message, and
+    # the owner's answer to the 409 `attachment_private_ack_required`.
+    attachments = AttachmentReferenceSerializer(many=True, required=False, default=list)
+    acknowledge_private = serializers.BooleanField(required=False, default=False)
 
     def validate_content(self, value):
         if not value.strip():

@@ -35,7 +35,8 @@ from django.db import models, transaction
 from django.db.models import Q, Sum
 from django.utils import timezone
 
-from ai_core import budgets, images, metering
+from ai_core import budgets, images, metering, routing
+from ai_core import vision as image_inputs
 from ai_core.gateway import InferenceGateway
 from ai_core.models import ModelProvider
 from attachments import pdf
@@ -57,6 +58,8 @@ SWEEP_BATCH = 1000
 # The purposes branch 2 calls with; here they are only probed (no call).
 PURPOSE_VISION = "chat.vision"
 PURPOSE_DOCUMENT = "chat.document"
+# ... and the parameters of both calls (D5), which the probes need too.
+TURN_PARAMS = {"max_tokens": 2048}
 
 # `attachment_invalid` reasons of a text file; a picture's are
 # `ai_core.images.REASONS`, a PDF's are in `attachments.pdf`.
@@ -252,43 +255,65 @@ def uploads_today(workspace, now=None):
     return Attachment.all_objects.filter(workspace=workspace, created_at__gte=start).count()
 
 
-def model_availability():
-    """`{"vision": {"local", "cloud"}, "chat_local"}`: is there a row that
-    could answer about a picture without consent, with consent only, and
-    about a document without consent? Selection only: no model call."""
+def model_availability(*, personal_data=False):
+    """`{"vision": {"local", "cloud"}, "chat_local", "chat_cloud"}`: is there
+    a row that could answer about a picture (`vision`) or a document (`chat`)
+    without the owner's consent, and one outside this machine that consent
+    would open? In a conversation that is already personal (`personal_data`)
+    consent opens only cloud rows allowed for personal data. Selection only:
+    no model call."""
     gateway = InferenceGateway()
-    budgeted = bool(budgets.budgets_for(PURPOSE_VISION))
 
-    def not_cloud(row):
-        if metering.locality_of(row) != "cloud":
-            return "local"
-        if budgeted:
-            return metering.unbudgetable_reason(row, capability=ModelProvider.Capability.CHAT)
-        return None
+    def local(purpose, vision):
+        return gateway.has_eligible_provider(
+            purpose=purpose,
+            vision=vision,
+            local_only=True,
+            personal_data=True,
+            params=TURN_PARAMS,
+        )
 
-    cloud = gateway._select_providers(
-        purpose=PURPOSE_VISION, vision=True, skip_reason=not_cloud, apply_cooldown=False
-    )
+    def cloud(purpose, vision):
+        budgeted = bool(budgets.budgets_for(purpose))
+
+        def not_cloud(row):
+            if metering.locality_of(row) != "cloud":
+                return "local"
+            if budgeted:
+                return metering.unbudgetable_reason(
+                    row, capability=ModelProvider.Capability.CHAT, params=TURN_PARAMS
+                )
+            return None
+
+        return bool(
+            gateway._select_providers(
+                purpose=purpose,
+                vision=vision,
+                personal_data=personal_data,
+                local_only=routing.local_only_purpose(purpose),
+                skip_reason=not_cloud,
+                apply_cooldown=False,
+            )
+        )
+
     return {
-        "vision": {
-            "local": gateway.has_eligible_provider(
-                purpose=PURPOSE_VISION, vision=True, local_only=True, personal_data=True
-            ),
-            "cloud": bool(cloud),
-        },
-        "chat_local": gateway.has_eligible_provider(
-            purpose=PURPOSE_DOCUMENT, local_only=True, personal_data=True
-        ),
+        "vision": {"local": local(PURPOSE_VISION, True), "cloud": cloud(PURPOSE_VISION, True)},
+        "chat_local": local(PURPOSE_DOCUMENT, False),
+        "chat_cloud": cloud(PURPOSE_DOCUMENT, False),
     }
 
 
-def status_summary(workspace):
+def status_summary(workspace, *, personal_data=False):
     """The `GET status` body."""
     return {
         "limits": {
             "image_max_bytes": images.vision_max_bytes(),
             "text_max_bytes": int(settings.ATTACHMENT_TEXT_MAX_BYTES),
             "text_max_chars": int(settings.ATTACHMENT_TEXT_MAX_CHARS),
+            "per_message": int(settings.ATTACHMENT_MAX_PER_TURN),
+            "images_per_message": min(
+                int(settings.ATTACHMENT_MAX_PER_TURN), image_inputs.max_images()
+            ),
             "pdf_max_bytes": int(settings.ATTACHMENT_PDF_MAX_BYTES),
             "pdf_max_pages": int(settings.ATTACHMENT_PDF_MAX_PAGES),
             "per_day": int(settings.ATTACHMENTS_PER_DAY),
@@ -299,7 +324,7 @@ def status_summary(workspace):
         },
         "storage": {"used_bytes": storage_used(workspace), "max_bytes": storage_max_bytes()},
         "pdf_enabled": bool(settings.ATTACHMENT_PDF_ENABLED),
-        **model_availability(),
+        **model_availability(personal_data=personal_data),
     }
 
 

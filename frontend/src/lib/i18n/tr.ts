@@ -452,6 +452,41 @@ export const ERROR_MESSAGES = {
     message: "Ekler için ayrılan alan dolu; çöp kutusundaki ekleri kalıcı olarak silerek yer aç.",
     specific: true,
   },
+  // ... in a message (branch 2)
+  attachment_not_supported_here: {
+    message: "Ekler yalnızca web sohbetinde yazılan bir mesajla gönderilebilir.",
+    specific: true,
+  },
+  attachment_too_many: {
+    message: "Bu mesajda çok fazla ek var; birkaçını kaldır.",
+    specific: true,
+  },
+  attachment_private_ack_required: {
+    message: "Bu ek sohbeti kalıcı olarak özel yapar; göndermeden önce onayla.",
+    specific: true,
+  },
+  attachment_vision_required: {
+    message: "Bu görsele bakabilecek bir model yok.",
+    specific: true,
+  },
+  attachment_local_model_required: {
+    message: "Bu belgeyi okuyabilecek yerel bir model yok.",
+    specific: true,
+  },
+  attachment_personal_model_required: {
+    message: "Bu sohbet kişisel; kişisel veriye izinli uygun bir model yok.",
+    specific: true,
+  },
+  attachment_model_cooling: {
+    message: "Model art arda hata verdi; bir dakika sonra tekrar dene.",
+    specific: true,
+  },
+  no_provider: {
+    message:
+      "Şu anda yapılandırılmış bir yapay zeka sağlayıcısı yok. Lütfen daha sonra tekrar deneyin.",
+    specific: true,
+  },
+  // Branch 4a: one PDF is read at a time.
   attachment_busy: {
     message: "Şu anda başka bir PDF okunuyor; birazdan tekrar dene.",
     specific: true,

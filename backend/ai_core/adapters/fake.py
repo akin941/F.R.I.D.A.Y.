@@ -18,6 +18,9 @@ from ai_core.audio import silent_wav, wav_seconds_or_zero
 from ai_core.images import make_png
 
 FAKE_RESPONSE = "Merhaba, ben Friday. MVP 1 gateway üzerinden çalışıyorum."
+# Phase 22 D5: a turn with a chat attachment; fixed, so never its content.
+FAKE_VISION_RESPONSE = "Bu, sahte adaptörün bir görsel hakkındaki örnek yanıtıdır."
+FAKE_DOCUMENT_RESPONSE = "Bu, sahte adaptörün bir belge hakkındaki örnek yanıtıdır."
 
 # Deterministic STT/TTS fixtures (MVP 12). No audio decoding/encoding —
 # `transcribe` returns a fixed transcript regardless of the input bytes, and
@@ -429,6 +432,10 @@ class FakeAdapter(BaseAdapter):
         return int(getattr(self.provider, "max_output_tokens", None) or FAKE_DEFAULT_MAX_TOKENS)
 
     def _text_for(self, purpose, messages=None):
+        if purpose == "chat.vision":
+            return FAKE_VISION_RESPONSE
+        if purpose == "chat.document":
+            return FAKE_DOCUMENT_RESPONSE
         if purpose == "memory.extraction":
             return fake_memory_extraction_response(messages)
         if purpose == "memory.episode_extraction":

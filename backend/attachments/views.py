@@ -2,6 +2,7 @@
 `/api/v1/attachments`. Every route needs `?workspace=<id>`:
 
 - `GET  /status`            limits, storage used, which models could answer
+                            (`&personal_data=true`: in a personal conversation)
 - `GET  ` / `GET /trash`    metadata, 50 a page (`?page=n`); no bytes, no text
 - `POST `                   `multipart/form-data`, one `file` -> 201 metadata
 - `GET  /<id>/image`        a picture's bytes (the trash list shows them too)
@@ -143,7 +144,8 @@ class _AttachmentView(APIView):
 
 class AttachmentStatusView(_AttachmentView):
     def get(self, request):
-        return Response(services.status_summary(self.workspace))
+        personal = request.query_params.get("personal_data") == "true"
+        return Response(services.status_summary(self.workspace, personal_data=personal))
 
 
 class AttachmentListView(_AttachmentView):
@@ -192,6 +194,7 @@ class AttachmentListView(_AttachmentView):
             if upload is None or len(parts) != 1:
                 raise ValidationError({"file": ["Send exactly one `file` part."]})
             # Before the content is read: a refused type costs nothing more.
+            # Access was checked before this, in `initial()`.
             services.require_type(upload.name, upload.content_type)
             return upload.read(limit + 1), upload.name, upload.content_type
         finally:

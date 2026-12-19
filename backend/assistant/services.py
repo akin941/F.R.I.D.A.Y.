@@ -24,6 +24,10 @@ from core.context import request_id_var
 from memory.jobs import create_extraction_job
 from memory.services import privatize_conversation_memories
 
+# Phase 22 D5: what a reply stream yields while its model is still silent. The
+# event layer turns it into a `status` event; it is never text.
+MODEL_WAITING = object()
+
 _ROUTER_INTENT_PROMPT_NAME = "friday_router_intent"
 _TASK_DRAFT_PROMPT_NAME = "friday_router_task_draft"
 _CONNECTOR_ARGS_PROMPT_NAME = "friday_router_connector_args"
@@ -1361,7 +1365,9 @@ def fork_conversation(*, source, actor, cut_before_id=None, channel=""):
     chunk ids and plain intents; they keep the source's timestamps, so the
     order is unchanged. No ModelUsage link (the usage belongs to the
     original reply), no overlay provenance (owner-only, web-only), no
-    task-draft/tool-request payloads. The extraction cursor is placed on the
+    task-draft/tool-request payloads, no attachment links (Phase 22: the files
+    stay with the original message; the copy keeps `attachment_counts`, so the
+    model still learns that they existed). The extraction cursor is placed on the
     last copy: the source already had its chance to extract them.
 
     Returns `(conversation, {source_message_id: copy_id})`.
@@ -1394,6 +1400,7 @@ def fork_conversation(*, source, actor, cut_before_id=None, channel=""):
             memories_used=original.memories_used,
             chunks_used=original.chunks_used,
             intent=original.intent if original.intent in _FORK_KEPT_INTENTS else "",
+            attachment_counts=original.attachment_counts,
         )
         for original in originals
     ]
@@ -1727,6 +1734,8 @@ def iter_assistant_reply_events(
     channel=Message.Channel.WEB,
     connector_reads=None,
     route=None,
+    done_extra=None,
+    extract_memory=True,
 ):
     """The assistant reply as structured events (Phase 4 branch 6): zero or
     more `{"type": "chunk", "text"}`, then -- only on success -- the
@@ -1773,6 +1782,12 @@ def iter_assistant_reply_events(
     `route` (Phase 12 D8) is the wake route that answered this voice turn
     (`Message.route`), or None. A routed reply that made no model call is
     Friday's own stored text, so it allocates no memory extraction job.
+
+    `done_extra` (Phase 22 D4/D5) is merged into the `done` event of an
+    attachment turn; only such a turn's stream yields `MODEL_WAITING`, sent
+    as `{"type": "status", "state": "waiting_model"}` before and between its
+    chunks. It also passes `extract_memory=False`: its answer is derived from
+    a file, so memory extraction never reads it.
     """
     token = request_id_var.set(request_id)
     try:
@@ -1788,6 +1803,8 @@ def iter_assistant_reply_events(
             channel,
             connector_reads or [],
             route,
+            done_extra,
+            extract_memory,
         )
     finally:
         request_id_var.reset(token)
@@ -1825,6 +1842,8 @@ def _assistant_reply_events(
     channel=Message.Channel.WEB,
     connector_reads=(),
     route=None,
+    done_extra=None,
+    extract_memory=True,
 ):
     accumulated = []
     status = Message.Status.FAILED  # defined even if no branch below runs
@@ -1832,6 +1851,9 @@ def _assistant_reply_events(
 
     try:
         for chunk in gateway_stream:
+            if chunk is MODEL_WAITING:
+                yield {"type": "status", "state": "waiting_model"}
+                continue
             accumulated.append(chunk)
             yield {"type": "chunk", "text": chunk}
     except GatewayError as exc:
@@ -1856,6 +1878,7 @@ def _assistant_reply_events(
             "chunks_used": chunk_ids,
             "overlay_source_workspaces": overlay_source_workspaces,
             "connector_reads": list(connector_reads),
+            **(done_extra or {}),
         }
     finally:
         # Single Message write — id is fixed up front, and (per review) the
@@ -1873,6 +1896,7 @@ def _assistant_reply_events(
             channel=channel,
             connector_reads=list(connector_reads),
             route=route,
+            extract_memory=extract_memory,
         )
 
     if draft_event is not None and terminal_event["type"] == "done":
@@ -1894,6 +1918,7 @@ def _persist_assistant_message(
     channel=Message.Channel.WEB,
     connector_reads=None,
     route=None,
+    extract_memory=True,
 ):
     """The single write site for the assistant `Message` row.
 
@@ -1909,6 +1934,11 @@ def _persist_assistant_message(
     at all, allocation-time enforcement point (a) of the private-flag gate
     — points (b)/(c) in memory/tasks.py and memory/jobs.py cover the
     already-allocated-job and finalization-time races this one can't.
+
+    `extract_memory=False` (an attachment turn, ADR-028 decision 4), whatever
+    the status: no job, and the cursor moves past this message, because the
+    next turn's range would otherwise include it. Anything before it that no
+    job covered yet (a turn whose reply failed) is skipped with it.
     """
     locked_conversation = Conversation.objects.select_for_update().get(pk=conversation.pk)
     message = Message.objects.create(
@@ -1926,6 +1956,10 @@ def _persist_assistant_message(
         connector_reads=connector_reads or [],
         route=route,
     )
+    if not extract_memory:
+        locked_conversation.last_extracted_message = message
+        locked_conversation.save(update_fields=["last_extracted_message"])
+        return message
     # A routed reply with no model call (Phase 12 D8) is Friday's stored
     # text: nothing to distill, and the route stays free of model calls.
     routed_without_model = route is not None and usage is None

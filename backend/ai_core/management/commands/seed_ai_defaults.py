@@ -1765,6 +1765,17 @@ class Command(BaseCommand):
         )
         self._log("image budget", created)
 
+        # Phase 22 D5: the chat attachments cap (also migration 0026).
+        _, created = AIBudget.objects.get_or_create(
+            name="attachments",
+            defaults={
+                "purposes": ["chat.vision", "chat.document"],
+                "monthly_limit_usd": _usd_or_none(settings.AI_BUDGET_ATTACHMENTS_MONTHLY_USD),
+                "daily_limit_usd": _usd_or_none(settings.AI_BUDGET_ATTACHMENTS_DAILY_USD),
+            },
+        )
+        self._log("attachments budget", created)
+
     def _seed_extra_voices(self):
         """Phase 19 D8 (ADR-023): one TTS row per `VOICE_TTS_EXTRA_VOICES`
         entry (`<lang>:<model id>`), because speaches picks the voice by

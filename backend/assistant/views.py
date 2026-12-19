@@ -14,7 +14,7 @@ from accounts.authentication import (
     NodeVoiceTokenAuthentication,
     PersonalAccessTokenAuthentication,
 )
-from assistant import intent_draft
+from assistant import attachment_turns, intent_draft
 from assistant.extensions import registered_handoff_ok
 from assistant.followups import create_followup
 from assistant.learn import LEARN_ROUTE, run_learn_turn, split_learn_prefix
@@ -45,7 +45,9 @@ from assistant.services import (
     strip_provenance,
 )
 from assistant.wake_routes import HOME_ROUTE_NAME, route_voice_turn, static_reply_stream
+from attachments.services import AttachmentServiceError
 from core import probes
+from core.api_errors import service_error_response
 from core.channels import (
     CHANNEL_NODE_VOICE,
     CHANNEL_WEB,
@@ -53,6 +55,7 @@ from core.channels import (
     request_channel,
     scoped_for_actor,
 )
+from core.owner_web import OwnerWebRequired
 from core.throttling import ScopedRateThrottle
 from core.tracing import request_trace_id, trace_report
 from intents import services as intent_services
@@ -279,7 +282,20 @@ class ConversationMessageListView(APIView):
                 for chunk_id in message["chunks_used"]
                 if chunk_id in chunk_documents
             }
-        if is_low_trust(request) or request.user.id != conversation.workspace.owner_id:
+        owner_reads = (
+            not is_low_trust(request) and request.user.id == conversation.workspace.owner_id
+        )
+        # Phase 22 D3: the owner's files (with their names) -- for the owner.
+        attachments = (
+            attachment_turns.message_attachments(
+                messages, actor=request.user, workspace=conversation.workspace
+            )
+            if owner_reads
+            else {}
+        )
+        for row, message in zip(messages, data, strict=True):
+            message["attachments"] = attachments.get(row.pk, [])
+        if not owner_reads:
             # overlay_source_workspaces (p1-personal-overlay) only ever
             # makes sense for the workspace OWNER: the overlay itself only
             # ever fires for actor == workspace.owner, so this field is
@@ -347,6 +363,17 @@ class ConversationMessageListView(APIView):
         turn_report = trace_report(request_trace_id(request))
         if input_mode == Message.InputMode.VOICE:
             turn_report["input_mode"] = input_mode
+
+        # Phase 22 D4: a message with attachments only reads and answers; none
+        # of the steps below run for it.
+        if serializer.validated_data["attachments"]:
+            return self._attachment_turn(
+                request,
+                conversation,
+                body=serializer.validated_data,
+                channel=channel,
+                report_extra=turn_report or None,
+            )
 
         # Phase 18 D4: `/öğren <url>` -- read the owner-typed pages and start
         # a learn job. No router call and no chat completion: the reply is a
@@ -694,6 +721,45 @@ class ConversationMessageListView(APIView):
                 channel=channel,
                 connector_reads=connector_turn.reads if connector_turn else None,
                 route=route_name,
+            ),
+            content_type="text/event-stream",
+        )
+        response["Cache-Control"] = "no-cache"
+        response["X-Accel-Buffering"] = "no"
+        return response
+
+    @staticmethod
+    def _attachment_turn(request, conversation, *, body, channel, report_extra):
+        """Phase 22 D3-D6: a refusal is a JSON error and stores nothing."""
+        try:
+            turn = attachment_turns.start_turn(
+                conversation,
+                actor=request.user,
+                channel=channel,
+                input_mode=body["input_mode"],
+                content=body["content"],
+                references=body["attachments"],
+                acknowledge_private=body["acknowledge_private"],
+                report_extra=report_extra,
+            )
+        except AttachmentServiceError as exc:
+            response = service_error_response(exc, exc.status)
+            response.data.update(getattr(exc, "extra", {}))
+            return response
+        except OwnerWebRequired as exc:
+            return service_error_response(exc, status.HTTP_403_FORBIDDEN)
+        response = StreamingHttpResponse(
+            stream_assistant_reply(
+                conversation,
+                turn.gateway_stream,
+                turn.usage_holder,
+                request_id=request.request_id,
+                memory_ids=turn.memory_ids,
+                chunk_ids=turn.chunk_ids,
+                overlay_source_workspaces=turn.overlay_source_workspaces,
+                channel=channel,
+                done_extra={"attachments_truncated": turn.truncated},
+                extract_memory=False,
             ),
             content_type="text/event-stream",
         )
