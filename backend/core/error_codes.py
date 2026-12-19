@@ -187,6 +187,9 @@ DOMAIN_ERROR_CODES = frozenset(
         "no_provider",
         # Branch 4a: one PDF is read at a time.
         "attachment_busy",
+        # Branch 5 (D9): a document's text into the knowledge base.
+        "attachment_not_a_document",
+        "attachment_cloud_confirm_required",
     }
 )
 

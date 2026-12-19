@@ -6,6 +6,7 @@ from attachments.views import (
     AttachmentListView,
     AttachmentRestoreView,
     AttachmentStatusView,
+    AttachmentToKnowledgeView,
     AttachmentTrashListView,
 )
 
@@ -27,5 +28,10 @@ urlpatterns = [
         "attachments/<uuid:attachment_id>/restore",
         AttachmentRestoreView.as_view(),
         name="attachment-restore",
+    ),
+    path(
+        "attachments/<uuid:attachment_id>/to-knowledge",
+        AttachmentToKnowledgeView.as_view(),
+        name="attachment-to-knowledge",
     ),
 ]

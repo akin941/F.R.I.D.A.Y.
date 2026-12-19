@@ -8,6 +8,9 @@
 - `GET  /<id>/image`        a picture's bytes (the trash list shows them too)
 - `DELETE /<id>`            to the trash -> 204
 - `POST /<id>/restore`      back from the trash -> 200 metadata
+- `POST /<id>/to-knowledge` JSON `{title, sensitivity, confirm_cloud}`: a
+                            document's text into the knowledge base -> 201
+                            `{document_id}`
 
 The doors: the owner's trusted web session (a PAT, node or voice credential
 is refused by authentication, 401; an agent, a member or another user by the
@@ -29,9 +32,9 @@ import uuid
 
 from django.core.files.uploadhandler import MemoryFileUploadHandler, TemporaryFileUploadHandler
 from django.http import HttpResponse
-from rest_framework import status
+from rest_framework import serializers, status
 from rest_framework.exceptions import ValidationError
-from rest_framework.parsers import MultiPartParser
+from rest_framework.parsers import JSONParser, MultiPartParser
 from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
 from rest_framework.views import APIView
@@ -46,6 +49,8 @@ from core.owner_web import OwnerWebRequired
 from core.permissions import IsOwner, IsWebChannel
 from core.throttling import CreateScopedRateThrottle
 from core.uploads import MaxSizeUploadHandler
+from knowledge.models import KnowledgeDocument
+from knowledge.services import KnowledgePermissionDenied, KnowledgeServiceError
 from workspaces.models import Workspace
 
 PAGE_SIZE = 50
@@ -109,6 +114,11 @@ class _AttachmentView(APIView):
                 response.data["reason"] = exc.reason
         elif isinstance(exc, OwnerWebRequired):
             response = service_error_response(exc, status.HTTP_403_FORBIDDEN)
+        elif isinstance(exc, KnowledgeServiceError):
+            denied = isinstance(exc, KnowledgePermissionDenied)
+            response = service_error_response(
+                exc, status.HTTP_403_FORBIDDEN if denied else status.HTTP_400_BAD_REQUEST
+            )
         else:
             return super().handle_exception(exc)
         response.exception = True
@@ -226,6 +236,35 @@ class AttachmentRestoreView(_AttachmentView):
             channel=request_channel(request),
         )
         return Response(attachment_payload(row))
+
+
+class ToKnowledgeSerializer(serializers.Serializer):
+    # The owner's title: never filled in from the attachment's label.
+    title = serializers.CharField(max_length=255)
+    sensitivity = serializers.ChoiceField(
+        choices=KnowledgeDocument.Sensitivity.choices,
+        default=KnowledgeDocument.Sensitivity.PRIVATE,
+    )
+    confirm_cloud = serializers.BooleanField(default=False)
+
+
+class AttachmentToKnowledgeView(_AttachmentView):
+    parser_classes = [JSONParser]
+    # A document that is not private is embedded (cost-bearing).
+    throttle_classes = [CreateScopedRateThrottle]
+    throttle_scope = "cost"
+
+    def post(self, request, attachment_id):
+        row = self.row(attachment_id)
+        serializer = ToKnowledgeSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        document = services.save_to_knowledge(
+            attachment=row,
+            actor=request.user,
+            channel=request_channel(request),
+            **serializer.validated_data,
+        )
+        return Response({"document_id": str(document.pk)}, status=status.HTTP_201_CREATED)
 
 
 class AttachmentImageView(_AttachmentView):
