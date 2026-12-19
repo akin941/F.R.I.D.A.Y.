@@ -120,6 +120,8 @@ Five facts shape the decisions:
    alone would buffer a flood in the web process. The child hides
    `cryptography` from pypdf and stops at a declared encryption, so not even
    the empty password is tried.
+   With `ATTACHMENT_PDF_ENABLED=false` new PDF files are refused; a PDF stored
+   earlier is plain text by then and can still be sent with a message.
 
 8. **Knowledge by the owner's click.** An attachment's text becomes a
    knowledge document only through the existing knowledge service, private by

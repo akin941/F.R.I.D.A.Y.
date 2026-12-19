@@ -18,6 +18,7 @@ from attachments.models import Attachment
 from attachments.tests.conftest import (
     BASE,
     MARKER,
+    MATRIX,
     add,
     add_text,
     big_png,
@@ -130,6 +131,23 @@ def test_identical_uploads_are_two_rows(owner, workspace):
 def test_a_wrong_extension_or_type_is_415(owner, workspace, web_client, name, declared):
     response = upload(web_client(owner), workspace, clean_png(), name, declared)
     refused(response, 415, "attachment_unsupported_type")
+
+
+@pytest.mark.parametrize(("principal", "status"), [row for row in MATRIX if row[1] != 200])
+def test_access_is_refused_before_the_type_is_looked_at(workspace, principals, principal, status):
+    """A refused caller with a refused file learns about the access only."""
+    with mock.patch.object(services, "require_type", side_effect=AssertionError) as looked:
+        response = upload(principals(principal), workspace, b"x", "a.exe", "image/png")
+    assert response.status_code == status
+    assert not looked.called
+
+
+def test_the_stores_own_door_is_also_before_the_type(owner, workspace, firm, web_client, settings):
+    with mock.patch.object(services, "require_type", side_effect=AssertionError) as looked:
+        refused(upload(web_client(owner), firm, b"x", "a.exe"), 403, "attachment_personal_only")
+        settings.ATTACHMENTS_ENABLED = False
+        refused(upload(web_client(owner), workspace, b"x", "a.exe"), 404, "attachments_disabled")
+    assert not looked.called
 
 
 @pytest.mark.parametrize(

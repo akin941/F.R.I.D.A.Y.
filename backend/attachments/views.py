@@ -194,6 +194,7 @@ class AttachmentListView(_AttachmentView):
             if upload is None or len(parts) != 1:
                 raise ValidationError({"file": ["Send exactly one `file` part."]})
             # Before the content is read: a refused type costs nothing more.
+            # Access was checked before this, in `initial()`.
             services.require_type(upload.name, upload.content_type)
             return upload.read(limit + 1), upload.name, upload.content_type
         finally:
