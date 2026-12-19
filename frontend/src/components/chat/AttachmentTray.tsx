@@ -85,8 +85,7 @@ export function AttachmentTray({
 
   return (
     <div className="mx-auto w-full max-w-3xl" data-testid="attachment-tray">
-      {/* `aria-live` in words: an open dialog does not hide such a region. */}
-      <p className="sr-only" role="status" aria-live="polite" data-testid="attachment-live">
+      <p className="sr-only" role="status" data-testid="attachment-live">
         {live}
       </p>
       {problems.length > 0 ? (

@@ -1486,7 +1486,89 @@ describe("deleting a sent file", () => {
     expect(within(cards[0]!).getByRole("button", { name: copy.deleteFor("eski.png") })).toBeEnabled();
     await waitFor(() => expect(cards[1]).toHaveFocus());
     expect(live()).toHaveTextContent(copy.live.trashed("not.txt"));
-    expect(live()).toHaveAttribute("aria-live", "polite");
+    expect(live()).toHaveAttribute("role", "status");
+  });
+
+  it("announces only when the page is no longer hidden behind the dialog", async () => {
+    store();
+    await open();
+    const [button] = await screen.findAllByRole("button", { name: copy.deleteFor("not.txt") });
+    await userEvent.click(button!);
+    await findConfirmDialog();
+    expect(live().closest("[aria-hidden=true]")).not.toBeNull();
+    const hiddenWhenSet: boolean[] = [];
+    const observer = new MutationObserver(() =>
+      hiddenWhenSet.push(live().closest("[aria-hidden=true]") !== null),
+    );
+    observer.observe(live(), { childList: true, characterData: true, subtree: true });
+    await confirmInDialog(CONFIRM);
+    await waitFor(() => expect(live()).toHaveTextContent(copy.live.trashed("not.txt")));
+    await waitFor(() => expect(hiddenWhenSet.length).toBeGreaterThan(0));
+    expect(hiddenWhenSet).not.toContain(true);
+    observer.disconnect();
+  });
+
+  it("marks it in the other conversations already read, before they are read again", async () => {
+    const messages = { c1: twice(), c2: twice() };
+    const state = bff({
+      conversations: [conversation(), conversation({ id: "c2", title: "Sohbet iki" })],
+      messages,
+    });
+    const { client } = await open("Sohbet iki");
+    await screen.findAllByTestId("message-attachment");
+    const column = within(screen.getByTestId("conversation-column"));
+    await userEvent.click(column.getByRole("button", { name: "Sohbet bir" }));
+    const [button] = await screen.findAllByRole("button", { name: copy.deleteFor("not.txt") });
+    await userEvent.click(button!);
+    await confirmInDialog(CONFIRM);
+    await closed();
+    expect(state.deletes).toEqual([URL_NOTE]);
+    const other = ["w1", "conversations", "c2", "messages"];
+    const note = client.getQueryData<ApiMessage[]>(other)![0]!.attachments![1]!;
+    expect([note.id, note.available]).toEqual([NOTE.id, false]);
+    expect(client.getQueryState(other)!.isInvalidated).toBe(true);
+  });
+
+  it("leaves the banner of a dropped connection alone", async () => {
+    const messages = { c1: twice() };
+    bff({
+      messages,
+      send: () => new Response(frame({ type: "chunk", text: "Yarım" }), { status: 200 }),
+      remove: () => {
+        messages.c1 = twice({ available: false });
+        return new Response(null, { status: 204 });
+      },
+    });
+    await open();
+    await ask();
+    expect(await screen.findByText(tr.chat.disconnected)).toBeInTheDocument();
+    const [button] = screen.getAllByRole("button", { name: copy.deleteFor("not.txt") });
+    await userEvent.click(button!);
+    await confirmInDialog(CONFIRM);
+    await closed();
+    await waitFor(() => expect(screen.getAllByText(copy.openTrash)).toHaveLength(2));
+    expect(screen.getByText(tr.chat.disconnected)).toBeInTheDocument();
+  });
+
+  it("a message refused after the deletion does not bring the file back as ready", async () => {
+    let refuse!: (response: Response) => void;
+    bff({
+      messages: { c1: twice() },
+      send: () => new Promise<Response>((resolve) => (refuse = resolve)) as never,
+    });
+    await open();
+    const [again] = await screen.findAllByRole("button", { name: copy.againFor("not.txt") });
+    await userEvent.click(again!);
+    await ask();
+    const [button] = screen.getAllByRole("button", { name: copy.deleteFor("not.txt") });
+    await userEvent.click(button!);
+    await confirmInDialog(CONFIRM);
+    await closed();
+    expect(chips()).toHaveLength(0);
+    await act(async () => refuse(json({}, 429)));
+    await waitFor(() => expect(chips()).toHaveLength(1));
+    expect(chips()[0]).toHaveAttribute("data-state", "gone");
+    expect(sendButton()).toBeDisabled();
   });
 
   it("shows the trashed state even when the history cannot be read again", async () => {
@@ -1553,8 +1635,8 @@ describe("deleting a sent file", () => {
     await closed();
     await waitFor(() => expect(cards[2]).toHaveTextContent(shown));
     expect(cards[1]).toHaveTextContent(shown);
-    expect(live()).toHaveTextContent(copy.live.alreadyTrashed("not.txt"));
     await waitFor(() => expect(cards[2]).toHaveFocus());
+    expect(live()).toHaveTextContent(copy.live.alreadyTrashed("not.txt"));
   });
 
   it("the same file waiting in the composer is marked and blocks sending", async () => {
@@ -1572,7 +1654,7 @@ describe("deleting a sent file", () => {
     await confirmInDialog(CONFIRM);
     await closed();
     expect(chips().map((chip) => chip.getAttribute("data-state"))).toEqual(["gone", "ready"]);
-    expect(live()).toHaveTextContent(copy.live.trashedWaiting);
+    await waitFor(() => expect(live()).toHaveTextContent(copy.live.trashedWaiting));
     expect(sendButton()).toBeDisabled();
 
     await userEvent.click(screen.getByRole("button", { name: copy.remove("not.txt") }));

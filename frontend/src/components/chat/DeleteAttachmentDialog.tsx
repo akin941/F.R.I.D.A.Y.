@@ -28,20 +28,24 @@ export function DeleteAttachmentDialog({
   workspaceId,
   file,
   onTrashed,
+  onAnnounce,
   onClose,
   focusFallback,
 }: {
   workspaceId: string;
   file: DeletableAttachment;
-  /** `already`: the server had no live file with this id any more. */
-  onTrashed: (file: DeletableAttachment, already: boolean) => void;
+  onTrashed: (file: DeletableAttachment) => void;
+  /** After the dialog has closed: until then the page, live regions included,
+   *  may be hidden from a screen reader. `already`: the server had no live
+   *  file with this id any more. */
+  onAnnounce: (file: DeletableAttachment, already: boolean) => void;
   onClose: () => void;
   /** Takes focus when the file's card is no longer on the page. */
   focusFallback: () => void;
 }) {
   const retentionDays = useWorkspace().trashRetentionDays ?? TRASH_RETENTION_DAYS_DEFAULT;
   const card = useRef(file.opener.closest<HTMLElement>("li"));
-  const trashed = useRef(false);
+  const trashed = useRef<{ already: boolean } | null>(null);
 
   async function handleConfirm() {
     let already = false;
@@ -51,8 +55,8 @@ export function DeleteAttachmentDialog({
       if (!(err instanceof ApiError) || err.code !== "attachment_not_found") throw err;
       already = true;
     }
-    trashed.current = true;
-    onTrashed(file, already);
+    trashed.current = { already };
+    onTrashed(file);
   }
 
   return (
@@ -77,6 +81,7 @@ export function DeleteAttachmentDialog({
         const target = trashed.current ? card.current : file.opener;
         if (target?.isConnected) target.focus();
         else focusFallback();
+        if (trashed.current) onAnnounce(file, trashed.current.already);
       }}
     />
   );

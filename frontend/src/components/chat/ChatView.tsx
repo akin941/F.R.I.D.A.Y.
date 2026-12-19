@@ -571,19 +571,24 @@ function ChatWorkspace({
     if (id) setDeleting({ id, kind, name: label || tr.chat.attachments.unnamed, opener });
   }
 
-  /** In the trash: every message shown here and the composer say so at once. */
-  function handleAttachmentTrashed({ id, name }: DeletableAttachment, already: boolean) {
+  /** In the trash: every message of the workspace and the composer say so at once. */
+  function handleAttachmentTrashed({ id }: DeletableAttachment) {
     const mark = (files: ApiMessageAttachment[] | undefined) =>
       files?.map((file) => (file.id === id ? { ...file, available: false } : file));
-    if (selectedId) {
-      queryClient.setQueryData<ApiMessage[]>(queryKeys.messages(workspaceId, selectedId), (rows) =>
-        rows?.map((row) => ({ ...row, attachments: mark(row.attachments) })),
-      );
-    }
+    // The cached messages of every conversation, not the search results.
+    const histories = {
+      queryKey: queryKeys.conversations(workspaceId),
+      predicate: ({ queryKey }: { queryKey: readonly unknown[] }) =>
+        queryKey[2] !== "search" && queryKey[3] === "messages",
+    };
+    queryClient.setQueriesData<ApiMessage[]>(histories, (rows) =>
+      rows?.map((row) => ({ ...row, attachments: mark(row.attachments) })),
+    );
     setTurn((prev) => (prev ? { ...prev, attachments: mark(prev.attachments) } : prev));
-    attachments.trashed(id, name, already);
-    // Purged already? The history knows.
-    refreshHistory();
+    attachments.trashed(id);
+    // Purged already? The history knows. Not `refreshHistory()`: a dropped
+    // connection is still worth its banner.
+    void queryClient.invalidateQueries(histories);
   }
 
   const hasFiles = (event: React.DragEvent) => event.dataTransfer.types.includes("Files");
@@ -1008,6 +1013,7 @@ function ChatWorkspace({
           workspaceId={workspaceId}
           file={deleting}
           onTrashed={handleAttachmentTrashed}
+          onAnnounce={({ id, name }, already) => attachments.announceTrashed(id, name, already)}
           onClose={() => setDeleting(null)}
           focusFallback={() => composerRef.current?.focus()}
         />

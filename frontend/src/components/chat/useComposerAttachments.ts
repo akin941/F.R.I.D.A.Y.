@@ -92,6 +92,8 @@ export function useComposerAttachments(
   const itemsRef = useRef<ComposerAttachment[]>([]);
   const uploadsRef = useRef(new Map<string, AbortController>());
   const nextKeyRef = useRef(0);
+  // Deleted with "Sil": a refused message must not bring them back as ready.
+  const trashedIdsRef = useRef(new Set<string>());
   const mountedRef = useRef(true);
 
   useEffect(() => {
@@ -228,6 +230,7 @@ export function useComposerAttachments(
       : full(itemsRef.current, source.kind);
     setProblems(reason ? [reason] : []);
     if (reason) return;
+    trashedIdsRef.current.delete(source.id); // Live again: restored.
     const item: ComposerAttachment = {
       ...blank(source.kind, source.label || copy.unnamed),
       state: "ready",
@@ -273,6 +276,7 @@ export function useComposerAttachments(
       ...(stored === "no" ? sent : sent.map((item) => ({ ...item, unused: false }))),
       ...prev.filter((item) => !sent.some((row) => row.key === item.key)),
     ]);
+    setGone(trashedIdsRef.current);
   }
 
   /** The server missed a file of the message: mark the ones that are gone. */
@@ -308,8 +312,14 @@ export function useComposerAttachments(
   }
 
   /** "Sil" on a sent file: the same file waiting here cannot be sent any more. */
-  function trashed(id: string, name: string, already: boolean) {
-    const waiting = setGone(new Set([id])).length > 0;
+  function trashed(id: string) {
+    trashedIdsRef.current.add(id);
+    setGone(trashedIdsRef.current);
+  }
+
+  /** Says so, once the dialog that covered the page is closed. */
+  function announceTrashed(id: string, name: string, already: boolean) {
+    const waiting = itemsRef.current.some((item) => item.id === id);
     setLive(
       [
         already ? copy.live.alreadyTrashed(name) : copy.live.trashed(name),
@@ -338,6 +348,7 @@ export function useComposerAttachments(
     restore,
     markGone,
     trashed,
+    announceTrashed,
     resetConsent,
   };
 }
