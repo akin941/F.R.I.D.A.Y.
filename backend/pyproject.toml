@@ -115,6 +115,10 @@ testpaths = [
     "media",
     # Phase 18 D7.
     "journey",
+    # Phase 16 and Phase 6: were missing here, so a plain `pytest` (and CI)
+    # never ran them; config/tests/test_pytest_shards.py now guards the list.
+    "channels",
+    "hud",
     # Phase 7 (ADR-026): module packs (absent in the kernel-only CI job,
     # which removes backend/apps; a missing testpath is skipped).
     "apps",
