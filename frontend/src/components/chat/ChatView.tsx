@@ -36,7 +36,13 @@ import {
   useComposerAttachments,
   type ComposerAttachment,
 } from "@/components/chat/useComposerAttachments";
-import { isTurnSettled, mergeTurn, waitingNote, type LiveTurn } from "@/components/chat/reconcile";
+import {
+  isQuestionStored,
+  isTurnSettled,
+  mergeTurn,
+  waitingNote,
+  type LiveTurn,
+} from "@/components/chat/reconcile";
 import { TaskDraftCard } from "@/components/chat/TaskDraftCard";
 import { IntentDraftCard } from "@/components/chat/IntentDraftCard";
 import { HandoffCard, type Handoff, validHandoff } from "@/components/chat/HandoffCard";
@@ -74,8 +80,15 @@ import type {
  * the disconnect, which can lag the client's abort.
  */
 export const RECOVERY_DELAYS_MS = [0, 1000, 3000];
-/** An attachment turn notices it only at its next 15 s `waiting_model` event. */
-export const ATTACHMENT_RECOVERY_DELAYS_MS = [...RECOVERY_DELAYS_MS, 15_000];
+/**
+ * An attachment turn notices a broken stream only at its next 15 s
+ * `waiting_model` event, and behind a proxy perhaps not at all: then its reply
+ * is stored when the model is done. So keep looking for as long as one model
+ * call may take. `ATTACHMENT_VISION_TIMEOUT_READ` is 180 s by default and at
+ * most 600 s; `/status` does not say which, so this is the most.
+ */
+export const ATTACHMENT_RECOVERY_INTERVAL_MS = 15_000;
+export const ATTACHMENT_RECOVERY_MAX_MS = 600_000;
 
 function sleep(ms: number) {
   return new Promise((resolve) => setTimeout(resolve, ms));
@@ -190,6 +203,7 @@ function ChatWorkspace({
 
   // Phase 22 D10: limits and which models could answer in this conversation.
   // A 403/404 means "not here" (turned off, not the owner): no button then.
+  // Any other failure says nothing about that, and the server checks anyway.
   const personalData = selectedConversation?.personal_data === true;
   const attachmentStatus = useQuery({
     queryKey: queryKeys.attachmentStatus(workspaceId, personalData),
@@ -197,7 +211,8 @@ function ChatWorkspace({
     enabled: personalWorkspace && selectedId !== null,
   });
   const attachmentsRefused =
-    attachmentStatus.error instanceof ApiError && attachmentStatus.error.status < 500;
+    attachmentStatus.error instanceof ApiError &&
+    [403, 404].includes(attachmentStatus.error.status);
   const attachmentsKnown =
     !attachmentStatus.isPending ||
     // The answer for the other kind of conversation: the feature is on.
@@ -207,6 +222,7 @@ function ChatWorkspace({
   const attachments = useComposerAttachments(
     workspaceId,
     attachmentStatus.data?.limits ?? DEFAULT_LIMITS,
+    attachmentStatus.data?.pdf_enabled === true,
   );
   // The first file of a message: what the page says about models is current.
   const hasAttachments = attachments.items.length > 0;
@@ -262,17 +278,25 @@ function ChatWorkspace({
     }
   }
 
-  /** Refetch until the turn's rows are in the history (or give up). */
+  /**
+   * Refetch until the turn's rows are in the history (or give up). `patient`:
+   * go on for as long as the model call may still be running.
+   */
   async function recover(
     conversationId: string,
     turnId: string,
     ref: Pick<LiveTurn, "baselineIds" | "doneMessageId">,
-    delays: number[],
+    patient: boolean,
   ) {
     const key = queryKeys.messages(workspaceId, conversationId);
-    for (const delay of delays) {
+    const started = Date.now();
+    for (let attempt = 0; ; attempt += 1) {
+      const delay =
+        RECOVERY_DELAYS_MS[attempt] ?? (patient ? ATTACHMENT_RECOVERY_INTERVAL_MS : null);
+      if (delay === null || Date.now() - started >= ATTACHMENT_RECOVERY_MAX_MS) break;
       if (delay > 0) await sleep(delay);
       if (!mountedRef.current || turnIdRef.current !== turnId) return;
+      let read = true;
       try {
         await queryClient.fetchQuery({
           queryKey: key,
@@ -282,9 +306,16 @@ function ChatWorkspace({
       } catch {
         // Keep the local bubbles; the next attempt (or a manual refresh)
         // may succeed.
+        read = false;
       }
       const server = queryClient.getQueryData<ApiMessage[]>(key) ?? [];
-      if (isTurnSettled(server, ref)) return;
+      if (isTurnSettled(server, ref)) break;
+      // The question is stored before the model is called. Still missing
+      // after the first waits: it never arrived, so no reply will either.
+      if (read && attempt >= RECOVERY_DELAYS_MS.length && !isQuestionStored(server, ref)) break;
+    }
+    if (mountedRef.current) {
+      setTurn((prev) => (prev?.id === turnId ? { ...prev, awaitingReply: false } : prev));
     }
   }
 
@@ -369,10 +400,12 @@ function ChatWorkspace({
 
       if (!response.ok) {
         outcome = "rejected";
-        // Nothing was stored: the text and the files are back as they were.
+        // A 4xx stored nothing; after a server error the message may be in
+        // the history all the same. The text and the files are back either way.
+        const maybeStored = response.status >= 500;
         if (drafted) {
           setComposerValue(content);
-          attachments.restore(drafted);
+          attachments.restore(drafted, maybeStored ? "maybe" : "no");
         }
         const body = (await response.json().catch(() => ({}))) as ApiErrorBody;
         if (!mountedRef.current) return;
@@ -382,6 +415,7 @@ function ChatWorkspace({
           setBannerError(attachmentRefusal(response.status, body, files));
           // What the page knew is out of date: a file, a model or the switch.
           refreshHistory();
+          if (body.code === "attachment_not_found" && drafted) void attachments.markGone();
           void attachmentStatus.refetch();
         } else if (response.status === 404) {
           setSendUnavailable(true);
@@ -389,6 +423,7 @@ function ChatWorkspace({
           setBannerError(tr.chat.throttled(response.headers.get("Retry-After")));
         } else if (files.length > 0) {
           setBannerError(attachmentRefusal(response.status, body, files));
+          if (maybeStored) refreshHistory();
         } else if (response.status === 400) {
           setBannerError(errorMessage(new ApiError(response.status, body), tr.chat.sendFailed));
         } else {
@@ -475,18 +510,17 @@ function ChatWorkspace({
         turnIdRef.current = null;
         setTurn((prev) => (prev?.id === turnId ? null : prev));
       } else if (mountedRef.current) {
+        // Before `done` and `error` the server has stored the reply; a broken
+        // stream says nothing about it.
+        const patient = files.length > 0 && (outcome === "aborted" || outcome === "disconnected");
         updateTurn((t) => ({
           ...t,
+          awaitingReply: patient,
           phase: outcome === "done" ? "done" : "interrupted",
           doneMessageId,
         }));
         if (outcome === "disconnected") setDisconnected(true);
-        void recover(
-          conversationId,
-          turnId,
-          { baselineIds, doneMessageId },
-          files.length > 0 ? ATTACHMENT_RECOVERY_DELAYS_MS : RECOVERY_DELAYS_MS,
-        );
+        void recover(conversationId, turnId, { baselineIds, doneMessageId }, patient);
       }
     }
   }
@@ -734,6 +768,9 @@ function ChatWorkspace({
       .reverse()
       .find((m) => m.role === "user");
     if (!prompt) return undefined;
+    if (message.local && turn?.awaitingReply) {
+      return { note: tr.chat.attachments.stillRunning };
+    }
     const files = prompt.attachments ?? [];
     if (files.some((file) => !file.available || !file.id)) {
       return { note: tr.chat.attachments.retryUnavailable };
@@ -820,7 +857,11 @@ function ChatWorkspace({
           />
         ) : null}
         <div aria-live="polite" className="sr-only" data-testid="chat-live">
-          {isStreaming ? (waitingNote(turn) ?? tr.chat.assistantTyping) : ""}
+          {isStreaming
+            ? (waitingNote(turn) ?? tr.chat.assistantTyping)
+            : turn?.awaitingReply
+              ? tr.chat.attachments.stillRunning
+              : ""}
         </div>
         <ConversationHeader
           conversation={selectedConversation}

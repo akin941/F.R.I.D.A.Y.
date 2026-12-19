@@ -95,6 +95,9 @@ function SentAttachment({
           </Link>
         </span>
       ) : null}
+      {attachment.page_count !== null ? (
+        <span className="text-muted-foreground">{copy.pages(attachment.page_count)}</span>
+      ) : null}
       {attachment.truncated ? <span className="text-warning">{copy.storedTruncated}</span> : null}
       {attachment.cloud_allowed ? (
         <span className="inline-flex items-center gap-1 text-muted-foreground">

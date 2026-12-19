@@ -20,6 +20,7 @@ import type {
 /** Phase 22 branch 3 (brief D15): files in the chat, against a mocked BFF. */
 
 const copy = tr.chat.attachments;
+const ADD_BUTTON = /^Dosya ekle/;
 
 const { holder } = vi.hoisted(() => ({
   holder: { type: "personal" as "personal" | "company" },
@@ -122,6 +123,7 @@ function bff(
     conversations?: ApiConversation[];
     messages?: Record<string, ApiMessage[]>;
     status?: () => Response;
+    live?: (page: number) => Response;
     upload?: (file: File, signal?: AbortSignal | null) => Response | Promise<Response> | undefined;
     send?: (body: SentBody, url: string, init: RequestInit) => Response | undefined;
   } = {},
@@ -132,6 +134,7 @@ function bff(
     deletes: [] as string[],
     created: 0,
     statusUrls: [] as string[],
+    livePages: [] as number[],
     conversations: options.conversations ?? [conversation()],
     messages: options.messages ?? {},
   };
@@ -148,6 +151,11 @@ function bff(
       state.statusUrls.push(url);
       return options.status?.() ?? json(status());
     }
+    if (url.startsWith("/api/attachments?") && method === "GET") {
+      const page = Number(new URL(url, "http://x").searchParams.get("page"));
+      state.livePages.push(page);
+      return options.live?.(page) ?? json({ attachments: state.uploads.map((_, i) => ({ id: uuid(i + 1) })), page, has_next: false });
+    }
     if (url.startsWith("/api/attachments?") && method === "POST") {
       const file = (init!.body as FormData).get("file") as File;
       state.uploads.push(file);
@@ -160,6 +168,7 @@ function bff(
         size: file.size,
         width: null,
         height: null,
+        page_count: null,
         truncated: false,
       };
       return json(row, 201);
@@ -241,7 +250,7 @@ async function open(title = "Sohbet bir") {
 }
 
 async function pick(...files: File[]) {
-  await screen.findByRole("button", { name: copy.addLabel });
+  await screen.findByRole("button", { name: ADD_BUTTON });
   // `applyAccept` would hide what a drop or a lax file dialog lets through.
   await userEvent.upload(screen.getByTestId("attachment-input"), files, { applyAccept: false });
 }
@@ -285,18 +294,14 @@ describe("where files can be added", () => {
   it("offers the button in a personal workspace only", async () => {
     const state = bff();
     const { unmount } = await open();
-    expect(await screen.findByRole("button", { name: copy.addLabel })).toBeEnabled();
+    expect(await screen.findByRole("button", { name: ADD_BUTTON })).toBeEnabled();
     expect(screen.getByLabelText(copy.input)).toHaveAttribute("type", "file");
-    expect(screen.getByLabelText(copy.input)).not.toHaveAttribute(
-      "accept",
-      expect.stringMatching(/pdf/i),
-    );
     unmount();
 
     holder.type = "company";
     const asked = state.statusUrls.length;
     await open();
-    expect(screen.queryByRole("button", { name: copy.addLabel })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: ADD_BUTTON })).not.toBeInTheDocument();
     expect(state.statusUrls).toHaveLength(asked);
   });
 
@@ -307,11 +312,11 @@ describe("where files can be added", () => {
     const state = bff({ status: () => json({ code: name }, code) });
     await open();
     await waitFor(() => expect(state.statusUrls.length).toBeGreaterThan(0));
-    expect(screen.queryByRole("button", { name: copy.addLabel })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: ADD_BUTTON })).not.toBeInTheDocument();
   });
 
-  it("keeps it when only the status read failed: the server checks everything anyway", async () => {
-    bff({ status: () => json({}, 500) });
+  it.each([400, 408, 429, 500])("keeps it when the status read failed with %i", async (code) => {
+    bff({ status: () => json({}, code) });
     await open();
     await pick(text());
     await ready(1);
@@ -354,7 +359,7 @@ describe("adding files", () => {
   it("takes a drop on the chat column and lets other drags pass", async () => {
     const state = bff();
     await open();
-    await screen.findByRole("button", { name: copy.addLabel });
+    await screen.findByRole("button", { name: ADD_BUTTON });
     const column = screen.getByTestId("chat-column");
     const files = { types: ["Files"], files: [text()] };
     expect(fireEvent.dragOver(column, { dataTransfer: files })).toBe(false);
@@ -380,7 +385,7 @@ describe("adding files", () => {
   it("takes a pasted picture or file; a text paste stays a text paste", async () => {
     const state = bff();
     await open();
-    await screen.findByRole("button", { name: copy.addLabel });
+    await screen.findByRole("button", { name: ADD_BUTTON });
     expect(paste([], "yalnız metin")).toBe(false);
     // Copied from a document: the text with a picture of itself.
     expect(paste([png("image.png")], "yalnız metin")).toBe(false);
@@ -396,14 +401,46 @@ describe("adding files", () => {
     expect(state.uploads).toHaveLength(2);
   });
 
-  it("refuses other types by name, PDF included, without an upload", async () => {
-    const state = bff();
+  it.each([
+    ["false", () => json(status({ pdf_enabled: false }))],
+    ["unknown", () => json({}, 500)],
+  ])("does not offer PDF while pdf_enabled is %s, and refuses a dropped one", async (_name, answer) => {
+    const state = bff({ status: answer });
     await open();
+    expect(await screen.findByRole("button", { name: copy.addLabel(false) })).toBeInTheDocument();
+    expect(screen.getByTestId("attachment-input").getAttribute("accept")).not.toMatch(/pdf/i);
     await pick(new File(["%PDF"], "fatura.pdf", { type: "application/pdf" }), text());
     const alert = await screen.findByRole("alert");
     expect(alert).toHaveTextContent("“fatura.pdf”: Bu dosya türü eklenemiyor");
     await ready(1);
     expect(state.uploads.map((file) => file.name)).toEqual(["not.txt"]);
+  });
+
+  it("offers PDF when pdf_enabled, and shows its pages and the cut", async () => {
+    const state = bff({
+      upload: (file) =>
+        json(
+          { id: uuid(1), kind: "document", label: file.name, size: 4, page_count: 12, truncated: true },
+          201,
+        ),
+    });
+    await open();
+    expect(await screen.findByRole("button", { name: copy.addLabel(true) })).toBeInTheDocument();
+    expect(screen.getByTestId("attachment-input").getAttribute("accept")).toContain(
+      ".pdf,application/pdf",
+    );
+    await pick(new File(["%PDF"], "Fatura.PDF", { type: "" }), new File(["x"], "a.docx"));
+    await ready(1);
+    expect(state.uploads.map((file) => [file.name, file.type])).toEqual([
+      ["Fatura.PDF", "application/pdf"],
+    ]);
+    expect(chips()[0]).toHaveTextContent("12 sayfa");
+    expect(chips()[0]).toHaveTextContent(copy.storedTruncated);
+    expect(screen.getByRole("alert")).toHaveTextContent(copy.unsupportedWithPdf);
+    await ask();
+    const bubble = await screen.findByTestId("message-attachment");
+    expect(bubble).toHaveTextContent("12 sayfa");
+    expect(bubble).toHaveTextContent(copy.storedTruncated);
   });
 
   it("keeps to the server's limits per message", async () => {
@@ -458,6 +495,11 @@ describe("upload states", () => {
     [400, { code: "attachment_invalid", reason: "not_utf8" }, copy.invalidReasons.not_utf8, false],
     [400, { code: "attachment_invalid", reason: "empty" }, copy.invalidReasons.empty, false],
     [400, { code: "attachment_invalid", reason: "nul" }, copy.invalidReasons.nul, false],
+    [400, { code: "attachment_invalid", reason: "encrypted" }, "Bu PDF şifreli", false],
+    [400, { code: "attachment_invalid", reason: "too_many_pages" }, "sayfa sayısı sınırın üstünde", false],
+    [400, { code: "attachment_invalid", reason: "no_text" }, "okunabilir metin yok", false],
+    [400, { code: "attachment_invalid", reason: "unreadable" }, "Bu PDF okunamadı", false],
+    [400, { code: "attachment_invalid", reason: "too_complex" }, "süre ya da bellek sınırı", false],
     [400, { code: "attachment_invalid", reason: "novel" }, "Bu dosya okunamadı", false],
     [413, { code: "attachment_too_large" }, "Dosya çok büyük", false],
     [415, { code: "attachment_unsupported_type" }, "Bu dosya türü eklenemiyor", false],
@@ -522,7 +564,7 @@ describe("removing", () => {
     await userEvent.keyboard("{Enter}");
     expect(button("1.txt")).toHaveFocus();
     await userEvent.keyboard("{Enter}");
-    expect(screen.getByRole("button", { name: copy.addLabel })).toHaveFocus();
+    expect(screen.getByRole("button", { name: ADD_BUTTON })).toHaveFocus();
     expect(state.deletes).toEqual(
       [2, 3, 1].map((n) => `/api/attachments/${uuid(n)}?workspace=w1`),
     );
@@ -687,6 +729,18 @@ describe("sending", () => {
     expect(state.uploads).toHaveLength(2);
   });
 
+  it("refreshes them after a personal connector read as well", async () => {
+    const state = bff({
+      send: () => {
+        state.conversations = [conversation({ private: true, personal_data: true })];
+        return reply({ connector_reads: [{ source: "google_mail", data_class: "personal" }] });
+      },
+    });
+    await open();
+    await ask("Postamda ne var?");
+    expect(await screen.findByTestId("personal-data-notice")).toBeInTheDocument();
+  });
+
   it("still needs a question", async () => {
     const state = bff();
     await open();
@@ -738,6 +792,128 @@ describe("sending", () => {
     expect(state.deletes).toHaveLength(0);
   });
 
+  describe("a file that is gone", () => {
+    const row = (n: number) => ({ id: uuid(n) });
+
+    it("is marked alone; the others stay, and it can be removed or uploaded again", async () => {
+      let refuse = true;
+      const state = bff({
+        send: () => (refuse ? json({ code: "attachment_not_found" }, 404) : undefined),
+        // The second page holds the one that is still there.
+        live: (page) =>
+          json({ attachments: page === 1 ? [row(50)] : [row(2)], page, has_next: page === 1 }),
+      });
+      await open();
+      await pick(text("1.txt"), text("2.txt"), text("3.txt"));
+      await ready(3);
+      await ask();
+      await waitFor(() =>
+        expect(chips().map((chip) => chip.getAttribute("data-state"))).toEqual([
+          "gone",
+          "ready",
+          "gone",
+        ]),
+      );
+      expect(state.livePages).toEqual([1, 2]);
+      expect(chips()[0]).toHaveTextContent(copy.gone);
+      expect(chips()[0]).toHaveTextContent(copy.goneHint);
+      expect(screen.getByTestId("attachment-live")).toHaveTextContent("1.txt, 3.txt");
+      expect(screen.getByTestId("attachment-tray")).toHaveTextContent(copy.fixGone);
+      expect(sendButton()).toBeDisabled();
+      expect(screen.queryByRole("switch", { name: copy.cloudFor("1.txt") })).not.toBeInTheDocument();
+
+      // Nothing is left to trash.
+      await userEvent.click(screen.getByRole("button", { name: copy.remove("1.txt") }));
+      expect(screen.getByRole("button", { name: copy.remove("2.txt") })).toHaveFocus();
+      expect(state.deletes).toHaveLength(0);
+      await userEvent.click(screen.getByRole("button", { name: copy.retryUpload("3.txt") }));
+      await ready(2);
+      refuse = false;
+      await userEvent.click(sendButton());
+      await waitFor(() => expect(state.sends).toHaveLength(2));
+      expect(state.sends[1]!.body.attachments!.map(({ id }) => id)).toEqual([uuid(2), uuid(4)]);
+    });
+
+    it("from an old message has no upload again, and its thumbnail goes", async () => {
+      bff({
+        messages: { c1: [msg({ id: "u1", content: "x", attachments: [sent()] })] },
+        send: () => json({ code: "attachment_not_found" }, 404),
+        live: () => json({ attachments: [], page: 1, has_next: false }),
+      });
+      await open();
+      await userEvent.click(await screen.findByRole("button", { name: copy.againFor("eski.png") }));
+      await ask();
+      await waitFor(() => expect(chips()[0]).toHaveAttribute("data-state", "gone"));
+      expect(chips()[0]!.querySelector("img")).toBeNull();
+      expect(
+        screen.queryByRole("button", { name: copy.retryUpload("eski.png") }),
+      ).not.toBeInTheDocument();
+    });
+
+    it("nothing is marked when the list cannot be read", async () => {
+      const state = bff({
+        send: () => json({ code: "attachment_not_found" }, 404),
+        live: () => json({}, 404),
+      });
+      await open();
+      await pick(text());
+      await ready(1);
+      await ask();
+      await waitFor(() => expect(state.livePages).toEqual([1]));
+      expect(await screen.findByText("Bu ek bulunamadı", { exact: false })).toBeInTheDocument();
+      await ready(1);
+    });
+  });
+
+  it("after a server error 'Kaldır' trashes nothing: the message may be stored with the file", async () => {
+    const state = bff({ send: () => json({}, 502) });
+    await open();
+    await pick(text());
+    await ready(1);
+    await ask();
+    await ready(1);
+    await userEvent.click(screen.getByRole("button", { name: copy.remove("not.txt") }));
+    expect(chips()).toHaveLength(0);
+    expect(state.deletes).toHaveLength(0);
+  });
+
+  it("after a refusal that stored nothing 'Kaldır' still trashes an unused file", async () => {
+    const state = bff({ send: () => json({ code: "attachment_vision_required" }, 409) });
+    await open();
+    await pick(text());
+    await ready(1);
+    await ask();
+    await ready(1);
+    await userEvent.click(screen.getByRole("button", { name: copy.remove("not.txt") }));
+    expect(state.deletes).toHaveLength(1);
+  });
+
+  it("a double click, or Enter twice, sends once", async () => {
+    const state = bff();
+    await open();
+    await pick(text());
+    await ready(1);
+    await userEvent.type(composer(), "Bu ne?");
+    await userEvent.dblClick(sendButton());
+    await waitFor(() => expect(screen.getByText("Bir kedi.")).toBeInTheDocument());
+    expect(state.sends).toHaveLength(1);
+
+    await pick(text("2.txt"));
+    await ready(1);
+    await userEvent.type(composer(), "Ya bu?");
+    // Both before React can render again.
+    const enter = () =>
+      composer().dispatchEvent(
+        new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }),
+      );
+    act(() => {
+      enter();
+      enter();
+    });
+    await waitFor(() => expect(sendButton()).toBeInTheDocument());
+    expect(state.sends).toHaveLength(2);
+  });
+
   it("a conversation that is gone is still said to be gone", async () => {
     bff({ send: () => json({ code: "not_found" }, 404) });
     await open();
@@ -783,11 +959,12 @@ describe("the privacy question", () => {
     [{ already_private: true, memories_to_archive: 0, suggestions_to_reject: 0 }, "Bu sohbette model seçimi kısıtlanacak", /hafıza/, null],
     [{ memories_to_archive: 0, suggestions_to_reject: 0 }, "Bu sohbet kalıcı olarak özel olacak", /arşivlenecek|reddedilecek|\b0\b/, "yeni hafıza çıkarılmayacak"],
     [{ memories_to_archive: 0 }, "Bu sohbet kalıcı olarak özel olacak", /arşivlenecek/, "bekleyen 1 öneri reddedilecek"],
-    [{ personal_data_effect: "unavailable" }, "Bu sohbet kalıcı olarak özel olacak", /^$/, copy.dialog.unavailable],
+    [{ personal_data_effect: "unavailable" }, "Bu sohbet kalıcı olarak özel olacak", null, copy.dialog.unavailable],
+    [{ personal_data_effect: "limited" }, "Bu sohbet kalıcı olarak özel olacak", /Şu anda böyle bir model yok/, copy.dialog.limited],
   ])("variant %j", async (effects, title, absent, present) => {
     const { dialog } = await reachDialog(effects);
     expect(dialog).toHaveAccessibleName(title);
-    expect(dialog.textContent).not.toMatch(absent);
+    if (absent) expect(dialog.textContent).not.toMatch(absent);
     if (present) expect(dialog).toHaveTextContent(present);
   });
 
@@ -843,6 +1020,30 @@ describe("the privacy question", () => {
     expect(composer()).toHaveValue("");
     expect(chips()).toHaveLength(0);
     expect(await screen.findByTestId("message-attachments")).toHaveTextContent("not.txt");
+  });
+
+  it.each(["Devam et", "Yeni sohbette sor"])("'%s' clicked twice sends once", async (name) => {
+    const { state } = await reachDialog();
+    const button = screen.getByRole("button", { name });
+    act(() => {
+      button.click();
+      button.click();
+    });
+    await waitFor(() => expect(state.sends).toHaveLength(2));
+    await waitFor(() => expect(sendButton()).toBeInTheDocument());
+    expect(state.sends).toHaveLength(2);
+    expect(state.created).toBe(name === "Devam et" ? 0 : 1);
+    expect(state.uploads).toHaveLength(1);
+  });
+
+  it("Enter twice on 'Yeni sohbette sor' creates one conversation", async () => {
+    const { state } = await reachDialog();
+    await waitFor(() => expect(screen.getByRole("button", { name: "Yeni sohbette sor" })).toHaveFocus());
+    await userEvent.keyboard("{Enter}{Enter}");
+    await waitFor(() => expect(state.sends).toHaveLength(2));
+    await waitFor(() => expect(sendButton()).toBeInTheDocument());
+    expect(state.created).toBe(1);
+    expect(state.sends).toHaveLength(2);
   });
 
   it("keeps the message when the new conversation cannot be created", async () => {
@@ -937,6 +1138,89 @@ describe("waiting and the reply", () => {
     expect(state.uploads).toHaveLength(1);
   });
 
+  describe("a dropped stream", () => {
+    const question = msg({ id: "u1", content: "Bu ne?", attachments: [sent({ id: uuid(1) })] });
+
+    /** Sends a picture, then breaks the stream (or presses "Durdur"). */
+    async function drop(how: "broken" | "stopped") {
+      let live!: ReturnType<typeof liveReply>;
+      const state = bff({
+        send: (_body, _url, init) => {
+          live = liveReply(init);
+          return live.response;
+        },
+      });
+      await open();
+      await pick(png());
+      await ready(1);
+      await userEvent.type(composer(), "Bu ne?");
+      vi.useFakeTimers();
+      await act(async () => fireEvent.click(sendButton()));
+      await act(async () => live.push({ type: "status", state: "waiting_model" }));
+      return {
+        state,
+        end: () =>
+          act(async () => {
+            if (how === "broken") live.close();
+            else fireEvent.click(screen.getByRole("button", { name: "Durdur" }));
+          }),
+      };
+    }
+    const pass = (seconds: number) => act(() => vi.advanceTimersByTimeAsync(seconds * 1000));
+    const retry = () => screen.queryByRole("button", { name: "Tekrar dene" });
+
+    it.each(["broken", "stopped"] as const)(
+      "(%s) offers no retry while the first call may run, and shows its late reply",
+      async (how) => {
+        const { state, end } = await drop(how);
+        state.messages.c1 = [question];
+        await end();
+        await pass(170);
+        expect(retry()).not.toBeInTheDocument();
+        expect(screen.getByTestId("assistant-message")).toHaveTextContent(copy.stillRunning);
+        expect(screen.getByTestId("chat-live")).toHaveTextContent(copy.stillRunning);
+        state.messages.c1 = [question, msg({ id: "a1", role: "assistant", content: "Bir kedi." })];
+        await pass(16);
+        expect(screen.getByText("Bir kedi.")).toBeInTheDocument();
+        expect(screen.getAllByTestId("assistant-message")).toHaveLength(1);
+        expect(screen.queryByText(copy.stillRunning)).not.toBeInTheDocument();
+        expect(retry()).not.toBeInTheDocument();
+        expect(state.sends).toHaveLength(1);
+      },
+    );
+
+    it("offers the retry once the server stored a failed reply", async () => {
+      const { state, end } = await drop("broken");
+      state.messages.c1 = [question];
+      await end();
+      await pass(5);
+      expect(retry()).not.toBeInTheDocument();
+      state.messages.c1 = [question, msg({ id: "a1", role: "assistant", status: "failed" })];
+      await pass(16);
+      expect(retry()).toBeInTheDocument();
+    });
+
+    it("offers it after the longest model timeout when no reply was stored", async () => {
+      const { state, end } = await drop("broken");
+      state.messages.c1 = [question];
+      await end();
+      await pass(590);
+      expect(retry()).not.toBeInTheDocument();
+      await pass(40);
+      expect(retry()).toBeInTheDocument();
+      expect(screen.queryByText(copy.stillRunning)).not.toBeInTheDocument();
+    });
+
+    it("offers it soon when the question never arrived", async () => {
+      const { end } = await drop("broken");
+      await end();
+      await pass(5);
+      expect(retry()).not.toBeInTheDocument();
+      await pass(16);
+      expect(retry()).toBeInTheDocument();
+    });
+  });
+
   it("'Tekrar dene' repeats an old message's files and consent, and says so", async () => {
     const files = [sent({ cloud_allowed: true }), sent({ id: uuid(901), kind: "document", label: "b.txt" })];
     const state = bff({
@@ -987,7 +1271,7 @@ describe("files of sent messages", () => {
     bff(
       history([
         sent({ cloud_allowed: true }),
-        sent({ id: uuid(901), kind: "document", label: "uzun.txt", truncated: true }),
+        sent({ id: uuid(901), kind: "document", label: "uzun.pdf", page_count: 7, truncated: true }),
         sent({ id: uuid(902), label: "çöpte.png", available: false }),
         sent({ id: null, label: "", kind: "document", available: false }),
       ]),
@@ -998,6 +1282,8 @@ describe("files of sent messages", () => {
     expect(image).toHaveAttribute("src", `/api/attachments/${uuid(900)}/image?workspace=w1`);
     expect(picture).toHaveTextContent(copy.cloudAllowed);
     expect(documentChip).toHaveTextContent(copy.storedTruncated);
+    expect(documentChip).toHaveTextContent("7 sayfa");
+    expect(picture).not.toHaveTextContent("sayfa");
     expect(documentChip).not.toHaveTextContent(copy.cloudAllowed);
     expect(trashed).toHaveTextContent("çöpte.png");
     expect(trashed).toHaveTextContent(copy.inTrash);

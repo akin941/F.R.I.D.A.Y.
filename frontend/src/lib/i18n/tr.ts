@@ -1041,7 +1041,11 @@ export const tr = {
     // own text: passed in as values and rendered as plain text only.
     attachments: {
       add: "Ekle",
-      addLabel: "Dosya ekle (PNG, JPEG, .txt, .md)",
+      addLabel: (pdf: boolean) =>
+        pdf ? "Dosya ekle (PNG, JPEG, PDF, .txt, .md)" : "Dosya ekle (PNG, JPEG, .txt, .md)",
+      unsupportedWithPdf:
+        "Bu dosya türü eklenemiyor; PNG, JPEG, PDF, .txt ya da .md dosyası seç.",
+      pages: (count: number) => `${count} sayfa`,
       input: "Eklenecek dosyalar",
       list: "Eklenen dosyalar",
       dropHere: "Eklemek için dosyayı buraya bırak",
@@ -1049,6 +1053,8 @@ export const tr = {
       uploading: "Yükleniyor…",
       ready: "Hazır",
       failed: "Yüklenemedi",
+      gone: "Bulunamadı",
+      goneHint: "Bu ek artık yok ya da çöp kutusunda; mesajla gönderilemez.",
       uploadFailed: "Dosya yüklenemedi; bağlantını kontrol edip tekrar dene.",
       remove: (name: string) => `Kaldır: ${name}`,
       removeShort: "Kaldır",
@@ -1067,6 +1073,13 @@ export const tr = {
         truncated: "Görsel dosyası yarım kalmış.",
         malformed: "Görsel dosyası bozuk.",
         unknown_type: "Bu dosya PNG ya da JPEG değil.",
+        encrypted: "Bu PDF şifreli; şifresini kaldırıp yeniden ekle.",
+        too_many_pages: "Bu PDF'in sayfa sayısı sınırın üstünde; gereken sayfaları ayrı bir PDF olarak kaydedip ekle.",
+        no_text:
+          "Bu PDF'te okunabilir metin yok (taranmış olabilir). Sayfayı görsel olarak ekleyebilirsin.",
+        unreadable: "Bu PDF okunamadı; bozuk olabilir.",
+        too_complex:
+          "Bu PDF süre ya da bellek sınırı içinde okunamadı; daha küçük ya da daha sade bir PDF dene.",
       } as Record<string, string>,
       tooMany: (max: number) => `Bir mesaja en fazla ${max} ek koyabilirsin; fazlası eklenmedi.`,
       tooManyImages: (max: number) =>
@@ -1078,12 +1091,14 @@ export const tr = {
         ready: (name: string) => `${name} eklendi`,
         failed: (name: string, reason: string) => `${name} yüklenemedi. ${reason}`,
         removed: (name: string) => `${name} kaldırıldı`,
+        gone: (names: string) => `Artık bulunmayan ek: ${names}`,
       },
       cloud: "Bulut modeli görebilir",
       cloudFor: (name: string) => `Bulut modeli görebilir: ${name}`,
       cloudUnavailable: "Bu dosyayı okuyabilecek bir bulut modeli yok.",
       waitForUploads: "Yükleme bitince gönderebilirsin.",
       fixFailed: "Yüklenemeyen dosyayı kaldır ya da yeniden yükle.",
+      fixGone: "Artık bulunmayan eki kaldır; gerekiyorsa dosyayı yeniden ekle.",
       retention: (hours: number, days: number) =>
         `Gönderilmeyen dosyalar ${hours} saat, gönderilenler ${days} gün sonra çöp kutusuna taşınır.`,
       privacyNotice: "Bu ek yalnızca yerel modele gider ve bu sohbeti kalıcı olarak özel yapar.",
@@ -1130,14 +1145,21 @@ export const tr = {
       },
       timeout:
         "Model süresi içinde yanıt vermedi. Çağrı bir bulut modeline gittiyse yine de ücretlendirilmiş olabilir.",
-      budget: "Ekli mesajlar için ayrılan model bütçesi doldu; daha sonra tekrar dene.",
+      // The refusing budget is not named in the event: the attachments' own or
+      // a general one.
+      budget:
+        "Bu mesaj için kullanılabilecek model bütçesi doldu (eklerin kendi bütçesi ya da genel bütçe); daha sonra tekrar dene.",
+      stillRunning:
+        "İlk çağrı hâlâ sürüyor olabilir; yanıtı gelirse burada görünür. Gelmezse “Tekrar dene” bir süre sonra açılır.",
       replyTruncated:
         "Belgenin tamamı modele verilmedi; yanıt yalnızca verilen bölüme dayanıyor.",
       // In a sent message.
       sentList: "Mesajın ekleri",
       imageAlt: (name: string) => `Ekli görsel: ${name}`,
       unnamed: "adsız dosya",
-      cloudAllowed: "bulut izinli",
+      // The owner's consent, never where the call went: one file without it
+      // keeps the whole message local.
+      cloudAllowed: "bulut izni verildi",
       again: "Tekrar ekle",
       againFor: (name: string) => `Tekrar ekle: ${name}`,
       deleted: "Ek silindi",

@@ -9,13 +9,16 @@ import { backendFetch } from "@/lib/backend-fetch";
  */
 
 /**
- * The boot ceiling of the largest accepted type (a picture: `AI_VISION_MAX_BYTES`
- * ≤ 5 MiB; a text file: `ATTACHMENT_TEXT_MAX_BYTES` ≤ 5 000 000) plus the
- * backend's own 64 KiB of multipart framing. It is the ceiling, not the
- * default, so an owner who raises a limit is not refused here first; the
- * backend enforces the configured value. Branch 4b raises it for PDF.
+ * The boot ceilings of the backend's limits: `ATTACHMENT_PDF_MAX_BYTES` for a
+ * PDF; for the rest the larger of `AI_VISION_MAX_BYTES` (a picture) and
+ * `ATTACHMENT_TEXT_MAX_BYTES` (≤ 5 000 000). Ceilings, not defaults, so an
+ * owner who raises a limit is not refused here first; the backend enforces
+ * the configured value of each kind.
  */
-export const MAX_ATTACHMENT_UPLOAD_BYTES = 5 * 1024 * 1024 + 64 * 1024;
+export const MAX_PDF_BYTES = 20 * 1024 * 1024;
+export const MAX_OTHER_BYTES = 5 * 1024 * 1024;
+/** One request: the largest file and the backend's own 64 KiB of framing. */
+export const MAX_ATTACHMENT_UPLOAD_BYTES = MAX_PDF_BYTES + 64 * 1024;
 
 function refusal(status: number, detail: string, code?: string) {
   return NextResponse.json({ detail, ...(code ? { code } : {}) }, { status });
@@ -74,6 +77,9 @@ export async function proxyAttachmentUpload(request: Request, backendPath: strin
   if (parts.length !== 1 || name !== "file" || typeof file !== "object") {
     return refusal(400, "Send exactly one `file` part.");
   }
+  // The type is known only now; the backend wants name and type to agree.
+  const pdf = /\.pdf$/i.test(file.name);
+  if (file.size > (pdf ? MAX_PDF_BYTES : MAX_OTHER_BYTES)) return tooLarge();
   const upload = new FormData();
   upload.append("file", file, file.name);
 

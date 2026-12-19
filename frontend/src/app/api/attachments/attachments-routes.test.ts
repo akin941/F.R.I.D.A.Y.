@@ -142,6 +142,21 @@ describe("POST /api/attachments", () => {
     expect(fetchMock).not.toHaveBeenCalled();
   });
 
+  it("holds each kind to its own ceiling", async () => {
+    const { MAX_OTHER_BYTES, MAX_PDF_BYTES } = await import("@/lib/attachments/bff");
+    const fetchMock = stubFetch(() => new Response("{}", { status: 201 }));
+    const { POST } = await import("@/app/api/attachments/route");
+    const send = async (name: string, bytes: number) =>
+      (await POST(upload(form([["file", new File([new Uint8Array(bytes)], name)]])))).status;
+    expect(await send("a.PDF", MAX_PDF_BYTES)).toBe(201);
+    expect(await send("a.png", MAX_OTHER_BYTES)).toBe(201);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(await send("a.pdf", MAX_PDF_BYTES + 1)).toBe(413);
+    expect(await send("a.png", MAX_OTHER_BYTES + 1)).toBe(413);
+    expect(await send("a.pdf.txt", MAX_OTHER_BYTES + 1)).toBe(413);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+  });
+
   it.each([
     [415, { code: "attachment_unsupported_type" }],
     [400, { code: "attachment_invalid", reason: "not_utf8" }],
@@ -222,16 +237,20 @@ describe("the reads", () => {
     await status.GET(get(`status?workspace=${WS}&personal_data=true&x=1`));
     await status.GET(get(`status?workspace=${WS}`));
     await trash.GET(get(`trash?workspace=${WS}&page=2&x=1`));
+    const live = await import("@/app/api/attachments/route");
+    await live.GET(new NextRequest(`${ORIGIN}/api/attachments?workspace=${WS}&page=3&x=1`));
     expect(fetchMock.mock.calls.map(([url]) => url.replace(/^.*\/api\/v1/, ""))).toEqual([
       `/attachments/status?workspace=${WS}&personal_data=true`,
       `/attachments/status?workspace=${WS}`,
       `/attachments/trash?workspace=${WS}&page=2`,
+      `/attachments?workspace=${WS}&page=3`,
     ]);
     expect((await status.GET(get("status"))).status).toBe(400);
     expect((await trash.GET(get("trash?workspace=bad"))).status).toBe(400);
     cookiesMock.mockResolvedValue(cookieStore());
     expect((await status.GET(get(`status?workspace=${WS}`))).status).toBe(401);
-    expect(fetchMock).toHaveBeenCalledTimes(3);
+    expect((await live.GET(new NextRequest(`${ORIGIN}/api/attachments?workspace=${WS}`))).status).toBe(401);
+    expect(fetchMock).toHaveBeenCalledTimes(4);
   });
 
   it("serves a picture only when its bytes are the declared PNG or JPEG", async () => {

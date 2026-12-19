@@ -10,7 +10,11 @@
  */
 
 export const MAX_LONG_SIDE = 2048;
-const JPEG_QUALITY = 0.9;
+/** Larger files are refused unread: decoding one could exhaust the tab. A
+ *  phone photo is at most about 25 MB. */
+export const MAX_SOURCE_BYTES = 50 * 1024 * 1024;
+/** Tried in this order until the result fits. */
+const JPEG_QUALITIES = [0.9, 0.8, 0.65, 0.5];
 
 export type PictureType = "image/png" | "image/jpeg";
 
@@ -22,20 +26,21 @@ export class UndecodablePictureError extends Error {
   }
 }
 
-function toBlob(canvas: HTMLCanvasElement, type: PictureType): Promise<Blob> {
+function toBlob(canvas: HTMLCanvasElement, type: PictureType, quality?: number): Promise<Blob> {
   return new Promise((resolve, reject) => {
     canvas.toBlob(
       (blob) => (blob ? resolve(blob) : reject(new UndecodablePictureError())),
       type,
-      type === "image/jpeg" ? JPEG_QUALITY : undefined,
+      quality,
     );
   });
 }
 
 /**
  * PNG stays PNG, everything else becomes JPEG; so does a PNG that would be
- * larger than `maxBytes`. Drawn on white, because transparency would turn
- * black in a JPEG.
+ * larger than `maxBytes`. A JPEG that is larger is tried again at lower
+ * qualities; the last try is returned whatever its size. Drawn on white,
+ * because transparency would turn black in a JPEG.
  */
 export async function encodePicture(
   file: Blob,
@@ -61,7 +66,12 @@ export async function encodePicture(
       const blob = await toBlob(canvas, "image/png");
       if (blob.size <= maxBytes) return { blob, type: "image/png" };
     }
-    return { blob: await toBlob(canvas, "image/jpeg"), type: "image/jpeg" };
+    let blob: Blob | null = null;
+    for (const quality of JPEG_QUALITIES) {
+      blob = await toBlob(canvas, "image/jpeg", quality);
+      if (blob.size <= maxBytes) break;
+    }
+    return { blob: blob!, type: "image/jpeg" };
   } finally {
     bitmap.close();
   }
