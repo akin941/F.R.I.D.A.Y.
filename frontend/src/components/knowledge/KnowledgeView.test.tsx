@@ -13,7 +13,7 @@ const { workspaceHolder } = vi.hoisted(() => ({
 }));
 
 vi.mock("@/contexts/workspace-context", () => ({
-  useWorkspace: () => ({ activeWorkspace: workspaceHolder.current }),
+  useWorkspace: () => ({ activeWorkspace: workspaceHolder.current, trashRetentionDays: 30 }),
 }));
 
 function document(overrides: Partial<ApiKnowledgeDocument> = {}): ApiKnowledgeDocument {
@@ -174,10 +174,13 @@ describe("KnowledgeView", () => {
     it("is read as an attachment, then saved through the same dialog, private by default", async () => {
       const { calls, saves } = bff();
       await openFileForm();
+      const status = screen.getByRole("status");
+      expect(status).toBeEmptyDOMElement();
+      expect(status).toHaveAttribute("aria-live", "polite");
       await pickPdf();
       // The form's own choice starts at "Normal": it must not apply to a PDF.
       expect(screen.queryByLabelText("Gizlilik")).not.toBeInTheDocument();
-      expect(screen.getByText(tr.knowledge.pdf.hint)).toBeInTheDocument();
+      expect(screen.getByText(tr.knowledge.pdf.hint(30))).toBeInTheDocument();
       await userEvent.click(screen.getByRole("button", { name: tr.knowledge.pdf.next }));
 
       const dialog = await screen.findByRole("dialog", { name: save.title });
@@ -193,6 +196,14 @@ describe("KnowledgeView", () => {
       // The file itself served only this form.
       expect(calls.at(-1)).toBe(`DELETE /api/attachments/${ID}?workspace=w1`);
       expect(calls).toHaveLength(3);
+      // Said politely, in a region that was there before; the form is gone, so
+      // focus goes to the button that opened it.
+      expect(status).toBeInTheDocument();
+      expect(status).toHaveTextContent(tr.knowledge.pdf.stored);
+      const open = screen.getByRole("button", { name: "Yeni belge" });
+      await waitFor(() => expect(open).toHaveFocus());
+      await userEvent.click(open);
+      expect(status).toBeEmptyDOMElement();
     });
 
     it("keeps a typed title, and 'Vazgeç' stores nothing and drops the file", async () => {

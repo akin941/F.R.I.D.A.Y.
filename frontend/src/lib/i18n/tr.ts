@@ -3005,7 +3005,9 @@ export const tr = {
     pdf: {
       next: "Devam",
       reading: "PDF okunuyor…",
-      hint: "PDF'in yalnızca metni saklanır. Başlığı ve gizliliği sonraki adımda onaylarsın.",
+      hint: (days: number) =>
+        `Bilgi tabanına PDF'in yalnızca metni eklenir; başlığı ve gizliliği sonraki adımda onaylarsın. Yüklediğin PDF, vazgeçsen de çöp kutusuna taşınır: okunan metni orada ${days} gün kalır, sonra kalıcı olarak silinir.`,
+      stored: "PDF'in metni bilgi tabanına eklendi.",
       noText: "Bu PDF'te okunabilir metin yok (taranmış olabilir).",
     },
   },

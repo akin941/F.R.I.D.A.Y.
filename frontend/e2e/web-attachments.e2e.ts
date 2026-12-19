@@ -4,7 +4,7 @@ import { sketchWithText } from "./png";
 import { enroll } from "./voice-helpers";
 
 /**
- * Phase 22 branch 3: files in the chat, in the browser against a dev backend
+ * Phase 22: files in the chat, in the browser against a dev backend
  * with the fake provider (AI_FAKE_PROVIDER=true; the fake chat row sees
  * pictures and may read personal data -- no real model is ever reached).
  *
@@ -13,19 +13,23 @@ import { enroll } from "./voice-helpers";
  * -> "Devam et" -> the fake's answer about a picture -> the files on the
  * stored message after a reload, the served picture without its metadata ->
  * the note saved to the knowledge base, private ->
- * a second message without files -> a PDF with its page count and a broken one. Every
- * browser request stays on the app's own origin.
+ * a second message without files -> the picture attached again from the old
+ * message -> a PDF with its page count and a broken one -> a pasted picture,
+ * removed into the trash and restored there. Every browser request stays on
+ * the app's own origin.
  *
  * The file sorts after smoke.e2e.ts on purpose: that one needs a pristine
  * workspace, and this one leaves a conversation and a private knowledge
- * document behind. Nothing is trashed.
+ * document behind. A CI retry meets what the first attempt left, so names and
+ * text that must be new carry `RUN`.
  */
 
 const CANARY = "CANARY-E2E GPS 41.0082N 28.9784E";
+const RUN = Date.now().toString(36);
 const PICTURE_REPLY = "Bu, sahte adaptörün bir görsel hakkındaki örnek yanıtıdır.";
 
 test("a picture and a note in the chat, kept local after the owner's answer", async ({ page, baseURL }) => {
-  test.setTimeout(120_000);
+  test.setTimeout(180_000);
   const offOrigin: string[] = [];
   const origin = new URL(baseURL!).origin;
   page.on("request", (request: Request) => {
@@ -62,7 +66,7 @@ test("a picture and a note in the chat, kept local after the owner's answer", as
   await input.setInputFiles([
     { name: "çizim.png", mimeType: "image/png", buffer: sketchWithText(CANARY) },
     // What a browser sends for a type it does not know.
-    { name: "not.md", mimeType: "", buffer: Buffer.from("# Çizim notu\n\nKutu 12 cm.\n") },
+    { name: "not.md", mimeType: "", buffer: Buffer.from(`# Çizim notu ${RUN}\n\nKutu 12 cm.\n`) },
   ]);
   await expect(page.locator('[data-testid="attachment-chip"][data-state="ready"]')).toHaveCount(2, {
     timeout: 20_000,
@@ -134,6 +138,21 @@ test("a picture and a note in the chat, kept local after the owner's answer", as
   await expect(page.getByTestId("assistant-message")).toHaveCount(2, { timeout: 15_000 });
   await expect(page.getByRole("button", { name: "Gönder" })).toBeVisible();
 
+  // 5b. The picture again: the same stored file, consent off, and no question,
+  // because the conversation is already private.
+  await message.getByRole("button", { name: "Tekrar ekle: çizim.png" }).click();
+  await expect(page.locator('[data-testid="attachment-chip"][data-state="ready"]')).toHaveCount(1);
+  await expect(consent).not.toBeChecked();
+  await composer.fill("Kutu hangi renkte?");
+  await page.getByRole("button", { name: "Gönder" }).click();
+  await expect(page.getByText(PICTURE_REPLY)).toHaveCount(2, { timeout: 30_000 });
+  await expect(page.getByRole("button", { name: "Gönder" })).toBeVisible();
+  expect(sends).toHaveLength(4);
+  const [firstPicture] = sends[0]!.attachments as { id: string }[];
+  expect(sends[3]!.attachments).toEqual([{ id: firstPicture!.id, cloud_allowed: false }]);
+  expect(uploads).toEqual([201, 201]);
+  await expect(page.getByTestId("attachment-chip")).toHaveCount(0);
+
   // 6. PDF (on by default): the pages on the chip; a broken one says so.
   await input.setInputFiles([
     { name: "fatura.pdf", mimeType: "application/pdf", buffer: onePagePdf("Friday PDF check") },
@@ -143,6 +162,37 @@ test("a picture and a note in the chat, kept local after the owner's answer", as
   await expect(chips.first()).toContainText("1 sayfa", { timeout: 45_000 });
   await expect(chips.last()).toContainText("Bu PDF okunamadı", { timeout: 45_000 });
   expect(uploads).toEqual([201, 201, 201, 400]);
+
+  // 7. A pasted picture is uploaded like a picked one. "Kaldır" moves the file
+  // no message used to the trash, and the trash gives it back.
+  const pasted = `pano-${RUN}.png`;
+  await composer.evaluate(
+    (element, { name, base64 }) => {
+      const bytes = Uint8Array.from(atob(base64), (char) => char.charCodeAt(0));
+      const clipboardData = new DataTransfer();
+      clipboardData.items.add(new File([bytes], name, { type: "image/png" }));
+      element.dispatchEvent(
+        new ClipboardEvent("paste", { clipboardData, bubbles: true, cancelable: true }),
+      );
+    },
+    { name: pasted, base64: sketchWithText(CANARY).toString("base64") },
+  );
+  await expect(chips.filter({ hasText: pasted })).toHaveAttribute("data-state", "ready", {
+    timeout: 20_000,
+  });
+  expect(uploads).toEqual([201, 201, 201, 400, 201]);
+  const trashing = page.waitForResponse((response) => response.request().method() === "DELETE");
+  await page.getByRole("button", { name: `Kaldır: ${pasted}` }).click();
+  expect((await trashing).status()).toBe(204);
+  await expect(chips).toHaveCount(2);
+
+  await page.goto("/trash");
+  const row = page.getByTestId(/^trash-attachment-/).filter({ hasText: pasted });
+  await expect(row).toBeVisible({ timeout: 15_000 });
+  const restoring = page.waitForResponse((response) => /\/restore\?/.test(response.url()));
+  await row.getByRole("button", { name: "Geri yükle" }).click();
+  expect((await restoring).status()).toBe(200);
+  await expect(row).toHaveCount(0);
 
   expect(offOrigin).toEqual([]);
 });

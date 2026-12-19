@@ -185,7 +185,7 @@ _ID_VALUE = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]
 
 def _scrub_string(text):
     """`scrub_text`, except for a string that is exactly one UUID. About 1
-    random uuid4 in 220 holds a digit run the scrubber reads as a phone, card
+    random uuid4 in 210 holds a digit run the scrubber reads as a phone, card
     or TCKN; redacting it breaks the id (a card for a peer that does not
     exist). A UUID inside longer text is scrubbed like the rest of it."""
     return text if _ID_VALUE.fullmatch(text) else scrub_text(text).text
