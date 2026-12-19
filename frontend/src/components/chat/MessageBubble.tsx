@@ -39,6 +39,7 @@ export function MessageBubble({
   retryNote,
   onAttachAgain,
   onToKnowledge,
+  onDeleteAttachment,
 }: {
   message: ChatMessageView;
   workspaceId: string;
@@ -50,6 +51,8 @@ export function MessageBubble({
   onAttachAgain?: (attachment: ApiMessageAttachment) => void;
   /** "Bilgi tabanına ekle" on a sent document. */
   onToKnowledge?: (attachment: ApiMessageAttachment) => void;
+  /** "Sil" on a sent file. */
+  onDeleteAttachment?: (attachment: ApiMessageAttachment, opener: HTMLElement) => void;
 }) {
   if (message.role === "user") {
     return (
@@ -59,6 +62,9 @@ export function MessageBubble({
           workspaceId={workspaceId}
           onAgain={onAttachAgain}
           onToKnowledge={onToKnowledge}
+          // Not on the optimistic bubble: its message may not be stored yet, and
+          // the stored row replaces it (and the focus in it).
+          onDelete={message.local ? undefined : onDeleteAttachment}
         />
         <div className="max-w-[85%] rounded-2xl bg-primary px-4 py-2 text-sm break-words whitespace-pre-wrap text-primary-foreground">
           {message.content}

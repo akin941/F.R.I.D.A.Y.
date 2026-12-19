@@ -25,7 +25,7 @@ import { tr } from "@/lib/i18n/tr";
  *
  * Uncontrolled with a `trigger` (focus returns to it on close), or
  * controlled with `open`/`onOpenChange` when the action is opened from
- * elsewhere.
+ * elsewhere; `onClosed` then says where focus goes.
  */
 export function ConfirmDialog({
   trigger,
@@ -39,6 +39,7 @@ export function ConfirmDialog({
   destructive = true,
   errorFallback,
   onConfirm,
+  onClosed,
 }: {
   trigger?: React.ReactElement;
   open?: boolean;
@@ -51,6 +52,8 @@ export function ConfirmDialog({
   destructive?: boolean;
   errorFallback: string;
   onConfirm: () => Promise<unknown>;
+  /** Takes over the focus when the dialog closes. */
+  onClosed?: () => void;
 }) {
   const [uncontrolledOpen, setUncontrolledOpen] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -85,7 +88,16 @@ export function ConfirmDialog({
   return (
     <AlertDialog open={open} onOpenChange={setOpen}>
       {trigger ? <AlertDialogTrigger asChild>{trigger}</AlertDialogTrigger> : null}
-      <AlertDialogContent>
+      <AlertDialogContent
+        onCloseAutoFocus={
+          onClosed
+            ? (event) => {
+                event.preventDefault();
+                onClosed();
+              }
+            : undefined
+        }
+      >
         <AlertDialogHeader>
           <AlertDialogTitle>{title}</AlertDialogTitle>
           <AlertDialogDescription>{description}</AlertDialogDescription>

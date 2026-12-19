@@ -286,8 +286,15 @@ export function useComposerAttachments(
     } catch {
       return; // The refusal's own text stands.
     }
-    const gone = itemsRef.current.filter((item) => item.id && missing.has(item.id));
-    if (!mountedRef.current || gone.length === 0) return;
+    if (!mountedRef.current) return;
+    const gone = setGone(missing);
+    if (gone.length > 0) setLive(copy.live.gone(gone.map((item) => item.name).join(", ")));
+  }
+
+  /** Files that can no longer be sent: they stay, marked, and block sending. */
+  function setGone(ids: ReadonlySet<string>): ComposerAttachment[] {
+    const gone = itemsRef.current.filter((item) => item.id && ids.has(item.id));
+    if (gone.length === 0) return gone;
     const keys = new Set(gone.map((item) => item.key));
     update((prev) =>
       prev.map((item) =>
@@ -297,7 +304,18 @@ export function useComposerAttachments(
           : item,
       ),
     );
-    setLive(copy.live.gone(gone.map((item) => item.name).join(", ")));
+    return gone;
+  }
+
+  /** "Sil" on a sent file: the same file waiting here cannot be sent any more. */
+  function trashed(id: string, name: string, already: boolean) {
+    const waiting = setGone(new Set([id])).length > 0;
+    setLive(
+      [
+        already ? copy.live.alreadyTrashed(name) : copy.live.trashed(name),
+        ...(waiting ? [copy.live.trashedWaiting] : []),
+      ].join(" "),
+    );
   }
 
   /** Consent is for one message in one conversation. */
@@ -319,6 +337,7 @@ export function useComposerAttachments(
     clear,
     restore,
     markGone,
+    trashed,
     resetConsent,
   };
 }

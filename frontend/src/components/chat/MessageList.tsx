@@ -42,6 +42,7 @@ export function MessageList({
   retryFor,
   onAttachAgain,
   onToKnowledge,
+  onDeleteAttachment,
 }: {
   messages: ChatMessageView[];
   workspaceId: string;
@@ -56,6 +57,7 @@ export function MessageList({
   retryFor?: (message: ChatMessageView) => RetryOffer | undefined;
   onAttachAgain?: (attachment: ApiMessageAttachment) => void;
   onToKnowledge?: (attachment: ApiMessageAttachment) => void;
+  onDeleteAttachment?: (attachment: ApiMessageAttachment, opener: HTMLElement) => void;
 }) {
   const scrollRef = useRef<HTMLDivElement>(null);
   const { showPill, scrollToBottom, onScroll } = useStickToBottom(
@@ -84,6 +86,7 @@ export function MessageList({
                   retryNote={retry?.note}
                   onAttachAgain={onAttachAgain}
                   onToKnowledge={onToKnowledge}
+                  onDeleteAttachment={onDeleteAttachment}
                 />
                 {renderAfter?.(message)}
               </Fragment>

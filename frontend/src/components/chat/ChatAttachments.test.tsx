@@ -8,6 +8,7 @@ import { ChatView } from "@/components/chat/ChatView";
 import { attachmentNotices } from "@/components/chat/AttachmentTray";
 import type { ComposerAttachment } from "@/components/chat/useComposerAttachments";
 import { tr } from "@/lib/i18n/tr";
+import { cancelDialog, confirmInDialog, findConfirmDialog } from "@/test/confirm";
 import { renderWithClient } from "@/test/render";
 import type {
   ApiAttachment,
@@ -29,6 +30,7 @@ vi.mock("@/contexts/workspace-context", () => ({
   useWorkspace: () => ({
     activeWorkspace: { id: "w1", name: "Alice", type: holder.type, role: "owner" },
     user: { id: "u1" },
+    trashRetentionDays: 12,
   }),
 }));
 
@@ -125,6 +127,7 @@ function bff(
     status?: () => Response;
     live?: (page: number) => Response;
     upload?: (file: File, signal?: AbortSignal | null) => Response | Promise<Response> | undefined;
+    remove?: () => Response | Promise<Response>;
     send?: (body: SentBody, url: string, init: RequestInit) => Response | undefined;
   } = {},
 ) {
@@ -180,7 +183,7 @@ function bff(
     }
     if (url.startsWith("/api/attachments/") && method === "DELETE") {
       state.deletes.push(url);
-      return new Response(null, { status: 204 });
+      return options.remove?.() ?? new Response(null, { status: 204 });
     }
     const found = /^\/api\/conversations\/(\w+)\/messages$/.exec(url);
     if (found && method === "GET") return json(state.messages[found[1]!] ?? []);
@@ -1378,6 +1381,263 @@ describe("a sent document into the knowledge base", () => {
   });
 });
 
+describe("deleting a sent file", () => {
+  const CONFIRM = tr.confirm.trash.confirm;
+  const NOTE = { id: uuid(901), kind: "document" as const, label: "not.txt" };
+  const URL_NOTE = `/api/attachments/${uuid(901)}?workspace=w1`;
+  const deleteButton = (name: string) => screen.findByRole("button", { name: copy.deleteFor(name) });
+  const live = () => screen.getByTestId("attachment-live");
+  const closed = () =>
+    waitFor(() => expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument());
+
+  /** The same note in two messages, next to a picture. */
+  const twice = (note: Partial<ApiMessageAttachment> = {}) => [
+    msg({ id: "u1", content: "Bu ne?", attachments: [sent(), sent({ ...NOTE, ...note })] }),
+    msg({ id: "a1", role: "assistant", content: "Bir not." }),
+    msg({ id: "u2", content: "Ya bu?", attachments: [sent({ ...NOTE, ...note })] }),
+  ];
+
+  /** A store in which the note is no longer live once it was deleted. */
+  function store(after: Partial<ApiMessageAttachment> = { available: false }, remove?: () => Response) {
+    const messages = { c1: twice() };
+    return bff({
+      messages,
+      remove: () => {
+        messages.c1 = twice(after);
+        return remove?.() ?? new Response(null, { status: 204 });
+      },
+    });
+  }
+
+  it("is offered for live files only", async () => {
+    bff({
+      messages: {
+        c1: [
+          msg({
+            id: "u1",
+            attachments: [
+              sent(),
+              sent(NOTE),
+              sent({ id: uuid(902), label: "çöpte.png", available: false }),
+              sent({ id: null, label: "", available: false }),
+            ],
+          }),
+        ],
+      },
+    });
+    await open();
+    await deleteButton("eski.png");
+    expect(
+      screen.getAllByRole("button", { name: /^Sil/ }).map((b) => b.getAttribute("aria-label")),
+    ).toEqual([copy.deleteFor("eski.png"), copy.deleteFor("not.txt")]);
+  });
+
+  it("is not offered while attachments are turned off", async () => {
+    bff({
+      status: () => json({ code: "attachments_disabled" }, 404),
+      messages: { c1: twice() },
+    });
+    await open();
+    await screen.findAllByTestId("message-attachment");
+    expect(screen.queryByRole("button", { name: /^Sil/ })).not.toBeInTheDocument();
+  });
+
+  it("says what happens first; cancelling changes nothing and returns the focus", async () => {
+    const state = bff({ messages: { c1: twice() } });
+    await open();
+    await userEvent.click(await deleteButton("eski.png"));
+    let dialog = await findConfirmDialog();
+    expect(dialog).toHaveAccessibleName(copy.deleteTitle);
+    expect(dialog).toHaveAccessibleDescription(copy.deleteDescription("eski.png", 12));
+    expect(dialog).toHaveTextContent("12 gün");
+    expect(dialog).toHaveTextContent("bütün mesajlardan");
+    await cancelDialog();
+    await waitFor(() =>
+      expect(screen.getByRole("button", { name: copy.deleteFor("eski.png") })).toHaveFocus(),
+    );
+
+    // Only a document can have a copy in the knowledge base.
+    const [note] = await screen.findAllByRole("button", { name: copy.deleteFor("not.txt") });
+    await userEvent.click(note!);
+    dialog = await findConfirmDialog();
+    expect(dialog).toHaveAccessibleDescription(
+      `${copy.deleteDescription("not.txt", 12)} ${copy.deleteKeepsKnowledge}`,
+    );
+    await userEvent.keyboard("{Escape}");
+    await closed();
+    await waitFor(() => expect(note).toHaveFocus());
+    expect(state.deletes).toEqual([]);
+    expect(live()).toBeEmptyDOMElement();
+  });
+
+  it("marks the file in every message, announces it and focuses its card", async () => {
+    const state = store();
+    await open();
+    const cards = await screen.findAllByTestId("message-attachment");
+    await userEvent.click(within(cards[1]!).getByRole("button", { name: copy.deleteFor("not.txt") }));
+    await confirmInDialog(CONFIRM);
+    await closed();
+    expect(state.deletes).toEqual([URL_NOTE]);
+    for (const card of [cards[1]!, cards[2]!]) {
+      await waitFor(() => expect(card).toHaveTextContent(copy.inTrash));
+      expect(within(card).getByRole("link", { name: copy.openTrash })).toBeInTheDocument();
+      expect(within(card).queryByRole("button")).not.toBeInTheDocument();
+    }
+    expect(within(cards[0]!).getByRole("button", { name: copy.deleteFor("eski.png") })).toBeEnabled();
+    await waitFor(() => expect(cards[1]).toHaveFocus());
+    expect(live()).toHaveTextContent(copy.live.trashed("not.txt"));
+    expect(live()).toHaveAttribute("aria-live", "polite");
+  });
+
+  it("shows the trashed state even when the history cannot be read again", async () => {
+    const state = bff({ messages: { c1: twice() } });
+    await open();
+    const [button] = await screen.findAllByRole("button", { name: copy.deleteFor("not.txt") });
+    // The mocked read fails from here on.
+    Object.defineProperty(state.messages, "c1", {
+      get: () => {
+        throw new Error("down");
+      },
+    });
+    await userEvent.click(button!);
+    await confirmInDialog(CONFIRM);
+    await waitFor(() => expect(screen.getAllByText(copy.openTrash)).toHaveLength(2));
+  });
+
+  it.each([
+    ["a server error", () => json({}, 500), copy.deleteFailed],
+    ["a refusal", () => json({ code: "attachments_disabled" }, 404), null],
+    ["no connection", () => Promise.reject(new TypeError("offline")), tr.errors.generic],
+  ])("keeps everything after %s, and can be tried again", async (_name, remove, message) => {
+    let broken = true;
+    const state = bff({
+      messages: { c1: twice() },
+      remove: () => (broken ? remove() : new Response(null, { status: 204 })),
+    });
+    await open();
+    const [button] = await screen.findAllByRole("button", { name: copy.deleteFor("not.txt") });
+    await userEvent.click(button!);
+    await confirmInDialog(CONFIRM);
+    const alert = await within(await findConfirmDialog()).findByRole("alert");
+    if (message) expect(alert).toHaveTextContent(message);
+    expect(alert).not.toBeEmptyDOMElement();
+    expect(live()).toBeEmptyDOMElement();
+    expect(screen.queryByText(copy.openTrash)).not.toBeInTheDocument();
+    broken = false;
+    await confirmInDialog(CONFIRM);
+    await closed();
+    expect(state.deletes).toHaveLength(2);
+  });
+
+  it("keeps the file and returns the focus when the owner gives up after an error", async () => {
+    bff({ messages: { c1: twice() }, remove: () => json({}, 500) });
+    await open();
+    const [button] = await screen.findAllByRole("button", { name: copy.deleteFor("not.txt") });
+    await userEvent.click(button!);
+    await confirmInDialog(CONFIRM);
+    await within(await findConfirmDialog()).findByRole("alert");
+    await cancelDialog();
+    await waitFor(() => expect(button).toHaveFocus());
+    expect(screen.queryByText(copy.openTrash)).not.toBeInTheDocument();
+  });
+
+  it.each([
+    ["trashed", { available: false }, copy.inTrash],
+    ["purged", { id: null, label: "", available: false }, copy.deleted],
+  ])("a file already %s in another tab is not an error", async (_name, after, shown) => {
+    store(after, () => json({ code: "attachment_not_found" }, 404));
+    await open();
+    const cards = await screen.findAllByTestId("message-attachment");
+    await userEvent.click(within(cards[2]!).getByRole("button", { name: copy.deleteFor("not.txt") }));
+    await confirmInDialog(CONFIRM);
+    await closed();
+    await waitFor(() => expect(cards[2]).toHaveTextContent(shown));
+    expect(cards[1]).toHaveTextContent(shown);
+    expect(live()).toHaveTextContent(copy.live.alreadyTrashed("not.txt"));
+    await waitFor(() => expect(cards[2]).toHaveFocus());
+  });
+
+  it("the same file waiting in the composer is marked and blocks sending", async () => {
+    const state = store();
+    await open();
+    const [again] = await screen.findAllByRole("button", { name: copy.againFor("not.txt") });
+    await userEvent.click(again!);
+    await pick(text("yeni.txt"));
+    await ready(2);
+    await userEvent.type(composer(), "Bir daha bak");
+    expect(sendButton()).toBeEnabled();
+
+    const [button] = screen.getAllByRole("button", { name: copy.deleteFor("not.txt") });
+    await userEvent.click(button!);
+    await confirmInDialog(CONFIRM);
+    await closed();
+    expect(chips().map((chip) => chip.getAttribute("data-state"))).toEqual(["gone", "ready"]);
+    expect(live()).toHaveTextContent(copy.live.trashedWaiting);
+    expect(sendButton()).toBeDisabled();
+
+    await userEvent.click(screen.getByRole("button", { name: copy.remove("not.txt") }));
+    expect(composer()).toHaveValue("Bir daha bak");
+    await userEvent.click(sendButton());
+    await waitFor(() => expect(state.sends).toHaveLength(1));
+    expect(state.sends[0]!.body.attachments).toEqual([{ id: uuid(1), cloud_allowed: false }]);
+    expect(state.deletes).toEqual([URL_NOTE]);
+  });
+
+  it("a failed reply can no longer be repeated with the deleted file", async () => {
+    const rows = (note: Partial<ApiMessageAttachment> = {}) => [
+      msg({ id: "u1", content: "Bu ne?", attachments: [sent({ ...NOTE, ...note })] }),
+      msg({ id: "a1", role: "assistant", status: "failed" }),
+    ];
+    const messages = { c1: rows() };
+    bff({
+      messages,
+      remove: () => {
+        messages.c1 = rows({ available: false });
+        return new Response(null, { status: 204 });
+      },
+    });
+    await open();
+    expect(await screen.findByRole("button", { name: "Tekrar dene" })).toBeInTheDocument();
+    await userEvent.click(await deleteButton("not.txt"));
+    await confirmInDialog(CONFIRM);
+    expect(await screen.findByText(copy.retryUnavailable)).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Tekrar dene" })).not.toBeInTheDocument();
+  });
+
+  it("is not offered on a message that is still being sent, but marks the file there too", async () => {
+    let stream!: ReturnType<typeof liveReply>;
+    const messages: Record<string, ApiMessage[]> = {
+      c1: [msg({ id: "u1", content: "Bu ne?", attachments: [sent(NOTE)] })],
+    };
+    bff({
+      messages,
+      send: (_body, _url, init) => {
+        stream = liveReply(init);
+        return stream.response;
+      },
+      remove: () => {
+        messages.c1 = [
+          msg({ id: "u1", content: "Bu ne?", attachments: [sent({ ...NOTE, available: false })] }),
+        ];
+        return new Response(null, { status: 204 });
+      },
+    });
+    await open();
+    await userEvent.click(await screen.findByRole("button", { name: copy.againFor("not.txt") }));
+    await ask("Ya şimdi?");
+    const cards = await screen.findAllByTestId("message-attachment");
+    expect(cards).toHaveLength(2);
+    expect(within(cards[1]!).queryByRole("button", { name: /^Sil/ })).not.toBeInTheDocument();
+    await userEvent.click(within(cards[0]!).getByRole("button", { name: copy.deleteFor("not.txt") }));
+    await confirmInDialog(CONFIRM);
+    await closed();
+    for (const card of cards) await waitFor(() => expect(card).toHaveTextContent(copy.inTrash));
+    await waitFor(() => expect(cards[0]).toHaveFocus());
+    expect(screen.getByRole("button", { name: "Durdur" })).toBeInTheDocument();
+    await act(async () => stream.close());
+  });
+});
+
 describe("accessibility and sinks", () => {
   it("has no axe violations with files in every state", async () => {
     bff({
@@ -1403,6 +1663,7 @@ describe("accessibility and sinks", () => {
       "components/chat/useComposerAttachments.ts",
       "components/chat/Composer.tsx",
       "components/chat/ChatView.tsx",
+      "components/chat/DeleteAttachmentDialog.tsx",
       "components/knowledge/SaveToKnowledgeDialog.tsx",
       "components/knowledge/KnowledgeCreateForm.tsx",
       "lib/api/attachments.ts",
