@@ -440,7 +440,7 @@ requires-dist = [
 dev = [
     { name = "factory-boy", specifier = ">=3.3" },
     { name = "import-linter", specifier = ">=2.0" },
-    { name = "pytest", specifier = ">=8.0" },
+    { name = "pytest", specifier = ">=8.2" },
     { name = "pytest-django", specifier = ">=4.8" },
     { name = "pyyaml", specifier = ">=6.0" },
     { name = "ruff", specifier = ">=0.6" },
