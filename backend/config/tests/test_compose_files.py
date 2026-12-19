@@ -189,6 +189,31 @@ def test_the_home_stack_without_the_mac_override_stays_linux():
     assert environment["HOME_SERVER_PLATFORM"] == "${HOME_SERVER_PLATFORM:-linux}"
 
 
+def test_no_override_file_repeats_a_security_list_entry():
+    """Compose appends these lists across `-f` files, and a version without
+    de-duplication refuses the merged stack ("items at 0 and 1 are equal").
+    The merge test below only sees that on a host with such a version."""
+    seen = {}
+    for name in MAC_SERVER_FILES:
+        for service, spec in (_yaml(name).get("services") or {}).items():
+            for key in ("security_opt", "cap_add", "cap_drop"):
+                for entry in (spec or {}).get(key) or []:
+                    seen.setdefault((service, key, entry), []).append(name)
+    assert {where: names for where, names in seen.items() if len(names) > 1} == {}
+
+
+def test_the_compressor_stays_hardened_in_the_daily_stack():
+    """Phase 8B D11: no override loosens the base file's sidecar."""
+    spec = _yaml("compose.yml")["services"]["compressor"]
+    assert spec["read_only"] is True
+    assert spec["cap_drop"] == ["ALL"]
+    assert spec["security_opt"] == ["no-new-privileges:true"]
+    assert spec["networks"] == ["compression"]
+    assert not spec.get("ports")
+    for name in MAC_SERVER_FILES[1:]:
+        assert "compressor" not in (_yaml(name).get("services") or {}), name
+
+
 def test_docker_compose_config_merges_the_mac_server_stack(tmp_path):
     """The real merge, when the Compose CLI is installed: dummy secrets, no
     deploy/docker/.env read (`--env-file` names an empty file), no daemon."""
