@@ -30,6 +30,10 @@ import {
   mapErrorType,
   privateAckEffects,
 } from "@/components/chat/errors";
+import {
+  DeleteAttachmentDialog,
+  type DeletableAttachment,
+} from "@/components/chat/DeleteAttachmentDialog";
 import { PrivateAckDialog } from "@/components/chat/PrivateAckDialog";
 import {
   asMessageAttachment,
@@ -177,6 +181,8 @@ function ChatWorkspace({
   const [dragging, setDragging] = useState(false);
   /** The sent document whose "Bilgi tabanına ekle" dialog is open. */
   const [saving, setSaving] = useState<SavableDocument | null>(null);
+  /** The sent file whose "Sil" confirmation is open. */
+  const [deleting, setDeleting] = useState<DeletableAttachment | null>(null);
   const composerRef = useRef<HTMLTextAreaElement>(null);
 
   const abortControllerRef = useRef<AbortController | null>(null);
@@ -558,6 +564,31 @@ function ChatWorkspace({
   /** "Bilgi tabanına ekle" on a sent document (D9): the dialog asks the rest. */
   function saveToKnowledge({ id, label, truncated }: ApiMessageAttachment) {
     if (id) setSaving({ id, label, truncated });
+  }
+
+  /** "Sil" on a sent file: the confirmation asks first. */
+  function askDelete({ id, kind, label }: ApiMessageAttachment, opener: HTMLElement) {
+    if (id) setDeleting({ id, kind, name: label || tr.chat.attachments.unnamed, opener });
+  }
+
+  /** In the trash: every message of the workspace and the composer say so at once. */
+  function handleAttachmentTrashed({ id }: DeletableAttachment) {
+    const mark = (files: ApiMessageAttachment[] | undefined) =>
+      files?.map((file) => (file.id === id ? { ...file, available: false } : file));
+    // The cached messages of every conversation, not the search results.
+    const histories = {
+      queryKey: queryKeys.conversations(workspaceId),
+      predicate: ({ queryKey }: { queryKey: readonly unknown[] }) =>
+        queryKey[2] !== "search" && queryKey[3] === "messages",
+    };
+    queryClient.setQueriesData<ApiMessage[]>(histories, (rows) =>
+      rows?.map((row) => ({ ...row, attachments: mark(row.attachments) })),
+    );
+    setTurn((prev) => (prev ? { ...prev, attachments: mark(prev.attachments) } : prev));
+    attachments.trashed(id);
+    // Purged already? The history knows. Not `refreshHistory()`: a dropped
+    // connection is still worth its banner.
+    void queryClient.invalidateQueries(histories);
   }
 
   const hasFiles = (event: React.DragEvent) => event.dataTransfer.types.includes("Files");
@@ -942,6 +973,7 @@ function ChatWorkspace({
             retryFor={retryFor}
             onAttachAgain={canAttach ? attachAgain : undefined}
             onToKnowledge={canAttach ? saveToKnowledge : undefined}
+            onDeleteAttachment={canAttach ? askDelete : undefined}
           />
         )}
 
@@ -974,6 +1006,16 @@ function ChatWorkspace({
           workspaceId={workspaceId}
           source={saving}
           onClose={() => setSaving(null)}
+        />
+      ) : null}
+      {deleting ? (
+        <DeleteAttachmentDialog
+          workspaceId={workspaceId}
+          file={deleting}
+          onTrashed={handleAttachmentTrashed}
+          onAnnounce={({ id, name }, already) => attachments.announceTrashed(id, name, already)}
+          onClose={() => setDeleting(null)}
+          focusFallback={() => composerRef.current?.focus()}
         />
       ) : null}
     </div>

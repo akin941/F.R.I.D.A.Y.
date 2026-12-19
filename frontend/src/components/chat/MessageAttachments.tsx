@@ -2,7 +2,7 @@
 
 import { useState } from "react";
 import Link from "next/link";
-import { BookPlus, Cloud, FileText, FileX, ImageIcon, Paperclip } from "lucide-react";
+import { BookPlus, Cloud, FileText, FileX, ImageIcon, Paperclip, Trash2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { attachmentImageUrl } from "@/lib/api/attachments";
 import { tr } from "@/lib/i18n/tr";
@@ -20,6 +20,7 @@ export function MessageAttachments({
   workspaceId,
   onAgain,
   onToKnowledge,
+  onDelete,
 }: {
   attachments: ApiMessageAttachment[];
   workspaceId: string;
@@ -27,6 +28,8 @@ export function MessageAttachments({
   onAgain?: (attachment: ApiMessageAttachment) => void;
   /** "Bilgi tabanına ekle", for documents: opens the dialog (D9). */
   onToKnowledge?: (attachment: ApiMessageAttachment) => void;
+  /** "Sil": opens the confirmation; `opener` is the button. */
+  onDelete?: (attachment: ApiMessageAttachment, opener: HTMLElement) => void;
 }) {
   if (attachments.length === 0) return null;
   return (
@@ -43,6 +46,7 @@ export function MessageAttachments({
           workspaceId={workspaceId}
           onAgain={onAgain}
           onToKnowledge={onToKnowledge}
+          onDelete={onDelete}
         />
       ))}
     </ul>
@@ -54,11 +58,13 @@ function SentAttachment({
   workspaceId,
   onAgain,
   onToKnowledge,
+  onDelete,
 }: {
   attachment: ApiMessageAttachment;
   workspaceId: string;
   onAgain?: (attachment: ApiMessageAttachment) => void;
   onToKnowledge?: (attachment: ApiMessageAttachment) => void;
+  onDelete?: (attachment: ApiMessageAttachment, opener: HTMLElement) => void;
 }) {
   const [broken, setBroken] = useState(false);
   const name = attachment.label || copy.unnamed;
@@ -71,6 +77,8 @@ function SentAttachment({
 
   return (
     <li
+      // Takes focus when its file is deleted and the "Sil" button goes away.
+      tabIndex={-1}
       className="flex max-w-60 flex-col gap-1.5 rounded-md border border-border p-2 text-xs"
       data-testid="message-attachment"
     >
@@ -135,6 +143,19 @@ function SentAttachment({
         >
           <BookPlus aria-hidden />
           {copy.toKnowledge}
+        </Button>
+      ) : null}
+      {available && onDelete ? (
+        <Button
+          type="button"
+          variant="ghost"
+          size="xs"
+          className="self-start"
+          aria-label={copy.deleteFor(name)}
+          onClick={(event) => onDelete(attachment, event.currentTarget)}
+        >
+          <Trash2 aria-hidden />
+          {copy.delete}
         </Button>
       ) : null}
     </li>

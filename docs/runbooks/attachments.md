@@ -137,9 +137,6 @@ settings. The trash is emptied after `TRASH_RETENTION_DAYS`.
 - One PDF is read at a time on the whole install.
 - A picture answer appears all at once. "Durdur" hides it; the call goes on and
   still costs.
-- There is no button to delete a file that was already sent. It moves to the
-  trash after `ATTACHMENT_RETENTION_DAYS`. (The API has it:
-  `DELETE /api/v1/attachments/<id>?workspace=<id>`.)
 - Friday's answer about a local file stays in the conversation. A cloud row you
   allowed for personal data can read that answer later, never the file.
 - The PDF reader is a separate process with limits, not a sandbox: it runs as
@@ -188,6 +185,11 @@ The page shows Turkish text for each.
 
 - "Kaldır" on a file that was not sent moves it to the trash. Unsent files
   follow after 24 hours, sent ones after 90 days, checked hourly.
+- "Sil" on a file of a stored message asks first, then moves it to the trash.
+  The file is gone from every message that used it, in all conversations, and
+  cannot be sent again until it is restored. The same file waiting in the
+  message being written is marked and has to be removed. Friday's answers and a
+  copy saved to the knowledge base stay.
 - `/trash` lists them under "Sohbet ekleri". "Geri yükle" brings a file back
   with a full new period.
 - A trashed file is deleted after `TRASH_RETENTION_DAYS`, or sooner with

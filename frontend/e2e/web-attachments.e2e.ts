@@ -12,7 +12,8 @@ import { enroll } from "./voice-helpers";
  * privacy notice -> the first local send asks, "Yeni sohbette sor" in focus
  * -> "Devam et" -> the fake's answer about a picture -> the files on the
  * stored message after a reload, the served picture without its metadata ->
- * the note saved to the knowledge base, private ->
+ * the note saved to the knowledge base, private, then deleted from the
+ * message ->
  * a second message without files -> the picture attached again from the old
  * message -> a PDF with its page count and a broken one -> a pasted picture,
  * removed into the trash and restored there. Every browser request stays on
@@ -129,6 +130,18 @@ test("a picture and a note in the chat, kept local after the owner's answer", as
   await expect(save).toContainText("Bilgi tabanına eklendi.", { timeout: 15_000 });
   await save.getByRole("button", { name: "Kapat" }).first().click();
   await expect(save).toHaveCount(0);
+
+  // 4c. "Sil" on the sent note: asked first, then the card says where it is.
+  const note = message.getByTestId("message-attachment").filter({ hasText: "not.md" });
+  await note.getByRole("button", { name: "Sil: not.md" }).click();
+  const confirm = page.getByRole("alertdialog");
+  await expect(confirm).toContainText("oradaki kopya kalır");
+  const deleting = page.waitForResponse((response) => response.request().method() === "DELETE");
+  await confirm.getByRole("button", { name: "Çöp kutusuna taşı" }).click();
+  expect((await deleting).status()).toBe(204);
+  await expect(confirm).toHaveCount(0);
+  await expect(note).toContainText("Ek çöp kutusunda");
+  await expect(note.getByRole("button")).toHaveCount(0);
 
   // 5. A follow-up without files is an ordinary turn: no question, no files.
   await composer.fill("Teşekkürler");
