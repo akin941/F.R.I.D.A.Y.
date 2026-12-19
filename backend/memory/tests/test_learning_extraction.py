@@ -145,6 +145,16 @@ def test_second_scrub_applies_rules_added_after_ingestion(git, personal, llm):
     assert f"[TERM:{term.id}]" in text or "[TERM:" in text
 
 
+def test_second_scrub_keeps_a_commit_sha_that_looks_like_pii(git, personal, llm):
+    sha = "13ccc10502245999629390fa21ef57836a78ece4"  # holds a Luhn-valid run
+    fake_provider()
+    episode(git, owner_text=OWNER_LINE, metadata={"sha": sha, "branch": sha})
+    run_all(plan())
+    text = payload_text(llm.of("memory.episode_extraction")[0])
+    assert f'"sha": "{sha}"' in text
+    assert text.count(sha) == 1  # no other metadata value gets the exemption
+
+
 def test_one_model_usage_per_call_with_a_text_free_context_report(git, personal, llm):
     fake_provider()
     episode(git, owner_text=OWNER_LINE, context_text="secretive context words")

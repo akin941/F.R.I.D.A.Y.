@@ -422,6 +422,19 @@ def test_the_second_scrub_applies_the_workspace_terms(world, link):
     assert "[TERM:" in result.text
 
 
+def test_git_status_keeps_a_commit_sha_that_looks_like_pii(world, link):
+    sha = "13ccc10502245999629390fa21ef57836a78ece4"  # holds a Luhn-valid run
+
+    def rewrite(output):
+        return {**output, "last_commit_sha": sha, "branch": f"fix/{sha}"}
+
+    link(rewrite={"git.status": rewrite})
+    result = run("node_git_status", world.firm, world.owner, {"repo_path": "~/work/acme"})
+    assert f'"last_commit_sha": "{sha}"' in result.text
+    assert result.text.count(sha) == 1  # the branch name is still scrubbed
+    assert "[PII:card]" in result.text
+
+
 def test_raw_secrets_reach_neither_the_output_nor_any_db_row(world, link):
     def leaky(output):
         turns = list(output["turns"])
