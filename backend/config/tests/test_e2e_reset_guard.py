@@ -112,6 +112,30 @@ def test_refuses_when_the_server_reports_another_database(reset):
     assert "DROP" not in calls and "manage.py" not in calls
 
 
+# A line of shell that starts something in the background: a single `&`
+# anywhere (not `&&`, `2>&1`, `&>log`, `|&`), or a command made for it.
+BACKGROUND = re.compile(r"(?<![&<>|\\])&(?![&>])|\b(?:nohup|setsid|disown|coproc)\b")
+
+
+@pytest.mark.parametrize(
+    ("line", "found"),
+    [
+        ("uv run server &", True),
+        ("uv run server & # the API", True),
+        ("(uv run server &)", True),
+        ("uv run server > log 2>&1 & echo started", True),
+        ("uv run server &> log &", True),
+        ("nohup uv run server", True),
+        ("uv sync && uv run pytest", False),
+        ("uv run pytest > log 2>&1", False),
+        ("uv run pytest &> log", False),
+        ("uv run pytest |& tee log", False),
+    ],
+)
+def test_the_background_pattern(line, found):
+    assert bool(BACKGROUND.search(line)) is found
+
+
 def test_no_ci_job_leaves_uv_running_in_the_background():
     """`uv run` holds uv's cache lock until its command exits, so one left in
     the background makes setup-uv's post step (`uv cache prune`) wait five
@@ -120,9 +144,9 @@ def test_no_ci_job_leaves_uv_running_in_the_background():
     background = [
         line.strip()
         for job in jobs.values()
-        for step in job["steps"]
+        for step in job.get("steps", [])
         for line in step.get("run", "").splitlines()
-        if re.search(r"(?<!&)&\s*$", line)
+        if BACKGROUND.search(line)
     ]
     assert background == [".venv/bin/python manage.py runserver 0.0.0.0:8001 &"]
 
