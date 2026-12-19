@@ -1,4 +1,5 @@
 import { test, expect, type Request } from "@playwright/test";
+import { onePagePdf } from "./pdf";
 import { sketchWithText } from "./png";
 import { enroll } from "./voice-helpers";
 
@@ -11,7 +12,7 @@ import { enroll } from "./voice-helpers";
  * privacy notice -> the first local send asks, "Yeni sohbette sor" in focus
  * -> "Devam et" -> the fake's answer about a picture -> the files on the
  * stored message after a reload, the served picture without its metadata ->
- * a second message without files -> a PDF refused in the composer. Every
+ * a second message without files -> a PDF with its page count and a broken one. Every
  * browser request stays on the app's own origin.
  *
  * The file sorts after smoke.e2e.ts on purpose: that one needs a pristine
@@ -116,10 +117,15 @@ test("a picture and a note in the chat, kept local after the owner's answer", as
   await expect(page.getByTestId("assistant-message")).toHaveCount(2, { timeout: 15_000 });
   await expect(page.getByRole("button", { name: "Gönder" })).toBeVisible();
 
-  // 6. PDF is not offered yet: refused here, never uploaded.
-  await input.setInputFiles({ name: "fatura.pdf", mimeType: "application/pdf", buffer: Buffer.from("%PDF-1.7") });
-  await expect(page.getByTestId("attachment-tray").getByRole("alert")).toContainText("fatura.pdf");
-  expect(uploads).toHaveLength(2);
+  // 6. PDF (on by default): the pages on the chip; a broken one says so.
+  await input.setInputFiles([
+    { name: "fatura.pdf", mimeType: "application/pdf", buffer: onePagePdf("Friday PDF check") },
+    { name: "bozuk.pdf", mimeType: "application/pdf", buffer: Buffer.from("%PDF-1.7 broken") },
+  ]);
+  const chips = page.getByTestId("attachment-chip");
+  await expect(chips.first()).toContainText("1 sayfa", { timeout: 45_000 });
+  await expect(chips.last()).toContainText("Bu PDF okunamadı", { timeout: 45_000 });
+  expect(uploads).toEqual([201, 201, 201, 400]);
 
   expect(offOrigin).toEqual([]);
 });
