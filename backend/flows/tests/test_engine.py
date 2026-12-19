@@ -1,5 +1,7 @@
 """Phase 14 D5: the engine over fake read tools (manual, attended runs)."""
 
+import uuid
+
 import pytest
 
 from audit.models import AuditLog
@@ -8,6 +10,7 @@ from core.channels import CHANNEL_WEB
 from core.unattended import UnattendedDenied
 from flows import engine, services
 from flows.models import FlowRun, FlowStepRun
+from memory.ingestion.scrubber import scrub_text
 from tools import registry
 
 pytestmark = pytest.mark.django_db
@@ -394,3 +397,71 @@ def test_the_run_input_is_scrubbed(owner, workspace):
         owner, workspace, {"id": "a", "kind": "notify", "text": "x"}, run_input={"key": leaked}
     )
     assert leaked not in str(run.input)
+
+
+# --- ids in the flow scrubber ------------------------------------------------------
+
+# uuid4 values the shared scrubber reads as a phone, a card and a TCKN.
+PII_SHAPED_IDS = [
+    "0e6c2a4e-7c1d-4b5a-9f3e-5321234567ab",
+    "4d90f551-8568-4935-821b-8cb9fa50ecd7",
+    "0e6c2a4e-7c1d-4b5a-9f3e-a10000000146",
+]
+
+
+@pytest.mark.parametrize("value", PII_SHAPED_IDS)
+def test_a_whole_uuid_is_an_id_wherever_it_stands(value):
+    assert scrub_text(value).hits  # the shared scrubber still reads it as PII
+    uuid.UUID(value)
+    data = {"id": value, value: [value, {"deep": value}]}
+    assert engine._scrubbed(value) == value
+    assert engine._scrubbed(data) == data
+    assert engine._scrubbed(uuid.UUID(value)) == value
+
+
+@pytest.mark.parametrize("value", PII_SHAPED_IDS)
+@pytest.mark.parametrize(
+    "shape", ["id {}", "{}\n", "{},{}", "x{}", "{}x", "urn:uuid:{}", "{{{}}}", " {}"]
+)
+def test_a_uuid_inside_longer_text_is_still_scrubbed(value, shape):
+    text = shape.format(value, value)
+    assert engine._scrubbed(text) == scrub_text(text).text
+    (key,) = engine._scrubbed({text: 1})
+    assert value not in key and "[PII:" in key
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        "1a2b3c4d5e6f40718293a4b5c6d7e8f9",  # bare 32 hex: a Notion id, or an API key
+        "0E6C2A4E-7C1D-4B5A-9F3E-5321234567AB",
+        "41111111-1111-1111-1111-111111111111",  # not an RFC 4122 variant
+        "5321234567",
+    ],
+)
+def test_anything_but_a_canonical_lowercase_uuid_is_scrubbed(value):
+    assert "[" in engine._scrubbed(value)
+
+
+def test_ids_survive_input_reads_transforms_and_notices(owner, workspace, fake_reads):
+    given, read, key = PII_SHAPED_IDS
+    fake = fake_reads("fake_ids")
+    fake.result = registry.ReadResult(text=read, structured={"id": read, key: [read]})
+    run = run_flow(
+        owner,
+        workspace,
+        {"id": "a", "kind": "read", "tool": "fake_ids", "args": {"who": "{{ input.id }}"}},
+        {"id": "b", "kind": "transform", "set": {"id": "{{ steps.a.data.id }}"}},
+        {"id": "c", "kind": "notify", "text": "{{ steps.b.id }}"},
+        {"id": "d", "kind": "notify", "text": "id: {{ steps.b.id }}"},
+        run_input={"id": given},
+    )
+    assert run.status == FlowRun.Status.SUCCEEDED, run.error_code
+    assert run.input == {"id": given}
+    assert fake.calls[0]["args"] == {"who": given}
+    steps = outputs(run)
+    assert steps["a"].output["text"] == read
+    assert steps["a"].output["data"] == {"id": read, key: [read]}
+    assert steps["b"].output == {"id": read}
+    assert run.messages[0] == read
+    assert read not in run.messages[1]

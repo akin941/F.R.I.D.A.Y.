@@ -287,6 +287,24 @@ def test_one_new_item_starts_one_run_with_that_item_only(owner, workspace, feed)
     }
 
 
+def test_an_item_id_that_looks_like_a_phone_number_is_whole_and_fires_once(owner, workspace, feed):
+    """The dedupe digest is taken from the read's own key, before the scrub,
+    so seen lists stored earlier stay valid."""
+    key = "0e6c2a4e-7c1d-4b5a-9f3e-5321234567ab"
+    flow = approved(owner, workspace)
+    assert polling.poll(flow.pk) == "baseline"
+    feed.result = result(key, "a", "b")
+    assert polling.poll(flow.pk) == "started"
+    (run,) = runs(flow)
+    (item,) = run.input["items"]
+    assert item["id"] == key
+    assert key not in item["title"]  # inside longer text it is scrubbed
+    state = FlowPollState.objects.get(flow=flow)
+    assert polling.item_digest(state.source_sha256, key) in state.seen
+    assert polling.poll(flow.pk) == "no_new"
+    assert len(runs(flow)) == 1
+
+
 def test_a_poll_carries_at_most_the_item_and_byte_caps(owner, workspace, feed, settings):
     settings.FLOWS_POLL_MAX_ITEMS = 2
     flow = approved(owner, workspace)
