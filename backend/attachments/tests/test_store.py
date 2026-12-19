@@ -301,7 +301,7 @@ def test_status_shows_limits_storage_and_models(
     body = client.get(url).data
     assert body["storage"] == {"used_bytes": len(clean_png()), "max_bytes": 256 * 1024 * 1024}
     assert (body["limits"]["per_day"], body["limits"]["today"]) == (100, 1)
-    assert body["pdf_enabled"] is False
+    assert body["pdf_enabled"] is True
     assert models() == (False, False, False)
     _row("cloud-text", "cloud")
     assert models() == (False, False, False)

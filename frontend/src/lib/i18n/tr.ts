@@ -452,6 +452,10 @@ export const ERROR_MESSAGES = {
     message: "Ekler için ayrılan alan dolu; çöp kutusundaki ekleri kalıcı olarak silerek yer aç.",
     specific: true,
   },
+  attachment_busy: {
+    message: "Şu anda başka bir PDF okunuyor; birazdan tekrar dene.",
+    specific: true,
+  },
   // Workspaces
   "workspace.permission_denied": {
     message: "Rolün bu çalışma alanını düzenlemeye yetmiyor.",

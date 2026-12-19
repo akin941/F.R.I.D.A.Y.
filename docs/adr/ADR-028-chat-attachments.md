@@ -89,6 +89,15 @@ Five facts shape the decisions:
    droppable and has its own off switch. The dependency has a governance file
    and a dated review that preflight checks.
 
+   *As landed (branch 4a, `feat/p22-pdf-text`):* as decided
+   (`attachments/pdf.py`, `attachments/pdf_child.py`). The child reads every
+   limit back and stops, without reading the file, when one is not in force;
+   only the memory limit may be missing, and only on macOS. The parent reads
+   the child's output up to the cap as it arrives, because `communicate()`
+   alone would buffer a flood in the web process. The child hides
+   `cryptography` from pypdf and stops at a declared encryption, so not even
+   the empty password is tried.
+
 8. **Knowledge by the owner's click.** An attachment's text becomes a
    knowledge document only through the existing knowledge service, private by
    default. Making it retrievable needs a second confirmation, because its

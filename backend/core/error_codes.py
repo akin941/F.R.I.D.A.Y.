@@ -175,6 +175,8 @@ DOMAIN_ERROR_CODES = frozenset(
         "attachment_too_large",
         "attachment_daily_cap",
         "attachment_storage_full",
+        # Branch 4a: one PDF is read at a time.
+        "attachment_busy",
     }
 )
 
