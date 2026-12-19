@@ -676,3 +676,18 @@ on the audit view.
   (7c or later): pictures on change calls, several pictures per call,
   PDF/SVG plans, image editing beyond one reference, hand tracking,
   print-service sends.
+- 2026-12-19: **Phase 22 brief written** (branch `docs/p22-brief`,
+  `docs/prompts/phase-22-attachments/brief.md`; ADR-028 Proposed). Every
+  planned phase is complete; this one takes the two attachment items earlier
+  briefs deferred. The owner can attach PNG/JPEG pictures and text, Markdown
+  or PDF documents to a web chat turn. Such a turn only reads and answers (no
+  router, tools, connectors or cards); the model is local unless the owner
+  allows the cloud for that attachment in that message; nothing is re-sent on
+  later turns. A document's text can be saved to the knowledge base through
+  the existing service, private by default. PDF uses `pypdf` in a limited
+  child process, in a branch that can be dropped. Branches:
+  `feat/p22-attachment-store`, then `feat/p22-attachment-turns` ∥
+  `feat/p22-pdf-text`, then `feat/p22-chat-attachments-ui`,
+  `feat/p22-attachment-knowledge`, `chore/p22-closeout`. Deferred: pictures
+  on Workshop change calls, streamed picture answers, OCR, other channels.
+  Next: `feat/p22-attachment-store`.
