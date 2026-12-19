@@ -993,6 +993,9 @@ _vision_bounds()
 # a message for ATTACHMENT_UNATTACHED_HOURS, or first used more than
 # ATTACHMENT_RETENTION_DAYS ago: to the trash, deleted TRASH_RETENTION_DAYS
 # later. Every name here is forwarded by deploy/docker/compose.yml.
+# PDF (D8): text only, read by a child process limited in wall clock (its CPU
+# time is 2 s less), memory and pages. ATTACHMENT_PDF_ENABLED=false: a .pdf is
+# refused as an unsupported type.
 ATTACHMENTS_ENABLED = env.bool("ATTACHMENTS_ENABLED", default=True)
 ATTACHMENT_TEXT_MAX_BYTES = env.int("ATTACHMENT_TEXT_MAX_BYTES", default=1_000_000)
 ATTACHMENT_TEXT_MAX_CHARS = env.int("ATTACHMENT_TEXT_MAX_CHARS", default=200_000)
@@ -1000,6 +1003,11 @@ ATTACHMENTS_PER_DAY = env.int("ATTACHMENTS_PER_DAY", default=100)
 ATTACHMENT_STORAGE_MAX_MB = env.int("ATTACHMENT_STORAGE_MAX_MB", default=256)
 ATTACHMENT_UNATTACHED_HOURS = env.int("ATTACHMENT_UNATTACHED_HOURS", default=24)
 ATTACHMENT_RETENTION_DAYS = env.int("ATTACHMENT_RETENTION_DAYS", default=90)
+ATTACHMENT_PDF_ENABLED = env.bool("ATTACHMENT_PDF_ENABLED", default=True)
+ATTACHMENT_PDF_MAX_BYTES = env.int("ATTACHMENT_PDF_MAX_BYTES", default=10_485_760)
+ATTACHMENT_PDF_MAX_PAGES = env.int("ATTACHMENT_PDF_MAX_PAGES", default=100)
+ATTACHMENT_PDF_TIMEOUT_SECONDS = env.int("ATTACHMENT_PDF_TIMEOUT_SECONDS", default=15)
+ATTACHMENT_PDF_MEMORY_MB = env.int("ATTACHMENT_PDF_MEMORY_MB", default=512)
 
 
 def _attachment_bounds():
@@ -1010,6 +1018,10 @@ def _attachment_bounds():
         ("ATTACHMENT_STORAGE_MAX_MB", ATTACHMENT_STORAGE_MAX_MB, 16, 4_096),
         ("ATTACHMENT_UNATTACHED_HOURS", ATTACHMENT_UNATTACHED_HOURS, 1, 168),
         ("ATTACHMENT_RETENTION_DAYS", ATTACHMENT_RETENTION_DAYS, 1, 3_650),
+        ("ATTACHMENT_PDF_MAX_BYTES", ATTACHMENT_PDF_MAX_BYTES, 65_536, 20_971_520),
+        ("ATTACHMENT_PDF_MAX_PAGES", ATTACHMENT_PDF_MAX_PAGES, 1, 300),
+        ("ATTACHMENT_PDF_TIMEOUT_SECONDS", ATTACHMENT_PDF_TIMEOUT_SECONDS, 5, 30),
+        ("ATTACHMENT_PDF_MEMORY_MB", ATTACHMENT_PDF_MEMORY_MB, 256, 1_024),
     )
     for name, value, low, high in ranges:
         if not low <= value <= high:

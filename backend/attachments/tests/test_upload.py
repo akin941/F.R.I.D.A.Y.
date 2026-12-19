@@ -114,7 +114,8 @@ def test_identical_uploads_are_two_rows(owner, workspace):
         ("a.webp", "image/webp"),
         ("a.heic", "image/heic"),
         ("a.html", "text/html"),
-        ("a.pdf", "application/pdf"),  # until branch 4a
+        ("a.pdf", "text/plain"),
+        ("a.pdf", "application/octet-stream"),
         ("a.docx", "application/octet-stream"),
         ("noextension", "image/png"),
         ("a.png.exe", "image/png"),

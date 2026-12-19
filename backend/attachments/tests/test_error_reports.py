@@ -62,6 +62,17 @@ def test_a_crash_in_cleaning_reports_no_content(owner, workspace, broken):
         assert MARKER in report(call, include_local_variables=True)
 
 
+def test_a_crash_while_reading_a_pdf_reports_no_content(owner, workspace):
+    def call():
+        add_picture(
+            owner, workspace, MARKER.encode(), name=f"{MARKER}.pdf", declared_type="application/pdf"
+        )
+
+    with mock.patch("attachments.pdf._run_child", side_effect=RuntimeError("planted")):
+        assert MARKER not in report(call)
+        assert MARKER in report(call, include_local_variables=True)
+
+
 def test_a_crash_while_storing_reports_no_content(owner, workspace):
     with mock.patch("attachments.services._audit", side_effect=RuntimeError("planted")):
         event = report(lambda: add_text(owner, workspace, MARKER, name=f"{MARKER}.txt"))

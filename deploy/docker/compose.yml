@@ -136,6 +136,12 @@ services:
       ATTACHMENT_STORAGE_MAX_MB: "${ATTACHMENT_STORAGE_MAX_MB:-256}"
       ATTACHMENT_UNATTACHED_HOURS: "${ATTACHMENT_UNATTACHED_HOURS:-24}"
       ATTACHMENT_RETENTION_DAYS: "${ATTACHMENT_RETENTION_DAYS:-90}"
+      # PDF text (branch 4a). ATTACHMENT_PDF_ENABLED=false refuses .pdf only.
+      ATTACHMENT_PDF_ENABLED: "${ATTACHMENT_PDF_ENABLED:-true}"
+      ATTACHMENT_PDF_MAX_BYTES: "${ATTACHMENT_PDF_MAX_BYTES:-10485760}"
+      ATTACHMENT_PDF_MAX_PAGES: "${ATTACHMENT_PDF_MAX_PAGES:-100}"
+      ATTACHMENT_PDF_TIMEOUT_SECONDS: "${ATTACHMENT_PDF_TIMEOUT_SECONDS:-15}"
+      ATTACHMENT_PDF_MEMORY_MB: "${ATTACHMENT_PDF_MEMORY_MB:-512}"
       # Workshop module pack (Phase 7, ADR-026; docs/runbooks/workshop.md
       # §2.2-§3): off unless the owner sets WORKSHOP_ENABLED=true in
       # deploy/docker/.env. The caps below are the owner-tunable ones; the

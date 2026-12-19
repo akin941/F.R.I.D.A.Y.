@@ -5,9 +5,9 @@ For other apps (`assistant`, `tools.purge`, `ops`) and later branches:
 
 - `require_access()`: the one door -- never unattended, the feature on, the
   owner over the web in their personal workspace.
-- `add_upload()`: check, clean and store one uploaded file. A new document
-  type (branch 4a's PDF) adds its extension to `_TYPES` and returns
-  `_document_fields(...)` from `_fields_from`.
+- `require_type()`: may a file with this name and MIME type be uploaded?
+- `add_upload()`: check, clean and store one uploaded file. A PDF's text comes
+  from `attachments.pdf` (a contained child process).
 - `get_live()`: the owner's live attachments by id, or `AttachmentNotFound`.
 - `mark_attached()`: a message used these attachments.
 - `read_image()`: a picture's bytes, checked again before they leave.
@@ -38,6 +38,7 @@ from django.utils import timezone
 from ai_core import budgets, images, metering
 from ai_core.gateway import InferenceGateway
 from ai_core.models import ModelProvider
+from attachments import pdf
 from attachments.models import Attachment
 from audit.models import AuditLog
 from audit.services import record_audit
@@ -58,22 +59,24 @@ PURPOSE_VISION = "chat.vision"
 PURPOSE_DOCUMENT = "chat.document"
 
 # `attachment_invalid` reasons of a text file; a picture's are
-# `ai_core.images.REASONS`.
+# `ai_core.images.REASONS`, a PDF's are in `attachments.pdf`.
 NOT_UTF8 = "not_utf8"
 EMPTY = "empty"
 NUL = "nul"
 
 TEXT_PLAIN = "text/plain"
 TEXT_MARKDOWN = "text/markdown"
+PDF = "application/pdf"
 # Extension -> (kind, the MIME types that may come with it). Both come from
 # the client, so both must agree. A picture's real type is then read from its
-# bytes, a text file's from the extension.
+# bytes, a text file's from the extension; a PDF must parse as one.
 _TYPES = {
     ".png": (Attachment.Kind.IMAGE, {images.PNG}),
     ".jpg": (Attachment.Kind.IMAGE, {images.JPEG}),
     ".jpeg": (Attachment.Kind.IMAGE, {images.JPEG}),
     ".txt": (Attachment.Kind.DOCUMENT, {TEXT_PLAIN}),
     ".md": (Attachment.Kind.DOCUMENT, {TEXT_MARKDOWN, TEXT_PLAIN}),
+    ".pdf": (Attachment.Kind.DOCUMENT, {PDF}),
 }
 _TEXT_TYPES = {".txt": TEXT_PLAIN, ".md": TEXT_MARKDOWN}
 
@@ -147,6 +150,13 @@ class AttachmentStorageFull(AttachmentServiceError):
     status = 409
 
 
+class AttachmentBusy(AttachmentServiceError):
+    """Another PDF is being read (one at a time per install)."""
+
+    code = "attachment_busy"
+    status = 409
+
+
 # --- access and lookup --------------------------------------------------------------
 
 
@@ -212,7 +222,10 @@ class _OctetLength(models.Func):
 
 def max_upload_bytes():
     """The largest file any accepted type may have."""
-    return max(images.vision_max_bytes(), int(settings.ATTACHMENT_TEXT_MAX_BYTES))
+    limits = [images.vision_max_bytes(), int(settings.ATTACHMENT_TEXT_MAX_BYTES)]
+    if settings.ATTACHMENT_PDF_ENABLED:
+        limits.append(int(settings.ATTACHMENT_PDF_MAX_BYTES))
+    return max(limits)
 
 
 def max_request_bytes():
@@ -276,6 +289,8 @@ def status_summary(workspace):
             "image_max_bytes": images.vision_max_bytes(),
             "text_max_bytes": int(settings.ATTACHMENT_TEXT_MAX_BYTES),
             "text_max_chars": int(settings.ATTACHMENT_TEXT_MAX_CHARS),
+            "pdf_max_bytes": int(settings.ATTACHMENT_PDF_MAX_BYTES),
+            "pdf_max_pages": int(settings.ATTACHMENT_PDF_MAX_PAGES),
             "per_day": int(settings.ATTACHMENTS_PER_DAY),
             "today": uploads_today(workspace),
             "unattached_hours": int(settings.ATTACHMENT_UNATTACHED_HOURS),
@@ -283,8 +298,7 @@ def status_summary(workspace):
             "trash_retention_days": int(settings.TRASH_RETENTION_DAYS),
         },
         "storage": {"used_bytes": storage_used(workspace), "max_bytes": storage_max_bytes()},
-        # PDF arrives with branch 4a (D8).
-        "pdf_enabled": False,
+        "pdf_enabled": bool(settings.ATTACHMENT_PDF_ENABLED),
         **model_availability(),
     }
 
@@ -309,15 +323,25 @@ def clean_label(filename):
     return _clean_name(filename)[:LABEL_MAX_CHARS].rstrip()
 
 
+def require_type(filename, declared_type):
+    """`(kind, extension)` of a file that may be uploaded, from its name and
+    the client's MIME type alone; `AttachmentUnsupportedType` otherwise (also
+    for a PDF while ATTACHMENT_PDF_ENABLED is false)."""
+    extension = PurePosixPath(_clean_name(filename)).suffix.lower()
+    kind, declared_types = _TYPES.get(extension, (None, ()))
+    if str(declared_type or "").lower() not in declared_types:
+        raise AttachmentUnsupportedType()
+    if extension == ".pdf" and not settings.ATTACHMENT_PDF_ENABLED:
+        raise AttachmentUnsupportedType()
+    return kind, extension
+
+
 def add_upload(*, actor, workspace, channel, data, filename, declared_type):
     """Check, clean and store one uploaded file. `declared_type` is the
     client's MIME type: it can only refuse a file, never decide what it is.
     Raises an `AttachmentServiceError`; nothing is stored then."""
     require_access(actor=actor, workspace=workspace, channel=channel)
-    extension = PurePosixPath(_clean_name(filename)).suffix.lower()
-    kind, declared_types = _TYPES.get(extension, (None, ()))
-    if str(declared_type or "").lower() not in declared_types:
-        raise AttachmentUnsupportedType()
+    kind, extension = require_type(filename, declared_type)
     fields = _fields_from(kind, extension, data)
     return _store(
         actor=actor, workspace=workspace, kind=kind, label=clean_label(filename), **fields
@@ -327,6 +351,8 @@ def add_upload(*, actor, workspace, channel, data, filename, declared_type):
 def _fields_from(kind, extension, data):
     if kind == Attachment.Kind.IMAGE:
         return _image_fields(data)
+    if extension == ".pdf":
+        return _pdf_fields(data)
     return _document_fields(_decode_text(data), content_type=_TEXT_TYPES[extension], uploaded=data)
 
 
@@ -357,6 +383,20 @@ def _decode_text(data):
     except UnicodeDecodeError:
         # `from None`: the decode error object holds the file's bytes.
         raise AttachmentInvalid(reason=NOT_UTF8) from None
+
+
+def _pdf_fields(data):
+    if len(data) > int(settings.ATTACHMENT_PDF_MAX_BYTES):
+        raise AttachmentTooLarge()
+    try:
+        found = pdf.extract(data)
+    except pdf.PdfBusy:
+        raise AttachmentBusy() from None
+    except pdf.PdfRefused as exc:
+        raise AttachmentInvalid(reason=exc.reason) from None
+    return _document_fields(
+        found.text, content_type=PDF, uploaded=data, page_count=found.page_count
+    )
 
 
 def _document_fields(text, *, content_type, uploaded, page_count=None):
