@@ -18,7 +18,9 @@ import { SaveToKnowledgeDialog, type SavableDocument } from "@/components/knowle
 import { fetchAttachmentStatus, trashAttachment, uploadAttachment } from "@/lib/api/attachments";
 import { ApiError, apiPostForm, apiPostJson, errorMessage } from "@/lib/api-client";
 import { DEFAULT_LIMITS, prepareUpload } from "@/lib/attachments/files";
+import { useWorkspace } from "@/contexts/workspace-context";
 import { tr } from "@/lib/i18n/tr";
+import { TRASH_RETENTION_DAYS_DEFAULT } from "@/lib/trash";
 import type {
   ApiAttachmentLimits,
   ApiKnowledgeDocument,
@@ -46,6 +48,7 @@ export function KnowledgeCreateForm({
   personal,
   onCreated,
   onStored,
+  onStoredClosed,
   onCancel,
 }: {
   workspaceId: string;
@@ -54,6 +57,8 @@ export function KnowledgeCreateForm({
   onCreated: (document: ApiKnowledgeDocument) => void;
   /** A PDF's text was stored. */
   onStored: () => void;
+  /** ... and the dialog has closed: this form is gone, so focus goes elsewhere. */
+  onStoredClosed: () => void;
   onCancel: () => void;
 }) {
   const [sourceType, setSourceType] = useState<KnowledgeSourceType>("pasted_text");
@@ -68,6 +73,8 @@ export function KnowledgeCreateForm({
   const [uploaded, setUploaded] = useState<SavableDocument | null>(null);
   const uploadRef = useRef<AbortController | null>(null);
   const fileRef = useRef<HTMLInputElement>(null);
+  const storedRef = useRef(false);
+  const { trashRetentionDays } = useWorkspace();
 
   const askForPdf = personal && sourceType === "file_upload";
   useEffect(() => {
@@ -235,7 +242,7 @@ export function KnowledgeCreateForm({
               />
               {pdf ? (
                 <p id="create-knowledge-pdf" className="text-xs text-muted-foreground">
-                  {pdfCopy.hint}
+                  {pdfCopy.hint(trashRetentionDays ?? TRASH_RETENTION_DAYS_DEFAULT)}
                 </p>
               ) : null}
             </div>
@@ -279,6 +286,7 @@ export function KnowledgeCreateForm({
           source={uploaded}
           suggestedTitle={title.trim() || uploaded.label}
           onSaved={() => {
+            storedRef.current = true;
             discard(uploaded.id);
             setUploaded(null);
             onStored();
@@ -287,7 +295,10 @@ export function KnowledgeCreateForm({
             discard(uploaded.id);
             setUploaded(null);
           }}
-          onClosed={() => fileRef.current?.focus()}
+          onClosed={() => {
+            if (storedRef.current) onStoredClosed();
+            else fileRef.current?.focus();
+          }}
         />
       ) : null}
     </Card>
