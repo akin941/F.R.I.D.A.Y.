@@ -191,7 +191,8 @@ def test_a_declared_length_over_the_cap_is_413_before_parsing(owner, workspace, 
 def test_received_bytes_over_the_cap_abort_whatever_the_header_says(
     owner, workspace, web_client, settings
 ):
-    """The chunked case: there is no length to trust, so the guard counts."""
+    """The guard counts by itself. (A chunked body never gets this far: see
+    test_chunked_upload.py.)"""
     settings.AI_VISION_MAX_BYTES = settings.ATTACHMENT_TEXT_MAX_BYTES = 64 * 1024
     with (
         mock.patch.object(services, "max_request_bytes", return_value=10_000_000),

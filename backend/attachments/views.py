@@ -16,9 +16,9 @@ see is a 404. There is no permanent delete here: that is the gated
 `purge_trash` (`attachment_ids`).
 
 Upload size is checked three times: the declared Content-Length before
-parsing, the bytes actually received (`MaxSizeUploadHandler`, which also
-covers a chunked body without a length), and the type's own limit in
-`services.add_upload`.
+parsing, the bytes actually received (`MaxSizeUploadHandler`), and the type's
+own limit in `services.add_upload`. A chunked body has no Content-Length:
+Django's WSGI request then reads nothing of it, so it is a 400 (no `file`).
 """
 
 import uuid

@@ -95,12 +95,18 @@ Five facts shape the decisions:
    text may then reach cloud models. ADR-012's scrubber covers ambient
    sources, not owner uploads; it does not run here, and the dialog says so.
 
-9. **Error reports carry no local variables.** Sentry's
+9. **Error reports carry no local variables and no request bodies.** Sentry's
    `include_local_variables` is turned off for the whole install, because
-   frames on these paths hold file content.
+   frames on these paths hold file content. `max_request_body_size` is
+   `"never"`, because the SDK attaches small JSON bodies (the chat message)
+   even with `send_default_pii` off.
 
    *As landed (branch 1):* `SENTRY_OPTIONS` in `config/settings/base.py`, used
-   by the only `sentry_sdk.init` call.
+   by the only `sentry_sdk.init` call. Its hooks (`core/error_reports.py`)
+   also drop what other integrations attach: query strings, request headers,
+   outgoing URLs beyond the host, subprocess command lines, log arguments,
+   `sys.argv`, and all but the first line of a message. What remains is an
+   exception's first line: code must not put content there.
 
 ## Consequences
 - The owner can ask about a picture or a letter without it leaving the

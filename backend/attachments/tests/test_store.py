@@ -352,6 +352,7 @@ def test_the_label_text_and_metadata_reach_no_record(owner, workspace, web_clien
     assert set(actions()) == {"added", "trashed", "restored", "expired", "purged"}
     audit = json.dumps(list(AuditLog.objects.values_list("action", "metadata")), default=str)
     card_text = json.dumps([card.payload, summary], default=str)
+    # SQL with its parameters, DEBUG only: the root logger runs at INFO everywhere else.
     logs = "\n".join(
         record.getMessage() for record in caplog.records if record.name != "django.db.backends"
     )

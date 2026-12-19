@@ -8,7 +8,7 @@ from urllib.parse import urlsplit, urlunsplit
 import environ
 from django.core.exceptions import ImproperlyConfigured
 
-from core import legacy_env
+from core import error_reports, legacy_env
 from core.sidecar_url import SidecarUrlRefused, sidecar_base_url
 
 BASE_DIR = Path(__file__).resolve().parent.parent.parent
@@ -1990,13 +1990,19 @@ CHANNEL_EMAIL_SEND_PER_ACCOUNT_PER_DAY = env.int(
 
 # Error tracking — active only when a DSN is configured.
 SENTRY_DSN = env("SENTRY_DSN", default="")
-# No local variables in any report (ADR-028 decision 9): a frame can hold an
-# attachment's bytes, text or file name, and a per-path scrubber would miss
-# the next one. Install-wide on purpose.
+# No content in any report (ADR-028 decision 9), install-wide: no local
+# variables (a frame can hold an attachment's bytes, text or file name), no
+# request body (it holds the chat message; the SDK attaches small JSON bodies
+# even with send_default_pii off), and `core.error_reports` drops query
+# strings, outgoing URLs, command lines and log arguments.
 SENTRY_OPTIONS = {
     "traces_sample_rate": 0.1,
     "send_default_pii": False,
     "include_local_variables": False,
+    "max_request_body_size": "never",
+    "before_send": error_reports.before_send,
+    "before_send_transaction": error_reports.before_send_transaction,
+    "before_breadcrumb": error_reports.before_breadcrumb,
 }
 if SENTRY_DSN:
     import sentry_sdk

@@ -300,16 +300,20 @@ def test_the_edit_path_check_refuses_encoded_and_host_paths(monkeypatch, path):
 # --- Phase 22 (ADR-028) ---
 
 
-def test_error_reports_carry_no_local_variables():
+def test_error_reports_carry_no_content():
     """Decision 9, install-wide: what the real `sentry_sdk.init` was given."""
     code = (
         "import django; django.setup(); import sentry_sdk; "
         "o = sentry_sdk.get_client().options; "
-        "print(o['include_local_variables'], o['send_default_pii'])"
+        "print(o['include_local_variables'], o['send_default_pii'], o['max_request_body_size']); "
+        "print(*(o[k].__module__ for k in "
+        "('before_send', 'before_send_transaction', 'before_breadcrumb')))"
     )
     result = _run(code, **PROD_ENV, SENTRY_DSN="https://key@sentry.invalid/1")
     assert result.returncode == 0, result.stderr
-    assert result.stdout.strip().splitlines()[-1] == "False False"
+    options, hooks = result.stdout.strip().splitlines()[-2:]
+    assert options == "False False never"
+    assert hooks == " ".join(["core.error_reports"] * 3)
 
 
 _ATTACHMENT_RANGES = {
