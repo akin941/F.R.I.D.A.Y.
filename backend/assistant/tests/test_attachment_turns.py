@@ -17,6 +17,7 @@ from ai_core.models import AIBudget, ModelUsage
 from approvals.models import ApprovalRequest
 from assistant import attachment_turns, context
 from assistant.models import Conversation, Message, MessageAttachment
+from assistant.services import fork_conversation
 from assistant.tests.attachment_fixtures import (  # noqa: F401 -- fixtures
     ANSWER,
     answer_usage,
@@ -44,7 +45,8 @@ from attachments.tests.conftest import (  # noqa: F401 -- fixtures
 )
 from attachments.tests.test_error_reports import report
 from audit.models import AuditLog
-from memory.models import Memory
+from memory.jobs import message_range
+from memory.models import Memory, MemoryExtractionJob
 from skills.models import ExperienceSource
 
 pytestmark = [pytest.mark.django_db, pytest.mark.usefixtures("inline")]
@@ -235,6 +237,14 @@ def test_consent_decides_where_the_call_may_go(
     assert (conversation.personal_data, conversation.private) == (local_only, local_only)
     links = MessageAttachment.objects.order_by("ordinal")
     assert tuple(link.cloud_allowed for link in links) == consents
+    # The audit tells the owner's consent from where the call could go.
+    for link in links:
+        audit = AuditLog.objects.get(
+            action="attachments.used_in_message",
+            metadata__attachment_id=str(link.attachment_id),
+        )
+        assert audit.metadata["cloud_allowed"] is link.cloud_allowed
+        assert audit.metadata["local_only"] is local_only
 
 
 def _memory(conversation, owner, status, number):
@@ -499,6 +509,52 @@ def test_a_turn_without_attachments_calls_the_gateway_as_before(
         "overlay_source_workspaces",
         "connector_reads",
     }
+
+
+def test_a_fork_still_says_that_files_existed(client, conversation, owner, workspace, models):
+    make_row("cloud-eye", local=False)
+    rows = [add(owner, workspace), add_text(owner, workspace, MARKER)]
+    events(send(client, conversation, *(reference(row, True) for row in rows)))
+    fork, ids = fork_conversation(source=conversation, actor=owner)
+
+    sent = context.build_context(fork, actor=owner, new_user_content="devam", channel="web")[0]
+    note = "[Bu mesajda 1 görsel, 1 belge vardı; içerikleri artık görünmüyor.]"
+    assert sent[1]["content"] == f"Bu ne?\n\n{note}"
+    assert "[Bu mesajda" not in sent[2]["content"] and MARKER not in json.dumps(sent)
+    # Only the line: no file and no link came along, and the text is the owner's.
+    assert MessageAttachment.objects.filter(message__conversation=fork).count() == 0
+    assert MessageAttachment.objects.count() == 2
+    question = Message.objects.get(conversation=fork, role="user")
+    assert question.content == "Bu ne?" and str(question.pk) in ids.values()
+
+
+# --- memory ---------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("consent", [True, False])
+@pytest.mark.parametrize("failure", [None, "timeout"])
+def test_an_attachment_turn_is_never_read_by_memory_extraction(
+    client, conversation, owner, workspace, models, consent, failure
+):
+    """Neither by a job of its own nor by the next turn's."""
+    make_row("local-eye", local=True)
+    if failure:
+        models.errors["local-eye"] = failure
+    models.answer = MARKER
+    events(send(client, conversation, reference(add_text(owner, workspace), consent)))
+    assert not MemoryExtractionJob.objects.exists()
+    turn = list(Message.objects.filter(conversation=conversation).order_by("created_at", "id"))
+    conversation.refresh_from_db()
+    assert conversation.last_extracted_message == turn[-1]
+
+    models.errors.clear()
+    models.answer = "Anladım."
+    events(client.post(url(conversation), {"content": "çayı severim"}, format="json"))
+    if not consent:  # private for good: no job at all
+        assert not MemoryExtractionJob.objects.exists()
+        return
+    read = message_range(MemoryExtractionJob.objects.get())
+    assert [message.content for message in read] == ["çayı severim", "Anladım."]
 
 
 # --- refusals -------------------------------------------------------------------------------

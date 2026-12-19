@@ -63,7 +63,11 @@ Five facts shape the decisions:
    *As landed (branch 2, `feat/p22-attachment-turns`):*
    `assistant.MessageAttachment`, written with the message, the mark and the
    audit rows in one transaction. One attachment without consent makes the
-   whole message local-only.
+   whole message local-only. `cloud_allowed` is therefore the owner's consent
+   for one file, not where the call went: in a mixed message a file can have
+   `cloud_allowed: true` although it stayed local. The audit row
+   `attachments.used_in_message` records both, `cloud_allowed` and
+   `local_only` (the limit the whole call ran under).
 
 4. **An attachment turn only reads and answers.** It skips the router, voice
    and home routes, skills, connectors, drafts and follow-ups. Document text
@@ -73,6 +77,13 @@ Five facts shape the decisions:
    *As landed (branch 2):* `assistant/attachment_turns.py`. Control and
    format characters (bidi overrides included) are removed from document text
    when the block is built; the stored text keeps them.
+
+   An attachment turn creates no memory extraction job, with or without
+   consent: consent covers one call, and extraction would be a second one,
+   possibly on another cloud row, that reads an answer derived from the file.
+   The extraction cursor moves past the turn, so a later turn's job does not
+   read it either; this holds for a failed or interrupted answer too. An
+   earlier message that no job had covered yet is skipped with it.
 
 5. **Two purposes, one budget.** `chat.vision` (not streamed; the answer is
    one SSE chunk) and `chat.document` (streamed), both capped at 2 048 output
@@ -103,7 +114,9 @@ Five facts shape the decisions:
    conversation: in a personal one only cloud rows allowed for personal data
    count. The 409 therefore carries `cloud_consent_helps`, and
    `GET /status?personal_data=true` answers for such a conversation. All
-   checks run before anything is stored.
+   checks run before anything is stored. The line for later turns comes from
+   `Message.attachment_counts` (kinds and numbers only). A forked conversation
+   copies it, but neither the files nor their links.
 
 7. **PDF through a contained child process.** `pypdf`, pinned exactly, runs
    only in a separate process with an empty environment and limits on CPU

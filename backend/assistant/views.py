@@ -759,6 +759,7 @@ class ConversationMessageListView(APIView):
                 overlay_source_workspaces=turn.overlay_source_workspaces,
                 channel=channel,
                 done_extra={"attachments_truncated": turn.truncated},
+                extract_memory=False,
             ),
             content_type="text/event-stream",
         )

@@ -23,6 +23,7 @@ from assistant.tests.attachment_fixtures import (  # noqa: F401 -- fixtures
     send,
 )
 from attachments.tests.conftest import add, add_text, owner, workspace  # noqa: F401 -- fixtures
+from memory.models import MemoryExtractionJob
 
 pytestmark = pytest.mark.django_db(transaction=True)
 
@@ -134,11 +135,17 @@ def test_leaving_never_leaves_the_helper_waiting_on_a_full_queue(
     monkeypatch.setattr(attachment_turns, "PUT_POLL_SECONDS", 0.01)
     models.answer = " ".join(["parça"] * 50)
     slow.release.set()
-    response = send(web_client(owner), conversation, reference(add_text(owner, workspace)))
+    # With consent: the conversation stays open to memory extraction.
+    response = send(web_client(owner), conversation, reference(add_text(owner, workspace), True))
     body = iter(response.streaming_content)
     assert b"status" in next(body) and b"chunk" in next(body)
     response.close()
-    assert Message.objects.get(role="assistant").status == "partial"
+    reply = Message.objects.get(role="assistant")
+    assert reply.status == "partial" and reply.content
+    # No extraction reads what did arrive: no job, and the next one starts later.
+    conversation.refresh_from_db()
+    assert not conversation.private and conversation.last_extracted_message == reply
+    assert not MemoryExtractionJob.objects.exists()
     slow.finish()  # the thread ended although nobody reads
     usage = answer_usage().get()
     assert (usage.error_type, usage.is_final) == ("client_disconnect", True)

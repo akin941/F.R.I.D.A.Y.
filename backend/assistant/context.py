@@ -47,13 +47,12 @@ independently of this channel gate.
 
 import re
 import unicodedata
-from collections import Counter
 
 from django.conf import settings
 from django.core.exceptions import ImproperlyConfigured
 
 from ai_core.models import PromptTemplate
-from assistant.models import Conversation, Message, MessageAttachment
+from assistant.models import Conversation, Message
 from assistant.self_block import strip_capability_lines
 from core.channels import CHANNEL_TELEGRAM, CHANNEL_WEB
 from knowledge.context import render_knowledge_block, select_context_chunks
@@ -413,25 +412,16 @@ def render_attachment_block(documents, *, images=0):
     return "\n\n" + "\n".join(parts) if parts else "", report
 
 
-def _past_attachment_notes(conversation):
-    """`{message_id: line}` for the messages that had attachments: later
-    turns never see the files again, so the model is told they existed."""
-    counts = {}
-    links = MessageAttachment.objects.filter(
-        message__conversation=conversation, workspace=conversation.workspace
+def _past_attachment_note(counts):
+    """The line for a past message that had attachments
+    (`Message.attachment_counts`): later turns never see the files again, so
+    the model is told they existed."""
+    kinds = ", ".join(
+        f"{counts[kind]} {word}"
+        for kind, word in (("image", "görsel"), ("document", "belge"))
+        if counts.get(kind)
     )
-    for message_id, kind in links.values_list("message_id", "kind"):
-        counts.setdefault(message_id, Counter())[kind] += 1
-    return {
-        message_id: "[Bu mesajda "
-        + ", ".join(
-            f"{count[kind]} {word}"
-            for kind, word in (("image", "görsel"), ("document", "belge"))
-            if count[kind]
-        )
-        + " vardı; içerikleri artık görünmüyor.]"
-        for message_id, count in counts.items()
-    }
+    return f"[Bu mesajda {kinds} vardı; içerikleri artık görünmüyor.]"
 
 
 def build_context(
@@ -650,12 +640,11 @@ def build_context(
     ).order_by("created_at", "id")
     if current_message_id is not None:
         history = history.exclude(pk=current_message_id)
-    attachment_notes = _past_attachment_notes(conversation)
     history_message_count = 0
     for message in history:
         past = message.content
-        if message.pk in attachment_notes:
-            past = f"{past}\n\n{attachment_notes[message.pk]}"
+        if message.attachment_counts:
+            past = f"{past}\n\n{_past_attachment_note(message.attachment_counts)}"
         messages.append({"role": message.role, "content": past})
         history_message_count += 1
 

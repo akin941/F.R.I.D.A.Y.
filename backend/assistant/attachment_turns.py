@@ -23,6 +23,7 @@ import contextvars
 import logging
 import queue
 import threading
+from collections import Counter
 from dataclasses import dataclass
 
 from django.conf import settings
@@ -270,6 +271,7 @@ def _store_message(conversation, *, actor, channel, content, rows, consents, loc
         created_by=actor,
         intent=Message.Intent.CHAT,
         channel=channel,
+        attachment_counts=Counter(row.kind for row in rows),
     )
     store.mark_attached(rows)
     MessageAttachment.objects.bulk_create(
@@ -300,7 +302,10 @@ def _store_message(conversation, *, actor, channel, content, rows, consents, loc
                 "sha256": row.sha256,
                 "page_count": row.page_count,
                 "char_count": row.char_count,
+                # The owner's consent for this file, and what the call did:
+                # one file without consent keeps the whole message local.
                 "cloud_allowed": cloud_allowed,
+                "local_only": local_only,
             },
         )
     return message

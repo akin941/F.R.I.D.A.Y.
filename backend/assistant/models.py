@@ -234,6 +234,11 @@ class Message(WorkspaceScopedModel, TimestampedModel):
         on_delete=models.SET_NULL,
         related_name="followups",
     )
+    # Phase 22 D4: how many attachments the owner sent with this message,
+    # `{"image": 1, "document": 2}`; {} for every other message. Later turns
+    # tell the model only this. A forked copy keeps it without the links
+    # (`MessageAttachment`). Immutable once written, never in the API.
+    attachment_counts = models.JSONField(default=dict, blank=True)
 
     class Meta:
         ordering = ["created_at"]
