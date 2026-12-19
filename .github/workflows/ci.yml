@@ -6,6 +6,9 @@ on:
   pull_request:
 
 jobs:
+  # Everything of the backend except the test run itself, once: lint, import
+  # contracts, migrations, generated files, deploy checks, sidecar and eval
+  # checks. The tests run in `backend-tests`.
   backend:
     runs-on: ubuntu-latest
     defaults:
@@ -25,8 +28,18 @@ jobs:
           --health-interval 5s
           --health-timeout 5s
           --health-retries 10
+      redis:
+        image: redis:7
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
     env:
       DATABASE_URL: postgres://friday:friday@localhost:5432/friday
+      REDIS_URL: redis://localhost:6379/0
     steps:
       - uses: actions/checkout@v4
 
@@ -89,8 +102,11 @@ jobs:
           DJANGO_SECRET_KEY="$(python3 -c 'import secrets; print(secrets.token_urlsafe(50))')" \
             uv run python manage.py check --deploy --fail-level WARNING
 
-      - name: Tests
-        run: uv run pytest
+      # The shards of the test matrix (backend/scripts/pytest_shards.py)
+      # against pytest's own collection: no test is dropped or run twice.
+      # The number is the length of `matrix.shard` below.
+      - name: Test shards cover the whole suite
+        run: uv run python scripts/pytest_shards.py --check 6
 
       # Phase 8B branch 6 (brief D11): the compressor sidecar's server
       # refusals, stdlib only (a fake compress function; Headroom itself is
@@ -114,12 +130,68 @@ jobs:
           uv run python manage.py seed_ai_defaults
           uv run python manage.py memory_eval baseline --set public --retrieval-only
 
+  # The backend suite in parallel shards (one process took about 44 minutes).
+  # Postgres and Redis are per shard; the node bus, the output stream and
+  # the broker guard tests need a real Redis.
+  backend-tests:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4, 5, 6]
+    defaults:
+      run:
+        working-directory: backend
+    services:
+      postgres:
+        image: pgvector/pgvector:pg16
+        env:
+          POSTGRES_USER: friday
+          POSTGRES_PASSWORD: friday
+          POSTGRES_DB: friday
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U friday -d friday"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+      redis:
+        image: redis:7
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      DATABASE_URL: postgres://friday:friday@localhost:5432/friday
+      REDIS_URL: redis://localhost:6379/0
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+
+      - name: Install dependencies
+        run: uv sync --frozen
+
+      - name: Tests, shard ${{ matrix.shard }} of ${{ strategy.job-total }}
+        run: |
+          uv run python scripts/pytest_shards.py \
+            --shard ${{ matrix.shard }}/${{ strategy.job-total }} > "$RUNNER_TEMP/shard.txt"
+          uv run pytest @"$RUNNER_TEMP/shard.txt"
+
   # Phase 7 D1 (ADR-026 decision 2): the kernel with every module pack
   # PHYSICALLY removed. `backend/apps` is deleted from the checkout before
   # check, makemigrations --check and pytest run under
-  # config.settings.test_kernel_only: the kernel must import nothing from a
-  # pack (import-linter covers imports; the grep covers string references
-  # such as include("...")) and keep working without one.
+  # config.settings.test_kernel_only (pytest in `backend-kernel-only-tests`
+  # below): the kernel must import nothing from a pack (import-linter covers
+  # imports; the grep covers string references such as include("...")) and
+  # keep working without one.
   backend-kernel-only:
     runs-on: ubuntu-latest
     defaults:
@@ -139,8 +211,18 @@ jobs:
           --health-interval 5s
           --health-timeout 5s
           --health-retries 10
+      redis:
+        image: redis:7
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
     env:
       DATABASE_URL: postgres://friday:friday@localhost:5432/friday
+      REDIS_URL: redis://localhost:6379/0
       DJANGO_SETTINGS_MODULE: config.settings.test_kernel_only
       WORKSHOP_ENABLED: "false"
     steps:
@@ -168,16 +250,80 @@ jobs:
       - name: Missing migrations check (kernel only)
         run: uv run python manage.py makemigrations --check --dry-run
 
-      - name: Tests (kernel only)
-        run: uv run pytest
+      # The shards of the test matrix (backend/scripts/pytest_shards.py)
+      # against pytest's own collection: no test is dropped or run twice.
+      # The number is the length of `matrix.shard` below.
+      - name: Test shards cover the whole suite (kernel only)
+        run: uv run python scripts/pytest_shards.py --check 6
+
+  # The kernel-only test run of the job above, in shards.
+  backend-kernel-only-tests:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4, 5, 6]
+    defaults:
+      run:
+        working-directory: backend
+    services:
+      postgres:
+        image: pgvector/pgvector:pg16
+        env:
+          POSTGRES_USER: friday
+          POSTGRES_PASSWORD: friday
+          POSTGRES_DB: friday
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U friday -d friday"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+      redis:
+        image: redis:7
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      DATABASE_URL: postgres://friday:friday@localhost:5432/friday
+      REDIS_URL: redis://localhost:6379/0
+      DJANGO_SETTINGS_MODULE: config.settings.test_kernel_only
+      WORKSHOP_ENABLED: "false"
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+
+      - name: Install dependencies
+        run: uv sync --frozen
+
+      - name: Remove every module pack from the checkout
+        run: rm -rf apps && test ! -e apps
+
+      - name: Tests (kernel only), shard ${{ matrix.shard }} of ${{ strategy.job-total }}
+        run: |
+          uv run python scripts/pytest_shards.py \
+            --shard ${{ matrix.shard }}/${{ strategy.job-total }} > "$RUNNER_TEMP/shard.txt"
+          uv run pytest @"$RUNNER_TEMP/shard.txt"
 
   # Phase 13 branch 7 (brief D14): the home server's backup and restore
   # drill scripts, shellcheck-clean, run for real against this job's
   # Postgres with a throwaway age key and a LOCAL restic repository (no
   # network, never a bucket). FRIDAY_HOME_OPS=1 turns the module's
   # "tools missing" skip into a failure.
+  #
+  # Pinned: the apt packages below are 24.04's (`ubuntu-latest` is 26.04
+  # now, whose archive has no postgresql-client-16).
   home-ops:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     defaults:
       run:
         working-directory: backend
@@ -468,16 +614,16 @@ jobs:
         env:
           POSTGRES_USER: friday
           POSTGRES_PASSWORD: friday
-          POSTGRES_DB: friday
+          POSTGRES_DB: friday_e2e_disposable
         ports:
           - 5432:5432
         options: >-
-          --health-cmd "pg_isready -U friday -d friday"
+          --health-cmd "pg_isready -U friday -d friday_e2e_disposable"
           --health-interval 5s
           --health-timeout 5s
           --health-retries 10
     env:
-      DATABASE_URL: postgres://friday:friday@localhost:5432/friday
+      DATABASE_URL: postgres://friday:friday@localhost:5432/friday_e2e_disposable
       AI_FAKE_PROVIDER: "true"
       # Phase 7 closeout: the Workshop pack is installed for e2e/workshop.e2e.ts
       # (the FakeAdapter answers its purposes; the spec skips if it is off).
@@ -496,6 +642,11 @@ jobs:
       # `issue_pairing_code --plain`, run through E2E_MANAGE_CMD. Dev
       # settings accept that PIN without a trusted client IP.
       FRIDAY_OWNER_PASSWORD: "e2e-Owner-Fixture-2026!"
+      # This job's database may be erased: frontend/e2e/reset-backend.sh sets
+      # it up below, and again before a retry of the smoke test, which needs
+      # a pristine workspace. The script accepts only this job's database
+      # name, and only with GITHUB_ACTIONS=true.
+      E2E_DISPOSABLE_DATABASE: "1"
       E2E_MANAGE_CMD: "uv run --directory ../backend python manage.py"
       # DEV/TEST ONLY fixture values (MVP 9 §4) -- same reasoning as
       # compose.yml's identical block: not real Telegram credentials, just
@@ -527,11 +678,7 @@ jobs:
         run: uv sync --frozen
 
       - name: Migrate + seed AI defaults (FakeAdapter) + owner account
-        working-directory: backend
-        run: |
-          uv run python manage.py migrate
-          uv run python manage.py seed_ai_defaults
-          uv run python manage.py bootstrap_owner --email e2e@example.test --if-absent
+        run: bash frontend/e2e/reset-backend.sh
 
       - name: Start backend (background)
         working-directory: backend

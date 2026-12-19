@@ -376,3 +376,16 @@ cannot stop deliberate encoding (a number hidden in a UUID-shaped value,
 base64, spelled-out digits). That residual is accepted here. An earlier
 in-text "UUID shield" was rejected in review because it opened PII bypasses
 (IBAN followed by a UUID; a number inside a UUID-shaped token).
+
+## Note 2026-12-19 — commit shas read from git
+
+About 1 sha1 in 240 (1 sha256 in 160) holds a digit run that passes the card,
+phone or TCKN rule, so the `sha` of a commit episode was redacted in storage
+and again before the gateway. The scrubber's rules and vectors are unchanged.
+The `sha` metadata field of a `git.commit` episode of the `git` source, and
+`last_commit_sha` of the `git.status` node read, are carried around the scrub
+while the value is exactly 40 or 64 lowercase hex characters (secret rules and
+scrub terms do not apply to it). A sha anywhere else, including commit messages
+and branch names, is scrubbed as text. The dedupe key is unaffected (an id the
+scrubber would touch is stored as its sha256), so rows stored earlier with a
+redacted sha still dedupe and expire with the normal TTL; there is no backfill.

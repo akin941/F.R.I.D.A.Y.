@@ -1,4 +1,5 @@
-import { execSync } from "node:child_process";
+import { execFileSync, execSync } from "node:child_process";
+import path from "node:path";
 
 /**
  * How the e2e run reaches the backend's `manage.py` (Phase 4 branch 2): the
@@ -24,6 +25,31 @@ export function issuePairingCode(): string {
     );
   }
   return code;
+}
+
+/** The e2e job's own database; `reset-backend.sh` makes the same checks. */
+const DISPOSABLE_DATABASE_URL =
+  /^postgres(ql)?:\/\/[^@/?#]*@(localhost|127\.0\.0\.1)(:[0-9]+)?\/friday_e2e_disposable$/;
+
+/**
+ * Empty the backend's database and set it up again (`reset-backend.sh`), so
+ * a retry of a test that needs a pristine workspace can pass. Only where the
+ * environment is CI's e2e job with its throwaway database; anywhere else the retry
+ * stops here at once instead of waiting out the test's whole timeout on the
+ * failed attempt's leftovers.
+ */
+export function resetDisposableBackend() {
+  if (
+    process.env.E2E_DISPOSABLE_DATABASE !== "1" ||
+    process.env.GITHUB_ACTIONS !== "true" ||
+    !DISPOSABLE_DATABASE_URL.test(process.env.DATABASE_URL ?? "")
+  ) {
+    throw new Error(
+      "This test cannot be retried on the database its first attempt used, and only CI's e2e " +
+        "job may erase its database (friday_e2e_disposable). Run the test again from a clean one.",
+    );
+  }
+  execFileSync("bash", [path.join(__dirname, "reset-backend.sh")], { stdio: "inherit" });
 }
 
 /**

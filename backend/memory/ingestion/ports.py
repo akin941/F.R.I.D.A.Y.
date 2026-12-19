@@ -15,9 +15,10 @@ scrubbed short form -- the item itself is not kept); `(source, external_id)`
 must be new (`duplicate`); then every text and metadata value is scrubbed
 (secrets, PII, the target workspace's scrub terms) **before** the row is
 written, and truncated to its cap **after** scrubbing (a placeholder is
-never cut into a partial secret). `owner_text` is the only field extraction
-may ever quote; the producer decides which of its text is owner-authored
-(D5) and the port records it as such.
+never cut into a partial secret). The one value kept as is: the commit sha of
+a git episode (`memory.ingestion.git_sha`). `owner_text` is the only field
+extraction may ever quote; the producer decides which of its text is
+owner-authored (D5) and the port records it as such.
 """
 
 import hashlib
@@ -31,8 +32,9 @@ from django.db import IntegrityError, transaction
 from django.utils import timezone
 
 from memory.ingestion import services
+from memory.ingestion.git_sha import scrub_episode_metadata
 from memory.ingestion.mapping import owner_of, resolve_workspace, unmapped_entry
-from memory.ingestion.scrubber import merge_reports, scrub_text, scrub_value, truncate_scrubbed
+from memory.ingestion.scrubber import merge_reports, scrub_text, truncate_scrubbed
 from memory.models import Episode, IngestionSource
 from workspaces.models import Workspace
 
@@ -158,7 +160,9 @@ def record_episode(
         return EpisodeResult(DROPPED_UNMAPPED)
     owner_clean, owner_report = _bounded(owner_text, terms)
     context_clean, context_report = _bounded(context_text, terms)
-    metadata_clean, metadata_report = scrub_value(metadata or {}, terms=terms)
+    metadata_clean, metadata_report = scrub_episode_metadata(
+        metadata, source_kind=source.kind, kind=kind, terms=terms
+    )
     report = merge_reports(owner_report, context_report, metadata_report)
     token_estimate = math.ceil((len(owner_clean) + len(context_clean)) / 4)
 
