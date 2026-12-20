@@ -13,6 +13,7 @@ from accounts.services import register_user
 from ai_core.models import ModelProvider, PromptTemplate, PromptVersion
 from assistant.models import Conversation, Message
 from audit.models import AuditLog
+from integrations import facade_mapping, openai_facade
 from integrations.models import FacadeConversation
 from workspaces.models import Workspace
 
@@ -289,3 +290,100 @@ def test_a_private_source_forks_private(owner, token):
     fork, _ = send(token, "u1", reply, "u2")
     assert fork != source
     assert fork.private
+
+
+def test_a_deleted_conversation_takes_its_binding_along(token):
+    """Conversations have no trash; a hard delete (Django admin) cascades."""
+    gone, reply = send(token, "u1")
+    Conversation.objects.get(pk=gone.pk).delete()
+    assert not FacadeConversation.objects.exists()
+    new, _ = send(token, "u1", reply, "u2")
+    assert new.pk != gone.pk
+    assert [c for r, c in history(new) if r == "user"] == ["u2"]
+
+
+# --- the fork when the diverging turn never reached the server ---
+
+
+def send_crashing(raw, monkeypatch, *turns):
+    """A request that dies before its user message is stored (a plain model
+    failure comes later, with the message there)."""
+
+    def crash(*args, **kwargs):
+        raise RuntimeError("down")
+
+    messages = [
+        {"role": "user" if index % 2 == 0 else "assistant", "content": text}
+        for index, text in enumerate(turns)
+    ]
+    client = APIClient(raise_request_exception=False)
+    client.credentials(HTTP_AUTHORIZATION=f"Bearer {raw}")
+    with monkeypatch.context() as patch:
+        patch.setattr(openai_facade, "build_gateway_stream", crash)
+        response = client.post(
+            COMPLETIONS, {"model": "friday", "messages": messages}, format="json"
+        )
+    assert response.status_code == 500
+
+
+def add_web_turn(conversation, owner):
+    for role, content in [("user", "web only"), ("assistant", "web reply")]:
+        Message.objects.create(
+            workspace=conversation.workspace,
+            conversation=conversation,
+            role=role,
+            content=content,
+            created_by=owner,
+        )
+
+
+def test_retrying_a_crashed_turn_copies_only_the_shared_turns(owner, token, monkeypatch):
+    source, reply1 = send(token, "u1")
+    send_crashing(token, monkeypatch, "u1", reply1, "u2")
+    add_web_turn(source, owner)  # not part of the client's chat
+    Conversation.objects.filter(pk=source.pk).update(private=True, personal_data=True)
+    ModelProvider.objects.update(personal_data_allowed=True)
+
+    fork, reply2 = send(token, "u1", reply1, "u2")
+    assert fork != source
+    assert [content for _, content in history(fork)] == ["u1", reply1, "u2", reply2]
+    assert fork.private and fork.personal_data
+    assert send(token, "u1", reply1, "u2", reply2, "u3")[0] == fork
+
+
+def test_retrying_a_crashed_turn_after_unseen_history_starts_empty(owner, token, monkeypatch):
+    send_crashing(token, monkeypatch, "brought along", "its answer", "u2")
+    source = FacadeConversation.objects.get().conversation
+    add_web_turn(source, owner)
+    fork, _ = send(token, "brought along", "its answer", "u2")
+    assert fork != source
+    assert [c for r, c in history(fork) if r == "user"] == ["u2"]
+
+
+def test_a_turn_written_while_the_fork_resolves_is_still_the_cut(token, monkeypatch):
+    """The first request's message appears between the lookup and the copy."""
+    source, reply1 = send(token, "u1")
+    send_crashing(token, monkeypatch, "u1", reply1, "u2")
+    in_flight = FacadeConversation.objects.get().user_turn_message_ids[-1]
+    real_fork = facade_mapping.fork_conversation
+
+    def fork_after_the_write(**kwargs):
+        Message.objects.create(
+            id=in_flight,
+            workspace=source.workspace,
+            conversation=source,
+            role="user",
+            content="u2",
+        )
+        return real_fork(**kwargs)
+
+    monkeypatch.setattr(facade_mapping, "fork_conversation", fork_after_the_write)
+    fork, _ = send(token, "u1", reply1, "u2")
+    assert [c for r, c in history(fork) if r == "user"] == ["u1", "u2"]
+
+
+def test_a_common_text_in_a_pinned_chat_does_not_split_a_multi_model_chat(owner, workspace, token):
+    pinned = Conversation.objects.create(workspace=workspace, created_by=owner)
+    send(token, "thanks", pin=pinned.id)
+    first, reply = send(token, "u1")
+    assert send(token, "u1", reply, "thanks", "lite answer", "u3")[0] == first

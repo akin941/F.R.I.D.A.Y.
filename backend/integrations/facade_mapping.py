@@ -133,8 +133,12 @@ def resolve_conversation(*, actor, token, workspace, user_turns, pinned=None):
         if best is not None:
             # Copy the source up to its first server-side user message at or
             # after the divergence; everything before it answers the shared
-            # turns. (A recorded id whose request failed before the message
-            # was written does not exist -- skip it.)
+            # turns. A recorded id whose request died, or is still classifying,
+            # before the message was written does not exist -- skip it. When
+            # that leaves no id, the missing one is passed on (there is one: a
+            # binding's last turn always has an id): `fork_conversation` then
+            # stops after the last shared turn, or cuts at the message if it
+            # was written in the meantime.
             existing = {
                 str(mid)
                 for mid in Message.objects.filter(
@@ -142,13 +146,17 @@ def resolve_conversation(*, actor, token, workspace, user_turns, pinned=None):
                     id__in=[mid for mid in best.user_turn_message_ids if mid is not None],
                 ).values_list("id", flat=True)
             }
-            cut_before_id = next(
-                (mid for mid in best.user_turn_message_ids[shared:] if mid in existing), None
+            diverged = [mid for mid in best.user_turn_message_ids[shared:] if mid is not None]
+            cut_before_id = next((mid for mid in diverged if mid in existing), diverged[0])
+            last_common_id = next(
+                (mid for mid in reversed(best.user_turn_message_ids[:shared]) if mid in existing),
+                None,
             )
             conversation, id_map = fork_conversation(
                 source=best.conversation,
                 actor=actor,
                 cut_before_id=cut_before_id,
+                last_common_id=last_common_id,
                 channel=CHANNEL_OPENAI,
             )
             seeded_ids = [

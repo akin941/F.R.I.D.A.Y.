@@ -1205,8 +1205,12 @@ per-feedback loop; shared harness execution-engine extraction (its
 three-call-site trigger is now met — evaluate in Phase 5); dynamic runner
 registry (needed when a second runner appears); Gemini CLI / Ollama as
 harness agents; configurable branch-name prefix. From the Phase 4
-closeout: facade binding retention (`FacadeConversation` pruning); a
-shared (not per-process) BFF pre-auth limiter; `fork_conversation`'s
-no-usable-cut fallback copying the whole conversation; approvals list
+closeout: ~~facade binding retention (`FacadeConversation` pruning)~~ —
+evaluated 2026-12-20 and rejected: a binding is one small indexed row per
+chat that is deleted with its conversation or token, and without it an old chat
+could be matched to a newer one with the same first message; a
+shared (not per-process) BFF pre-auth limiter; ~~`fork_conversation`'s
+no-usable-cut fallback copying the whole conversation~~ — done 2026-12-20
+(the copy ends with the last shared turn, else starts empty); approvals list
 pagination; e2e retry isolation; the owner's manual Open WebUI smoke.
 (MVP 9 persisted-draft reconstruction landed in Phase 4 branch 4.)
