@@ -73,7 +73,12 @@ narrower-scoped API key.
   never supplied by the client on these endpoints — it's implied by the
   bound token (`core.channels.scoped_for_actor`); the web inbox's
   `scope=all` (every membership, Phase 4 branch 5) is ignored for a PAT,
-  which stays on its bound workspace. A minimal reference client
+  which stays on its bound workspace. The approvals list answers every row
+  as a bare array unless the client asks for pages: `limit` (1-100, 50 when
+  only `before` is sent) and `before` (the previous answer's `next_cursor`,
+  `null` on the last page) return `{"results", "next_cursor", "count"}`,
+  newest first, where `count` is every row matching the filters;
+  `status=decided` is every status but `pending`. A minimal reference client
   ships at `backend/integrations/cli/friday_cli.py`
   (`uv run python -m integrations.cli.friday_cli`), configured via
   `~/.config/friday/cli.toml` or `FRIDAY_CLI_TOKEN`/`FRIDAY_CLI_URL` env vars.

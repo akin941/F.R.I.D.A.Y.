@@ -766,7 +766,7 @@ def describe_vault_export_execution(approval_request):
     the underlying exception's own text or any path) are exposed.
 
     Reads the reverse `vault_export_run` accessor rather than issuing its
-    own query: on the unpaginated approvals list, `approvals.views`
+    own query: on the approvals list, `approvals.views`
     `select_related("vault_export_run")`s the queryset up front (Codex
     review, branch 4) precisely so this is a cache hit, not a fresh N+1
     query per row."""
