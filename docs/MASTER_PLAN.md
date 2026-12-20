@@ -1207,6 +1207,8 @@ registry (needed when a second runner appears); Gemini CLI / Ollama as
 harness agents; configurable branch-name prefix. From the Phase 4
 closeout: facade binding retention (`FacadeConversation` pruning); a
 shared (not per-process) BFF pre-auth limiter; `fork_conversation`'s
-no-usable-cut fallback copying the whole conversation; approvals list
-pagination; e2e retry isolation; the owner's manual Open WebUI smoke.
+no-usable-cut fallback copying the whole conversation; ~~approvals list
+pagination~~ — done 2026-12-20 (`feat/approvals-pagination`: opt-in
+`limit`/`before` pages, waiting and decided requests paged apart on
+`/approvals`); e2e retry isolation; the owner's manual Open WebUI smoke.
 (MVP 9 persisted-draft reconstruction landed in Phase 4 branch 4.)
