@@ -183,7 +183,10 @@ a prefix of the client's (turns answered by another model are tolerated);
 a regenerate or edit **forks**: a new conversation seeded with copies of the
 server-side messages before the divergence (audited
 `assistant.conversation.forked`, extraction cursor after the copies). A new
-chat with the same first message starts a new conversation.
+chat with the same first message starts a new conversation. When no message
+of the diverging turns was stored (the request died first), the copy ends
+with the last turn both sides share and its replies, and is empty when there
+is none.
 `X-Friday-Conversation-Id: <uuid>` pins a conversation of the bound
 workspace (404 otherwise); every `friday` response returns that header.
 
