@@ -6,8 +6,17 @@ import { rejectCrossOrigin, rejectNonJson } from "@/lib/csrf";
 
 export const runtime = "nodejs";
 
-// The inbox's exact-match filters, forwarded as-is (validated by Django).
-const FORWARDED_FILTERS = ["status", "tool", "origin", "requested_channel"] as const;
+// The inbox's exact-match filters and the paging pair, forwarded as-is
+// (validated by Django). Without `limit`/`before` the body is every row as an
+// array; with either it is one page (`ApiApprovalRequestPage`).
+const FORWARDED_PARAMS = [
+  "status",
+  "tool",
+  "origin",
+  "requested_channel",
+  "limit",
+  "before",
+] as const;
 
 export async function GET(request: NextRequest) {
   const accessToken = await getAccessToken();
@@ -31,7 +40,7 @@ export async function GET(request: NextRequest) {
   const query = new URLSearchParams();
   if (scope) query.set("scope", scope);
   if (workspace) query.set("workspace", workspace);
-  for (const name of FORWARDED_FILTERS) {
+  for (const name of FORWARDED_PARAMS) {
     const value = params.get(name);
     if (value) query.set(name, value);
   }

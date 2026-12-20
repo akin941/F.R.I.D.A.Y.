@@ -63,3 +63,26 @@ export function pushSummary(
 export function jsonResponse(body: unknown, status = 200) {
   return new Response(JSON.stringify(body), { status });
 }
+
+/**
+ * The paged list endpoint over `rows` (newest first), as the backend answers
+ * it: `status` (with `decided`), `before`, `limit`, `count`. The cursor here
+ * is just the last row's id.
+ */
+export function inboxResponse(input: string, rows: ApiApprovalRequest[]) {
+  const params = new URL(input, "http://localhost").searchParams;
+  const status = params.get("status");
+  const matching = rows.filter((row) =>
+    status === "decided" ? row.status !== "pending" : status === null || row.status === status,
+  );
+  const before = params.get("before");
+  const start = before ? matching.findIndex((row) => row.id === before) + 1 : 0;
+  const results = matching.slice(start, start + Number(params.get("limit") ?? 50));
+  const last = results.at(-1);
+  const more = start + results.length < matching.length;
+  return jsonResponse({
+    results,
+    next_cursor: more && last ? last.id : null,
+    count: matching.length,
+  });
+}
