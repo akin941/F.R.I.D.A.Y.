@@ -57,7 +57,14 @@ class FacadeConversation(WorkspaceScopedModel, TimestampedModel):
     the client's user turns in order; `user_turn_message_ids` is the
     parallel list of the server-side user Message each turn became (None
     for a turn Friday never saw -- history the client brought along, or a
-    turn answered by another model). The workspace is always the token's."""
+    turn answered by another model). The workspace is always the token's.
+
+    Rows are kept on purpose (retention evaluated and rejected 2026-12-20):
+    one small row per chat, found through the (token, anchor_hash) index and
+    deleted with its conversation or token (CASCADE; a revoked token still
+    exists and keeps its rows, which nothing can reach). Without its row an old
+    chat could be matched to a newer one with the same first message, and
+    telling the two apart would need a guess from message texts."""
 
     token = models.ForeignKey(
         "accounts.PersonalAccessToken", on_delete=models.CASCADE, related_name="+"

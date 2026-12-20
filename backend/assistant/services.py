@@ -1352,13 +1352,22 @@ _FORK_KEPT_INTENTS = {
 
 
 @transaction.atomic
-def fork_conversation(*, source, actor, cut_before_id=None, channel=""):
+def fork_conversation(*, source, actor, cut_before_id=None, last_common_id=None, channel=""):
     """A new conversation in `source`'s workspace (same title and private
     flag) seeded with copies of `source`'s messages created before the
-    message `cut_before_id` (all of them when None, or when it is not a
-    message of `source`) -- Phase 4 branch 6's fork for an OpenAI-compatible
+    message `cut_before_id` -- Phase 4 branch 6's fork for an OpenAI-compatible
     client that regenerated or edited a turn: the server history stays
     authoritative and the original conversation is left untouched.
+
+    No `cut_before_id` copies everything. One that is not a message of
+    `source` never does: the caller asked for a cut, so the copy ends with
+    the last turn both sides are known to share -- the user message
+    `last_common_id` and the replies to it -- and is empty when that is not a
+    message of `source` either. The facade gets there when the diverging
+    turn's request died, or is still running, before its message was written;
+    what the source holds after the shared turns was then added elsewhere
+    (the web chat, a pin) and is not part of the client's chat. `private` and
+    `personal_data` carry over in every case, also to an empty copy.
 
     Copies are trusted rows of the same workspace (never client-supplied
     text): role, content, status, author, channel, the injected memory /
@@ -1385,8 +1394,16 @@ def fork_conversation(*, source, actor, cut_before_id=None, channel=""):
         )
     )
     cut_ids = [str(m.id) for m in originals]
-    if cut_before_id is not None and str(cut_before_id) in cut_ids:
-        originals = originals[: cut_ids.index(str(cut_before_id))]
+    if cut_before_id is not None:
+        if str(cut_before_id) in cut_ids:
+            end = cut_ids.index(str(cut_before_id))
+        elif last_common_id is not None and str(last_common_id) in cut_ids:
+            end = cut_ids.index(str(last_common_id)) + 1
+            while end < len(originals) and originals[end].role != Message.Role.USER:
+                end += 1
+        else:
+            end = 0
+        originals = originals[:end]
     copies = [
         Message(
             id=uuid.uuid4(),

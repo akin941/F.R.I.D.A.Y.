@@ -67,12 +67,60 @@ def test_fork_copies_the_prefix_before_the_cut(alice, source):
     assert len(_ordered(source)) == 4
 
 
-def test_fork_without_a_usable_cut_copies_everything_but_drops_draft_intents(alice, source):
-    fork, _ = fork_conversation(source=source, actor=alice, cut_before_id=uuid.uuid4())
+def test_fork_without_a_cut_copies_everything_but_drops_draft_intents(alice, source):
+    fork, _ = fork_conversation(source=source, actor=alice)
     copies = _ordered(fork)
     assert len(copies) == 4
     assert copies[2].intent == ""
     assert copies[2].intent_payload == {}
+
+
+def test_an_unknown_cut_ends_after_the_last_common_turn(alice, source):
+    common = _ordered(source)[0]
+    fork, id_map = fork_conversation(
+        source=source, actor=alice, cut_before_id=uuid.uuid4(), last_common_id=common.id
+    )
+    copies = _ordered(fork)
+    assert [m.content for m in copies] == ["u1", "a1"]
+    assert list(id_map) == [str(m.id) for m in _ordered(source)[:2]]
+    fork.refresh_from_db()
+    assert fork.last_extracted_message == copies[-1]
+
+
+def test_an_unknown_cut_keeps_every_reply_to_the_last_common_turn(alice, source):
+    last = _ordered(source)[2]
+    fork, _ = fork_conversation(
+        source=source, actor=alice, cut_before_id=uuid.uuid4(), last_common_id=last.id
+    )
+    assert [m.content for m in _ordered(fork)] == ["u1", "a1", "u2", "a2"]
+
+
+def test_a_known_cut_wins_over_the_last_common_turn(alice, source):
+    rows = _ordered(source)
+    fork, _ = fork_conversation(
+        source=source, actor=alice, cut_before_id=rows[2].id, last_common_id=rows[2].id
+    )
+    assert [m.content for m in _ordered(fork)] == ["u1", "a1"]
+
+
+@pytest.mark.parametrize("last_common_id", [None, uuid.uuid4()], ids=["none", "unknown"])
+def test_an_unknown_cut_without_a_common_turn_copies_nothing_but_the_flags(
+    alice, source, last_common_id
+):
+    source.private = True
+    source.personal_data = True
+    source.save()
+    fork, id_map = fork_conversation(
+        source=source, actor=alice, cut_before_id=uuid.uuid4(), last_common_id=last_common_id
+    )
+    assert _ordered(fork) == [] and id_map == {}
+    fork.refresh_from_db()
+    assert fork.private and fork.personal_data
+    assert fork.last_extracted_message is None
+    assert AuditLog.objects.get(action="assistant.conversation.forked").metadata == {
+        "source_conversation": str(source.id),
+        "copied_messages": 0,
+    }
 
 
 def test_fork_is_audited(alice, source):
