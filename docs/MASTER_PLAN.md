@@ -1211,6 +1211,8 @@ chat that is deleted with its conversation or token, and without it an old chat
 could be matched to a newer one with the same first message; a
 shared (not per-process) BFF pre-auth limiter; ~~`fork_conversation`'s
 no-usable-cut fallback copying the whole conversation~~ — done 2026-12-20
-(the copy ends with the last shared turn, else starts empty); approvals list
-pagination; e2e retry isolation; the owner's manual Open WebUI smoke.
+(the copy ends with the last shared turn, else starts empty); ~~approvals
+list pagination~~ — done 2026-12-20 (`feat/approvals-pagination`: opt-in
+`limit`/`before` pages, waiting and decided requests paged apart on
+`/approvals`); e2e retry isolation; the owner's manual Open WebUI smoke.
 (MVP 9 persisted-draft reconstruction landed in Phase 4 branch 4.)

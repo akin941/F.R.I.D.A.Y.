@@ -934,6 +934,15 @@ export type ApprovalOrigin = "human" | "agent" | "harness" | "flow" | "mcp";
 
 export type ApprovalRequestedChannel = "web" | "cli" | "telegram" | "mcp" | "system" | "unknown";
 
+/** One page of `GET /approvals/requests` (sent when `limit` or `before` is). */
+export interface ApiApprovalRequestPage {
+  results: ApiApprovalRequest[];
+  // The next page's `before`; null on the last page.
+  next_cursor: string | null;
+  // Every request matching the filters, not only this page.
+  count: number;
+}
+
 export interface ApiApprovalRequest {
   id: string;
   workspace: string;

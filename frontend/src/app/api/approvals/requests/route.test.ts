@@ -116,6 +116,50 @@ describe("GET /api/approvals/requests", () => {
   });
 });
 
+describe("GET /api/approvals/requests paging", () => {
+  beforeEach(() => {
+    vi.resetAllMocks();
+  });
+
+  async function get(query: string, body: unknown, status = 200) {
+    cookiesMock.mockResolvedValue(cookieStore("token"));
+    const fetchMock = vi.fn<(input: string, init?: RequestInit) => Promise<Response>>(
+      async () => new Response(JSON.stringify(body), { status }),
+    );
+    vi.stubGlobal("fetch", fetchMock);
+    const { GET } = await import("@/app/api/approvals/requests/route");
+    const response = await GET(
+      getRequest(`http://localhost:3001/api/approvals/requests?${query}`),
+    );
+    return { response, url: new URL(fetchMock.mock.calls[0]?.[0] as string) };
+  }
+
+  it("forwards limit and before, and passes the page through", async () => {
+    const page = { results: [{ id: "r1" }], next_cursor: "5.b", count: 7 };
+    const { response, url } = await get("scope=all&status=decided&limit=50&before=9.a", page);
+    expect(Object.fromEntries(url.searchParams)).toEqual({
+      scope: "all",
+      status: "decided",
+      limit: "50",
+      before: "9.a",
+    });
+    expect(await response.json()).toEqual(page);
+  });
+
+  it("adds no paging of its own, so an unpaged caller still gets every row", async () => {
+    const { response, url } = await get("workspace=w1&status=pending", [{ id: "r1" }]);
+    expect(url.searchParams.has("limit")).toBe(false);
+    expect(url.searchParams.has("before")).toBe(false);
+    expect(await response.json()).toEqual([{ id: "r1" }]);
+  });
+
+  it("passes the backend's 400 for a bad cursor through", async () => {
+    const { response } = await get("scope=all&before=x", { code: "invalid" }, 400);
+    expect(response.status).toBe(400);
+    expect(await response.json()).toEqual({ code: "invalid" });
+  });
+});
+
 describe("POST /api/approvals/requests", () => {
   beforeEach(() => {
     vi.resetAllMocks();
