@@ -39,8 +39,8 @@ what changed.
 ## What `make friday` does
 
 1. **"Bilgisayar kontrol ediliyor".** Less than 3 GB of free disk stops the
-   command, less than 10 GB is a note; so is low memory. If Docker is off, it is
-   opened and gets three minutes.
+   command, less than 10 GB is a note; so is low memory, which is never the next
+   step. If Docker is off, it is opened and gets three minutes.
 2. **"Friday'in çekirdeği başlatılıyor".** The containers of `compose.yml` +
    `compose.local-tls.yml`.
    - The image is built only when `Dockerfile.dev`, `backend/uv.lock` or
@@ -67,10 +67,13 @@ what changed.
    for one run `FRIDAY_START_VOICE=false make friday`. This does not stop a
    server that already runs.
 5. **"FridayNode".** Opens the app if it is installed, and says until when its
-   signature is valid.
+   signature is valid. If the app did not open, it says so ("FridayNode
+   açılmadı").
 
 Then it opens `http://localhost:3001` and prints the summary. A problem with the
-voice or the Mac app is a note ("Not: …"), never a failure.
+voice or the Mac app is a note ("Not: …"), never a failure. The one next step is
+the most important one: a problem of the core, then a missing brain
+(`make friday-brain`, `docs/runbooks/friday-brain.md`), then the rest.
 
 ## What `make friday-stop` does
 
@@ -91,7 +94,8 @@ itself stays open; quit it from its own menu if you need the memory.
 | "8000 numaralı kapıyı başka bir program kullanıyor…" | The same for the voice; the rest of Friday runs. |
 | "Bu bilgisayardaki Friday başka bir klasörden kurulmuş; ona dokunmadım." | The running containers belong to another copy of the repository. Run the command there. |
 | "Friday şu an başka bir düzenle çalışıyor (…)." | The daily or home-server stack runs. `make friday-stop` first if you want to leave it. |
-| "Bu komut başka bir pencerede zaten çalışıyor." | Wait for the other window. |
+| "Beyin bağlı değil; Friday açılır ama sorularını yanıtlayamaz." | No OpenRouter key is stored: `make friday-brain`. |
+| "Friday'in bir komutu başka bir pencerede zaten çalışıyor." | `make friday`, `friday-stop` or `friday-brain` runs in another window. Wait for it. |
 
 The number in `make: *** [friday] Error N`:
 
@@ -112,8 +116,8 @@ The number in `make: *** [friday] Error N`:
 
 A free Apple account signs the app for seven days. Build and install it again:
 `node/friday-node/scripts/build-sign-local.sh --install`
-(`docs/runbooks/mac-session-handoff.md`). Until then macOS may refuse to open it;
-everything else works.
+(`docs/runbooks/mac-session-handoff.md`). Until then macOS may refuse to open it
+("FridayNode açılmadı: imzasının süresi … günü doldu."); everything else works.
 
 ## Files
 

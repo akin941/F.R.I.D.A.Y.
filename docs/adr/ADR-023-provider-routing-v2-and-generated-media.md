@@ -31,6 +31,9 @@ the runbook is the owner's).
 Amended 2026-12-23 by Phase 23 branch 1 (`feat/p23-brain-gateway`):
 no-retention routing for OpenRouter rows, one personal-data rule and one
 budget over every gateway call (see "As landed — Phase 23 branch 1").
+Amended 2026-12-24 by Phase 23 branch 2 (`feat/p23-brain-setup`): the three
+OpenRouter brain rows, the owner's consent and trial before personal data, and
+the month's spend on screen (see "As landed — Phase 23 branch 2").
 
 **Implements the ADR-003 amendment of 2026-11-20** ("each attempt is its
 own `ModelUsage` row") and corrects the gateway's former "exactly one row
@@ -928,3 +931,78 @@ harness, integrations, hud, media, attachments and flows suites ran:
   covers it on two real connections: uncommitted workspace (sync and
   stream), `FOR UPDATE` holder, the digest's shape (served), and two
   concurrent calls of different purposes against one total.
+
+## As landed — Phase 23 branch 2 (`feat/p23-brain-setup`)
+
+Brief: `docs/prompts/phase-23-awakening/brief.md`, decisions D4–D7 and D9.
+Runbook: `docs/runbooks/friday-brain.md`.
+
+### D4, D7 — three rows, switched on by a passed trial
+- `ai_core/brain.py` holds the rows of the brief's table and every rule without
+  a side effect; `manage.py setup_brain` does the work. **Active and allowed
+  personal data means: listed, consented and tried.** Rows are created inactive;
+  a row is active without personal data only while its own trial runs, and any
+  ending of that call other than success (an interrupt included) switches it off.
+- Order: the limit, the rows, the probes, the public no-retention list, the key's
+  own limit, the typed `evet`, the trial, then the permission. A row that passed
+  is not tried again unless the key changed (`--new-key`). A changed model, host,
+  key name or upstream list switches the row off until a new trial; a changed
+  price, priority or tier is only corrected.
+- **Stricter than the brief on `safety_retention`:** every listed endpoint of the
+  model on an allowed upstream must say `false`, not one of them, because a
+  request may reach any of them. A missing or unreadable value counts as `true`.
+  Endpoints on other upstreams are ignored (never reached).
+- The list and `GET /key` are read by `ai_core/openrouter.py`: one fixed host, no
+  redirect, no proxy from the environment, a deadline and size caps, the key in
+  one header of one request, errors that are a code and nothing else. They are
+  not model calls and write no `ModelUsage`.
+- The trial is one `ops.preflight` call per row through the gateway, pinned. The
+  embedding row's real width is stored; the two paraphrases must be closer to
+  each other than either is to the third sentence. An answer that names an
+  upstream outside the row's list fails; one that names none passes, because the
+  request allowed no other.
+- `--check` changes one thing: an unlisted row loses `personal_data_allowed` (it
+  stays active for non-personal calls). An unreadable list changes nothing.
+- Without a terminal there is no consent, so no trial and no permission.
+
+### Private stays on the Mac
+The brief says private memories never go to a cloud model. Memories and documents
+already kept to that, but `private` episodes (vault notes, sensitive
+repositories) were sent with `personal_data=True` only, which meant "local" as
+long as no cloud row could have that flag. Now `memory.episode_extraction`,
+`memory.consolidation` with its dedupe embedding, and the owner's private eval
+cases are `local_only` as soon as one item is private. Private episodes get jobs
+of their own, so they never hold back calendar ones. Without a local model they
+wait; nothing is lost or sent. ADR-012 decision 11 is amended.
+
+### D5 — dead local rows
+A local chat or embedding row is dead when its server refuses the connection or
+its `/models` does not name the model (`name` and `name:latest` are the same).
+A slow server, an error status or an unknown shape is left alone. No key is sent.
+The same `evet` switches dead rows off; they keep their personal-data flag, and
+the command prints how to bring each one back.
+
+### D6 — the key
+`deploy/host/friday_brain.py`, on top of `friday_start.py` (imported, not
+copied). A key with a quote, backslash or backtick is refused as well: no real key
+has one, and it would need escaping in the env file. If the key is written twice
+in the file, the last entry (the one Compose uses) is set and the earlier ones are
+removed. An `OPENROUTER_API_KEY` in the shell's environment is ignored, with a
+note: Compose would prefer it over the file. Enter keeps the key and does not
+force a recreation.
+
+### D9 — the month and the brain on screen
+- `GET /api/v1/hud/brain` (owner's web session only; reads rows, asks no
+  provider): `month` against `total_monthly`, or null while it is off, and
+  `brain`: `connected`, `restricted` (no personal data), `other` (another cloud
+  row or the fake model answers) or `none`. A local row alone is `none`: whether
+  its server runs is not known without asking it.
+- The chat's `error` event names the refusing budget (`budget`), so that a
+  narrower limit is not called the monthly one.
+- Preflight row `brain`: WARN when not or only partly connected, with the fake
+  provider on, or when the last look at the list found a gap; FAIL when connected
+  rows have no key or no monthly limit.
+
+### Not verified before the owner's first run
+OpenRouter's real answers: the envelope and fields of `GET /key`, the name of the
+upstream field, and Titan embeddings through the SDK's default encoding.
