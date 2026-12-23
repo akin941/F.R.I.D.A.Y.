@@ -225,6 +225,8 @@ it is for the home-server track. Host script, no new listener:
    (`FRIDAY_START_VOICE=false` skips it: 8 GB Mac), keeping its pid;
 6. opens FridayNode if installed; an expired signing profile is a one-line notice;
 7. opens the page and prints one summary with a single next step.
+An outdated web UI is stopped before `npm ci` too; every stamp is written only
+after its step succeeded; `.next/cache` is kept when `.next` is set aside.
 Voice and Mac app problems never fail the command; a missing core does. Stamps,
 pids and logs live under `~/Library/{Application Support,Logs}/Friday`.
 `friday-stop` stops the containers (`stop`, never `down -v`, never a volume), the
