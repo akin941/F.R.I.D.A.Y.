@@ -5,6 +5,7 @@ import {
   mapAttachmentErrorType,
   mapErrorType,
   privateAckEffects,
+  turnErrorText,
 } from "@/components/chat/errors";
 import { tr } from "@/lib/i18n/tr";
 import type { ApiMessageAttachment } from "@/types/api";
@@ -110,5 +111,48 @@ describe("privateAckEffects", () => {
       suggestions_to_reject: 0,
       personal_data_effect: "limited",
     });
+  });
+});
+
+describe("turnErrorText (Phase 23 D9)", () => {
+  const month = {
+    spent_usd: "10.02",
+    limit_usd: "10.00",
+    percent: 100,
+    warning: true,
+    exhausted: true,
+    resets_on: "2027-01-01",
+  };
+  const total = { error_type: "budget_exceeded", budget: "total_monthly" };
+
+  it("names the limit, the reset day and the command when the month is spent", () => {
+    const status = { brain: "connected" as const, month };
+    for (const attachments of [false, true]) {
+      const text = turnErrorText(total, { attachments, status });
+      expect(text).toContain("(10 $)");
+      expect(text).toContain("1 Ocak");
+      expect(text).toContain("make friday-brain");
+    }
+    expect(turnErrorText(total, { attachments: false })).toBe(tr.brain.exhaustedPlain);
+  });
+
+  it("does not call another budget the monthly limit", () => {
+    const other = { error_type: "budget_exceeded", budget: "attachments" };
+    expect(turnErrorText(other, { attachments: true })).toBe(copy.budget);
+    expect(turnErrorText(other, { attachments: false })).toBe(tr.chat.streamErrors.budget_exceeded);
+  });
+
+  it.each(["no_provider", "timeout"])("explains a %s without a brain", (error_type) => {
+    const none = { brain: "none" as const, month: null };
+    expect(turnErrorText({ error_type }, { attachments: false, status: none })).toBe(
+      tr.brain.notConnected,
+    );
+    const connected = { brain: "connected" as const, month: null };
+    expect(turnErrorText({ error_type }, { attachments: false, status: connected })).toBe(
+      mapErrorType(error_type),
+    );
+    expect(turnErrorText({ error_type }, { attachments: true, status: none })).toBe(
+      mapAttachmentErrorType(error_type),
+    );
   });
 });

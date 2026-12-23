@@ -2,6 +2,7 @@
 
 import { useEffect, useMemo, useRef, useState, type CSSProperties, type RefObject } from "react";
 import { ChevronDown } from "lucide-react";
+import { HudBrainPanel } from "@/components/brain/BrainLines";
 import { HudLearningPanel, HudSessionsPanel } from "@/components/hud/HudLearningPanels";
 import { HudNodesPanel, showNodesPanel } from "@/components/hud/HudNodesPanel";
 import { HudFlowsPanel, showFlowsPanel } from "@/components/hud/HudFlowsPanel";
@@ -255,6 +256,7 @@ export function HudView({
           {multiNode && data?.nodes ? <HudNodesPanel nodes={data.nodes} /> : null}
           <HealthPanel health={data?.health ?? null} mic={mic} stream={status} hideNodeLine={multiNode} />
           <CostPanel cost={data?.cost ?? null} />
+          <HudBrainPanel />
           <HudLearningPanel />
           {/* The view settings are rarely touched: folded away by default. */}
           <details className={cn(HUD_PANEL, "group text-sm")} data-testid="hud-settings">

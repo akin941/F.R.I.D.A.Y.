@@ -340,7 +340,7 @@ describe("ChatView", () => {
     await renderAndOpen();
     await send("Trigger error");
 
-    expect(await screen.findByRole("alert")).toHaveTextContent(/yapay zeka sağlayıcısı/i);
+    expect(await screen.findByRole("alert")).toHaveTextContent(/yapay zeka modeli yok/i);
     await waitFor(() => expect(gets).toBeGreaterThan(1));
     expect(await screen.findByText("Yanıt alınamadı")).toBeInTheDocument();
   });

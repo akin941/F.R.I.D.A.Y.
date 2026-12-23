@@ -32,6 +32,10 @@ vi.mock("@/components/hud/HudLearningPanels", () => ({
   HudLearningPanel: () => <section data-testid="hud-learning" />,
 }));
 
+vi.mock("@/components/brain/BrainLines", () => ({
+  HudBrainPanel: () => <section data-testid="hud-brain" />,
+}));
+
 vi.mock("@/components/hud/orb/HudOrbGL", () => ({
   default: () => <div data-testid="hud-orb-gl-stub" />,
 }));

@@ -1,7 +1,16 @@
 import { ApiError, errorMessage } from "@/lib/api-client";
 import { isKnownErrorCode, messageForError } from "@/lib/i18n/error-codes";
+import { formatDay, formatUsd } from "@/lib/format/money";
 import { tr } from "@/lib/i18n/tr";
-import type { ApiErrorBody, ApiMessageAttachment, ApiPrivateAckRequired } from "@/types/api";
+import type {
+  ApiBrainStatus,
+  ApiErrorBody,
+  ApiMessageAttachment,
+  ApiPrivateAckRequired,
+} from "@/types/api";
+
+/** The backend's name of the limit over every paid call (Phase 23 D3). */
+const TOTAL_BUDGET = "total_monthly";
 
 /** Turkish text for an SSE `error` event's `error_type`. */
 export function mapErrorType(errorType: string): string {
@@ -17,6 +26,29 @@ export function mapAttachmentErrorType(errorType: string): string {
     return messageForError(errorType, 409);
   }
   return mapErrorType(errorType);
+}
+
+/**
+ * Phase 23 D9: the banner of a failed turn. The month's limit and a missing
+ * brain are explained with what the page already knows (`status`); everything
+ * else keeps its own words. A silent (dead) local model times out: without a
+ * brain that is the reason to name.
+ */
+export function turnErrorText(
+  event: { error_type: string; budget?: string },
+  { attachments, status }: { attachments: boolean; status?: ApiBrainStatus },
+): string {
+  if (event.error_type === "budget_exceeded" && event.budget === TOTAL_BUDGET) {
+    const month = status?.month;
+    return month
+      ? tr.brain.exhausted(formatUsd(month.limit_usd), formatDay(month.resets_on))
+      : tr.brain.exhaustedPlain;
+  }
+  if (attachments) return mapAttachmentErrorType(event.error_type);
+  if (status?.brain === "none" && ["no_provider", "timeout"].includes(event.error_type)) {
+    return tr.brain.notConnected;
+  }
+  return mapErrorType(event.error_type);
 }
 
 /** Does a refusal say something about the attachments, not the conversation? */

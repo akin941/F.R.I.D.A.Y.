@@ -484,7 +484,7 @@ export const ERROR_MESSAGES = {
   },
   no_provider: {
     message:
-      "Şu anda yapılandırılmış bir yapay zeka sağlayıcısı yok. Lütfen daha sonra tekrar deneyin.",
+      "Bu isteği yanıtlayabilecek bir yapay zeka modeli yok. Beyin bağlı değilse Mac'te, Friday klasöründe `make friday-brain` yaz.",
     specific: true,
   },
   // Branch 4a: one PDF is read at a time.
@@ -675,6 +675,23 @@ export const tr = {
     justNow: "az önce",
   },
   // Phase 6 branch 3: push-to-talk voice (VoiceView, orb, shell mute).
+  // Phase 23 D9: money is visible, silence is explained.
+  brain: {
+    heading: "Bu ayın harcaması",
+    month: (spent: string, limit: string) => `Bu ay ${spent} / ${limit}`,
+    noLimit: "Aylık sınır yok.",
+    harnessApart: "Kod işleri (harness) ayrı sayılır.",
+    notConnected:
+      "Beyin bağlı değil; Friday sorularını yanıtlayamaz. Bağlamak için Mac'te, Friday klasöründe `make friday-brain` yaz.",
+    restricted:
+      "Beyin bağlı ama kişisel veriye izinli değil; takvim ve posta gibi bilgileri kullanamaz. Mac'te `make friday-brain` yaz.",
+    nearLimit: (percent: number, day: string) =>
+      `Aylık sınırın %${percent} kadarı harcandı. ${day} günü sıfırlanır; artırmak için Mac'te \`make friday-brain\` yaz.`,
+    exhausted: (limit: string, day: string) =>
+      `Bu ayın harcama sınırına (${limit}) gelindi. ${day} günü sıfırlanır; beklemeden artırmak için Mac'te \`make friday-brain\` yaz.`,
+    exhaustedPlain:
+      "Bu ayın harcama sınırına gelindi. Artırmak için Mac'te, Friday klasöründe `make friday-brain` yaz.",
+  },
   hud: {
     title: "Friday HUD",
     exit: "HUD'dan çık",
@@ -1035,7 +1052,9 @@ export const tr = {
     // falls back to `streamFailed`.
     streamErrors: {
       no_provider:
-        "Şu anda yapılandırılmış bir yapay zeka sağlayıcısı yok. Lütfen daha sonra tekrar deneyin.",
+        "Bu isteği yanıtlayabilecek bir yapay zeka modeli yok. Beyin bağlı değilse Mac'te, Friday klasöründe `make friday-brain` yaz.",
+      budget_exceeded:
+        "Bunun için ayrılan harcama sınırı doldu; ücretli bir model çağrılmadı.",
       client_disconnect: "Bağlantı kesildi.",
       connector_local_model_required:
         "Bu kaynak kişisel veri içeriyor; okumak için kişisel veriye izinli yerel bir model gerekiyor. Hiçbir şey okunmadı.",

@@ -11,6 +11,7 @@ import { ConversationHeader } from "@/components/chat/ConversationHeader";
 import { ConversationList } from "@/components/chat/ConversationList";
 import { ConversationSearch } from "@/components/chat/ConversationSearch";
 import { MessageList, type RetryOffer } from "@/components/chat/MessageList";
+import { ChatBrainLine } from "@/components/brain/BrainLines";
 import { Composer } from "@/components/chat/Composer";
 import {
   dismissDraft,
@@ -26,9 +27,8 @@ import {
 import {
   attachmentRefusal,
   isAttachmentRefusal,
-  mapAttachmentErrorType,
-  mapErrorType,
   privateAckEffects,
+  turnErrorText,
 } from "@/components/chat/errors";
 import {
   DeleteAttachmentDialog,
@@ -69,6 +69,7 @@ import { queryKeys } from "@/lib/query/keys";
 import { tr } from "@/lib/i18n/tr";
 import { SSEStreamParser } from "@/lib/sse";
 import type {
+  ApiBrainStatus,
   ApiApprovalRequest,
   ApiConversation,
   ApiErrorBody,
@@ -470,9 +471,10 @@ function ChatWorkspace({
           } else if (event.type === "error") {
             outcome = "error";
             setBannerError(
-              files.length > 0
-                ? mapAttachmentErrorType(event.error_type)
-                : mapErrorType(event.error_type),
+              turnErrorText(event, {
+                attachments: files.length > 0,
+                status: queryClient.getQueryData<ApiBrainStatus>(queryKeys.brainStatus()),
+              }),
             );
           } else if (event.type === "draft" && event.kind === "task") {
             // Non-terminal -- the stream keeps going until `done` (MVP 6 §5).
@@ -529,6 +531,7 @@ function ChatWorkspace({
           doneMessageId,
         }));
         if (outcome === "disconnected") setDisconnected(true);
+        void queryClient.invalidateQueries({ queryKey: queryKeys.brainStatus() });
         void recover(conversationId, turnId, { baselineIds, doneMessageId }, patient);
       }
     }
@@ -908,6 +911,7 @@ function ChatWorkspace({
           onUpdate={updateConversationFor}
           actionsDisabled={isStreaming}
         />
+        <ChatBrainLine />
         {selectedConversation?.personal_data ? (
           <p
             role="status"

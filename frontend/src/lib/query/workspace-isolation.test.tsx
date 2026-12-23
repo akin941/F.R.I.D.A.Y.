@@ -71,6 +71,8 @@ describe("query keys", () => {
       "evalRuns",
       // Phase 7 D12: the Workshop pack is on or off for the whole installation.
       "workshopProbe",
+      // Phase 23 D9: one limit and one brain for the whole installation.
+      "brainStatus",
     ]);
     const scoped = Object.entries(queryKeys).filter(([name]) => !crossWorkspace.has(name));
     for (const [name, key] of scoped) {

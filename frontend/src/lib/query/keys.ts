@@ -82,6 +82,8 @@ export const queryKeys = {
     [workspaceId, "conversations", "search", q] as const,
   telegramLinkStatus: (workspaceId: string) =>
     [workspaceId, "integrations", "telegram", "link-status"] as const,
+  // Phase 23 D9: one limit and one brain for the whole installation.
+  brainStatus: () => [ALL_WORKSPACES, "brain", "status"] as const,
   activitySummary: () => [ALL_WORKSPACES, "activity", "summary"] as const,
   // The cross-workspace approvals inbox (Phase 4 branch 5): one aggregate
   // over every membership, like the activity summary. Invalidating

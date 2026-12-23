@@ -317,3 +317,16 @@ describe("SSEStreamParser", () => {
     expect(events).toEqual([{ type: "chunk", text: "crlf" }]);
   });
 });
+
+describe("error events (Phase 23 D9)", () => {
+  const parse = (payload: object) =>
+    new SSEStreamParser().push(new TextEncoder().encode(`data: ${JSON.stringify(payload)}\n\n`));
+
+  it("keeps the name of the limit that refused, and nothing that is not a name", () => {
+    const refused = { type: "error", error_type: "budget_exceeded" };
+    expect(parse({ ...refused, budget: "total_monthly" })).toEqual([
+      { ...refused, budget: "total_monthly" },
+    ]);
+    expect(parse({ ...refused, budget: 3 })).toEqual([refused]);
+  });
+});
