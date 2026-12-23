@@ -19,7 +19,7 @@ FRONTEND := cd frontend &&
 	frontend-install frontend-dev frontend-build e2e-install voice-models \
 	friday-voice-test friday-voice-e2e friday-voice-install friday-voice-ca voice-models-node \
 	linux-node-test linux-node-conformance linux-node-install \
-	friday friday-stop
+	friday friday-stop friday-brain
 
 # Generates any missing secret into the gitignored deploy/docker/.env
 # (never overwrites an existing key). `make up` runs it first, so a fresh
@@ -67,6 +67,12 @@ friday:
 
 friday-stop:
 	@python3 -I deploy/host/friday_start.py stop
+
+# Connect the brain, or change its monthly limit (Phase 23 D6,
+# docs/runbooks/friday-brain.md). Asks for the OpenRouter key with hidden input
+# and for a typed consent; it refuses to run without a terminal.
+friday-brain:
+	@python3 -I deploy/host/friday_brain.py
 
 down:
 	$(COMPOSE) down

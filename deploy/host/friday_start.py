@@ -121,6 +121,11 @@ _ENV_ESCAPE_OR_VARIABLE = re.compile(r"\\(?P<escape>.)|" + _VARIABLE, re.DOTALL)
 _SECRET_NAME = re.compile(r"KEY|SECRET|TOKEN|PASSWORD", re.IGNORECASE)
 SHORTEST_REDACTED = 6
 
+# Phase 23 D4: the three brain rows read this one key; `make friday-brain` sets it.
+BRAIN_KEY = "OPENROUTER_API_KEY"
+# What the summary's one next step is chosen by, the most important first.
+CORE, BRAIN, REST = range(3)
+
 Result = namedtuple("Result", "code out err")
 Process = namedtuple("Process", "pid ppid started args")
 Container = namedtuple("Container", "name service status health started workdir files")
@@ -257,16 +262,39 @@ class Host:
         return datetime.now(timezone.utc)
 
 
+def env_entries(text):
+    """(name, start of the name, start and end of the value as written, the
+    match of a quoted value or None) of every entry of an env file."""
+    at = 0
+    while at < len(text):
+        key = _ENV_KEY.match(text, at)
+        if key is None:
+            at = (text.find("\n", at) + 1) or len(text)
+            continue
+        quoted = _ENV_QUOTED.match(text, key.end())
+        if quoted is None:
+            line = text[key.end() :].partition("\n")[0]
+            at = key.end() + len(line)
+            end = key.end() + len(line.partition(" #")[0].rstrip())
+        else:
+            at = end = quoted.end()
+        yield key[1], key.start(1), key.end(), end, quoted
+
+
 def read_env(path, outside=None):
     """KEY -> value of an env file, read the way Compose reads it: `export`,
     quotes over several lines, notes after a value, `$OTHER` and `${OTHER:-x}`
     (`outside`, the environment, wins over the file). The values are for a
     child's environment and for redaction only; never print one."""
-    values, at = {}, 0
     try:
         text = Path(path).read_text(encoding="utf-8", errors="replace")
     except OSError:
-        return values
+        return {}
+    return parse_env(text, outside)
+
+
+def parse_env(text, outside=None):
+    values = {}
 
     def expand(match):
         parts = match.groupdict()
@@ -281,24 +309,14 @@ def read_env(path, outside=None):
             return other if how.endswith("-") else ""
         return other if how.endswith("+") else value
 
-    while at < len(text):
-        key = _ENV_KEY.match(text, at)
-        if key is None:
-            at = (text.find("\n", at) + 1) or len(text)
-            continue
-        at = key.end()
-        quoted = _ENV_QUOTED.match(text, at)
+    for name, _, start, end, quoted in env_entries(text):
         if quoted is None:
-            line = text[at:].partition("\n")[0]
-            at += len(line)
-            value = _ENV_VARIABLE.sub(expand, line.partition(" #")[0].rstrip())
+            value = _ENV_VARIABLE.sub(expand, text[start:end])
+        elif quoted["single"] is not None:
+            value = quoted["single"].replace("\\'", "'")
         else:
-            at = quoted.end()
-            if quoted["single"] is not None:
-                value = quoted["single"].replace("\\'", "'")
-            else:
-                value = _ENV_ESCAPE_OR_VARIABLE.sub(expand, quoted["double"])
-        values[key[1]] = value
+            value = _ENV_ESCAPE_OR_VARIABLE.sub(expand, quoted["double"])
+        values[name] = value
     return values
 
 
@@ -320,6 +338,9 @@ def same_folder(one, other):
 
 
 class Friday:
+    # What the owner typed; the shared messages name it.
+    command = "make friday"
+
     def __init__(self, repo, home, host, applications=None, dry_run=False, write=None):
         self.repo = Path(repo).resolve()
         self.home = Path(home)
@@ -339,8 +360,9 @@ class Friday:
         self.logs = self.home / "Library/Logs/Friday"
         self.log_file = self.logs / "start.log"
 
+        self.compose_files = [self.docker_dir / name for name in COMPOSE_FILES]
         self.exit_code = OK
-        self.notices = []  # next steps, the most important first
+        self.notices = []  # (importance, next step)
         self.state = self._load_state()
 
     # --- output, log, state
@@ -348,11 +370,17 @@ class Friday:
     def say(self, message):
         self.write(message)
 
-    def notice(self, message, next_step, first=False):
-        """Something the owner should know; the command goes on. The summary
-        shows one next step: the first one here."""
-        self.notices.insert(0 if first else len(self.notices), next_step)
+    def notice(self, message, next_step=None, importance=REST):
+        """Something the owner should know; the command goes on. Without a next
+        step it is only a note."""
+        if next_step:
+            self.notices.append((importance, next_step))
         self.say(f"  Not: {message}")
+
+    def next_step(self, otherwise):
+        """The summary's one next step: the most important notice, the earliest
+        of equals."""
+        return min(self.notices, key=lambda row: row[0], default=(REST, otherwise))[1]
 
     def secrets(self):
         """What must not reach the log: every value of the env files, whole, by
@@ -432,9 +460,12 @@ class Friday:
         self.log(f"$ {' '.join(map(str, args))}\nexit {result.code}\n{output}")
         return result
 
+    def compose_command(self, *args):
+        files = [part for path in self.compose_files for part in ("-f", path)]
+        return ("docker", "compose", "-p", PROJECT, *files, *args)
+
     def compose(self, *args, timeout=1800):
-        files = [part for name in COMPOSE_FILES for part in ("-f", self.docker_dir / name)]
-        return self.do("docker", "compose", "-p", PROJECT, *files, *args, timeout=timeout)
+        return self.do(*self.compose_command(*args), timeout=timeout)
 
     def wait(self, check, seconds, every=2):
         """`check()` until it is true (True) or the deadline passes (False)."""
@@ -613,10 +644,16 @@ class Friday:
             self.notice(f"Diskte {free / GB:.0f} GB boş yer kaldı.", "Diskte biraz yer aç.")
         pressure = self.ask("sysctl", "-n", "kern.memorystatus_vm_pressure_level")
         if pressure.code == 0 and pressure.out.strip() in (b"2", b"4"):
+            # Never the next step: on 8 GB it is nearly always so, and it would
+            # hide what really keeps Friday from working.
             self.notice(
-                "Bilgisayarın belleği dolmak üzere; Friday yavaş açılabilir.",
-                "Kullanmadığın programları kapat.",
+                "Bilgisayarın belleği dolmak üzere; Friday yavaş açılabilir. "
+                "Kullanmadığın programları kapatmak iyi gelir."
             )
+        self.docker_step()
+
+    def docker_step(self):
+        """Docker answers, opened if need be."""
         if self.docker_ready():
             return
         app = self.docker_app()
@@ -624,7 +661,7 @@ class Friday:
             raise Stop(
                 NO_DOCKER,
                 "Docker bulunamadı. Friday onsuz çalışamaz.",
-                "Docker Desktop'ı kur ve bir kez aç, sonra yine `make friday` yaz.",
+                f"Docker Desktop'ı kur ve bir kez aç, sonra yine `{self.command}` yaz.",
             )
         self.say("  Docker açılıyor, bir iki dakika sürebilir")
         self.do("open", "-g", app)
@@ -632,10 +669,17 @@ class Friday:
             raise Stop(
                 NO_DOCKER,
                 "Docker üç dakika içinde hazır olmadı.",
-                "Docker penceresine bak; hazır olunca yine `make friday` yaz.",
+                f"Docker penceresine bak; hazır olunca yine `{self.command}` yaz.",
             )
 
     # --- 2. the containers
+
+    def secrets_step(self):
+        """The env file with every generated secret; nothing in it is replaced."""
+        # Only with Docker up: gen-secrets.sh asks it whether an old database
+        # exists before it chooses a password for a new one.
+        if self.do("sh", self.docker_dir / "gen-secrets.sh", self.docker_dir / ".env").code:
+            raise self._containers_failed("Ayar dosyası hazırlanamadı.")
 
     def containers(self):
         """The project's containers. Labels and state only, never an environment."""
@@ -706,10 +750,7 @@ class Friday:
     def containers_step(self):
         self.say("2/5 Friday'in çekirdeği başlatılıyor")
         self.refuse_other_install(self.containers())
-        # Only with Docker up: gen-secrets.sh asks it whether an old database
-        # exists before it chooses a password for a new one.
-        if self.do("sh", self.docker_dir / "gen-secrets.sh", self.docker_dir / ".env").code:
-            raise self._containers_failed("Ayar dosyası hazırlanamadı.")
+        self.secrets_step()
         proxy = self.do("bash", self.docker_dir / "gen-local-tls.sh").code == 0
 
         commit = self.commit()
@@ -729,12 +770,7 @@ class Friday:
         if changed and self._still_old(WEB, before):
             if self.compose("restart", WEB).code:
                 raise self._containers_failed("Ana sunucu yeniden başlatılamadı.")
-        if not self._web_healthy():
-            raise Stop(
-                WEB_UNHEALTHY,
-                "Ana sunucu sağlıklı açılmadı. Yardımcı servislere dokunmadım.",
-                "`make logs` yazıp son satırlara bak; düzelince yine `make friday` yaz.",
-            )
+        self.require_web()
 
         if self.compose("up", "-d", *BACKGROUND).code:
             raise self._containers_failed("Yardımcı servisler başlatılamadı.")
@@ -753,11 +789,19 @@ class Friday:
                 f"Ayrıntı için şu dosyaya bak: {self.log_file}",
             )
 
+    def require_web(self):
+        if not self._web_healthy():
+            raise Stop(
+                WEB_UNHEALTHY,
+                "Ana sunucu sağlıklı açılmadı. Yardımcı servislere dokunmadım.",
+                f"`make logs` yazıp son satırlara bak; düzelince yine `{self.command}` yaz.",
+            )
+
     def _containers_failed(self, message):
         return Stop(
             CONTAINERS_FAILED,
             message,
-            f"Ayrıntı şu dosyanın sonunda: {self.log_file}. Sonra yine `make friday` yaz.",
+            f"Ayrıntı şu dosyanın sonunda: {self.log_file}. Sonra yine `{self.command}` yaz.",
         )
 
     def _still_old(self, service, before):
@@ -1005,7 +1049,7 @@ class Friday:
                 self.notice(
                     "Yeni arayüz derlenemedi; önceki sürüm geri açıldı.",
                     f"Ayrıntı şu dosyanın sonunda: {self.log_file}. Sonra yine `make friday` yaz.",
-                    first=True,
+                    importance=CORE,
                 )
         elif ours and not (loopback and self._ui_serves_this_build(ours)):
             self._stop_ui(ours)
@@ -1149,17 +1193,28 @@ class Friday:
         expiry = self.signing_expiry(app)
         day = expiry.astimezone().strftime("%d.%m.%Y") if expiry else None
         expired = expiry is not None and expiry <= self.host.today()
+        failed = self.node_pid(app) is None and self.do("open", "-g", app).code != 0
         if expired:
+            ended = f"imzasının süresi {day} günü doldu"
             self.notice(
-                f"FridayNode'un imzasının süresi {day} günü doldu; açılmayabilir.",
+                f"FridayNode açılmadı: {ended}."
+                if failed
+                else f"FridayNode'un {ended}; bir sonraki açılışta açılmayabilir.",
                 'FridayNode\'u yeniden kur (docs/runbooks/friday-start.md, "FridayNode").',
             )
-        elif day:
+            return
+        if day:
             self.say(f"  FridayNode'un imzası {day} gününe kadar geçerli.")
         else:
             self.say("  FridayNode'un imza süresi okunamadı.")
-        if self.node_pid(app) is None and self.do("open", "-g", app).code and not expired:
-            self.notice("FridayNode açılamadı.", "FridayNode'u Uygulamalar klasöründen aç.")
+        if failed:
+            self.notice("FridayNode açılmadı.", "FridayNode'u Uygulamalar klasöründen aç.")
+
+    # --- the brain
+
+    def has_brain_key(self):
+        """Is a key stored at all? Nothing else about it is looked at."""
+        return bool(self.docker_env().get(BRAIN_KEY))
 
     # --- start
 
@@ -1169,13 +1224,19 @@ class Friday:
         self.ui_step()
         self.voice_step()
         self.app_step()
+        if not self.has_brain_key():
+            self.notice(
+                "Beyin bağlı değil; Friday açılır ama sorularını yanıtlayamaz.",
+                "beyni bağlamak için `make friday-brain` yaz.",
+                importance=BRAIN,
+            )
         self.do("open", UI_URL)
         self.say("")
         if self.exit_code == OK:
             self.say(f"Friday hazır: {UI_URL}")
         else:
             self.say(f"Friday açık ama güncellenemedi: {UI_URL}")
-        self.say(f"Sıradaki adım: {(self.notices or ['açılan sayfadan devam et.'])[0]}")
+        self.say(f"Sıradaki adım: {self.next_step('açılan sayfadan devam et.')}")
         return self.exit_code
 
     def plan(self):
@@ -1206,6 +1267,8 @@ class Friday:
             expired = expiry is not None and expiry <= self.host.today()
             state = "çalışıyor, dokunmaz" if self.node_pid(app) else "açar"
             self.say(f"- FridayNode: {state}{' (imzasının süresi dolmuş)' if expired else ''}")
+        if not self.has_brain_key():
+            self.say("- Beyin bağlı değil: `make friday-brain` gerekli")
         self.say(f"- {UI_URL} sayfasını açar")
         return OK
 
@@ -1272,8 +1335,7 @@ class Friday:
             self.say("Friday kapandı. Verilerin yerinde duruyor.")
         else:
             self.say("Friday'in bir bölümü kapanmamış olabilir.")
-        again = "yeniden açmak için `make friday` yaz."
-        self.say(f"Sıradaki adım: {(self.notices or [again])[0]}")
+        self.say(f"Sıradaki adım: {self.next_step('yeniden açmak için `make friday` yaz.')}")
         return self.exit_code
 
     def _stop_kind(self, kind, port, label):
@@ -1336,6 +1398,53 @@ def _interrupt(number, frame):
     raise KeyboardInterrupt
 
 
+def finish(friday, action):
+    """`action()`, one run at a time, with every ending as a plain message and
+    an exit code. A dry run takes no lock and writes no log."""
+    lock = None
+    try:
+        if not friday.dry_run:
+            friday.state_file.parent.mkdir(parents=True, exist_ok=True)
+            lock = open(friday.state_file.with_name("lock"), "w")
+            try:
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except OSError:
+                raise Stop(
+                    ALREADY_RUNNING,
+                    "Friday'in bir komutu başka bir pencerede zaten çalışıyor.",
+                    "Onun bitmesini bekle.",
+                ) from None
+        return action()
+    except Stop as stop:
+        friday.say("")
+        friday.say(f"Olmadı: {stop.message}")
+        friday.say(f"Sıradaki adım: {stop.next_step}")
+        return stop.code
+    except KeyboardInterrupt:
+        friday.say("")
+        friday.say("Yarıda kesildi. Hiçbir veri silinmedi.")
+        friday.say("Sıradaki adım: kaldığı yerden sürdürmek için aynı komutu yine yaz.")
+        return INTERRUPTED
+    except Exception as error:
+        friday.say("")
+        friday.say(f"Olmadı: beklenmeyen bir hata ({type(error).__name__}).")
+        if not friday.dry_run:
+            friday.log(traceback.format_exc())
+            friday.say(f"Sıradaki adım: şu dosyanın sonuna bak: {friday.log_file}")
+        return UNEXPECTED
+    finally:
+        if lock is not None:
+            lock.close()
+
+
+def run_as_program(main):
+    """`main()` of a command started from the terminal."""
+    sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+    signal.signal(signal.SIGTERM, _interrupt)
+    signal.signal(signal.SIGHUP, _interrupt)
+    sys.exit(main())
+
+
 def main(argv=None, host=None, repo=None, home=None, applications=None, write=None):
     parser = argparse.ArgumentParser(prog="friday_start.py")
     parser.add_argument("action", choices=("start", "stop"))
@@ -1352,45 +1461,10 @@ def main(argv=None, host=None, repo=None, home=None, applications=None, write=No
         dry_run=options.dry_run,
         write=write,
     )
-    lock = None
-    try:
-        if options.dry_run:
-            return friday.plan()
-        friday.state_file.parent.mkdir(parents=True, exist_ok=True)
-        lock = open(friday.state_file.with_name("lock"), "w")
-        try:
-            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except OSError:
-            raise Stop(
-                ALREADY_RUNNING,
-                "Bu komut başka bir pencerede zaten çalışıyor.",
-                "Onun bitmesini bekle.",
-            ) from None
-        return friday.start() if options.action == "start" else friday.stop()
-    except Stop as stop:
-        friday.say("")
-        friday.say(f"Olmadı: {stop.message}")
-        friday.say(f"Sıradaki adım: {stop.next_step}")
-        return stop.code
-    except KeyboardInterrupt:
-        friday.say("")
-        friday.say("Yarıda kesildi. Hiçbir veri silinmedi.")
-        friday.say("Sıradaki adım: kaldığı yerden sürdürmek için aynı komutu yine yaz.")
-        return INTERRUPTED
-    except Exception as error:
-        friday.say("")
-        friday.say(f"Olmadı: beklenmeyen bir hata ({type(error).__name__}).")
-        if not options.dry_run:
-            friday.log(traceback.format_exc())
-            friday.say(f"Sıradaki adım: şu dosyanın sonuna bak: {friday.log_file}")
-        return UNEXPECTED
-    finally:
-        if lock is not None:
-            lock.close()
+    if options.dry_run:
+        return finish(friday, friday.plan)
+    return finish(friday, friday.start if options.action == "start" else friday.stop)
 
 
 if __name__ == "__main__":
-    sys.stdout.reconfigure(encoding="utf-8", errors="replace")
-    signal.signal(signal.SIGTERM, _interrupt)
-    signal.signal(signal.SIGHUP, _interrupt)
-    sys.exit(main())
+    run_as_program(main)
