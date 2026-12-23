@@ -5,11 +5,13 @@ client: no network, no key, no model."""
 
 import io
 import json
+import ssl
 from datetime import UTC, date, datetime
 from decimal import Decimal
 
 import httpx
 import pytest
+from django.apps import apps
 from django.core.management import call_command
 
 from ai_core import brain
@@ -17,6 +19,7 @@ from ai_core.adapters.openai_compat import OpenAICompatibleAdapter
 from ai_core.management.commands import setup_brain
 from ai_core.models import AIBudget, ModelProvider, ModelTier, ModelUsage
 from ai_core.openrouter import KeyInfo, OpenRouterError, ZdrEndpoint
+from ai_core.profiles import profile_of
 from audit.models import AuditLog
 
 pytestmark = pytest.mark.django_db
@@ -49,6 +52,7 @@ class Vendor:
         self.upstream = "Amazon Bedrock"
         self.vectors = GOOD_VECTORS
         self.text = "merhaba"
+        self.finish = "stop"
         self.broken = {}  # model id -> (status, body) or an exception
         self.seen = []  # (row name, active, personal) while a call runs
 
@@ -88,7 +92,7 @@ class Vendor:
                 "object": "chat.completion",
                 "created": 1,
                 "model": "m",
-                "choices": [{"index": 0, "finish_reason": "stop", "message": message}],
+                "choices": [{"index": 0, "finish_reason": self.finish, "message": message}],
                 "usage": {
                     "prompt_tokens": 20,
                     "completion_tokens": 3,
@@ -294,8 +298,38 @@ def test_the_consent_says_what_goes_where_and_what_never_goes(vendor, owner):
         "takvim, posta",
         "özel işaretlediğin anılar",
         "ekran görüntüleri ve ses kayıtları",
+        "sesle söylediklerin yazıya çevrilmiş olarak",
+        "henüz onaylamadığın ham metinler",
+        "buluta izin vermediğin bir dosya ve o dosyanın konuşulduğu sohbet",
     ):
         assert words in text
+
+
+def test_the_consent_names_every_source_the_night_learns_from():
+    names = {
+        "git": "Git commit'leri",
+        "harness": "kod işleri (harness)",
+        "claude_code_hooks": "Claude Code",
+        "calendar": "takvim",
+        "obsidian_inbox": "Obsidian gelen kutusu",
+        "claude_code_transcripts": "Claude Code",
+        "codex_transcripts": "Codex",
+    }
+    source = apps.get_model("memory", "IngestionSource")
+    assert set(names) == set(source.Kind.values)
+    text = setup_brain.CONSENT.partition("gece öğrenmesi")[2].partition("Nereye gider")[0]
+    assert all(name in " ".join(text.split()) for name in names.values())
+
+
+def test_the_promised_price_of_the_trial_is_its_most():
+    """What every call may cost at most: a long prompt and the whole limit."""
+    dollars = Decimal(0)
+    for row in brain.ROWS[:2]:
+        provider = ModelProvider(name=row.name, **row.fields())
+        limit = profile_of(provider).output_cap(setup_brain.TRIAL_MAX_TOKENS)
+        dollars += (row.ceiling[0] * 200 + row.ceiling[1] * limit) / 1_000_000
+    dollars += brain.MEMORY.ceiling[0] * 200 / 1_000_000
+    assert Decimal("0.01") < dollars < Decimal("0.03")
 
 
 @pytest.mark.parametrize("answer", ["", "hayır", "e", "yes", "evett"])
@@ -334,13 +368,39 @@ def test_the_real_terminal_check_and_question(monkeypatch):
 # --- the limit
 
 
-@pytest.mark.parametrize(("typed", "stored"), [("20", "20"), ("12,50", "12.5"), ("5 $", "5")])
+@pytest.mark.parametrize(
+    ("typed", "stored"), [("20", "20"), ("12,50", "12.5"), ("5 $", "5"), ("1000", "1000")]
+)
 def test_the_limit_is_typed(vendor, owner, typed, stored):
     owner.answers["Aylık"] = ["çok", typed]
     code, text = run()
     assert code == 0
     assert AIBudget.objects.get(name="total_monthly").monthly_limit_usd == Decimal(stored)
     assert "Bunu anlayamadım" in text
+
+
+@pytest.mark.parametrize("typed", ["1.000", "1,000", "12.500", "1.000.000", "2.000 dolar"])
+def test_a_limit_that_could_be_a_thousand_is_asked_again(vendor, owner, typed):
+    owner.answers["Aylık"] = [typed, "15"]
+    _, text = run()
+    assert "Binlik ayırmadan yaz" in text
+    assert AIBudget.objects.get(name="total_monthly").monthly_limit_usd == 15
+
+
+def test_a_refused_consent_says_what_stays_connected(vendor, owner):
+    run()
+    owner.answers["Kabul"] = "hayır"
+    code, text = run("--new-key")
+    assert code == 1 and flags() == ON
+    assert "Daha önce bağlanan satırlar bağlı kalır." in text
+
+
+def test_a_switched_off_row_loses_its_permission_too(vendor, owner):
+    run()
+    ModelProvider.objects.filter(name="brain-daily").update(is_active=False)
+    vendor.endpoints = [e for e in GOOD_LIST if e.model_id != brain.DAILY.model_id]
+    run()
+    assert flags()["brain-daily"] == (False, False)
 
 
 def test_enter_keeps_the_current_limit_and_the_option_replaces_the_question(vendor, owner):
@@ -481,16 +541,60 @@ def test_an_allowed_or_missing_upstream_name_passes(reported):
     assert brain.upstream_allowed(brain.DAILY, reported)
 
 
+def test_a_missing_upstream_name_is_no_dead_end(vendor, owner):
+    vendor.upstream = ""
+    code, text = run()
+    assert code == 0 and flags() == ON
+    assert text.count("adı bildirilmedi (istek yalnızca izinli sunuculara açıktı)") == 3
+    for _, body in vendor.calls:  # what the pass rests on
+        sent = body["provider"]
+        assert sent["zdr"] is True and sent["data_collection"] == "deny" and sent["only"]
+
+
 def test_google_is_not_allowed_for_the_memory_row():
     assert not brain.upstream_allowed(brain.MEMORY, "Google")
 
 
-def test_a_vendor_failure_is_said_in_plain_words(vendor, owner):
-    vendor.broken = {brain.DAILY.model_id: (402, {"error": {"message": "raw vendor words"}})}
+@pytest.mark.parametrize(
+    ("status", "error", "words"),
+    [
+        (402, {}, "bakiye yok"),
+        (
+            403,
+            {"code": 403, "metadata": {"limit_source": "openrouter_key_limit"}},
+            "kendi sınırı doldu",
+        ),
+        (403, {}, "isteği yerine getirmedi"),
+        (
+            503,
+            {"message": "no available model provider that meets your routing requirements"},
+            "saklama yapmayan izinli bir sunucu yok",
+        ),
+        (502, {}, "geçici bir sorun"),
+        (529, {}, "geçici bir sorun"),
+        (200, {"code": 402}, "bakiye yok"),
+        (200, {"code": 502}, "geçici bir sorun"),
+    ],
+)
+def test_a_vendor_failure_is_said_in_plain_words(vendor, owner, status, error, words):
+    body = {"error": {"message": "raw vendor words", **error}}
+    vendor.broken = {brain.DAILY.model_id: (status, body), brain.MEMORY.model_id: (status, body)}
     code, text = run()
     assert code == 1
-    assert "raw vendor words" not in text and "Neden: " in text
-    assert flags() == {**ON, "brain-daily": (False, False)}
+    assert "raw vendor" not in text and "routing requirements" not in text
+    assert text.count(words) == 2
+    assert flags() == {
+        "brain-daily": (False, False),
+        "brain-strong": (True, True),
+        "brain-embedding": (False, False),
+    }
+
+
+def test_an_answer_that_was_only_thinking_fails_with_its_own_words(vendor, owner):
+    vendor.text, vendor.finish = "", "length"
+    code, text = run()
+    assert code == 1 and "yanıt yazamadan sınıra takıldı" in text
+    assert flags() == {**OFF, "brain-embedding": (True, True)}
 
 
 def test_a_models_words_cannot_steer_the_terminal(vendor, owner):
@@ -572,12 +676,20 @@ def test_dead_local_rows_are_switched_off_with_the_same_yes(vendor, owner):
         row.refresh_from_db()
         assert (row.is_active, row.personal_data_allowed) == (False, True)
     assert "Yanıt veremeyen yerel satır: ollama-local (sunucusu çalışmıyor)" in text
-    assert "manage.py set_provider_personal_data ollama-local --allow --activate" in text
+    assert "kapalı da olabilir. Onu kullanıyorsan önce aç" in text
+    assert (
+        "docker exec -it friday-web-1 uv run python manage.py "
+        "set_provider_personal_data ollama-local --allow --activate"
+    ) in text
     assert len([prompt for prompt in owner.asked if prompt.startswith("Kabul")]) == 1
 
 
 def models(*names, **extra):
     return lambda request: httpx.Response(200, json={"data": [{"id": n} for n in names], **extra})
+
+
+def untrusted_certificate(request):
+    raise httpx.ConnectError("tls") from ssl.SSLCertVerificationError("self-signed")
 
 
 def raises(error):
@@ -596,6 +708,7 @@ def raises(error):
         (lambda r: httpx.Response(200, json={"object": "list", "data": None}), "model"),
         (models("llama3.1:8b"), ""),
         (raises(httpx.ReadTimeout("busy")), ""),
+        (untrusted_certificate, ""),
         (lambda r: httpx.Response(500), ""),
         (lambda r: httpx.Response(200, text="hello"), ""),
         (lambda r: httpx.Response(200, json={"error": "x"}), ""),
@@ -675,7 +788,7 @@ def test_the_state_follows_the_rows(vendor, owner, monkeypatch):
     assert brain.state() == "none"
     local = local_row(name="still-here")
     monkeypatch.setenv("OLLAMA_API_KEY", "placeholder")
-    assert brain.state() == "none"  # a local row alone is not a promise
+    assert brain.state() == "local"  # not "none": it may well answer
     run()
     assert brain.state() == "connected"
     ModelProvider.objects.filter(name="brain-daily").update(personal_data_allowed=False)

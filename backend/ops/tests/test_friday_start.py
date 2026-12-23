@@ -1066,7 +1066,10 @@ def test_full_memory_is_a_note_and_never_the_next_step(friday, monkeypatch):
     assert next_step(output) == "açılan sayfadan devam et."
 
 
-@pytest.mark.parametrize("line", ["", "OPENROUTER_API_KEY=\n", 'OPENROUTER_API_KEY=""\n'])
+@pytest.mark.parametrize(
+    "line",
+    ["", "OPENROUTER_API_KEY=\n", 'OPENROUTER_API_KEY=""\n', "OPENROUTER_API_KEY=  # note\n"],
+)
 def test_no_brain_is_the_next_step_before_the_smaller_ones(friday, line):
     without_a_brain(friday, line)
     friday.mac.disk = 8 * friday_start.GB

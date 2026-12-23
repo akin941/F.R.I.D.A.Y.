@@ -41,7 +41,14 @@ from django.core.management.base import BaseCommand
 from django.db import transaction
 
 from ai_core import brain, budgets, openrouter, pools
-from ai_core.exceptions import GatewayError
+from ai_core.exceptions import (
+    EMPTY_ANSWER,
+    KEY_LIMIT,
+    NO_CREDIT,
+    NO_ROUTE,
+    UPSTREAM_TROUBLE,
+    GatewayError,
+)
 from ai_core.gateway import InferenceGateway
 from ai_core.models import AIBudget, ModelProvider, ModelTier
 
@@ -58,18 +65,26 @@ TRIAL_MESSAGES = [
 TRIAL_MAX_TOKENS = 32
 OWNER_DECISION = "owner decision 2026-12-23"
 YES = "evet"
+# How the owner repeats a command, from the Mac's own terminal.
+MANAGE = "docker exec -it friday-web-1 uv run python manage.py"
 INTERRUPTED = 130
+_THOUSANDS = re.compile(r"[1-9]\d{0,2}(?:[.,]\d{3})+")
 _CONTROL = re.compile(r"[\x00-\x1f\x7f-\x9f]+")
 
 CONSENT = """
 Friday'in beyni bu Mac'te değil; soruların yanıtlanmak için internete gider.
 
 Ne gider:
-  - Friday'e yazdıkların ve o sohbetin geçmişi (özel işaretli sohbetlerde de)
+  - Friday'e yazdıkların ve o sohbetin geçmişi (özel işaretli sohbetlerde de);
+    sesle söylediklerin yazıya çevrilmiş olarak
   - onayladığın normal anılar ve bilgi tabanındaki normal belgeler
   - Friday'in senin için okuduğu kişisel bilgiler: takvim, posta, bağladığın
     diğer kaynaklar ve ileride ekrandaki yazılar
-  - sohbete eklediğin dosyalardan yalnızca buluta izin verdiklerinin metni
+  - sohbete eklediğin dosyalardan yalnızca buluta izin verdiklerin
+  - gece öğrenmesi için, açtığın kaynaklardan henüz onaylamadığın ham metinler:
+    takvim, Git commit'leri, kod işleri (harness), Claude Code ve Codex
+    oturumların, Obsidian gelen kutusu. Hangisinin açık olduğu Friday'deki
+    "Öğrenme kaynakları" sayfasında yazar
 
 Nereye gider:
   - yanıtlar için Anthropic'in Claude Haiku 5.5 ve Claude Sonnet 5.6 modellerine
@@ -83,6 +98,7 @@ Saklanır mı:
 
 Ne asla gitmez:
   - özel işaretlediğin anılar, notlar ve belgeler
+  - buluta izin vermediğin bir dosya ve o dosyanın konuşulduğu sohbet
   - ekran görüntüleri ve ses kayıtları
 """
 
@@ -96,10 +112,16 @@ CALL_PROBLEMS = {
     "no_provider": "satır kullanılamıyor (anahtar ya da ayar eksik)",
     "rate_limit": "OpenRouter şu an çok yoğun; biraz sonra yinele",
     "timeout": "OpenRouter'a ulaşılamadı ya da yanıt gelmedi",
-    "provider_error": (
-        "OpenRouter isteği yerine getirmedi (bakiye ya da anahtarın kendi sınırı bitmiş, "
-        "ya da saklama yapmayan bir sunucu bulunamamış olabilir)"
+    "provider_error": "OpenRouter isteği yerine getirmedi; biraz sonra yinele",
+    EMPTY_ANSWER: "model yanıt yazamadan sınıra takıldı; yinele",
+    # The reasons OpenRouter documents, when it gave one.
+    NO_CREDIT: "OpenRouter hesabında bakiye yok; openrouter.ai'de bakiye ekle, sonra yinele",
+    KEY_LIMIT: (
+        "anahtarın OpenRouter'daki kendi sınırı doldu; openrouter.ai/keys sayfasında sınırı "
+        "yükselt, sonra yinele"
     ),
+    NO_ROUTE: "şu an saklama yapmayan izinli bir sunucu yok; daha sonra yinele",
+    UPSTREAM_TROUBLE: "modelin sunucusunda geçici bir sorun var; biraz sonra yinele",
 }
 
 
@@ -185,7 +207,7 @@ class Command(BaseCommand):
         self.show_key()
 
         for row in brain.ROWS:
-            if row.name not in listed and brain.is_connected(rows[row.name]):
+            if row.name not in listed and rows[row.name].personal_data_allowed:
                 self.take_personal_data(row, "no longer on the no-retention list")
         to_try = [
             row
@@ -193,7 +215,8 @@ class Command(BaseCommand):
             if row.name in listed and (new_key or not brain.is_connected(rows[row.name]))
         ]
         if to_try or dead:
-            self.ask_consent(to_try, dead)
+            connected = any(brain.is_connected(row) for row in rows.values())
+            self.ask_consent(to_try, dead, connected)
             self.switch_off(dead)
         passed = [self.try_row(row) for row in to_try]
 
@@ -217,7 +240,7 @@ class Command(BaseCommand):
                 answer = ask(f"Aylık sınır [{_usd(current)}]: ").strip()
                 amount = self.parse_limit(answer) if answer else current
                 if amount is None:
-                    self.say("Bunu anlayamadım. Örnek: 10 ya da 12,50")
+                    self.say("Bunu anlayamadım. Binlik ayırmadan yaz; örnek: 10 ya da 12,50")
         if amount is None:
             amount = current
         call_command("set_total_budget", f"{amount:f}", stdout=io.StringIO())
@@ -229,7 +252,10 @@ class Command(BaseCommand):
     @staticmethod
     def parse_limit(text):
         text = text.strip().lower().removesuffix("usd").removesuffix("dolar")
-        return budgets.parse_usd(text.strip().strip("$").strip().replace(",", "."))
+        text = text.strip().strip("$").strip()
+        if _THOUSANDS.fullmatch(text):
+            return None  # "1.000": one, or a thousand?
+        return budgets.parse_usd(text.replace(",", "."))
 
     # --- 2. the rows
 
@@ -279,6 +305,11 @@ class Command(BaseCommand):
         for provider, gap in dead:
             what = "sunucusu çalışmıyor" if gap == brain.NO_SERVER else "modeli silinmiş"
             self.say(f"Yanıt veremeyen yerel satır: {provider.name} ({what})")
+        if any(gap == brain.NO_SERVER for _, gap in dead):
+            self.say(
+                "Çalışmayan sunucu yalnızca kapalı da olabilir. Onu kullanıyorsan önce aç, "
+                "sonra bu komutu yinele."
+            )
         others = [row.name for row in brain.other_cloud_rows()]
         if others:
             self.say(f"Açık olan başka bulut satırları (dokunulmadı): {', '.join(others)}")
@@ -294,7 +325,7 @@ class Command(BaseCommand):
             self.set_provider(provider.name, reason="local server or model gone", deactivate=True)
             self.say(
                 f"Kapatıldı: {provider.name}. Yeniden açmak için: "
-                f"manage.py set_provider_personal_data {provider.name} --{flag} --activate"
+                f"{MANAGE} set_provider_personal_data {provider.name} --{flag} --activate"
             )
 
     # --- 4. the lookups
@@ -351,7 +382,7 @@ class Command(BaseCommand):
 
     # --- 5. the consent
 
-    def ask_consent(self, to_try, dead):
+    def ask_consent(self, to_try, dead, connected):
         if not self.terminal:
             raise _NotConnected(
                 "Onay için bir Terminal penceresi gerekli; deneme yapılmadı, kişisel veri kapalı. "
@@ -360,7 +391,8 @@ class Command(BaseCommand):
         if to_try:
             self.say(CONSENT)
             self.say("Onay verirsen önce küçük bir deneme yapılır: kişisel bir şey içermeyen")
-            self.say("birkaç sabit cümle gönderilir; bir sentten az tutar. Geçerse beyin açılır.")
+            self.say("birkaç sabit cümle gönderilir; genellikle bir sentten az, en çok üç sent")
+            self.say("tutar. Geçerse beyin açılır.")
         if dead:
             names = ", ".join(provider.name for provider, _ in dead)
             self.say(f"Yanıt veremeyen yerel satırlar kapatılır (silinmez): {names}")
@@ -375,7 +407,8 @@ class Command(BaseCommand):
             },
         )
         if not agreed:
-            raise _NotConnected("Onay verilmedi; hiçbir şey gönderilmedi ve açılmadı.")
+            still = " Daha önce bağlanan satırlar bağlı kalır." if connected else ""
+            raise _NotConnected(f"Onay verilmedi; hiçbir şey gönderilmedi ve açılmadı.{still}")
 
     # --- 6. and 7. the trial, then personal data
 
@@ -410,8 +443,9 @@ class Command(BaseCommand):
                     only_provider=row.name,
                 )
         except GatewayError as error:
-            problem = CALL_PROBLEMS.get(error.error_type, f"beklenmeyen hata ({error.error_type})")
-            self.audit_trial(row, passed=False, problem=error.error_type)
+            code = error.reason or error.error_type
+            problem = CALL_PROBLEMS.get(code, f"beklenmeyen hata ({code})")
+            self.audit_trial(row, passed=False, problem=code)
             return problem
 
         problem = ""
@@ -429,8 +463,9 @@ class Command(BaseCommand):
         upstream = (result.usage.context_report or {}).get("upstream", "")
         if not brain.upstream_allowed(row, upstream):
             problem = f"yanıt izinli olmayan bir sunucudan geldi: {upstream}"
+        where = upstream or "adı bildirilmedi (istek yalnızca izinli sunuculara açıktı)"
         self.say(
-            f"{row.title}: {answer or '-'} | sunucu: {upstream or 'bildirilmedi'} | "
+            f"{row.title}: {answer or '-'} | sunucu: {where} | "
             f"maliyet: {_usd(result.usage.estimated_cost)}"
         )
         self.audit_trial(

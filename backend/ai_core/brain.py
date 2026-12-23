@@ -11,6 +11,7 @@ No model call and no write here; the command does both.
 
 import json
 import math
+import ssl
 from dataclasses import dataclass
 from datetime import date
 from decimal import Decimal
@@ -145,8 +146,9 @@ def zdr_gap(row, endpoints):
 
 
 def upstream_allowed(row, reported):
-    """Is the upstream an answer named one of the row's? An answer that names
-    none passes: the request itself allowed no other."""
+    """Is the upstream an answer named one of the row's? OpenRouter documents no
+    such name, so an answer without one passes: the request itself allowed no
+    other upstream (`only`, `zdr`, `data_collection: deny`)."""
     if not reported:
         return True
     slug = UPSTREAM_NAMES.get(reported, reported)
@@ -209,10 +211,20 @@ def _same_model(wanted, listed):
     return listed in (wanted, f"{wanted}:latest")
 
 
+def _is_tls(error):
+    """Did a server answer, but with a certificate problem?"""
+    while error is not None:
+        if isinstance(error, ssl.SSLError):
+            return True
+        error = error.__cause__ or error.__context__
+    return False
+
+
 def local_row_gap(provider):
     """`NO_SERVER`, `NO_MODEL` or "" for a local row, from its server's own
     `/models` (no model call, no key sent). Only a clear answer counts: a busy
-    server, a refusal or an unknown shape is not "gone"."""
+    server, a refusal, a certificate problem or an unknown shape is not "gone".
+    `NO_SERVER` may still mean "not started": the owner decides."""
     timeout = httpx.Timeout(PROBE_READ_SECONDS, connect=PROBE_CONNECT_SECONDS)
     body = b""
     try:
@@ -228,8 +240,8 @@ def local_row_gap(provider):
                 body += piece
                 if len(body) > PROBE_MAX_BYTES:
                     return ""
-    except (httpx.ConnectError, httpx.ConnectTimeout):
-        return NO_SERVER
+    except (httpx.ConnectError, httpx.ConnectTimeout) as error:
+        return "" if _is_tls(error) else NO_SERVER
     except (httpx.HTTPError, httpx.InvalidURL, OSError):
         return ""
     try:
@@ -281,6 +293,7 @@ def other_cloud_rows():
 CONNECTED = "connected"
 RESTRICTED = "restricted"  # answers, but not with personal data
 OTHER = "other"  # no brain row; another cloud row (or the test model) answers
+LOCAL_ONLY = "local"  # only models on this Mac; whether they run is not known
 NOT_CONNECTED = "none"
 # From here the screen warns.
 WARN_PERCENT = 80
@@ -288,8 +301,7 @@ WARN_PERCENT = 80
 
 def state():
     """Can Friday answer, and with what? Read from the rows the gateway would
-    use for a chat turn, without asking any of them. A local row alone is
-    `NOT_CONNECTED`: whether its server still runs is not known here."""
+    use for a chat turn, without asking any of them."""
     rows = InferenceGateway().eligible_providers(purpose="chat")
     daily = next((row for row in rows if row.name == DAILY.name), None)
     if daily is not None:
@@ -297,7 +309,7 @@ def state():
     fake = ModelProvider.ProviderType.FAKE
     if any(row.provider_type == fake or effective_locality(row) == CLOUD for row in rows):
         return OTHER
-    return NOT_CONNECTED
+    return LOCAL_ONLY if rows else NOT_CONNECTED
 
 
 @dataclass(frozen=True)

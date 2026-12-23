@@ -45,6 +45,11 @@ NO_TERMINAL = 20
 NO_KEY = 21
 ENV_FILE_FAILED = 22
 NOT_CONNECTED = 23
+NEEDS_START = 24
+
+# In the state file: a key was typed and no setup has finished since, so the
+# models have not all been tried with it.
+TRIAL_PENDING = "brain_trial_pending"
 
 KEYS_PAGE = "https://openrouter.ai/keys"
 TRIES = 3
@@ -90,6 +95,8 @@ def with_value(text, name, value):
         newline = "" if not text or text.endswith("\n") else "\n"
         return f"{text}{newline}{name}={written}\n"
     _, _, start, end, _ = entries.pop()
+    if text[start:end].startswith("#"):  # `NAME=  # note`: the note stays
+        end, written = start, f"{written} "
     text = text[:start] + written + text[end:]
     for _, begin, _, end, _ in reversed(entries):
         begin = text.rfind("\n", 0, begin) + 1  # an `export` in front goes too
@@ -174,10 +181,12 @@ class Brain(friday_start.Friday):
         self.secrets_step()
 
         self.say("2/4 OpenRouter anahtarı")
-        changed = self.key_step()
+        # Also after a run that stored a key and stopped before its trial.
+        changed = self.key_step() or self.state.get(TRIAL_PENDING) is True
 
         self.say("3/4 Friday'in çekirdeği bu ayarla açılıyor (bir iki dakika sürebilir)")
         self.services_step(changed)
+        self.migrations_step()
 
         self.say("4/4 Beyin ayarları")
         self.say("")
@@ -206,7 +215,7 @@ class Brain(friday_start.Friday):
             self.notice(
                 f"Bu pencerede {BRAIN_KEY} adında bir ortam değişkeni var; onu kullanmıyorum."
             )
-        stored = friday_start.read_env(self.env_file).get(BRAIN_KEY, "")
+        stored = friday_start.brain_key(friday_start.read_env(self.env_file))
         if stored:
             self.say("  Kayıtlı bir anahtar var. Onu kullanmak için yalnızca Enter'a bas;")
             self.say("  değiştirmek için yenisini yapıştır. Yazdığın görünmez.")
@@ -219,6 +228,7 @@ class Brain(friday_start.Friday):
             return False
         saved = False
         try:
+            self.stamp(TRIAL_PENDING, True)  # first: a stop in between costs one more trial
             store_value(self.env_file, BRAIN_KEY, key)
             saved = True
         except (OSError, UnicodeError):
@@ -273,6 +283,17 @@ class Brain(friday_start.Friday):
         if not self.wait(self._background_ready, 240):
             raise self._containers_failed("Yardımcı servisler zamanında hazır olmadı.")
 
+    def migrations_step(self):
+        """`web` migrates when it starts. With a kept key it was not restarted, so
+        a new version may still wait for that; `make friday` does it in order."""
+        check = ("uv", "run", "python", "manage.py", "migrate", "--check")
+        if self.ask(*self.compose_command("exec", "-T", WEB, *check), timeout=120).code:
+            raise Stop(
+                NEEDS_START,
+                "Friday'in yeni sürümü henüz tam açılmamış; beyin ayarlarına başlamadım.",
+                f"Önce `make friday`, o bitince yine `{self.command}` yaz.",
+            )
+
     def setup_step(self, changed):
         """`manage.py setup_brain` in `web`, in this terminal."""
         command = ("uv", "run", "python", "manage.py", "setup_brain")
@@ -287,6 +308,7 @@ class Brain(friday_start.Friday):
             self.say("Beyin kurulumu tamamlanmadı; eksik olan yukarıda yazıyor.")
             self.say(f"Sıradaki adım: onu düzelt, sonra yine `{self.command}` yaz.")
             return NOT_CONNECTED
+        self.stamp(TRIAL_PENDING, False)
         self.say("Beyin bağlı.")
         self.say("Sıradaki adım: `make friday` yaz ve Friday'e bir soru sor.")
         return friday_start.OK

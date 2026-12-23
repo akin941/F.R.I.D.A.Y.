@@ -320,6 +320,13 @@ def parse_env(text, outside=None):
     return values
 
 
+def brain_key(values):
+    """The stored OpenRouter key, or "". Compose reads `NAME=  # note` as the
+    value `# note`; for a key that means none is stored."""
+    value = values.get(BRAIN_KEY, "")
+    return "" if value.startswith("#") else value
+
+
 def digest(root, names):
     """One sha256 over the names and contents of files under `root`."""
     total = hashlib.sha256()
@@ -1214,7 +1221,7 @@ class Friday:
 
     def has_brain_key(self):
         """Is a key stored at all? Nothing else about it is looked at."""
-        return bool(self.docker_env().get(BRAIN_KEY))
+        return bool(brain_key(self.docker_env()))
 
     # --- start
 

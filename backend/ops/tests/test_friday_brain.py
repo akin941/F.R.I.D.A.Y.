@@ -19,6 +19,7 @@ from ops.tests.test_friday_start import (
     SECRETS,
     VOICE_KEY,
     Mac,
+    Result,
     Setup,
     _Recorder,
     friday_start,
@@ -48,6 +49,7 @@ class BrainMac(Mac):
         self.typed = []  # what the owner types at the hidden prompt
         self.setup_exit = 0
         self.setups = []
+        self.migrated = True
 
     def is_terminal(self):
         return self.terminal
@@ -73,6 +75,9 @@ class BrainMac(Mac):
                 if service in self.containers:
                     self.containers[service]["old_image"] = True  # replaced by `up`
                 self.events.append(f"recreate {service}")
+        if args[-2:] == ["migrate", "--check"]:
+            assert args[-7:-2] == ["web", "uv", "run", "python", "manage.py"] and "-T" in args
+            return "" if self.migrated else Result(1, b"", b"")
         return super()._docker(args, cwd, env)
 
 
@@ -175,6 +180,39 @@ def test_enter_keeps_the_key_and_goes_straight_to_the_limit(friday, typed):
     assert friday.mac.setups[0][-1] == "setup_brain"
 
 
+def test_a_note_in_place_of_the_key_is_not_a_key(friday):
+    friday.put("deploy/docker/.env", f"POSTGRES_PASSWORD={DB_SECRET}\n{NAME}=  # from the site\n")
+    code, output = friday.brain("", NEW_KEY)
+    assert code == 0 and "Kayıtlı bir anahtar var" not in output
+    assert friday.stored() == NEW_KEY
+    assert f"{NAME}=  {NEW_KEY} # from the site\n" in friday.env_file.read_text()
+
+
+@pytest.mark.parametrize("stop", ["web", "setup"])
+def test_a_key_that_was_never_tried_is_tried_on_the_next_run(friday, stop):
+    if stop == "web":
+        friday.mac.web_becomes_healthy = False
+    else:
+        friday.mac.setup_exit = 1
+    assert friday.brain(NEW_KEY)[0] != 0
+    friday.mac.web_becomes_healthy, friday.mac.setup_exit = True, 0
+    friday.mac.setups.clear()
+
+    assert friday.brain("")[0] == 0  # Enter: the stored key
+    assert friday.mac.setups[-1][-1] == "--new-key"
+    assert friday.brain("")[0] == 0  # it passed: nothing is pending any more
+    assert friday.mac.setups[-1][-1] == "setup_brain"
+
+
+def test_a_new_version_that_was_not_started_yet_comes_first(friday):
+    """With a kept key `web` is not restarted, so nothing migrated."""
+    friday.mac.migrated = False
+    code, output = friday.brain("")
+    assert code == friday_brain.NEEDS_START
+    assert friday.mac.setups == []
+    assert "Önce `make friday`, o bitince yine `make friday-brain` yaz." in output
+
+
 def test_it_works_from_a_stopped_friday(friday):
     friday.run("stop")
     friday.mac.docker_up = False
@@ -272,6 +310,7 @@ def test_a_key_in_the_environment_does_not_win_over_the_typed_one(friday):
         ('A="x\nK=inside\ny"\nK="old"\n', 'A="x\nK=inside\ny"\nK=new\n'),
         ("K=1\nB=2\nexport K=2\nC=3\n", "B=2\nexport K=new\nC=3\n"),
         ("KK=1\nK_2=3\n", "KK=1\nK_2=3\nK=new\n"),
+        ("K=  # note\nB=2\n", "K=  new # note\nB=2\n"),
     ],
 )
 def test_only_the_one_value_changes(before, after):
