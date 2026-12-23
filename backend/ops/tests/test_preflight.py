@@ -595,15 +595,12 @@ def test_voice_config_on_a_seeded_fake_stack(settings):
     )
     assert results["voice_routes"] == CheckResult("voice_routes", PASS, "tr -> fake-tts-local")
     assert results["voice_budget"] == CheckResult(
-        "voice_budget",
-        PASS,
-        "audio: monthly 20 USD, session 1 USD; total_monthly: monthly 10 USD",
+        "voice_budget", PASS, "audio: monthly 20 USD, session 1 USD"
     )
     # Configuration only: no gateway call.
     assert not ModelUsage.objects.exists()
 
 
-@pytest.mark.usefixtures("no_total_budget")
 def test_voice_config_without_speech_rows_fails():
     results = _voice_config()
     assert results["voice_providers"].status == FAIL
@@ -663,7 +660,6 @@ def test_voice_routes_naming_a_missing_row_warn(settings):
     assert _voice_config()["voice_routes"].status == WARN
 
 
-@pytest.mark.usefixtures("no_total_budget")
 def test_voice_budget_states(settings):
     from ai_core.models import AIBudget
 
@@ -811,10 +807,7 @@ def test_command_all_green_exits_zero(settings, monkeypatch):
     lines = out.getvalue().strip().splitlines()
     assert "PASS  postgres  SELECT 1" in lines
     assert "WARN  voice_mute  PREFLIGHT_VOICE_MUTE_CMD not set" in lines
-    assert (
-        "PASS  voice_budget  audio: monthly 20 USD, session 1 USD; total_monthly: monthly 10 USD"
-        in lines
-    )
+    assert "PASS  voice_budget  audio: monthly 20 USD, session 1 USD" in lines
     assert "PASS  provider:fake-stt-local  model fake-stt-1 transcribed the fixture WAV" in lines
     assert re.fullmatch(r"\d+ pass / 0 fail / \d+ warn", lines[-1])
 
@@ -880,7 +873,6 @@ def test_record_last_result_survives_a_cache_outage(monkeypatch):
     assert summary["pass"] == 1 and summary["warn"] == 1
 
 
-@pytest.mark.usefixtures("no_total_budget")
 def test_voice_eval_budget_check(settings):
     """Phase 6 branch 3a follow-up: the eval purposes' own budget row."""
     from ai_core.models import AIBudget

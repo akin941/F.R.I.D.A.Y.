@@ -8,8 +8,9 @@ inactive one is switched on and its `purposes` are `["*"]` again. External
 harness CLI runs use other keys and are not counted. `0` stops every paid
 call; local calls cost nothing and keep working.
 
-Every run -- one that changes nothing included -- writes an
-`ai_core.total_budget_set` audit row.
+Every valid amount -- one that changes nothing included -- writes an
+`ai_core.total_budget_set` audit row. An invalid amount is an error that
+touches nothing and writes no row.
 
     manage.py set_total_budget 10
     manage.py set_total_budget 12.50

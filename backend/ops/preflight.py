@@ -1059,12 +1059,12 @@ def _describe_budget(budget):
 
 
 def _check_voice_budget():
-    from ai_core.budgets import budgets_for
+    from ai_core.budgets import named_budgets_for
 
     purposes = tuple(getattr(settings, "AI_AUDIO_PURPOSES", ()) or ())
     if not purposes:
         return CheckResult("voice_budget", FAIL, "AI_AUDIO_PURPOSES is empty")
-    covers = {p: budgets_for(p) for p in purposes}
+    covers = {p: named_budgets_for(p) for p in purposes}
     uncovered = [p for p in purposes if not covers[p]]
     if uncovered:
         return CheckResult(
@@ -1088,10 +1088,10 @@ def _check_voice_eval_budget():
     """Phase 6 branch 3a: the evaluation set's own A3 row. `voice_eval`
     refuses to run without it, so a missing cover is only a warning here
     (live voice is unaffected)."""
-    from ai_core.budgets import budgets_for
+    from ai_core.budgets import named_budgets_for
 
     purposes = tuple(getattr(settings, "AI_VOICE_EVAL_PURPOSES", ()) or ())
-    covers = {p: budgets_for(p) for p in purposes}
+    covers = {p: named_budgets_for(p) for p in purposes}
     uncovered = [p for p in purposes if not covers[p]]
     if not purposes or uncovered:
         return CheckResult(
@@ -1122,9 +1122,10 @@ def check_voice_config():
     - `voice_catalogue` (Phase 19 D8): every extra voice row and every
       owner voice preference names an eligible TTS row; a broken one is a
       `warn` (the route serves).
-    - `voice_budget`: an active `AIBudget` covers every audio purpose
+    - `voice_budget`: an active `AIBudget` names every audio purpose
       (`fail` otherwise -- A3); a cover without a monthly cap is a `warn`.
-    - `voice_eval_budget` (branch 3a): an active budget covers the eval
+      `total_monthly` (`["*"]`) does not count, here or in the next row.
+    - `voice_eval_budget` (branch 3a): an active budget names the eval
       purposes (`AI_VOICE_EVAL_PURPOSES`); none is a `warn`.
     """
     from ai_core.models import ModelProvider
@@ -1398,7 +1399,7 @@ LEARNING_BUDGET_REQUIRED = (
 
 
 def _check_learning_budget():
-    from ai_core.budgets import budgets_for
+    from ai_core.budgets import named_budgets_for
 
     learning = tuple(getattr(settings, "AI_LEARNING_PURPOSES", ()) or ())
     if not learning:
@@ -1412,7 +1413,7 @@ def _check_learning_budget():
             f"{', '.join(not_configured)} not in AI_LEARNING_PURPOSES / AI_LEARNING_EVAL_PURPOSES",
         )
     purposes = tuple(dict.fromkeys(configured))
-    covers = {p: budgets_for(p) for p in purposes}
+    covers = {p: named_budgets_for(p) for p in purposes}
     uncovered = [p for p in purposes if not covers[p]]
     if uncovered:
         return CheckResult(
@@ -2443,7 +2444,7 @@ def _check_trust_check():
     """D9: the trust check and its evidence source are registered, and the
     registered check is not the branch-3 stub (`is_stub`); the model step's
     purpose has a tier, an active budget and a seeded prompt."""
-    from ai_core.budgets import budgets_for
+    from ai_core.budgets import named_budgets_for
     from ai_core.models import PromptTemplate
     from tools import node_action_ports
 
@@ -2463,7 +2464,7 @@ def _check_trust_check():
     tier = (getattr(settings, "AI_PURPOSE_TIERS", {}) or {}).get(TRUST_CHECK_PURPOSE)
     if not tier:
         problems.append(f"{TRUST_CHECK_PURPOSE} has no tier in AI_PURPOSE_TIERS")
-    budgets = budgets_for(TRUST_CHECK_PURPOSE)
+    budgets = named_budgets_for(TRUST_CHECK_PURPOSE)
     if not budgets:
         problems.append(f"no active budget covers {TRUST_CHECK_PURPOSE} (run migrate)")
     template = (
@@ -3090,16 +3091,16 @@ def _worker_beat_problems(tasks):
 
 def _purpose_seeding(purpose, prompt_name):
     """`(problems, budgets)` for one gateway purpose: a tier in
-    `AI_PURPOSE_TIERS`, an active budget, a seeded prompt with an active
-    version."""
-    from ai_core.budgets import budgets_for
+    `AI_PURPOSE_TIERS`, an active budget of its own (`total_monthly` does
+    not count), a seeded prompt with an active version."""
+    from ai_core.budgets import named_budgets_for
     from ai_core.models import PromptTemplate
 
     problems = []
     tier = (getattr(settings, "AI_PURPOSE_TIERS", {}) or {}).get(purpose)
     if not tier:
         problems.append(f"{purpose} has no tier in AI_PURPOSE_TIERS")
-    budgets = budgets_for(purpose)
+    budgets = named_budgets_for(purpose)
     if not budgets:
         problems.append(f"no active budget covers {purpose} (run migrate)")
     template = (

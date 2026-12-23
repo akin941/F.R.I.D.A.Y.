@@ -6,8 +6,10 @@ and embedding request already demands no retention (`ai_core.upstreams`);
 `ModelProvider.upstream_providers` adds `provider.only`, so a request goes to
 one of the named hosts or fails. The row may receive personal data only while
 the list is non-empty (D2). The admin shows the field read-only; this command
-is the one sanctioned way to change it. Every run -- a no-op or a refusal
-included -- writes one `ai_core.provider_upstreams_set` audit row.
+is the one sanctioned way to change it. Every valid request for an existing
+row -- a no-op, or a list refused for that row, included -- writes one
+`ai_core.provider_upstreams_set` audit row. Malformed input and an unknown
+provider name are errors that touch nothing and write no row.
 
 A list is accepted only for a chat or embedding row that points at
 OpenRouter (it would mean nothing elsewhere); `--clear` is always allowed.
