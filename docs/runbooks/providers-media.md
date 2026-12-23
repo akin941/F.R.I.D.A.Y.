@@ -347,6 +347,13 @@ that no longer has a route.
   an output cap (§4). Preflight `ai_budgets` WARNs with every purpose no
   active budget covers, which now means someone switched `total_monthly`
   off.
+- **The total does not replace the narrower budgets.** The preflight rows
+  that ask whether a purpose has its own cap (`voice_budget`,
+  `voice_eval_budget`, `learning_budget`, `trust_check`, `proactive_digest`,
+  `skills_ai`, `intents_ai`, `flows_ai`) and the `voice_eval` command ignore
+  `total_monthly`: they still fail, warn or refuse when the narrower budget
+  is missing or switched off. Without it, one purpose could spend the whole
+  month and stop chat.
 - A window never ends over its limit by a reservation: each metered attempt
   is reserved at its worst case first, concurrent calls included. The one
   exception is a reported or corrected cost above its estimate (§12), graded

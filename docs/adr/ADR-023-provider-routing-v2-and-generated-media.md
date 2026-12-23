@@ -831,7 +831,8 @@ Brief: `docs/prompts/phase-23-awakening/brief.md`, decisions D1–D3.
 - `ModelProvider.upstream_providers` (migration 0027): a list of at most 10
   slugs, read-only in the admin, changed by `manage.py
   set_provider_upstreams <row> <slug>… | --clear` (audited
-  `ai_core.provider_upstreams_set`, refusals included). A malformed stored
+  `ai_core.provider_upstreams_set`, a list refused for an existing row
+  included; malformed input and an unknown name write no row). A malformed stored
   list sends nothing (`invalid_request`): dropping the restriction would
   widen where the request may go.
 - The Anthropic adapter cannot send the object, so it refuses a row that
@@ -872,6 +873,17 @@ Brief: `docs/prompts/phase-23-awakening/brief.md`, decisions D1–D3.
   switched-off or narrowed one back in force. 0 stops every paid call.
 - A metered row with neither price nor ceiling serves nothing while the
   total is active (before: only for budgeted purposes).
+- **Guards that ask for a purpose's own cap ignore `["*"]`.**
+  `budgets.named_budgets_for()` serves the preflight rows `voice_budget`,
+  `voice_eval_budget`, `learning_budget`, `trust_check` and the seeded-AI rows
+  (`proactive_digest`, `skills_ai`, `intents_ai`, `flows_ai`), and
+  `voice_eval`'s refusal to start. With `budgets_for()` the total would have
+  satisfied all of them, so a missing narrow budget would go unnoticed and
+  one purpose could spend the whole month. Enforcement (the entry check, the
+  reservation, the price-or-ceiling rule) keeps using `budgets_for()`, as do
+  the places that predict it (Workshop, attachments, image candidates) and
+  `ai_budgets`. Checks of one budget row by name (`image_budget`, Workshop's
+  row, `learning_eval`) were never affected.
 - **The entry check treats a `["*"]` budget differently in one case.** It
   refuses a call in a spent window as soon as *some* candidate has a price.
   With a budget over every purpose, that would have stopped local chat at
