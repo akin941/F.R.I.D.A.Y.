@@ -98,7 +98,8 @@ endpoints as listed today. Other hosts' requests stay byte-for-byte as they are
 `context_report["upstream"]` (cleaned, at most 40 characters).
 
 **D2 — Personal data needs D1.** One helper answers "may this row receive
-personal data?"; the gateway's eligibility check uses it on every call and
+personal data?"; the gateway's eligibility check uses it on every call,
+preflight reports with it (`ops/preflight.py:580`, `:929`), and
 `set_provider_personal_data --allow` refuses with its reason. For an OpenRouter
 row it is true only when the row is chat or embedding **and**
 `upstream_providers` is non-empty. OpenRouter audio and image rows are therefore
@@ -167,11 +168,13 @@ stdlib-only host script:
    0600, rename), touching only `OPENROUTER_API_KEY`. The key is never an
    argument, never printed, never logged, never in an exception message. An empty
    answer keeps the existing key;
-3. recreates only the services that read it, with the compose files of the
-   existing `friday` project, running or stopped (label
+3. recreates (`up -d --force-recreate`, `web` first, as in D8) only the services
+   that read it, with the compose files of the project's **`web`** container,
+   running or stopped (label
    `com.docker.compose.project.config_files`, read with `docker ps -a`); with no
    container at all it uses D8's file set;
-4. runs `manage.py setup_brain` in `web`: limit (default 10), the rows, D5, the
+4. runs `manage.py setup_brain` in `web`: limit (default: the current value, 10
+   the first time), the rows, D5, the
    check below, then the trial.
 No agent and no CI job runs it with a real key.
 
@@ -182,11 +185,13 @@ No agent and no CI job runs it with a real key.
    monthly limit at OpenRouter as a second guard (not required);
 3. asks for a typed `evet`, then makes one small fixed, non-personal call per row
    through the gateway (`ops.preflight`, pinned) and prints answer, upstream and
-   cost. This is the owner's approval of the trial call;
+   cost (the embedding row's three sentences go as one batch, as the memory code
+   does). This is the owner's approval of the trial call;
 4. only if 1 and 3 passed and the upstream, when reported, is an allowed one:
    sets `personal_data_allowed` (audited, reason "owner decision 2026-12-23").
    A reported upstream may be a display name ("Amazon Bedrock"): a small closed
-   map turns it into a slug; an unknown name counts as not allowed.
+   map (`Amazon Bedrock`, `Google`) turns it into a slug; an unknown name counts
+   as not allowed.
 The text before `evet` names what goes where: messages, approved normal memories
 and, from later phases, calendar, mail and screen text; to Claude models and one
 Amazon embedding model, on Amazon and Google servers, through OpenRouter.
@@ -203,14 +208,18 @@ it is for the home-server track. Host script, no new listener:
 1. checks Docker (opens it, waits), disk and memory, in plain Turkish;
 2. starts the containers. `--build` only when the image inputs
    (`Dockerfile.dev`, `backend/uv.lock`, `backend/pyproject.toml`) changed since
-   the recorded stamp. When the checked-out commit changed, the long-running
-   Python services (worker, node-gateway, channels) are restarted, because the
-   source is bind-mounted and they do not reload;
+   the recorded stamp. When the checked-out commit changed, `web` is restarted
+   **first** (its start command runs `migrate` and `seed_ai_defaults`;
+   `runserver` reloads code but never migrates), and only when it is healthy are
+   worker, node-gateway and channels restarted. The order is tested; if `web`
+   does not become healthy, the others are left alone and the command fails;
 3. web UI: `npm ci` only when `package-lock.json` changed, `next build` only when
    the frontend sources changed (content hash, stamp written after success), then
-   `next start -H 127.0.0.1`. A `next start` of **this repository** already
-   serving the current build is kept; an outdated one is replaced; anything else
-   on the port is reported, never killed;
+   `next start -H 127.0.0.1 --port 3001`. A `next start` of **this repository**
+   already serving the current build is kept. An outdated one is stopped before
+   the build, because both use `.next`; the previous `.next` is set aside and put
+   back, and served again, if the build fails. Anything else on the port is
+   reported, never killed;
 4. waits for health with a deadline;
 5. starts speaches on 127.0.0.1:8000 if installed and configured
    (`FRIDAY_START_VOICE=false` skips it: 8 GB Mac), keeping its pid;
@@ -269,8 +278,8 @@ one of them.
 | 8 | `chore/p23-closeout` | live acceptance, docs | all |
 
 Branch 1 of the plan (`feat/p23-brain-setup`) is split in two so the gateway
-change is reviewed alone. 1, 3 and the spike in 4 share no file and can run at the
-same time. 2 starts after 3 because both edit the `Makefile`; 5 and 6 both edit
+change is reviewed alone. 1, 3 and the spike in 4 can run at the same time; the
+only file 1 and 3 share is `.env.example` (one added line each). 2 starts after 3 because both edit the `Makefile`; 5 and 6 both edit
 `tr.ts`, so they merge one after the other. Friday is usable after branch 2.
 
 ## Tests (beyond the usual gates)
