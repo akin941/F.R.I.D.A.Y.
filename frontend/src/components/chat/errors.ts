@@ -30,12 +30,12 @@ export function mapAttachmentErrorType(errorType: string): string {
 
 /**
  * Phase 23 D9: the banner of a failed turn. The month's limit and a missing
- * brain are explained with what the page already knows (`status`); everything
- * else keeps its own words. A silent (dead) local model times out: without a
- * brain that is the reason to name.
+ * brain are explained with what the page already knows (`status`), a refusal by
+ * its reason; everything else keeps its own words. When only models on this Mac
+ * answer, a timeout is about them, not about a missing brain.
  */
 export function turnErrorText(
-  event: { error_type: string; budget?: string },
+  event: { error_type: string; budget?: string; reason?: string },
   { attachments, status }: { attachments: boolean; status?: ApiBrainStatus },
 ): string {
   if (event.error_type === "budget_exceeded" && event.budget === TOTAL_BUDGET) {
@@ -44,10 +44,11 @@ export function turnErrorText(
       ? tr.brain.exhausted(formatUsd(month.limit_usd), formatDay(month.resets_on))
       : tr.brain.exhaustedPlain;
   }
+  const reason = event.reason ? tr.chat.streamReasons[event.reason] : undefined;
+  if (reason) return reason;
   if (attachments) return mapAttachmentErrorType(event.error_type);
-  if (status?.brain === "none" && ["no_provider", "timeout"].includes(event.error_type)) {
-    return tr.brain.notConnected;
-  }
+  if (status?.brain === "none" && event.error_type === "no_provider") return tr.brain.notConnected;
+  if (status?.brain === "local" && event.error_type === "timeout") return tr.brain.localSilent;
   return mapErrorType(event.error_type);
 }
 

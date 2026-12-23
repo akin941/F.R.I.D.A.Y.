@@ -60,6 +60,7 @@ function parseFrame(frame: string): ChatStreamEvent | { type: "protocol_error" }
           type: "error",
           error_type: payload.error_type,
           ...(typeof payload.budget === "string" ? { budget: payload.budget } : {}),
+          ...(typeof payload.reason === "string" ? { reason: payload.reason } : {}),
         };
       }
       if (

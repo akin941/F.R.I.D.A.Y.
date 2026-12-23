@@ -478,6 +478,12 @@ export const ERROR_MESSAGES = {
     message: "Bu sohbet kişisel; kişisel veriye izinli uygun bir model yok.",
     specific: true,
   },
+  // Phase 23: the conversation holds a file kept from the cloud (ADR-028).
+  conversation_local_only: {
+    message:
+      "Bu sohbette buluta göndermemeyi seçtiğin bir dosya var; onu yalnızca bu Mac'teki bir model yanıtlayabilir, o da şu an yok. Yeni bir sohbet başlat.",
+    specific: true,
+  },
   attachment_model_cooling: {
     message: "Model art arda hata verdi; bir dakika sonra tekrar dene.",
     specific: true,
@@ -674,7 +680,6 @@ export const tr = {
   time: {
     justNow: "az önce",
   },
-  // Phase 6 branch 3: push-to-talk voice (VoiceView, orb, shell mute).
   // Phase 23 D9: money is visible, silence is explained.
   brain: {
     heading: "Bu ayın harcaması",
@@ -683,6 +688,8 @@ export const tr = {
     harnessApart: "Kod işleri (harness) ayrı sayılır.",
     notConnected:
       "Beyin bağlı değil; Friday sorularını yanıtlayamaz. Bağlamak için Mac'te, Friday klasöründe `make friday-brain` yaz.",
+    localSilent:
+      "Bu Mac'teki model yanıt vermedi. Kapalıysa aç ve tekrar dene; internetteki bir beyni bağlamak istersen Mac'te, Friday klasöründe `make friday-brain` yaz.",
     restricted:
       "Beyin bağlı ama kişisel veriye izinli değil; takvim ve posta gibi bilgileri kullanamaz. Mac'te `make friday-brain` yaz.",
     nearLimit: (percent: number, day: string) =>
@@ -904,6 +911,7 @@ export const tr = {
       open: "Sabah kartını aç",
     },
   },
+  // Phase 6 branch 3: push-to-talk voice (VoiceView, orb, shell mute).
   voice: {
     orb: {
       idle: "Friday boşta",
@@ -1056,13 +1064,32 @@ export const tr = {
       budget_exceeded:
         "Bunun için ayrılan harcama sınırı doldu; ücretli bir model çağrılmadı.",
       client_disconnect: "Bağlantı kesildi.",
+      conversation_local_only:
+        "Bu sohbette buluta göndermemeyi seçtiğin bir dosya var; onu yalnızca bu Mac'teki bir model yanıtlayabilir, o da şu an yok. Yeni bir sohbet başlat.",
+      auth_error:
+        "Modelin sunucusu Friday'in anahtarını kabul etmedi. Mac'te, Friday klasöründe `make friday-brain` yazıp yeni bir anahtar gir.",
+      provider_error:
+        "Modelin sunucusu isteği yerine getirmedi. Biraz sonra tekrar dene; sürerse Mac'te, Friday klasöründe `make friday-brain` yaz.",
+      empty_answer:
+        "Model yanıt yazamadan sınırına takıldı. Tekrar dene ya da soruyu daha kısa sor.",
       connector_local_model_required:
-        "Bu kaynak kişisel veri içeriyor; okumak için kişisel veriye izinli yerel bir model gerekiyor. Hiçbir şey okunmadı.",
+        "Bu kaynak kişisel veri içeriyor; okumak için kişisel veriye izin verdiğin bir model gerekiyor ve şu an yok. Hiçbir şey okunmadı.",
       connector_invalid_arguments:
         "İstek bu kaynak için anlaşılamadı ya da bu çalışma alanının dışında kalıyor. Hiçbir şey okunmadı.",
       connector_read_failed: "Kaynak şu anda okunamadı. Biraz sonra tekrar dene.",
       connector_reconnect_required:
         "Google bağlantısının yetkisi düşmüş. Sunucuda `manage.py connect_google` ile yeniden bağlan. Hiçbir şey okunmadı.",
+    } as Record<string, string>,
+    // The `reason` of a refused call, when OpenRouter gave one
+    // (ai_core.exceptions.REASONS); more precise than its `error_type`.
+    streamReasons: {
+      no_credit:
+        "OpenRouter hesabında bakiye kalmamış. openrouter.ai'de bakiye ekle, sonra tekrar dene.",
+      key_limit:
+        "Anahtarın OpenRouter'daki kendi sınırı dolmuş. openrouter.ai/keys sayfasında sınırı yükselt, sonra tekrar dene.",
+      no_route:
+        "Şu an yazdıklarını saklamayan izinli bir sunucu yok; istek başka yere gönderilmedi. Daha sonra tekrar dene.",
+      upstream_trouble: "Modelin sunucusunda geçici bir sorun var. Biraz sonra tekrar dene.",
     } as Record<string, string>,
     streamFailed: "Asistan beklenmedik bir hatayla karşılaştı. Lütfen tekrar deneyin.",
     // Phase 22 D15: files sent with a message. File names are the owner's
@@ -1132,7 +1159,8 @@ export const tr = {
       fixGone: "Artık bulunmayan eki kaldır; gerekiyorsa dosyayı yeniden ekle.",
       retention: (hours: number, days: number) =>
         `Gönderilmeyen dosyalar ${hours} saat, gönderilenler ${days} gün sonra çöp kutusuna taşınır.`,
-      privacyNotice: "Bu ek yalnızca yerel modele gider ve bu sohbeti kalıcı olarak özel yapar.",
+      privacyNotice:
+        "Bu ek yalnızca bu Mac'teki modele gider. Sohbet kalıcı olarak özel olur ve bundan sonra onu yalnızca bu Mac'teki modeller yanıtlar.",
       mixedConsent:
         "Bulut izni olmayan bir ek var; bu yüzden mesajın tamamı yalnızca yerel modele gider.",
       models: {
@@ -1163,8 +1191,9 @@ export const tr = {
             .filter(Boolean)
             .join(" "),
         limited:
-          "Sonraki mesajlarını yalnızca kişisel veriye izin verdiğin modeller yanıtlar. Bu modeller kapalıysa sohbet devam edemez.",
-        unavailable: "Şu anda böyle bir model yok: bu yanıttan sonra sohbete devam edemezsin.",
+          "Sonraki mesajlarını yalnızca bu Mac'teki modeller yanıtlar, buluttakiler değil. Onlar kapalıysa sohbet devam edemez.",
+        unavailable:
+          "Sonraki mesajlarını yalnızca bu Mac'teki modeller yanıtlayabilir ve şu anda böyle bir model yok: bu yanıttan sonra sohbete devam edemezsin.",
         newChat: "Yeni sohbette sor",
         creatingChat: "Sohbet açılıyor…",
         proceed: "Devam et",
@@ -1239,7 +1268,7 @@ export const tr = {
     browserCapture: "Tarayıcı ekran görüntüsü",
     personalData: "Kişisel veri",
     personalDataNotice:
-      "Bu sohbete kişisel veri (posta, takvim, ev, hassas bir depo ya da yerel kalan bir ek) girdi. Sohbet özel yapıldı ve bundan sonra yalnızca kişisel veriye izinli (yerel) modellerle çalışır; bu geri alınamaz.",
+      "Bu sohbete kişisel veri (posta, takvim, ev, hassas bir depo ya da yerel kalan bir ek) girdi. Friday bu sohbetten öğrenmez ve onu yalnızca kişisel veriye izin verdiğin modeller yanıtlar; beyni bağladıysan buluttakiler de. Buluta göndermediğin bir ek varsa yalnızca bu Mac'teki modeller yanıtlar. Bu geri alınamaz.",
     rename: "Yeniden adlandır",
     renameTitle: "Sohbeti yeniden adlandır",
     renameLabel: "Sohbet adı",
@@ -3089,7 +3118,7 @@ export const tr = {
     kind: { mcp: "MCP sunucusu", native: "Yerel köprü" } as Record<string, string>,
     dataClass: {
       firm: "Firma verisi",
-      personal: "Kişisel veri (yalnızca yerel model)",
+      personal: "Kişisel veri (yalnızca izin verdiğin modeller)",
     } as Record<string, string>,
     blocked: "Engelli — bu sürümde açılamaz",
     notBindable: "Bu çalışma alanı türünde açılamaz",
@@ -3101,7 +3130,7 @@ export const tr = {
     enableDescription: (name: string, personal: boolean) =>
       `${name} bu çalışma alanında açılır. Araçlar şema doğrulaması (pin) geçene kadar kapalı kalır; okumalar denetim kaydına yazılır, her yazma ayrı bir onay ister.` +
       (personal
-        ? " Bu kişisel veri içerir: okumalar yalnızca web uygulamasından ve yalnızca kişisel veriye izinli (yerel) modellerle yapılır."
+        ? " Bu kişisel veri içerir: okumalar yalnızca web uygulamasından ve yalnızca kişisel veriye izin verdiğin modellerle yapılır; beyni bağladıysan okunanlar buluttaki modele gider."
         : ""),
     disableTitle: (name: string) => `${name} bağlantısı kapatılsın mı?`,
     disableDescription: (name: string) =>

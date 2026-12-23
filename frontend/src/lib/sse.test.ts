@@ -329,4 +329,10 @@ describe("error events (Phase 23 D9)", () => {
     ]);
     expect(parse({ ...refused, budget: 3 })).toEqual([refused]);
   });
+
+  it("keeps the reason of a refused call", () => {
+    const refused = { type: "error", error_type: "provider_error" };
+    expect(parse({ ...refused, reason: "no_credit" })).toEqual([{ ...refused, reason: "no_credit" }]);
+    expect(parse({ ...refused, reason: { a: 1 } })).toEqual([refused]);
+  });
 });

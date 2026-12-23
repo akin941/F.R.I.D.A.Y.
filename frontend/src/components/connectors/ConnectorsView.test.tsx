@@ -120,7 +120,7 @@ describe("ConnectorsView", () => {
     expect(within(github).getByText(/yeni bir manifest commit'i/)).toBeInTheDocument();
     expect(within(github).getByText("Sunucu: github-mcp-server 1.12.2")).toBeInTheDocument();
     const google = screen.getByTestId("connector-google");
-    expect(within(google).getByText("Kişisel veri (yalnızca yerel model)")).toBeInTheDocument();
+    expect(within(google).getByText("Kişisel veri (yalnızca izin verdiğin modeller)")).toBeInTheDocument();
     expect(within(google).getByText("Kapalı")).toBeInTheDocument();
   });
 
@@ -141,12 +141,14 @@ describe("ConnectorsView", () => {
     expect(JSON.parse(put[1]!.body as string)).toEqual({ workspace: "w1", enabled: true });
   });
 
-  it("a personal connector's enable dialog states the local-model rule", async () => {
+  it("a personal connector's enable dialog says which models read it, the cloud included", async () => {
     stub({ w1: [binding({ connector: "google", display_name: "Google", data_class: "personal" })] });
     renderWithClient(<ConnectorsView />);
     const card = await screen.findByTestId("connector-google");
     await userEvent.click(within(card).getByRole("button", { name: "Aç" }));
-    expect(await findConfirmDialog()).toHaveTextContent("yerel");
+    expect(await findConfirmDialog()).toHaveTextContent(
+      /kişisel veriye izin verdiğin modellerle yapılır; beyni bağladıysan .* buluttaki modele gider/,
+    );
   });
 
   it("a blocked or unbindable connector offers no toggle", async () => {

@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { screen, waitFor } from "@testing-library/react";
 import { ChatBrainLine, HudBrainPanel } from "@/components/brain/BrainLines";
 import { tr } from "@/lib/i18n/tr";
+import { POLL_MINUTE_MS } from "@/lib/query/polling";
 import { renderWithClient } from "@/test/render";
 import type { ApiBrainMonth, ApiBrainStatus } from "@/types/api";
 
@@ -55,6 +56,32 @@ describe("ChatBrainLine", () => {
     answer(status);
     renderWithClient(<ChatBrainLine />);
     expect(await screen.findByRole("status")).toHaveTextContent(words);
+  });
+
+  it("does not call a local setup a missing brain", async () => {
+    answer({ brain: "local", month: MONTH });
+    renderWithClient(<ChatBrainLine />);
+    expect(await screen.findByText("Bu ay 1,24 $ / 10 $")).toBeInTheDocument();
+    expect(screen.queryByRole("status")).not.toBeInTheDocument();
+  });
+
+  it.each([
+    [401, false],
+    [403, false],
+    [503, true],
+  ])("after a %i it asks again later: %s", async (status, again) => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      const fetchMock = answer({ code: "x" }, status);
+      renderWithClient(<ChatBrainLine />);
+      await waitFor(() => expect(fetchMock).toHaveBeenCalled());
+      await vi.advanceTimersByTimeAsync(1000); // a 401 is retried once on its own
+      const before = fetchMock.mock.calls.length;
+      await vi.advanceTimersByTimeAsync(POLL_MINUTE_MS + 1000);
+      expect(fetchMock.mock.calls.length > before).toBe(again);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("shows nothing to anyone but the owner", async () => {

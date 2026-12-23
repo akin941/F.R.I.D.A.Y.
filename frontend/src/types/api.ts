@@ -555,7 +555,7 @@ export type ChatStreamEvent =
       attachments_truncated?: boolean;
     }
   // `budget`: the spending limit that refused the call (Phase 23 D9).
-  | { type: "error"; error_type: string; budget?: string }
+  | { type: "error"; error_type: string; budget?: string; reason?: string }
   // Phase 22 D5: an attachment turn waits for its model (at once, then after
   // every 15 s of silence). Never text.
   | { type: "status"; state: "waiting_model" }
@@ -1299,9 +1299,10 @@ export interface ApiActivitySummary {
 
 /**
  * `connected`; `restricted` (answers, but not with personal data); `other`
- * (no brain row, another cloud model or the test model answers); `none`.
+ * (no brain row, another cloud model or the test model answers); `local` (only
+ * models on this Mac); `none`.
  */
-export type BrainState = "connected" | "restricted" | "other" | "none";
+export type BrainState = "connected" | "restricted" | "other" | "local" | "none";
 
 export interface ApiBrainMonth {
   spent_usd: string;
