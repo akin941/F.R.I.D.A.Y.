@@ -32,9 +32,13 @@ class Retrieved:
     episodes: list = field(default_factory=list)
 
 
-def legacy(*, actor, workspace, query_text, personal_data):
+def legacy(*, actor, workspace, query_text, personal_data, local_only=False):
     memories = select_context_memories(
-        actor=actor, workspace=workspace, query_text=query_text, personal_data=personal_data
+        actor=actor,
+        workspace=workspace,
+        query_text=query_text,
+        personal_data=personal_data,
+        local_only=local_only,
     )
     return Retrieved(
         ranked_ids=[m.id for m in memories],
@@ -42,9 +46,13 @@ def legacy(*, actor, workspace, query_text, personal_data):
     )
 
 
-def hybrid(*, actor, workspace, query_text, personal_data):
+def hybrid(*, actor, workspace, query_text, personal_data, local_only=False):
     result = hybrid_retrieval.retrieve(
-        actor=actor, workspace=workspace, query_text=query_text, personal_data=personal_data
+        actor=actor,
+        workspace=workspace,
+        query_text=query_text,
+        personal_data=personal_data,
+        local_only=local_only,
     )
     return Retrieved(
         ranked_ids=result.ranked_ids,

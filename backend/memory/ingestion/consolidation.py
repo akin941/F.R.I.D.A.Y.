@@ -3,7 +3,8 @@
 Once a workspace has no open extraction job, its provenance-checked
 candidates are consolidated -- one `memory.consolidation` call per workspace
 and data class (personal-class/private candidates with `personal_data=True`,
-never mixed with cloud-eligible ones):
+never mixed with cloud-eligible ones, and `local_only` as soon as one of them is
+`private`):
 
 1. **Deterministic dedupe** first: a candidate whose fingerprint matches any
    memory of the workspace (or another candidate), whose core-block line is
@@ -274,6 +275,12 @@ def _block_contents(workspace):
     }
 
 
+def _any_private(candidates):
+    """Private text stays on the owner's machine, also when a cloud row may
+    receive personal data (Phase 23)."""
+    return any(c.get("sensitivity") == Memory.Sensitivity.PRIVATE for c in candidates)
+
+
 def _near_approved(workspace, candidates, personal_data):
     """Indexes of memory-target candidates whose embedding is near an
     approved memory's (existing `memory.retrieval` path). Best effort: any
@@ -293,6 +300,7 @@ def _near_approved(workspace, candidates, personal_data):
             workspace=workspace,
             context_report={"step": "consolidation_dedupe", "count": len(texts)},
             personal_data=personal_data,
+            local_only=_any_private(candidates),
         )
     except GatewayError:
         return set()
@@ -454,6 +462,7 @@ def _consolidate_claimed(workspace_id, personal_data, token, candidates, now):
                     "personal_data": personal_data,
                 },
                 personal_data=personal_data,
+                local_only=_any_private(kept),
             )
         except BudgetExceeded:
             _release(token)  # next night (D13); nothing loops

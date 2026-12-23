@@ -27,7 +27,13 @@ from memory.models import (
     Memory,
     compute_fingerprint,
 )
-from memory.tests.learning_helpers import capture_llm, fake_provider, payload_text, seed_prompts
+from memory.tests.learning_helpers import (
+    as_cloud,
+    capture_llm,
+    fake_provider,
+    payload_text,
+    seed_prompts,
+)
 
 pytestmark = pytest.mark.django_db
 
@@ -208,6 +214,8 @@ def test_private_candidates_are_consolidated_with_personal_data_and_stay_private
     original = InferenceGateway.complete
 
     def spy(self, purpose, messages, **kwargs):
+        # Phase 23: private text is also kept on the owner's machine.
+        assert kwargs["local_only"] is kwargs["personal_data"]
         flags.append((kwargs.get("personal_data"), payload_text(messages)))
         return original(self, purpose, messages, **kwargs)
 
@@ -217,6 +225,16 @@ def test_private_candidates_are_consolidated_with_personal_data_and_stay_private
     private_call = next(text for flag, text in flags if flag)
     assert "number 1" in private_call and "number 2" not in private_call
     assert Memory.objects.get(title="Learned 1").sensitivity == Memory.Sensitivity.PRIVATE
+
+
+def test_private_candidates_wait_when_only_a_cloud_row_could_answer(
+    git, personal, llm, monkeypatch
+):
+    as_cloud(monkeypatch, "fake-local")
+    waiting_job(personal, [candidate(git, 1, sensitivity="private")], personal_data=True)
+    assert consolidate_workspace(personal.id) == 0
+    assert llm.of("memory.consolidation") == []
+    assert not Memory.objects.exists()
 
 
 def test_a_private_candidate_targeting_a_block_never_becomes_block_content(git, personal, llm):

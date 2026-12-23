@@ -75,7 +75,7 @@ class _VectorDims(Func):
     output_field = IntegerField()
 
 
-def select_context_memories(*, actor, workspace, query_text, personal_data=False):
+def select_context_memories(*, actor, workspace, query_text, personal_data=False, local_only=False):
     """Return the ordered, budgeted list of memories for a gateway call and
     record the access (ADR-005: every memory access is auditable —
     `memory.context_accessed`, ids only).
@@ -91,6 +91,7 @@ def select_context_memories(*, actor, workspace, query_text, personal_data=False
     conversation that already holds personal-class data, so the embedding
     provider must be one with `personal_data_allowed` too; with none, the
     embed fails closed and ranking degrades to the deterministic order.
+    `local_only`: the query itself is private (an eval case).
     """
     priority = Case(
         *(When(memory_type=t, then=Value(p)) for t, p in _TYPE_PRIORITY.items()),
@@ -112,6 +113,7 @@ def select_context_memories(*, actor, workspace, query_text, personal_data=False
                 actor=actor,
                 workspace=workspace,
                 personal_data=personal_data,
+                local_only=local_only,
             )
         except GatewayError:
             query_vector = None

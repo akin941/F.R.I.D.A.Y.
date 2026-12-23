@@ -110,7 +110,7 @@ def fact_base(actor, workspace, as_of=None):
     return scoped.model_eligible_as_of(as_of)
 
 
-def _embed(*, actor, workspace, query_text, personal_data):
+def _embed(*, actor, workspace, query_text, personal_data, local_only):
     try:
         result = InferenceGateway().embed(
             purpose="memory.retrieval",
@@ -118,6 +118,7 @@ def _embed(*, actor, workspace, query_text, personal_data):
             actor=actor,
             workspace=workspace,
             personal_data=personal_data,
+            local_only=local_only,
         )
     except GatewayError:
         return None, None
@@ -245,12 +246,21 @@ def _select_within_budget(ranked):
 
 
 def retrieve(
-    *, actor, workspace, query_text, personal_data, as_of=None, k=DEFAULT_K, semantic=True
+    *,
+    actor,
+    workspace,
+    query_text,
+    personal_data,
+    as_of=None,
+    k=DEFAULT_K,
+    semantic=True,
+    local_only=False,
 ):
     """`semantic=False` (Phase 17 D9, the MCP `memory_search`): full text
     only -- the query is never embedded, so no gateway call is made at all
     (`query_vector=None`, both vector lists empty). The report then says
-    `retrieval_semantic: false`, not "degraded"."""
+    `retrieval_semantic: false`, not "degraded". `local_only`: the query itself
+    is private (an eval case)."""
     reference = as_of or timezone.now()
     hops = configured_hops()
     query_vector = provider_id = None
@@ -263,6 +273,7 @@ def retrieve(
                 workspace=workspace,
                 query_text=query_text,
                 personal_data=personal_data,
+                local_only=local_only,
             )
             embed_degraded = query_vector is None
         lists = candidate_lists(
