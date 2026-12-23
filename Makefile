@@ -18,7 +18,8 @@ FRONTEND := cd frontend &&
 	test-backend test-kernel-only test-frontend test-e2e lint-backend lint-frontend \
 	frontend-install frontend-dev frontend-build e2e-install voice-models \
 	friday-voice-test friday-voice-e2e friday-voice-install friday-voice-ca voice-models-node \
-	linux-node-test linux-node-conformance linux-node-install
+	linux-node-test linux-node-conformance linux-node-install \
+	friday friday-stop
 
 # Generates any missing secret into the gitignored deploy/docker/.env
 # (never overwrites an existing key). `make up` runs it first, so a fresh
@@ -56,6 +57,16 @@ up-home: secrets
 # Docker Desktop; still nothing on 0.0.0.0. Runbook "Interim" I2.
 up-mac-server: secrets local-tls
 	$(COMPOSE_MAC_SERVER) up -d --build
+
+# The owner's one command (Phase 23 D8, docs/runbooks/friday-start.md): the
+# `up-local-tls` stack, the web UI on 127.0.0.1:3001, speaches and FridayNode.
+# It restarts and rebuilds only what changed, and `friday-stop` only stops:
+# neither ever touches a volume. FRIDAY_ARGS=--dry-run prints the plan.
+friday:
+	@python3 -I deploy/host/friday_start.py start $(FRIDAY_ARGS)
+
+friday-stop:
+	@python3 -I deploy/host/friday_start.py stop
 
 down:
 	$(COMPOSE) down
