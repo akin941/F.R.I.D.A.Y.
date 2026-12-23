@@ -25,13 +25,13 @@ benzer projeler (§C), CLAUDE.md, ADR-001..028, `docs/VISION_FRIDAY_2.md`,
   işler Mac'te.
 - **Sıra:** 23 Uyanış → 24 Konuşma → 25 İş bitirme → 26 Kendiliğinden konuşma →
   27 Görme → 28 Eller. Her aşamanın sonunda günlük hayatta kullanılan bir şey olur.
-- **Sahipten beş karar** gerekiyor (§F). Kodlamaya başlamak için ilk ikisi yeter.
+- **Sahipten altı karar** gerekiyor (§F). Kodlamaya başlamak için ilk ikisi yeter.
 
 ## A. Jarvis neyi yapar, Friday bugün neyi yapar
 
 | Jarvis yeteneği | Friday'de bugün | Boşluk | Aşama |
 |---|---|---|---|
-| Hep hazır | Docker, web arayüzü, ses sunucusu ve Mac uygulaması ayrı ayrı başlatılıyor | Tek komut ve tek durum ekranı yok | 23 |
+| Hep hazır | `make up-mac-server` sunucuyu ve web'i açıyor; ses sunucusu ve Mac uygulaması ayrı. Durum HUD'da ve `make preflight`'ta | Hepsini açan tek komut ve "sıradaki adım şu" diyen kurulum ekranı yok | 23 |
 | Zeki | Bulut satırları kapalı, anahtar yok; yerel modeller silindi | Çalışan model yok | 23 |
 | Sahibini tanır | Hafıza, öğrenme ve onay sistemi yazılmış; içi boş | Tanışma adımı yok | 23 |
 | Karakteri var | `friday_system` üç cümlelik İngilizce bir tanım | Kişilik, hitap, mizah yok | 24 |
@@ -70,7 +70,7 @@ Hiçbiri bağımlılık olarak alınmıyor; fikirler Friday'in kurallarıyla yen
 |---|---|---|
 | [OpenClaw heartbeat](https://docs.openclaw.ai/gateway/heartbeat.md) | "Söyleyecek bir şey yoksa sus" sözleşmesi, etkin saatler | Modelin kendi görev dosyasını yazması |
 | [OpenJarvis](https://github.com/open-jarvis/OpenJarvis) (Stanford, Apache 2.0) | Sesli günlük brifing, tek kurulum komutu, durum doktoru | Kendi çalışma zamanı |
-| [nanoMuse](https://arxiv.org/html/2610.08699v1) (GPL-3.0; yalnızca makalesi) | Sahibin ayarladığı "rahatsız etme eşiği"; onay kapsamı bir kez / bu sohbet / her zaman | Kod; ekrana dokunan ajan (başarı oranı yayımlanmamış) |
+| [nanoMuse](https://arxiv.org/html/2610.08699v1) (GPL-3.0; yalnızca makalesi) | Sahibin ayarladığı "rahatsız etme eşiği"; hassas adımın her seferinde onay istemesi | Kod; ekrana dokunan ajan (başarı oranı yayımlanmamış) |
 | [awesome-proactive-agents](https://github.com/tao-hpu/awesome-proactive-agents) | Listenin aktardığı bulgu: önce haber verip anı kullanıcıya bırakmak (McFarlane 2002); kabul olasılığı eşiği (PRISM) | — |
 | [speech-to-speech](https://github.com/huggingface/speech-to-speech) (Apache 2.0) | Parçalı akış, araya girme, yankı giderme | Mac varsayılanı 16 GB bellek istiyor |
 | [mac-cua](https://github.com/hyprcat/mac-cua) (Apache 2.0) | İmleci ve odağı çalmadan arka planda uygulama kullanma | Genel "her şeyi tıkla" yetkisi |
@@ -88,27 +88,28 @@ incelemesi, APPROVE olmadan birleşme yok. Büyüklükler dal sayısıdır.
 
 | Dal | İçerik |
 |---|---|
-| `feat/p23-brain-setup` | Terminalde anahtarı gizli soran, `.env`'e yazan, modelleri amaç bazında seçen ve aylık üst sınırı koyan kurulum. Sınır dolunca durur ve söyler. Deneme çağrısı sahibin onayıyla yapılır |
-| `feat/p23-start` | `make friday`: Docker, sunucu, web, ses ve Mac uygulamasını sırayla açar, sağlığını bekler, sayfayı açar. `make friday-stop`. **Oturum açılışında otomatik başlatma yok** |
-| `spike/p23-node-signing` → `feat/p23-node-signing` | Mac uygulamasını süresi dolan profilden kurtarmak: anahtarlık erişim grubu olmadan imzalanabiliyor mu? Olmazsa ücretli Apple hesabı seçeneği sahibe sunulur |
-| `feat/p23-setup-page` | `/kurulum`: beyin, ses, Mac, Google, brifing için canlı durum ve sıradaki tek adım |
+| `feat/p23-brain-setup` | Terminalde anahtarı gizli soran, `.env`'e yazan kurulum. İki model için iki fiyatlı sağlayıcı satırı ve **tüm amaçları kapsayan yeni bir aylık bütçe** ekler: bugünkü bütçeler sohbeti ve yönlendirmeyi kapsamıyor, fiyatsız satır da hiç durdurulmuyor. Sınır dolunca durur ve söyler. Deneme çağrısı sahibin onayıyla yapılır |
+| `feat/p23-start` | `make friday`: mevcut `make up-mac-server` üzerine Docker, ses sunucusu ve Mac uygulamasını ekler, sağlığını bekler, sayfayı açar. `make friday-stop`. **Oturum açılışında otomatik başlatma yok** |
+| `spike/p23-node-signing` → `feat/p23-node-signing` | Mac uygulamasını süresi dolan profilden kurtarmak: anahtarlık erişim grubu olmadan imzalanabiliyor mu? Anahtarın saklanma yeri değişirse ADR-013'e ek gerekir. Olmazsa ücretli Apple hesabı seçeneği sahibe sunulur |
+| `feat/p23-setup-page` | `/kurulum`: beyin, ses, Mac, Google, brifing için canlı durum ve sıradaki tek adım. Mevcut preflight ve `core.probes` denetimlerini kullanır, yenisini yazmaz |
 | `feat/p23-intro` | "Tanışalım": yaklaşık on soru (hitap, iş, düzen, sevdikleri, rahatsız edilmeyecek saatler). Yanıtlar normal hafıza önerisi olur, sahip onaylar |
-| `feat/p23-apple-local` | macOS modelini Friday'e bağlayan küçük yerel yardımcı; `ai_core` için yeni sağlayıcı satırı, her çağrıda ModelUsage. Yalnızca 127.0.0.1 ve belirteçli. Reddederse veya bozulursa bulut satırına düşer |
+| `feat/p23-apple-local` | macOS modelini Friday'e bağlayan küçük yerel yardımcı; `ai_core` için yeni sağlayıcı satırı, her çağrıda ModelUsage. Yalnızca 127.0.0.1 ve belirteçli. Modelin reddi hata sayılır ve **kişisel veri içermeyen** çağrılar bulut satırına düşer; kişisel olanlar düşmez (ADR-023) |
 
 **Kabul:** Kapalı bir Mac'te tek komuttan sonra Friday Türkçe yanıt verir; hafızada en
 az beş onaylı bilgi vardır; harcama ekranda görünür.
 
-### Phase 24 — Konuşan Friday (5 dal)
+### Phase 24 — Konuşan Friday (6 dal)
 
 **Sonuç:** Kısayola basıp konuşursun; karakteri olan bir ses hemen karşılık verir.
 
 | Dal | İçerik |
 |---|---|
 | `feat/p24-persona` | `friday_system` yeni sürümü: sakin, zeki, hafif esprili, kısa konuşan; hitap ve mizah düzeyi ayarlanır. Bilmediğini söyler, yapmadığı işi yaptım demez |
-| `feat/p24-voice-stack` | Türkçe tanıma karşılaştırması (macOS dikte, faster-whisper) ve ses karşılaştırması (Piper, sistem sesi, bulut). Mevcut `voice_eval` ile ölçülür, kazanan seçilir |
+| `feat/p24-voice-stack` | Türkçe tanıma karşılaştırması (macOS dikte, faster-whisper) ve ses karşılaştırması (Piper, sistem sesi). Mevcut `voice_eval` ile ölçülür, kazanan seçilir. Bulut sesi yalnızca karar 2 sesi de kapsarsa katılır |
 | `feat/p24-instant-ack` | İş uzarsa hazır kısa cümleler ("Bakıyorum."); sonuç gelince devam eder |
-| `feat/p24-hud-panel` | Mac'te küçük, odağı çalmayan pencere: dinliyor / düşünüyor / konuşuyor ve son cümle. Tarayıcı gerekmez |
-| `feat/p24-safe-actions` | **ADR-029, sahip kararı 3.** Kapalı bir güvenli liste sesle kartsız çalışır: uygulama aç, ses düzeyi, müzik, zamanlayıcı, kendine hatırlatma. Hız sınırı, geri alma, kapatma düğmesi ve denetim kaydı var. Göndermek, silmek, komut çalıştırmak listeye giremez |
+| `feat/p24-hud-panel` | Mac'te küçük, odağı çalmayan pencere: dinliyor / düşünüyor / konuşuyor ve son cümle. Web HUD'daki durumları Mac'e taşır; tarayıcı gerekmez |
+| `feat/p24-timers` | Zamanlayıcı ve kendine hatırlatma. Bugün böyle bir yetenek yok |
+| `feat/p24-safe-actions` | **ADR-029, sahip kararı 4.** Kapalı bir güvenli liste sesle kartsız çalışır: uygulama aç, ses düzeyi, müzik, zamanlayıcı, kendine hatırlatma. Komutu model değil, sabit kalıplar tanır (ADR-018'deki gibi). Hız sınırı, kapatma düğmesi ve denetim kaydı var. Göndermek, silmek, komut çalıştırmak listeye giremez. ADR-013, 014 ve 015'e ek, CLAUDE.md 4. kuralına yeni metin, Mac uygulamasında protokol değişikliği ve yeniden derleme ister; `p23-node-signing` bitmeden başlayamaz |
 
 **Kabul:** Konuşma bitiminden ilk sese ortanca ≤ 1,5 sn (mevcut hedef); on
 konuşmanın dokuzunda ekrana dokunmak gerekmez. "Hey Friday" uyandırması mevcut
@@ -120,22 +121,22 @@ değerlendirme şartına bağlı kalır; önce kısayol tuşu.
 
 | Dal | İçerik |
 |---|---|
-| `feat/p25-turn-loop` | **ADR-030.** Bir mesajda birden çok okuma aracı; adım, süre, token ve para sınırı. Yazma aracı hiçbir zaman döngü içinde çalışmaz. Kişisel veri okuyan tur aynı anda serbest web adresi açamaz (veri sızdırma koruması) |
-| `feat/p25-plan-card` | Yazma gerektiren işler tek kartta sıralı adımlar olarak gelir; sahip hepsini görür, adım çıkarabilir, onaylar |
-| `feat/p25-jobs` | "Bunu araştır, bitince haber ver": arka plan işi, ilerleme, iptal, sonucun sohbete ve sese dönmesi |
-| `feat/p25-model-ladder` | Kolay işe ucuz model, zor işe güçlü model; seçim ve maliyet görünür |
+| `feat/p25-turn-loop` | **ADR-030.** Bir mesajda birden çok okuma aracı; adım, süre, token ve para sınırı. Yazma aracı hiçbir zaman döngü içinde çalışmaz. Kişisel veri taşıyan **sohbette** döngü hiçbir web aracı çalıştırmaz, aramalar dahil (ADR-021) |
+| `feat/p25-plan-card` | Yazma gerektiren işler tek kartta sıralı adımlar olarak gelir; sahip hepsini görür, adım çıkarabilir, onaylar. Bugün her onay tek bir eylem içindir; bu yüzden ADR-030, ADR-004 ve ADR-013'e ek yapar |
+| `feat/p25-jobs` | "Bunu araştır, bitince haber ver": mevcut `agent_delegate` ve takip mesajları genişletilir: ilerleme, iptal, sonucun sese dönmesi |
+| `feat/p25-model-ladder` | Mevcut `ModelTier` düzeni kullanılır; eklenen: tur zorlaşınca güçlü modele geçiş ve maliyetin görünmesi |
 | `feat/p25-evals` | 30 Türkçe görevlik sınama seti; sahte modelle CI'da, gerçek modelle yalnızca sahibin başlattığı çalıştırmada |
 
 **Kabul:** Sınama setindeki görevlerin en az %80'i doğru biter; onaysız yazma sıfır.
 
 ### Phase 26 — Kendiliğinden konuşan Friday (5 dal)
 
-**Sonuç:** "Yirmi dakika sonra dişçin var, trafik için şimdi çıkman iyi olur" gibi sözleri doğru anda söyler.
+**Sonuç:** "Yirmi dakika sonra dişçin var; öncesinde Ayşe'den gelen postaya bakmak isteyebilirsin" gibi sözleri doğru anda söyler.
 
 | Dal | İçerik |
 |---|---|
-| `feat/p26-live-sources` | **ADR-031.** Sahibin onayladığı takvim, posta başlığı ve hava durumu okumaları gözetimsiz çalışır. Yeni yetki kapısı değil: ADR-019'un onaylı akış listesi genişletilir |
-| `feat/p26-attention` | Dikkat motoru: her aday için önem, aciliyet, tazelik puanı. Günlük söz bütçesi (başlangıç 3), sessiz saatler, "toplantıda" ve "tam ekran" durumunda bekleme |
+| `feat/p26-live-sources` | Takvim, posta başlığı ve hava durumu için sahibin tek seferde onayladığı hazır akış şablonları. ADR-019 bunu bugün de destekliyor, yeni yetki gerekmez |
+| `feat/p26-attention` | **ADR-031, sahip kararı 6** (ADR-016 ve ADR-013'e ek). Dikkat motoru: her aday için önem, aciliyet, tazelik puanı. Günlük söz bütçesi (başlangıç 3), mevcut sessiz saatler, "toplantıda" ve "tam ekran" durumunda bekleme |
 | `feat/p26-negotiate` | Önce küçük ışık veya kısa ses; "söyle" denince konuşur. Yalnızca acil olan doğrudan konuşur |
 | `feat/p26-briefings` | Saat yerine sahibin Mac başına ilk geçişinde sesli brifing; toplantı öncesi hazırlık; akşam özeti |
 | `feat/p26-learn-timing` | "Şimdi değil", "bunu bir daha söyleme", "iyi ki söyledin" yanıtlarından eşik ayarı. Öğrendiği kurallar okunur ve silinir |
@@ -149,9 +150,9 @@ sayılır; günlük bütçe hiç aşılmaz.
 
 | Dal | İçerik |
 |---|---|
-| `feat/p27-screen-read` | **ADR-032, ADR-014'e ek.** Yalnızca sahibin tuşuyla, yalnızca öndeki pencere, bir kez. Önce uygulamanın kendi metni, yetmezse görüntü |
+| `feat/p27-screen-read` | **ADR-032, ADR-014 ve ADR-012'ye ek.** Sohbete ekran görüntüsü yüklemek bugün var; yeni olan tek tuşla okumak. Yalnızca sahibin tuşuyla, yalnızca öndeki pencere, bir kez. Önce uygulamanın kendi metni, yetmezse görüntü |
 | `feat/p27-on-device-vision` | Görüntü Mac'teki modelle metne çevrilir; **görüntü Mac'ten çıkmaz ve saklanmaz**. Buluta gidecek metin önce gösterilir, gizli bilgiler maskelenir |
-| `feat/p27-context-turn` | Okunan metin o tura eklenir; güvenilmeyen veri sayılır, içindeki yönergeler uygulanmaz |
+| `feat/p27-context-turn` | Okunan metin o tura eklenir; güvenilmeyen veri sayılır, içindeki yönergeler uygulanmaz, hafızaya yazılmaz |
 
 Parola yöneticisi, banka ve gizli pencere listesi baştan yasaktır. Sürekli ekran kaydı
 yoktur. **Kabul:** On gerçek ekrandan sekizinde doğru açıklama.
@@ -161,9 +162,9 @@ yoktur. **Kabul:** On gerçek ekrandan sekizinde doğru açıklama.
 | Dal | İçerik |
 |---|---|
 | `feat/p28-mac-apps` | macOS Anımsatıcılar, Takvim ve Notlar; dosya arama (yalnızca izinli klasörler) |
-| `feat/p28-background-ui` | İzinli uygulamalarda odağı çalmadan çok adımlı kullanım; her adım kartta görünür |
-| `feat/p28-routines` | "Çalışma modu", "iyi geceler": sahibin onayladığı sıralı güvenli eylemler |
-| `feat/p28-home` | Yalnızca sahibin Home Assistant kurulumu varsa: ışık ve sahne için ADR-018 listesinin genişletilmesi |
+| `feat/p28-background-ui` | İzinli uygulamalarda odağı çalmadan çok adımlı kullanım; her adım kartta görünür (ADR-014'e ek) |
+| `feat/p28-routines` | "Çalışma modu", "iyi geceler": sahibin onayladığı, yalnızca ADR-029 listesinden sıralı eylemler |
+| `feat/p28-home` | Yalnızca sahibin Home Assistant kurulumu varsa: ışık ve sahne. ADR-018'e ek ve yeni sahip kararı ister |
 
 **Kabul:** Üç rutin bir hafta boyunca hatasız çalışır; onaylanmayan hiçbir eylem gerçekleşmez.
 
@@ -188,23 +189,31 @@ Her aşamadan sonra aynı on istek denenir. Bugünkü sonuç: **0/10** (çalış
 
 1. **Beyin: bulut modeli ve aylık sınır.** Öneri: OpenRouter, günlük işler için Claude
    Haiku 5.5, zor işler için Claude Sonnet 5.6, **aylık en çok 10 $**. Tahmin: günde 50
-   mesaj, mesaj başına 8 bin giriş ve 500 çıkış token'ı ile Haiku yaklaşık 1,6 $, hepsi
-   Sonnet olursa yaklaşık 32 $, %15 Sonnet ile yaklaşık 6 $. Arka plan işleri ayrıca
-   ekler. (2026-12-23 liste fiyatı, 1M token: Haiku 0,10/0,50 $, Sonnet 2/10 $.)
-   Sohbet metni ve seçilen hafıza buluta gider; "yalnızca yerel" işaretliler gitmez.
-2. **Bağlanacak ilk hesap.** Öneri: Google (takvim ve posta, önce yalnızca okuma).
-3. **Sesle kartsız güvenli liste (ADR-029).** CLAUDE.md 4. kuralında ikinci istisna
-   olur; bu yüzden açık karar ister. Öneri: evet, Phase 24'teki beş eylemle sınırlı.
-4. **Mac uygulamasının imzası.** Ücretsiz yol denenir; olmazsa Apple Developer üyeliği
+   mesaj, mesaj başına toplam 8 bin giriş ve 500 çıkış token'ı ile yalnızca Haiku yaklaşık
+   1,6 $, %15 Sonnet ile yaklaşık 6 $, yalnızca Sonnet yaklaşık 32 $. Çok adımlı işler ve
+   hafıza çıkarımı ayrıca ekler. Sınır dolarsa Friday ay sonuna kadar susar ya da sahip
+   sınırı yükseltir. (2026-12-23 liste fiyatı, 1M token: Haiku 0,10/0,50 $, Sonnet 2/10 $.)
+2. **Kişisel verinin buluta gitmesi.** Bugün OpenRouter satırına kişisel veri **yasak**.
+   İzin verilmezse takvim, posta ve ekran metni içeren yanıtlar üretilemez; Phase 25, 26
+   ve 27'nin çoğu çalışmaz. Öneri: izin ver, ama yalnızca girdileri saklamayan ve eğitimde
+   kullanmayan sağlayıcılara yönlendir (kurulumda doğrulanacak). İzin verilirse onaylı
+   normal hafıza, sohbet, takvim ve posta metni buluta gidebilir. "Private" işaretli hafıza
+   hiçbir modele gitmez; ekran görüntüsünün kendisi de gitmez.
+3. **Bağlanacak ilk hesap.** Öneri: Google (takvim ve posta, önce yalnızca okuma).
+4. **Sesle kartsız güvenli liste (ADR-029).** CLAUDE.md 4. kuralında ikinci istisna olur.
+   Bilinen risk: odadaki başka biri veya televizyon da bu eylemleri tetikleyebilir; bu
+   yüzden listede yalnızca zararsız olanlar var. Öneri: evet.
+5. **Mac uygulamasının imzası.** Ücretsiz yol denenir; olmazsa Apple Developer üyeliği
    (yılda 99 $) ya da uygulamayı düzenli yeniden derlemek.
-5. **Gözetimsiz takvim ve posta başlığı okuma (ADR-031).** Phase 26'dan önce.
+6. **Kendiliğinden konuşma (ADR-031).** Friday'in sorulmadan sesli konuşması ve "Mac
+   başında mı, toplantıda mı" bilgisini kullanması. Phase 26'dan önce.
 
 ## G. Riskler
 
 | Risk | Önlem |
 |---|---|
 | Yine kod yazılır, kullanılmaz | Phase 23 kabulü canlı kullanım ister; bitmeden 24 başlamaz |
-| Posta veya web sayfasındaki gizli yönergeler | Okunan her şey veri sayılır; döngüde yazma yok; kişisel veri ile serbest web aynı turda yok |
+| Posta veya web sayfasındaki gizli yönergeler | Okunan her şey veri sayılır; döngüde yazma yok; kişisel veri ile web aynı sohbette yok |
 | Sürekli konuşan, bıktıran asistan | Günlük bütçe, sessiz saatler, "önce haber ver", tek tuşla susturma |
 | 8 GB bellek | Ana beyin bulutta; ses ve yerel yardımcı gerektiğinde yüklenir; bellek izlenir |
 | macOS modeli değişir veya reddeder | Hiçbir yetenek yalnızca ona bağlı değil. İstisna: ekran görüntüsü; o zaman özellik çalışmaz, görüntü buluta gönderilmez |
