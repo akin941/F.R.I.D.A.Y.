@@ -69,6 +69,14 @@ IMAGE_INPUTS = (
     "backend/pyproject.toml",
 )
 
+# The main programs of the two apps. Not their helpers, some of which stay
+# behind after a quit, and not the command line tools inside the bundle.
+DOCKER_PROGRAMS = (
+    "/Docker.app/Contents/MacOS/com.docker.backend",
+    "/Docker.app/Contents/MacOS/Docker Desktop.app/Contents/MacOS/Docker Desktop",
+    "/OrbStack.app/Contents/MacOS/OrbStack",
+)
+
 LOOPBACK = "127.0.0.1"
 API_PORT = 8001
 UI_PORT = 3001
@@ -578,10 +586,12 @@ class Friday:
 
     def docker_open(self):
         """Is the Docker (or OrbStack) app itself running, whatever it answers?"""
-        programs = self.programs()
-        inside = ("/Docker.app/Contents/", "/OrbStack.app/Contents/")
+        # `comm` is the program's own path, spaces and all, without arguments: a
+        # shell or a tool that only mentions Docker does not count.
+        listed = self.ask("ps", "-axww", "-o", "comm=")
+        programs = [line.strip() for line in listed.out.decode("utf-8", "replace").splitlines()]
         # Without a list of programs nobody can say that it is off.
-        return not programs or any(part in args for _, args in programs for part in inside)
+        return not programs or any(program.endswith(DOCKER_PROGRAMS) for program in programs)
 
     def docker_app(self):
         for name in ("Docker", "OrbStack"):
@@ -1237,9 +1247,10 @@ class Friday:
 
     def stop(self):
         # An app that is just opening gets a moment before it counts as silent.
-        docker = self.docker_ready() or (
-            self.docker_open() and self.wait(self.docker_ready, 30, every=3)
-        )
+        docker = self.docker_ready()
+        if not docker and self.docker_open():
+            self.say("Docker'ın yanıt vermesi bekleniyor (en çok yarım dakika)")
+            docker = self.wait(self.docker_ready, 30, every=3)
         if docker:
             self.refuse_other_install(self.containers(), check_files=False)
         self.say("Friday kapatılıyor")

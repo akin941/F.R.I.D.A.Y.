@@ -240,6 +240,9 @@ class Mac:
         return "\t".join(map(str, fields))
 
     def _ps(self, args, cwd, env):
+        if "comm=" in args:
+            rows = [row.get("program") or row["args"].split()[0] for row in self.processes.values()]
+            return "\n".join(["/sbin/launchd", *rows])
         if "-axww" in args:
             rows = [(1, "/sbin/launchd"), *((p, row["args"]) for p, row in self.processes.items())]
             return "\n".join(f"{pid:>5} {args}" for pid, args in rows)
@@ -1261,16 +1264,55 @@ def test_stop_with_docker_off_does_not_open_it(friday):
     assert "open Docker.app" not in friday.mac.events
 
 
-@pytest.mark.parametrize("app", ["Docker", "OrbStack"])
-def test_stop_does_not_claim_success_when_docker_is_open_but_silent(friday, app):
+DOCKER = "/Applications/Docker.app/Contents"
+
+
+@pytest.mark.parametrize(
+    "program",
+    [
+        f"{DOCKER}/MacOS/com.docker.backend",
+        f"{DOCKER}/MacOS/Docker Desktop.app/Contents/MacOS/Docker Desktop",
+        "/Users/x/My Apps/OrbStack.app/Contents/MacOS/OrbStack",
+    ],
+)
+def test_stop_does_not_claim_success_when_docker_is_open_but_silent(friday, program):
     friday.started()
-    friday.mac.add_process(f"/Applications/{app}.app/Contents/MacOS/x --flag", "/")
+    pid = friday.mac.add_process(f"{program} --reason=open-tray", "/")
+    friday.mac.processes[pid]["program"] = program
     friday.mac.docker_up = False
     code, output = friday.run("stop")
     assert code == friday_start.NO_DOCKER
+    assert "yanıt vermesi bekleniyor" in output.splitlines()[0]
     assert "bakamadım" in output and "Friday kapandı" not in output
     # What does not need Docker is stopped all the same.
     assert 3001 not in friday.mac.ports and 8000 not in friday.mac.ports
+
+
+@pytest.mark.parametrize(
+    ("program", "arguments"),
+    [
+        ("/bin/zsh", f"-c PATH={DOCKER}/Resources/bin:$PATH make friday-stop"),
+        ("/bin/zsh", f"-c {DOCKER}/MacOS/com.docker.backend"),
+        (f"{DOCKER}/Resources/bin/docker", "logs -f x"),
+        (f"{DOCKER}/Resources/cli-plugins/docker-agent", "serve api"),
+        ("/Library/PrivilegedHelperTools/com.docker.vmnetd", ""),
+        (f"{DOCKER}/MacOS/com.docker.build", "--log-no-timestamp"),
+        (
+            f"{DOCKER}/MacOS/Docker Desktop.app/Contents/Frameworks/"
+            "Docker Desktop Helper.app/Contents/MacOS/Docker Desktop Helper",
+            "--type=gpu-process",
+        ),
+    ],
+)
+def test_a_mention_or_a_leftover_of_docker_is_not_an_open_docker(friday, program, arguments):
+    friday.started()
+    pid = friday.mac.add_process(f"{program} {arguments}", "/")
+    friday.mac.processes[pid]["program"] = program
+    friday.mac.docker_up = False
+    before = friday.mac.clock
+    code, output = friday.run("stop")
+    assert code == 0 and "Docker kapalı" in output and "bekleniyor" not in output
+    assert friday.mac.clock - before < 10
 
 
 def test_stop_waits_a_moment_for_a_docker_that_is_opening(friday):
