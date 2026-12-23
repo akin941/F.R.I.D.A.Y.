@@ -18,6 +18,8 @@
 
 # next.js
 /.next/
+# the previous build, set aside while `make friday` builds a new one
+/.friday-*/
 /out/
 
 # production
