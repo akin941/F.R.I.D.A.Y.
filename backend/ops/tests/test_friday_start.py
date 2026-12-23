@@ -35,6 +35,18 @@ TEAM = "TEAMID9999"
 START = calendar.timegm((2026, 12, 20, 10, 0, 0))
 
 
+def ui_in(frontend):
+    """(build, lock file of its packages) of the UI on disk; fails on a half one."""
+    build = (frontend / ".next/BUILD_ID").read_text()
+    names = sorted(path.name for path in (frontend / ".next").iterdir() if path.name != "cache")
+    assert names == ["BUILD_ID", "server.js"]
+    assert (frontend / ".next/server.js").read_text() == build
+    packages = frontend / "node_modules"
+    lock = (packages / "next/dist/bin/next").read_text()
+    assert (packages / "react").read_text() == lock
+    return build, lock
+
+
 class Mac:
     """Docker, processes, ports, npm and the clock, as `Host` shows them."""
 
@@ -53,6 +65,7 @@ class Mac:
         self.processes = {}  # pid -> dict(ppid, started, args, cwd)
         self.ports = {}  # port -> (pid, address)
         self.next_pid = 500
+        self.served_broken = []  # a half-made web UI that was started anyway
         self.fail = {}  # a word in the command line -> what it prints
         self.interrupt_build = False
         self.stubborn = set()  # pids that ignore SIGTERM
@@ -124,8 +137,10 @@ class Mac:
         self.spawn_env = env or {}
         if any(arg.endswith("next") for arg in args):
             self.events.append("ui start")
-            served = (Path(cwd) / ".next/BUILD_ID").read_text()
-            self.served = served
+            try:
+                self.served = ui_in(Path(cwd))[0]
+            except (AssertionError, OSError) as error:
+                self.served_broken.append(repr(error))
             port = 3001 if self.ui_starts else None
             pid = self.add_process(" ".join(args), cwd, port=port)
             if self.ui_starts:
@@ -226,7 +241,8 @@ class Mac:
 
     def _ps(self, args, cwd, env):
         if "-axww" in args:
-            return "\n".join(f"{pid:>5} {row['args']}" for pid, row in self.processes.items())
+            rows = [(1, "/sbin/launchd"), *((p, row["args"]) for p, row in self.processes.items())]
+            return "\n".join(f"{pid:>5} {args}" for pid, args in rows)
         assert env == {"LC_ALL": "C", "TZ": "UTC"}
         row = self.processes.get(int(args[args.index("-p") + 1]))
         if row is None:
@@ -263,6 +279,8 @@ class Mac:
     def _half_a_build(self, cwd):
         (cwd / ".next").mkdir(exist_ok=True)
         (cwd / ".next/half").write_text("half")
+        # Next writes its BUILD_ID before it is done.
+        (cwd / ".next/BUILD_ID").write_text("half")
 
     def _npm(self, args, cwd, env):
         assert 3001 not in self.ports, "npm must not run under a live web UI"
@@ -270,7 +288,9 @@ class Mac:
         if args[1] == "ci":
             folder = cwd / "node_modules/next/dist/bin"
             folder.mkdir(parents=True)
-            (folder / "next").write_text((cwd / "package-lock.json").read_text())
+            lock = (cwd / "package-lock.json").read_text()
+            (folder / "next").write_text(lock)
+            (cwd / "node_modules/react").write_text(lock)
             return ""
         assert args[1:] == ["run", "build"]
         self.cache_at_build = (cwd / ".next/cache/warm").is_file()
@@ -280,6 +300,7 @@ class Mac:
         (cwd / ".next/half").unlink()
         build_id = cwd / ".next/BUILD_ID"
         build_id.write_text(f"build of {(cwd / 'src/page.tsx').read_text()}")
+        (cwd / ".next/server.js").write_text(build_id.read_text())
         os.utime(build_id, (self.wall(), self.wall()))
         self.clock += 5
         return ""
@@ -288,6 +309,7 @@ class Mac:
         self.events.append(f"open {Path(args[-1]).name}")
         if args[-1].endswith("Docker.app"):
             self.docker_up = self.docker_opens
+            self.add_process(f"{args[-1]}/Contents/MacOS/com.docker.backend", "/")
         if args[-1].endswith("FridayNode.app"):
             self.add_process(f"{args[-1]}/Contents/MacOS/FridayNode", "/")
         return ""
@@ -381,6 +403,7 @@ def friday(tmp_path):
     recorded = setup.mac.commands
     setup.mac.commands = everything = _Recorder(recorded)
     yield setup
+    assert setup.mac.served_broken == []
     for command in everything.all:
         line = " ".join(command)
         assert not re.search(r"\bvolumes?\b|--volumes|\bprune\b|\bdown\b|\brm\b", line), line
@@ -582,6 +605,7 @@ def test_files_that_do_not_reach_the_build_do_not_rebuild(friday, name):
 def test_a_build_made_by_hand_is_not_mistaken_for_ours(friday):
     friday.started()
     friday.put("frontend/.next/BUILD_ID", "somebody else's")
+    friday.put("frontend/.next/server.js", "somebody else's")
     assert friday.run()[0] == 0
     assert friday.mac.ran("npm run build")
 
@@ -686,6 +710,177 @@ def test_a_ui_that_does_not_start_fails_the_command(friday):
     assert code == friday_start.UI_FAILED and "Arayüz açılmadı" in output
 
 
+class PowerCut(BaseException):
+    """The script is gone at this moment: nothing after it runs."""
+
+
+class Cutter:
+    """Counts every change the script (and npm) makes under frontend/ and to the
+    stamps, and breaks change number `at`, just before or just after it."""
+
+    def __init__(self, monkeypatch, friday, at, how, moment):
+        self.friday, self.at, self.how, self.moment = friday, at, how, moment
+        self.count, self.dead, self.cut_at = 0, False, None
+        for name in ("touch", "mkdir", "rename", "unlink"):
+            self.wrap(monkeypatch, Path, name)
+        self.wrap(monkeypatch, friday_start.os, "replace")
+        self.wrap(monkeypatch, friday_start.shutil, "rmtree")
+        for name in ("run", "spawn"):
+            self.wrap(monkeypatch, friday.mac, name)
+
+    def wrap(self, monkeypatch, owner, name):
+        original = getattr(owner, name)
+
+        def wrapped(*args, **options):
+            if self.dead:
+                raise PowerCut
+            if name in ("run", "spawn") or not self.counts(args[0]):
+                return original(*args, **options)
+            self.count += 1
+            mine = self.count == self.at
+            if mine and self.moment == "during" and name == "rmtree":
+                # Half of a folder is already gone.
+                victim = next((path for path in Path(args[0]).rglob("*") if path.is_file()), None)
+                if victim:
+                    os.unlink(victim)
+            if mine and self.moment != "after":
+                self.cut(f"{self.moment} {name} {args[0]}", options)
+            result = original(*args, **options)
+            if mine and self.moment == "after":
+                self.cut(f"after {name} {args[0]}", options)
+            return result
+
+        monkeypatch.setattr(owner, name, wrapped)
+
+    def counts(self, path):
+        path = str(path)
+        return path.startswith(str(self.friday.frontend)) or path.endswith("state.json.new")
+
+    def cut(self, where, options):
+        self.cut_at = where
+        if self.how == "power":
+            self.dead = True
+            raise PowerCut
+        if self.how == "ctrl-c":
+            raise KeyboardInterrupt
+        if not options.get("ignore_errors"):
+            raise PermissionError(where)
+
+
+@pytest.mark.parametrize(
+    ("how", "moment"),
+    [
+        ("power", "before"),
+        ("power", "during"),
+        ("power", "after"),
+        ("ctrl-c", "before"),
+        ("ctrl-c", "during"),
+        ("ctrl-c", "after"),
+        ("refused", "before"),
+    ],
+)
+@pytest.mark.parametrize("scenario", ["build", "failed build", "first build", "recovery"])
+def test_no_moment_of_a_build_can_lose_both_the_old_and_the_new_ui(tmp_path, scenario, how, moment):
+    old, new = ("build of one", "lock 1"), ("build of two", "lock 2")
+    seen = set()
+    for at in range(1, 200):
+        friday = Setup(tmp_path / str(at))
+        if scenario == "first build":
+            old = None
+        else:
+            friday.started()
+        friday.put("frontend/src/page.tsx", "two")
+        friday.put("frontend/package-lock.json", "lock 2")
+        if scenario == "failed build":
+            friday.mac.fail = {"npm run build": "error"}
+        if scenario == "recovery":
+            friday.mac.end_process(friday.mac.ports[3001][0])
+            friday_start.Friday(friday.repo, friday.home, friday.mac).set_aside(install=True)
+            friday.mac._half_a_build(friday.frontend)
+        with pytest.MonkeyPatch.context() as patch:
+            cutter = Cutter(patch, friday, at, how, moment)
+            try:
+                friday.run()
+            except PowerCut:
+                friday.mac.processes.clear()
+                friday.mac.ports.clear()
+        if cutter.cut_at is None:
+            break
+        seen.add(cutter.cut_at.split()[1])
+
+        assert friday.mac.served_broken == [], cutter.cut_at
+        # What the next start does first.
+        app = friday_start.Friday(friday.repo, friday.home, friday.mac)
+        if app.aside.exists():
+            app.put_back()
+        modules = friday.frontend / "node_modules"
+        if old is None and not (friday.frontend / ".next/BUILD_ID").exists():
+            left = [*modules.glob("*"), *(friday.frontend / ".next").glob("*")]
+            assert app.state["ui"] == {}, cutter.cut_at
+            assert how != "power" or not left, cutter.cut_at
+        else:
+            assert ui_in(friday.frontend) in (old, new), cutter.cut_at
+
+        friday.mac.fail = {}
+        code, output = friday.run()
+        assert code == 0, (cutter.cut_at, output)
+        assert ui_in(friday.frontend) == new, cutter.cut_at
+        assert friday.mac.served == "build of two", cutter.cut_at
+        assert not list(friday.frontend.glob(".friday-*")), cutter.cut_at
+        assert friday.mac.served_broken == [], cutter.cut_at
+        assert friday.run()[0] == 0 and len(friday.mac.ran("npm run build")) <= 3
+    assert at > 5 and seen >= {"rename", "mkdir", "rmtree", "replace"} - (
+        {"replace"} if scenario == "failed build" else set()
+    )
+
+
+def test_the_old_cache_wins_over_a_new_one(friday):
+    friday.started()
+    app = friday_start.Friday(friday.repo, friday.home, friday.mac)
+    app.set_aside(install=False)
+    for folder in (app.next, app.aside / "next"):
+        (folder / "cache").mkdir(exist_ok=True)
+        (folder / "cache/from").write_text(folder.name)
+    app.put_back()
+    assert (app.next / "cache/from").read_text() == "next"
+    assert ui_in(friday.frontend) == ("build of one", "lock 1")
+
+
+def test_a_build_is_refused_while_another_next_works_in_the_folder(friday):
+    friday.started()
+    ours = friday.mac.ports[3001][0]
+    parent = friday.mac.add_process("npm run dev -- --port 3005", friday.frontend)
+    dev = friday.mac.add_process("next-server (v16.4.6)", friday.frontend, parent, port=3005)
+    # Up to date: nothing is moved, so it is none of our business.
+    assert friday.run()[0] == 0
+    friday.put("frontend/src/page.tsx", "two")
+    friday.mac.events.clear()
+    code, output = friday.run()
+    assert code == friday_start.UI_FAILED and "next dev" in output
+    assert {ours, dev} <= set(friday.mac.processes)
+    assert not friday.mac.ran("npm run build")
+    assert "Burada durur" in friday.run("start", "--dry-run")[1]
+    friday.mac.end_process(dev)
+    friday.mac.end_process(parent)
+    assert friday.run()[0] == 0
+
+
+def test_an_interrupted_build_is_not_undone_under_another_next(friday):
+    friday.started()
+    friday.mac.end_process(friday.mac.ports[3001][0])
+    friday_start.Friday(friday.repo, friday.home, friday.mac).set_aside(install=True)
+    friday.mac.add_process("node node_modules/.bin/next dev --port 3005", friday.frontend)
+    assert friday.run()[0] == friday_start.UI_FAILED
+    assert (friday.frontend / ".friday-previous/next/BUILD_ID").is_file()
+
+
+def test_next_in_another_folder_does_not_stop_a_build(friday):
+    friday.started()
+    friday.mac.add_process("node node_modules/.bin/next dev", friday.home)
+    friday.put("frontend/src/page.tsx", "two")
+    assert friday.run()[0] == 0
+
+
 # --- processes that are not ours
 
 
@@ -707,6 +902,16 @@ def test_a_foreign_process_on_3001_is_reported_and_survives(friday, args, folder
     assert "3001" in output and "kapatmadım" in output
     assert pid in friday.mac.processes
     assert not [event for event in friday.mac.events if event.startswith(("signal", "npm"))]
+    assert friday.run("stop")[0] == 0
+    assert pid in friday.mac.processes
+
+
+def test_a_dev_server_below_an_unrelated_npm_start_is_foreign(friday):
+    """A terminal inside some app that was itself opened with `npm start`."""
+    shell = friday.mac.add_process("npm start", friday.home)
+    dev = friday.mac.add_process("node .bin/next dev --port 3001", friday.frontend, shell)
+    pid = friday.mac.add_process("next-server (v16.4.6)", friday.frontend, dev, port=3001)
+    assert friday.run()[0] == friday_start.PORT_TAKEN
     assert friday.run("stop")[0] == 0
     assert pid in friday.mac.processes
 
@@ -755,6 +960,11 @@ def test_a_process_is_proved_again_right_before_the_signal(friday):
     process = app.on_port("web", 3001)[0]
     friday.mac.end_process(process.pid)
     friday.mac.add_process("/usr/bin/vim", friday.home, pid=process.pid)
+    assert app.stop_process("web", process) is True
+    # Even a server that would pass every other check is a later process.
+    friday.mac.end_process(process.pid)
+    friday.mac.add_process("npm exec next start", friday.frontend, pid=process.pid)
+    assert app.ours("web", process.pid)
     assert app.stop_process("web", process) is True
     assert process.pid in friday.mac.processes and friday.mac.events == []
 
@@ -823,6 +1033,106 @@ def test_a_missing_app_is_skipped(friday):
     friday_start.shutil.rmtree(friday.applications / "FridayNode.app")
     code, output = friday.run()
     assert code == 0 and "FridayNode kurulu değil" in output
+
+
+# --- env files and redaction
+
+# Every value here is what `docker compose config` (v5.8.1) gives for this file.
+ENV_FILE = r"""# comment
+A="quoted" # note
+export B=exported
+C=plain value # note
+D=no#comment
+E='single $A "q" \n # x'
+F="esc \" \\ \$A \n end"
+G="multi
+line two"
+H=${A}-x
+I="$B/${NOPE:-dflt}"
+J: colon
+  K = spaced  
+L=
+M='it\'s'
+N=a$$b
+O="tab\there"
+P=\$A
+Q=${NOPE-d2}
+R="back\slash"
+S='two
+lines'
+"""
+ENV_VALUES = {
+    "A": "quoted",
+    "B": "exported",
+    "C": "plain value",
+    "D": "no#comment",
+    "E": 'single $A "q" \\n # x',
+    "F": 'esc " \\ $A \n end',
+    "G": "multi\nline two",
+    "H": "quoted-x",
+    "I": "exported/dflt",
+    "J": "colon",
+    "K": "spaced",
+    "L": "",
+    "M": "it's",
+    "N": "a$b",
+    "O": "tab\there",
+    "P": "\\quoted",
+    "Q": "d2",
+    "R": "back\\slash",
+    "S": "two\nlines",
+}
+
+
+def test_env_files_are_read_the_way_compose_reads_them(tmp_path):
+    path = tmp_path / ".env"
+    path.write_text(ENV_FILE)
+    assert friday_start.read_env(path) == ENV_VALUES
+    outside = friday_start.read_env(path, {"A": "outside"})
+    assert (outside["A"], outside["H"], outside["P"]) == ("quoted", "outside-x", "\\outside")
+    path.write_bytes(ENV_FILE.replace("\n", "\r\n").encode())
+    assert friday_start.read_env(path)["B"] == "exported"
+    path.write_text("not a statement\nA='never closed\nB=after\n")
+    assert friday_start.read_env(path)["B"] == "after"
+    assert friday_start.read_env(tmp_path / "missing") == {}
+
+
+@pytest.mark.parametrize(
+    "line", [f'VOICE_API_KEY="{VOICE_KEY}" # local', f"export VOICE_API_KEY='{VOICE_KEY}'"]
+)
+def test_the_speech_key_arrives_without_its_quotes(friday, line):
+    friday.put("deploy/docker/.env", line + "\n")
+    assert friday.run()[0] == 0
+    assert friday.mac.spawn_env["API_KEY"] == VOICE_KEY
+
+
+def test_the_environment_wins_over_the_file_as_in_compose(friday):
+    friday.mac.env["VOICE_API_KEY"] = "from-the-shell"
+    assert friday.run()[0] == 0
+    assert friday.mac.spawn_env["API_KEY"] == "from-the-shell"
+
+
+def test_no_way_of_writing_a_secret_escapes_the_log(friday):
+    friday.put(
+        "deploy/docker/.env",
+        'QUOTED="quoted-secret-1" # note\n'
+        "export EXPORTED=exported-secret-2\n"
+        'PEM="first-line-secret-3\nsecond-line-secret-4"\n'
+        "BROKEN='unclosed-secret-5\n",
+    )
+    friday.put("frontend/.env.production", "OTHER=frontend-secret-6\n")
+    names = ("OPENAI_API_KEY", "MY_SECRET", "gh_token", "PGPASSWORD")
+    for number, name in enumerate(names):
+        friday.mac.env[name] = f"shell-secret-{number}"
+    friday.mac.env["LANG"] = "tr_TR.UTF-8"
+    friday.mac.fail = {
+        " build web": "quoted-secret-1 exported-secret-2 first-line-secret-3 | "
+        "second-line-secret-4 unclosed-secret-5 frontend-secret-6 "
+        "shell-secret-0 shell-secret-1 shell-secret-2 shell-secret-3 tr_TR.UTF-8"
+    }
+    assert friday.run()[0] == friday_start.CONTAINERS_FAILED
+    assert "secret-" not in friday.log()
+    assert friday.log().count("[gizli]") == 10 and "tr_TR.UTF-8" in friday.log()
 
 
 # --- the machine
@@ -946,8 +1256,36 @@ def test_stopping_twice_is_safe(friday):
 def test_stop_with_docker_off_does_not_open_it(friday):
     friday.started()
     friday.mac.docker_up = False
-    assert friday.run("stop")[0] == 0
+    code, output = friday.run("stop")
+    assert code == 0 and "Docker kapalı" in output
     assert "open Docker.app" not in friday.mac.events
+
+
+@pytest.mark.parametrize("app", ["Docker", "OrbStack"])
+def test_stop_does_not_claim_success_when_docker_is_open_but_silent(friday, app):
+    friday.started()
+    friday.mac.add_process(f"/Applications/{app}.app/Contents/MacOS/x --flag", "/")
+    friday.mac.docker_up = False
+    code, output = friday.run("stop")
+    assert code == friday_start.NO_DOCKER
+    assert "bakamadım" in output and "Friday kapandı" not in output
+    # What does not need Docker is stopped all the same.
+    assert 3001 not in friday.mac.ports and 8000 not in friday.mac.ports
+
+
+def test_stop_waits_a_moment_for_a_docker_that_is_opening(friday):
+    friday.started()
+    friday.mac.add_process("/Applications/Docker.app/Contents/MacOS/com.docker.backend", "/")
+    friday.mac.docker_up = False
+    sleep = friday.mac.sleep
+
+    def opening(seconds):
+        sleep(seconds)
+        friday.mac.docker_up = True
+
+    friday.mac.sleep = opening
+    assert friday.run("stop")[0] == 0
+    assert {row["status"] for row in friday.mac.containers.values()} == {"exited"}
 
 
 def test_stop_also_ends_containers_of_another_profile(friday):
