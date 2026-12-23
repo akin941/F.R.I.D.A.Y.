@@ -959,8 +959,10 @@ Runbook: `docs/runbooks/friday-brain.md`.
 - The trial is one `ops.preflight` call per row through the gateway, pinned. The
   embedding row's real width is stored; the two paraphrases must be closer to
   each other than either is to the third sentence. An answer that names an
-  upstream outside the row's list fails; one that names none passes, because the
-  request allowed no other.
+  upstream outside the row's list fails. OpenRouter documents no upstream name on
+  plain answers or embeddings, so an answer without one passes: the request itself
+  carried `only`, `zdr` and `data_collection: deny`, OpenRouter's documented
+  filter. The command then says that the name was not reported.
 - `--check` changes one thing: an unlisted row loses `personal_data_allowed` (it
   stays active for non-personal calls). An unreadable list changes nothing.
 - Without a terminal there is no consent, so no trial and no permission.
@@ -971,12 +973,43 @@ already kept to that, but `private` episodes (vault notes, sensitive
 repositories) were sent with `personal_data=True` only, which meant "local" as
 long as no cloud row could have that flag. Now `memory.episode_extraction`,
 `memory.consolidation` with its dedupe embedding, and the owner's private eval
-cases are `local_only` as soon as one item is private. Private episodes get jobs
-of their own, so they never hold back calendar ones. Without a local model they
-wait; nothing is lost or sent. ADR-012 decision 11 is amended.
+cases are `local_only` as soon as one item is private. Private episodes get
+extraction jobs of their own, and consolidation (with reconciliation) takes
+private candidates in a batch of their own, so they never hold back calendar
+ones. Without a local model private items wait and are never sent; **when the
+episode retention ends (30 days, 14 in a firm workspace) they expire unlearned.**
+ADR-012 decision 11 is amended.
+
+A file kept from the cloud keeps its whole conversation local: ADR-028
+decision 6, amended.
+
+### Model profiles
+`ai_core/profiles.py`, read by the OpenAI-compatible adapter for OpenRouter rows
+only; every other host gets the same bytes as before. Both Claude models refuse
+sampling parameters, so `temperature` is dropped. Both think before they answer
+unless told otherwise, and the thinking counts towards `max_tokens`:
+- **Haiku 5.5:** `reasoning: {"enabled": false}`. The caller's limit is the text.
+- **Sonnet 5.6** cannot stop thinking: `reasoning: {"effort": "low"}` and 2,048
+  tokens on top of the caller's limit, because that figure means visible text.
+  The larger figure goes through `effective_max_output_tokens`, so estimates and
+  reservations cover all that the request permits. The row's own cap (4,096)
+  means visible text as well.
+
+`reasoning` travels next to `provider`, never instead of it. Reasoning text is
+never read. An answer without text that ended at the limit is the error
+`empty_answer`; its tokens and cost are recorded.
+
+### Refusals
+OpenRouter's documented refusals become `reason` codes (`no_credit`, `key_limit`,
+`no_route`, `upstream_trouble`), also when the error arrives in an HTTP 200 body
+or inside a stream. The trial, the chat and the usage row's report name the
+reason; the vendor's own text is kept nowhere. Embedding requests on OpenRouter
+rows ask for `encoding_format: "float"`.
 
 ### D5 — dead local rows
-A local chat or embedding row is dead when its server refuses the connection or
+A local chat or embedding row is dead when its server cannot be connected to (a
+certificate problem is not that; the command says that a closed server may only
+need to be opened first) or
 its `/models` does not name the model (`name` and `name:latest` are the same).
 A slow server, an error status or an unknown shape is left alone. No key is sent.
 The same `evet` switches dead rows off; they keep their personal-data flag, and
@@ -989,14 +1022,19 @@ has one, and it would need escaping in the env file. If the key is written twice
 in the file, the last entry (the one Compose uses) is set and the earlier ones are
 removed. An `OPENROUTER_API_KEY` in the shell's environment is ignored, with a
 note: Compose would prefer it over the file. Enter keeps the key and does not
-force a recreation.
+force a recreation. `OPENROUTER_API_KEY=  # note` counts as no key.
+A new key sets `brain_trial_pending` in the state file until a setup finishes, so
+a run that stopped in between tries every row with it the next time. With a kept
+key `web` is not restarted; if migrations are waiting, the command stops and names
+`make friday`.
 
 ### D9 — the month and the brain on screen
 - `GET /api/v1/hud/brain` (owner's web session only; reads rows, asks no
   provider): `month` against `total_monthly`, or null while it is off, and
   `brain`: `connected`, `restricted` (no personal data), `other` (another cloud
-  row or the fake model answers) or `none`. A local row alone is `none`: whether
-  its server runs is not known without asking it.
+  row or the fake model answers), `local` (only models on this Mac; whether they
+  run is not known without asking) or `none`. Only `none` is called a missing
+  brain; a local model that times out gets its own words.
 - The chat's `error` event names the refusing budget (`budget`), so that a
   narrower limit is not called the monthly one.
 - Preflight row `brain`: WARN when not or only partly connected, with the fake
@@ -1004,5 +1042,6 @@ force a recreation.
   rows have no key or no monthly limit.
 
 ### Not verified before the owner's first run
-OpenRouter's real answers: the envelope and fields of `GET /key`, the name of the
-upstream field, and Titan embeddings through the SDK's default encoding.
+OpenRouter's real answers: the envelope and fields of `GET /key`, whether an
+upstream name is reported at all, the exact error bodies, and how both Claude
+models behave with the profile above.

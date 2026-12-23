@@ -119,8 +119,8 @@ the case.
 **Flag every case built from firm or personal work data
 `sensitivity: private`.** For such a case:
 - every setup row is stored `private`;
-- the answer call runs with `personal_data=True`, so it goes only to a
-  provider with `personal_data_allowed` (a local model);
+- the answer call runs with `personal_data=True` and `local_only=True`, so it
+  goes only to a local model with `personal_data_allowed`;
 - with only cloud providers configured, the case is counted `no_provider`:
   no call is made and it gets no answer metric.
 

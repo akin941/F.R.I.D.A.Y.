@@ -493,9 +493,10 @@ The key never leaves this Mac and CI never holds it, on either path.
       `/ws/node/v1`", Caddy example). Never publish 8002 on 0.0.0.0.
       Optionally compute the SPKI pin and set `NODE_TLS_PIN_SHA256` and
       `PREFLIGHT_NODE_TLS_URL` (runbook "Pinning the served certificate").
-- [ ] A local `personal_data_allowed` chat provider is active (Ollama).
-      Personal node reads, calendar/private episodes, the digest and the
-      curator fail closed without one.
+- [ ] A `personal_data_allowed` chat provider is active (`make friday-brain`,
+      or a local one such as Ollama). Personal node reads, calendar episodes,
+      the digest and the curator fail closed without one; private episodes
+      always need a local one.
 - [ ] Baseline preflight, with the reference node paired so the node rows
       have a node to report (dev stack, `DEBUG` on):
 

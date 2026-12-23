@@ -138,7 +138,8 @@ every D2 effect (all denied, one audit row each).
   found anything (a quiet day produces nothing, by design). Otherwise check
   `proactive_schedules` (paused? overdue?) and the worker beat.
 - **The digest is the template text.** See `fallback_reason`; with
-  `no_provider`, add a `personal_data_allowed` (local) provider row.
+  `no_provider`, run `make friday-brain` or add a local row with
+  `personal_data_allowed`.
 - **The bell is empty after enabling the heartbeat.** Expected for items that
   were already there at the first run (the baseline); new items notify.
 - **"Günaydın" on the Mac answers "Bugün için brifing yok".** No digest for

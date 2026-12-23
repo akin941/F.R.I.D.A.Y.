@@ -93,7 +93,8 @@ Commands run in the web container, for example
    (a row without a price is skipped), then
    `set_provider_image_inputs <row> --vision on`. It sees a picture only with
    your consent for that picture in that message. In a conversation that is
-   already private it is used only if the row is also allowed for personal data.
+   already private it is used only if the row is also allowed for personal data,
+   and never in one that holds a file you kept from the cloud.
 5. **Try it:** ask about one picture and one PDF, and read the `chat.vision`
    and `chat.document` usage rows. A cloud call costs money.
 6. **Review `pypdf` every month** (`docs/mcp/dependencies/attachments.md`).
@@ -137,8 +138,9 @@ settings. The trash is emptied after `TRASH_RETENTION_DAYS`.
 - One PDF is read at a time on the whole install.
 - A picture answer appears all at once. "Durdur" hides it; the call goes on and
   still costs.
-- Friday's answer about a local file stays in the conversation. A cloud row you
-  allowed for personal data can read that answer later, never the file.
+- Friday's answer about a local file stays in the conversation, so from that
+  message on only models on this Mac answer there, also about files you would
+  allow for the cloud. Without a local model, start a new conversation.
 - The PDF reader is a separate process with limits, not a sandbox: it runs as
   the same user in the same container.
 
@@ -175,6 +177,7 @@ The page shows Turkish text for each.
 | `attachment_vision_required` | no allowed model reads pictures (§3 steps 3 and 4) |
 | `attachment_local_model_required` | no local model for a document sent without consent |
 | `attachment_personal_model_required` | the conversation is private and no model is allowed for personal data |
+| `conversation_local_only` | the conversation holds a file you kept from the cloud and no local model answers; start a new one |
 | `attachment_model_cooling` | the model failed several times; wait a minute |
 | `budget_exceeded` | a budget window is spent; local calls are never refused |
 | `timeout` | no answer within the read timeout. A cloud call may still be billed |

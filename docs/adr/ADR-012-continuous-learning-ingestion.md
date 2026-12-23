@@ -92,8 +92,10 @@ Today memory comes only from chat (Phase 1 extraction, every candidate
     budgets are checked before the call and the gateway's purpose budget
     (ADR-003 amendment 2026-11-20) is the hard stop. Personal-class sources
     (calendar, mail, transcripts) and `private`/sensitive rows are sent with
-    `personal_data=True`, so only `personal_data_allowed` (local) providers
-    serve them.
+    `personal_data=True`, so only `personal_data_allowed` providers serve
+    them. *Amended (Phase 23):* that may be a cloud row the owner consented
+    to; `private` rows stay on local ones, and without one they expire
+    unlearned when the episode retention ends.
 12. **Obsidian stays a mirror (ADR-005).** `Inbox/` notes, when that
     opt-in source is enabled, are imported once as episodes and moved to
     `Inbox/_imported/`; the vault never changes Postgres.

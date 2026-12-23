@@ -34,10 +34,11 @@ In step 4:
 
 1. **"Aylık sınır [10 $]:"** The most Friday may spend in one calendar month, over
    everything it pays for. Enter keeps the number in brackets; `20` or `12,50`
-   changes it. When it is reached, paid calls stop until the 1st of the next
+   changes it; write `1000`, not `1.000`. When it is reached, paid calls stop until the 1st of the next
    month.
 2. **Checks.** Models that cannot answer any more are listed ("Yanıt veremeyen
-   yerel satır: …"). OpenRouter's public list must say that each model runs on a
+   yerel satır: …"). They are switched off with your `evet`. If you use such a
+   local server and it is only closed, open it first and run the command again. OpenRouter's public list must say that each model runs on a
    server that keeps nothing. The key's own limit is shown.
 3. **The text to read.** It says what is sent, where, what "saklanmaz" rests on
    and what never leaves the Mac.
@@ -45,7 +46,10 @@ In step 4:
    nothing was sent.
 5. **The trial.** Each model gets one small fixed message without anything
    personal: "merhaba", and for the memory search three Turkish sentences.
-   Together less than a cent. You see the answer, the server and the cost.
+   Usually less than a cent together, three at the very most. You see the answer,
+   the server and the cost. OpenRouter does not always name the server; then the
+   line says "adı bildirilmedi". That is no failure: the request itself allowed
+   only the servers listed below. A name that is not on the list is one.
 6. **"Beyin bağlı."** Then `make friday`, and ask Friday something.
 
 A model is switched on, and allowed to see personal data, only after its trial
@@ -73,9 +77,10 @@ passed. One that failed stays off and the others work.
 
 | | |
 |---|---|
-| Sent | what you write to Friday and that chat's history; approved normal memories and normal documents; personal information Friday reads for you (calendar, mail, later the text on the screen); the text of an attached file you allowed for the cloud |
+| Sent | what you write to Friday and that chat's history; what you say, as text; approved normal memories and normal documents; personal information Friday reads for you (calendar, mail, later the text on the screen); an attached file you allowed for the cloud |
+| Sent at night, to learn | raw text you have **not approved yet**, from the learning sources you switched on: calendar, Git commits, harness jobs, Claude Code sessions, Codex sessions, the Obsidian inbox. The page "Öğrenme kaynakları" shows which are on |
 | To | Anthropic's Claude Haiku 5.5 and Sonnet 5.6, and Amazon's Titan for searching memories; on Amazon Bedrock and Google Vertex servers, through OpenRouter |
-| Never | memories, notes and documents you marked private; screenshots; voice recordings |
+| Never | memories, notes and documents you marked private; a file you did not allow for the cloud, and the chat about it; screenshots; voice recordings |
 
 Every request says "keep nothing, do not train on this" and names the servers it
 may go to; if none fits, it fails instead of going elsewhere. **That they really
@@ -85,8 +90,12 @@ it.**
 A chat you marked private is still answered by these models. Private there means
 that Friday learns nothing from it.
 
+A chat with a file you did not allow for the cloud is answered only by a model on
+this Mac, from that message on. Without one it stops there; start a new chat.
+
 Notes marked private are learned from only by a model on this Mac. Without one
-they wait.
+they wait, and after the retention period (30 days, 14 in a firm workspace) they
+expire without being learned from.
 
 ## Where the key is
 
@@ -111,7 +120,8 @@ Every ending names one next step.
 | "OpenRouter anahtarı kabul etmedi; hiçbir şey gönderilmedi." | The key was deleted or mistyped. Paste a new one. |
 | "… listesi okunamadı; hiçbir izin değişmedi." | No internet, or OpenRouter is away. Try again later. |
 | "… saklama yapmayan sunucular listesinde yok" or "… veri saklayabiliyor" | OpenRouter changed something. That model stays off, or loses personal data. Do not force it; ask for the row to be looked at. |
-| "olmadı, satır kapalı kaldı. Neden: …" | The trial of one model failed; the reason follows. With "bakiye …" add credit at OpenRouter. |
+| "olmadı, satır kapalı kaldı. Neden: …" | The trial of one model failed; the reason follows and says what to do: add credit ("bakiye yok"), raise the key's own limit ("kendi sınırı doldu"), or wait ("izinli bir sunucu yok", "geçici bir sorun"). |
+| "Friday'in yeni sürümü henüz tam açılmamış; …" | Friday was updated but not started since. Run `make friday`, then this command. |
 | "Uyarı: deneme modu açık (AI_FAKE_PROVIDER)…" | Friday may give made-up test answers. Set `AI_FAKE_PROVIDER=false` in `deploy/docker/.env`, then run this command again. |
 | "Friday'in bir komutu başka bir pencerede zaten çalışıyor." | Wait for the other window. |
 
@@ -121,11 +131,14 @@ In Friday itself:
 |---|---|
 | "Bu ayın harcama sınırına (10 $) gelindi. …" | Wait for the 1st, or raise it with `make friday-brain`. |
 | "Beyin bağlı değil; …" | Run `make friday-brain`. |
+| "Bu Mac'teki model yanıt vermedi. …" | You use only a local model and it is closed or slow. Open it, or connect the brain. |
+| "Bu sohbette buluta göndermemeyi seçtiğin bir dosya var; …" | Only a model on this Mac may go on with this chat, and none answers. Start a new chat. |
+| "OpenRouter hesabında bakiye kalmamış …", "Anahtarın … kendi sınırı dolmuş …" | Add credit, or raise the key's limit, at OpenRouter. |
 | "Beyin bağlı ama kişisel veriye izinli değil; …" | `--check` took the permission away. Run `make friday-brain`. |
 
 The number in `make: *** [friday-brain] Error N`: 20 no terminal, or typing
 cannot be hidden; 21 no valid key; 22 the key could not be stored; 23 the setup
-did not finish; the others are those of `docs/runbooks/friday-start.md`.
+did not finish; 24 `make friday` has to run first; the others are those of `docs/runbooks/friday-start.md`.
 
 ## For the person who maintains it
 
@@ -150,4 +163,8 @@ docker exec -it friday-web-1 uv run python manage.py \
 ```
 
 A local model the setup switched off comes back with the line it printed:
-`manage.py set_provider_personal_data <name> --allow --activate`.
+
+```bash
+docker exec -it friday-web-1 uv run python manage.py \
+  set_provider_personal_data <name> --allow --activate
+```
