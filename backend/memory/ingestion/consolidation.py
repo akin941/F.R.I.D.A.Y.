@@ -2,9 +2,9 @@
 
 Once a workspace has no open extraction job, its provenance-checked
 candidates are consolidated -- one `memory.consolidation` call per workspace
-and data class (personal-class/private candidates with `personal_data=True`,
-never mixed with cloud-eligible ones, and `local_only` as soon as one of them is
-`private`):
+and class: cloud-eligible, personal (`personal_data=True`) and private
+(`local_only` too). The classes are never mixed, so private candidates that
+wait for a model on this machine hold back nothing else (Phase 23):
 
 1. **Deterministic dedupe** first: a candidate whose fingerprint matches any
    memory of the workspace (or another candidate), whose core-block line is
@@ -39,6 +39,7 @@ import logging
 import uuid
 from collections import Counter, defaultdict
 from datetime import date, timedelta
+from itertools import product
 
 from django.db import IntegrityError, transaction
 from django.db.models import Q
@@ -214,7 +215,9 @@ def learned_entities_tonight(workspace, now=None):
 # --- claim / release ---------------------------------------------------------
 
 
-def _claim(workspace_id, personal_data):
+def _claim(workspace_id, personal_data, private):
+    """The waiting jobs of one class. A job is private as soon as one of its
+    candidates is (extraction plans private episodes on their own)."""
     now = timezone.now()
     with transaction.atomic():
         jobs = list(
@@ -231,7 +234,7 @@ def _claim(workspace_id, personal_data):
         empty = [j.id for j in jobs if not j.candidates]
         if empty:
             EpisodeExtractionJob.objects.filter(pk__in=empty).update(consolidated_at=now)
-        jobs = [j for j in jobs if j.candidates]
+        jobs = [j for j in jobs if j.candidates and _any_private(j.candidates) == private]
         if not jobs:
             return None
         token = uuid.uuid4()
@@ -413,14 +416,15 @@ def record_drops(drops):
 
 
 def consolidate_workspace(workspace_id, now=None):
-    """Consolidate a workspace's waiting candidates (both data classes).
+    """Consolidate a workspace's waiting candidates, each class on its own.
     Waits while any extraction job of the workspace is still open. Returns
     the number of proposals created."""
     if EpisodeExtractionJob.objects.filter(workspace_id=workspace_id, status__in=_OPEN).exists():
         return 0
     created = 0
-    for personal_data in (False, True):
-        claimed = _claim(workspace_id, personal_data)
+    # Private last: it is the one that may have to wait.
+    for private, personal_data in product((False, True), (False, True)):
+        claimed = _claim(workspace_id, personal_data, private)
         if claimed is None:
             continue
         token, candidates = claimed

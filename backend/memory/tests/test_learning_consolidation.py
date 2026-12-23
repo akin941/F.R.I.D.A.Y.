@@ -10,7 +10,7 @@ from unittest import mock
 import pytest
 from django.utils import timezone
 
-from ai_core.models import AIBudget, ModelUsage
+from ai_core.models import AIBudget, ModelProvider, ModelUsage
 from memory.ingestion import consolidation
 from memory.ingestion.consolidation import (
     MAX_PROPOSALS_PER_NIGHT,
@@ -235,6 +235,25 @@ def test_private_candidates_wait_when_only_a_cloud_row_could_answer(
     assert consolidate_workspace(personal.id) == 0
     assert llm.of("memory.consolidation") == []
     assert not Memory.objects.exists()
+
+
+def test_a_waiting_private_candidate_holds_back_no_calendar_learning(
+    git, personal, llm, monkeypatch
+):
+    as_cloud(monkeypatch, "fake-local")
+    ModelProvider.objects.filter(name="fake-local").update(personal_data_allowed=True)
+    waiting = waiting_job(personal, [candidate(git, 1, sensitivity="private")], personal_data=True)
+    calendar = waiting_job(personal, [candidate(git, 2)], personal_data=True)
+
+    assert consolidate_workspace(personal.id) == 1
+    assert Memory.objects.get().title == "Learned 2"
+    [messages] = llm.of("memory.consolidation")
+    assert "number 1" not in payload_text(messages)
+    waiting.refresh_from_db()
+    calendar.refresh_from_db()
+    # The private part keeps its candidates and is free for the next night.
+    assert (waiting.consolidated_at, waiting.consolidation_token) == (None, None)
+    assert waiting.candidates and calendar.consolidated_at
 
 
 def test_a_private_candidate_targeting_a_block_never_becomes_block_content(git, personal, llm):
