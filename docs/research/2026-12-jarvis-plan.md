@@ -1,8 +1,10 @@
 # Friday → Jarvis planı: uyanan, konuşan, iş bitiren asistan
 
-Durum: **Önerildi** (2026-12-23, sahibin isteğiyle: "Gerçekten Tony Stark'ın
+Durum: **Kabul edildi** (2026-12-23: "Evet, başla"; §F karar 1 ve 2 önerildiği
+gibi alındı, 3–6 sırası gelince sorulacak. İş tanımı:
+`docs/prompts/phase-23-awakening/brief.md`). Sahibin isteği (2026-12-23: "Gerçekten Tony Stark'ın
 yapay zeka asistanı Jarvis veya Friday gibi olsun … planı bana getir, sonra
-kodlama aşamasına geçeriz"). **Sahip onaylamadan hiçbir dal açılmaz.**
+kodlama aşamasına geçeriz"). Sonraki aşamalar da kendi brief'leriyle başlar.
 Girdiler: 2026-12-23 canlı envanteri, bu Mac'te yapılan ölçümler (§B),
 benzer projeler (§C), CLAUDE.md, ADR-001..028, `docs/VISION_FRIDAY_2.md`,
 `2026-12-friday-v2-plan.md`. Bu plan onların yerine geçmez; Phase 23–28'i ekler.
