@@ -19,7 +19,8 @@ No ceiling, no budgeted call: a metered chat/embedding row with neither a
 non-zero price nor a ceiling, or (chat) with an unknown effective cap, is
 skipped (`skipped:no_ceiling`) for every purpose an active `AIBudget`
 covers, and preflight `provider_pricing` FAILs on it. Unbudgeted purposes
-are unaffected.
+are unaffected -- with the `total_monthly` budget (Phase 23 D3) active there
+are none, so such a row serves nothing.
 
 `PLACEHOLDER_PRICES` is the one table of seeded placeholder prices /
 ceilings / output caps (seed for NEW rows, `seed_ai_defaults
@@ -35,6 +36,7 @@ from decimal import Decimal
 from django.conf import settings
 
 from ai_core.adapters import effective_max_output_tokens
+from ai_core.budgets import EXTERNAL_PURPOSES
 from ai_core.models import ModelProvider
 from ai_core.routing import CLOUD, effective_locality
 
@@ -222,7 +224,6 @@ EMBEDDING_PURPOSES = frozenset({"memory.retrieval", "knowledge.embedding", "know
 STT_PURPOSES = frozenset({"voice.stt", "voice.eval_stt"})
 TTS_PURPOSES = frozenset({"voice.tts", "voice.eval_tts"})
 IMAGE_PURPOSES = frozenset({"image.generate"})
-EXTERNAL_PURPOSE_PREFIXES = ("harness.",)
 
 
 def purpose_capability(purpose):
@@ -236,7 +237,7 @@ def purpose_capability(purpose):
         return ModelProvider.Capability.TTS
     if purpose in IMAGE_PURPOSES:
         return ModelProvider.Capability.IMAGE
-    if purpose.startswith(EXTERNAL_PURPOSE_PREFIXES):
+    if purpose in EXTERNAL_PURPOSES:
         return None
     return ModelProvider.Capability.CHAT
 

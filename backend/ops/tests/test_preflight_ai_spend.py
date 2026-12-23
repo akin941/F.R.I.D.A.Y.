@@ -122,6 +122,7 @@ def test_local_rows_are_not_metered():
 # --- ai_budgets ---
 
 
+@pytest.mark.usefixtures("no_total_budget")
 def test_metered_purposes_without_a_budget_warn():
     cloud("priced", input_price_per_mtok=Decimal("1"), max_output_tokens=100)
     result = preflight._check_ai_budgets()
@@ -270,6 +271,109 @@ def test_grading_is_per_month_and_per_day():
     )
     assert fails == ["cap monthly 2026-11: 2.7 > 2 (reservation)"]
     assert warns == []
+
+
+def test_the_total_budget_grades_every_purpose_but_the_external_runs():
+    budget = SimpleNamespace(
+        name="total_monthly", purposes=["*"], daily_limit_usd=None, monthly_limit_usd=Decimal("2")
+    )
+    today = date(2026, 12, 6)
+
+    def grade(*purposes):
+        rows = [
+            {
+                "day": today,
+                "purpose": purpose,
+                "cost": Decimal("1.5"),
+                "reserved": Decimal("1.5"),
+                "before": None,
+                "error_type": "",
+            }
+            for purpose in purposes
+        ]
+        return preflight.grade_budget_overrun(rows, [budget], since=date(2026, 12, 1), today=today)
+
+    assert grade("chat", "harness.briefing") == (
+        ["total_monthly monthly 2026-12: 3.0 > 2 (reservation)"],
+        [],
+    )
+    assert grade("chat", "harness.discovery", "harness.implementation", "harness.review") == (
+        [],
+        [],
+    )
+
+
+def test_ai_budgets_passes_with_the_total_and_warns_without_it():
+    cloud("openai-primary", input_price_per_mtok=Decimal("1"))
+    assert preflight._check_ai_budgets().status == PASS
+    AIBudget.objects.filter(name="total_monthly").update(is_active=False)
+    result = preflight._check_ai_budgets()
+    assert result.status == WARN
+    assert "chat" in result.detail
+
+
+GUARDS = {
+    "voice_budget": (preflight._check_voice_budget, FAIL),
+    "voice_eval_budget": (preflight._check_voice_eval_budget, WARN),
+    "learning_budget": (preflight._check_learning_budget, FAIL),
+    "trust_check": (preflight._check_trust_check, FAIL),
+    "proactive_digest": (preflight._check_proactive_digest, FAIL),
+    "skills_ai": (preflight._check_skills_ai, FAIL),
+    "intents_ai": (preflight._check_intents_ai, FAIL),
+    "flows_ai": (preflight._check_flows_ai, FAIL),
+}
+
+
+@pytest.mark.parametrize("how", ["deleted", "inactive"])
+@pytest.mark.parametrize("name", sorted(GUARDS))
+def test_the_total_never_stands_in_for_a_purposes_own_budget(name, how):
+    """`total_monthly` stays active; every narrower budget is gone."""
+    check, status = GUARDS[name]
+    narrow = AIBudget.objects.exclude(name="total_monthly")
+    if how == "deleted":
+        narrow.delete()
+    else:
+        narrow.update(is_active=False)
+    assert AIBudget.objects.get(is_active=True).name == "total_monthly"
+    result = check()
+    assert result.status == status
+    assert "no active budget covers" in result.detail
+
+
+@pytest.mark.parametrize("name", ["voice_budget", "learning_budget"])
+def test_the_total_never_hides_a_missing_monthly_cap(name):
+    call_command("seed_ai_defaults", stdout=StringIO())
+    check, _ = GUARDS[name]
+    assert check().status == PASS
+    AIBudget.objects.exclude(name="total_monthly").update(monthly_limit_usd=None)
+    result = check()
+    assert result.status == WARN
+    assert "no monthly cap on" in result.detail
+
+
+def test_the_image_row_must_name_its_own_purpose():
+    AIBudget.objects.filter(name="image").update(purposes=["chat"])
+    assert preflight._check_image_budget().status == FAIL
+
+
+# --- personal data on OpenRouter rows (Phase 23 D2) ---
+
+
+def test_an_openrouter_audio_row_is_reported_unusable_whatever_its_flag():
+    row = cloud(
+        "or-tts",
+        capability=ModelProvider.Capability.TTS,
+        base_url="https://openrouter.ai/api/v1",
+        personal_data_allowed=True,
+        upstream_providers=["amazon-bedrock"],
+    )
+    reason = "OpenRouter requests of this kind cannot carry the no-retention setting"
+    assert preflight._speech_row_skip(row) == reason
+    assert preflight._provider_call_skip(row) == reason
+    row.personal_data_allowed = False
+    assert preflight._speech_row_skip(row) == "not personal_data_allowed"
+    row.base_url, row.personal_data_allowed = "https://cloud.example.test/v1", True
+    assert preflight._speech_row_skip(row) == ""
 
 
 # --- the owner-gated cost probe ---

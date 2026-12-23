@@ -83,12 +83,12 @@ def new_run_id():
 
 def require_eval_budget():
     """Refuse a model-calling `voice_eval` mode unless an active `AIBudget`
-    covers both eval purposes (A3: the `voice_eval` row, seeded by
-    `seed_ai_defaults`). Without one an eval run against a priced row would
-    be uncapped."""
-    from ai_core.budgets import budgets_for
+    names both eval purposes (A3: the `voice_eval` row, seeded by
+    `seed_ai_defaults`). Without one an eval run against a priced row could
+    spend the whole of `total_monthly`, which does not count here."""
+    from ai_core.budgets import named_budgets_for
 
-    uncovered = [p for p in settings.AI_VOICE_EVAL_PURPOSES if not budgets_for(p)]
+    uncovered = [p for p in settings.AI_VOICE_EVAL_PURPOSES if not named_budgets_for(p)]
     if uncovered:
         raise EvalError(
             f"no active AI budget covers {', '.join(uncovered)}: run "

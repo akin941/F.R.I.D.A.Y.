@@ -40,7 +40,7 @@ from django.test.utils import override_settings
 from django.utils import timezone
 
 from ai_core import compression
-from ai_core.budgets import spent
+from ai_core.budgets import covers, spent
 from ai_core.exceptions import BudgetExceeded, GatewayError
 from ai_core.gateway import InferenceGateway
 from ai_core.models import AIBudget, ModelUsage, PromptTemplate
@@ -351,7 +351,7 @@ def check_compression_purpose(purpose):
             "AI_LEARNING_EVAL_PURPOSES in config/settings/eval.py"
         )
     row = AIBudget.objects.filter(name=BUDGET_NAME).first()
-    if row is not None and purpose not in (row.purposes or []):
+    if row is not None and not covers(row, purpose):
         raise EvalRefused(
             f"the {BUDGET_NAME} budget row does not cover {purpose!r}: add it to that "
             "AIBudget row's purposes (admin) before a compression compare"

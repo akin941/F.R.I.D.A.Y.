@@ -14,6 +14,7 @@ from unittest import mock
 import httpx
 import pytest
 from django.core.management import call_command
+from django.core.management.base import CommandError
 from django.utils import timezone
 
 from accounts.services import register_user
@@ -218,10 +219,11 @@ def _openrouter_transport(monkeypatch, hits):
 
 @pytest.mark.parametrize(
     ("active", "allowed"),
-    [(False, False), (True, False), (False, True)],
+    # Phase 23 D2: not even with both set (no no-retention promise for audio).
+    [(False, False), (True, False), (False, True), (True, True)],
 )
 @pytest.mark.parametrize(("capability", "call"), [(STT, stt), (TTS, tts)])
-def test_openrouter_rows_never_selected_unless_active_and_allowed(
+def test_openrouter_rows_never_selected_for_audio(
     settings, monkeypatch, user, workspace, active, allowed, capability, call
 ):
     settings.AI_FAKE_PROVIDER = False
@@ -236,16 +238,29 @@ def test_openrouter_rows_never_selected_unless_active_and_allowed(
     assert hits == []
 
 
-def test_openrouter_tts_after_owner_toggle_costs_configured_price_and_schedules_lookup(
+CLOUD_AUDIO_URL = "https://audio.example.test/api/v1"
+
+
+def _cloud_audio(name, capability, **prices):
+    """A paid cloud audio row on another host: the owner's to allow (D2)."""
+    return provider(
+        name,
+        capability,
+        active=False,
+        provider_type=ModelProvider.ProviderType.OPENAI_COMPATIBLE,
+        api_key_env_var=KEY_ENV,
+        base_url=CLOUD_AUDIO_URL,
+        **prices,
+    )
+
+
+def test_cloud_tts_after_owner_toggle_costs_configured_price_and_schedules_lookup(
     settings, monkeypatch, user, workspace, django_capture_on_commit_callbacks
 ):
     settings.AI_FAKE_PROVIDER = False
-    settings.VOICE_TTS_PROVIDER_PARAMS = {
-        "openrouter-tts": {"voice": "alloy", "response_format": "pcm"}
-    }
-    monkeypatch.setenv("OPENROUTER_API_KEY", "test-not-a-real-key")
-    call_command("seed_ai_defaults")
-    call_command("set_provider_personal_data", "openrouter-tts", "--allow", "--activate")
+    settings.VOICE_TTS_PROVIDER_PARAMS = {"cloud-tts": {"voice": "alloy", "response_format": "pcm"}}
+    _cloud_audio("cloud-tts", TTS, price_per_mchar=Decimal("15"))
+    call_command("set_provider_personal_data", "cloud-tts", "--allow", "--activate")
     hits = []
     _openrouter_transport(monkeypatch, hits)
     text = "x" * 100
@@ -262,11 +277,10 @@ def test_openrouter_tts_after_owner_toggle_costs_configured_price_and_schedules_
     delay.assert_called_once_with(usage.pk)
 
 
-def test_openrouter_stt_cost_taken_from_response(settings, monkeypatch, user, workspace):
+def test_cloud_stt_cost_taken_from_response(settings, monkeypatch, user, workspace):
     settings.AI_FAKE_PROVIDER = False
-    monkeypatch.setenv("OPENROUTER_API_KEY", "test-not-a-real-key")
-    call_command("seed_ai_defaults")
-    call_command("set_provider_personal_data", "openrouter-stt", "--allow", "--activate")
+    _cloud_audio("cloud-stt", STT, price_per_audio_second=Decimal("0.0001"))
+    call_command("set_provider_personal_data", "cloud-stt", "--allow", "--activate")
     _openrouter_transport(monkeypatch, [])
     result = stt(actor=user, workspace=workspace)
     assert result.text == "uzak"
@@ -276,16 +290,25 @@ def test_openrouter_stt_cost_taken_from_response(settings, monkeypatch, user, wo
 
 
 def test_set_provider_personal_data_activate_is_audited():
-    call_command("seed_ai_defaults")
-    call_command("set_provider_personal_data", "openrouter-tts", "--allow", "--activate")
-    row = ModelProvider.objects.get(name="openrouter-tts")
+    row = _cloud_audio("cloud-tts", TTS)
+    call_command("set_provider_personal_data", "cloud-tts", "--allow", "--activate")
+    row.refresh_from_db()
     assert (row.is_active, row.personal_data_allowed) == (True, True)
     entry = AuditLog.objects.get(action="ai_core.provider_personal_data_set")
     assert entry.metadata["previous_is_active"] is False
     assert entry.metadata["is_active"] is True
     assert entry.metadata["active_changed"] is True
-    call_command("set_provider_personal_data", "openrouter-tts", "--deny", "--deactivate")
+    call_command("set_provider_personal_data", "cloud-tts", "--deny", "--deactivate")
     row.refresh_from_db()
+    assert (row.is_active, row.personal_data_allowed) == (False, False)
+
+
+@pytest.mark.parametrize("name", ["openrouter-stt", "openrouter-tts"])
+def test_the_seeded_openrouter_audio_rows_cannot_be_allowed(name):
+    call_command("seed_ai_defaults")
+    with pytest.raises(CommandError, match="cannot carry"):
+        call_command("set_provider_personal_data", name, "--allow", "--activate")
+    row = ModelProvider.objects.get(name=name)
     assert (row.is_active, row.personal_data_allowed) == (False, False)
 
 
@@ -465,6 +488,7 @@ def test_previous_month_and_day_spend_do_not_count(user, workspace, calls):
     assert ModelUsage.objects.filter(error_type="budget_exceeded").count() == 0
 
 
+@pytest.mark.usefixtures("no_total_budget")
 def test_other_session_and_other_purposes_do_not_count(user, workspace, calls):
     _budget(session_limit_usd=Decimal("1"))
     _priced_tts()
@@ -552,8 +576,11 @@ def test_seed_fake_speech_rows_and_audio_budget():
     assert set(eval_budget.purposes) == {"voice.eval_stt", "voice.eval_tts"}
     assert eval_budget.monthly_limit_usd == Decimal("5")
     assert eval_budget.session_limit_usd == Decimal("2")
-    assert [b.name for b in budgets.budgets_for("voice.eval_stt")] == ["voice_eval"]
-    assert [b.name for b in budgets.budgets_for("voice.stt")] == ["audio"]
+    assert [b.name for b in budgets.budgets_for("voice.eval_stt")] == [
+        "total_monthly",
+        "voice_eval",
+    ]
+    assert [b.name for b in budgets.budgets_for("voice.stt")] == ["audio", "total_monthly"]
     for name in ("openrouter-stt", "openrouter-tts"):
         row = ModelProvider.objects.get(name=name)
         assert (row.is_active, row.personal_data_allowed) == (False, False)
@@ -622,17 +649,19 @@ def test_seed_local_speech_rows_with_voice_key_and_idempotent(monkeypatch):
         "image",
         # Phase 6 branch 3a: the evaluation set's own audio cap.
         "voice_eval",
+        # Phase 23 D3 (ai_core 0028): the cap over every gateway call.
+        "total_monthly",
     }
 
 
 def test_reseed_keeps_owner_budget_and_toggle_edits():
     call_command("seed_ai_defaults")
     AIBudget.objects.filter(name="audio").update(monthly_limit_usd=Decimal("5"))
-    call_command("set_provider_personal_data", "openrouter-tts", "--allow", "--activate")
+    call_command("set_provider_personal_data", "fake-tts-local", "--deny", "--deactivate")
     call_command("seed_ai_defaults")
     assert AIBudget.objects.get(name="audio").monthly_limit_usd == Decimal("5")
-    row = ModelProvider.objects.get(name="openrouter-tts")
-    assert (row.is_active, row.personal_data_allowed) == (True, True)
+    row = ModelProvider.objects.get(name="fake-tts-local")
+    assert (row.is_active, row.personal_data_allowed) == (False, False)
 
 
 def test_model_default_personal_data_stays_false():

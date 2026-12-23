@@ -40,7 +40,8 @@ rows · 11 go/no-go (monthly table, drill) · 12 residual risks.
   a cloud row — e.g. the `tr` TTS route on `voice-tts-local` with
   `openrouter-tts` enabled behind it now fails the sentence instead of
   sending its text to OpenRouter (`docs/runbooks/voice-setup.md` § Cloud
-  audio). A non-personal call, and a personal call whose primary is a
+  audio; since Phase 23 that row cannot serve speech at all). A
+  non-personal call, and a personal call whose primary is a
   personal-allowed cloud row, select exactly as before.
   `AI_LOCAL_ONLY_PURPOSES` (L3) keeps purposes on this Mac, fail closed.
 - **3 — key pools.** Several of your own keys for one provider, rotated on a
@@ -137,6 +138,13 @@ never a vendor quote.
   sent none. Empty = the request is byte-identical to before, but the worst
   case is unknown, so the row never serves a budgeted purpose. Anthropic
   rows always send `max_tokens` (default 1024) and need nothing here.
+- **OpenRouter chat and embedding rows** always ask for zero data retention
+  and no data collection (Phase 23 D1); there is no switch. `manage.py
+  set_provider_upstreams <row> <slug> …` also limits which upstream hosts may
+  serve the row (audited; `--clear` removes the limit). Personal data
+  needs that list to be non-empty before `set_provider_personal_data <row>
+  --allow` accepts the row. A 404 from OpenRouter means no upstream meets the
+  restrictions (or the model id is wrong); Friday does not retry it.
 - Rows that report their own cost (OpenRouter's `usage.cost`) keep a
   configured price of 0 and a ceiling; the reported figure is written as
   `cost_source="provider"`, and a later lookup correction keeps
@@ -271,7 +279,12 @@ preflight` then shows `provider:image-local` PASS (one small checked
    (a metered image row with neither never serves the budgeted purpose).
 3. Enable the row in the admin (`is_active`). It stays **not**
    personal-data-allowed: only cards marked `Bulut dahil` (never a chat
-   card) can reach it, and the prompt then leaves this Mac.
+   card) can reach it, and the prompt then leaves this Mac. **There is no
+   no-retention promise for it.** Friday demands zero retention only on
+   OpenRouter chat and embedding requests (Phase 23 D1); image requests do
+   not carry that setting, so OpenRouter or the image provider may keep the
+   prompt. Approve such a card only for a prompt you would let them keep.
+   `set_provider_personal_data openrouter-image --allow` is refused.
 4. Confirm the live shape once: `make preflight-owner
    PREFLIGHT_ARGS=--image-calls` (§3). Record the line in §3's table.
 
@@ -301,8 +314,8 @@ channel, a PAT or a tool can never change it. A preference can only pick an
 eligible row, an ineligible one falls back to the route, a local preferred
 voice never falls back to cloud (L2), and a company conversation never uses
 the personal choice. Cloud voice ids for `openrouter-tts` are the closed
-list `OPENROUTER_TTS_VOICES`, offered only while that row is active and
-personal-data-allowed (`voice-setup.md` § Cloud audio).
+list `OPENROUTER_TTS_VOICES`; since Phase 23 they are never offered, because
+OpenRouter rows cannot serve speech (`voice-setup.md` § Cloud audio).
 
 `make preflight` → `voice_catalogue` WARNs on a malformed entry, a missing
 or ineligible row, a preference naming a row that cannot serve its
@@ -318,12 +331,29 @@ that no longer has a route.
 - `AIBudget` rows (admin → Ai core → AI budgets) cap named purposes; owner
   edits win over the seed. Relevant to this phase: `image`
   (`image.generate`, 3 USD/month, 0.5 USD/day), `audio` (`voice.stt`,
-  `voice.tts`, preview included). **Plain `chat` is covered by no budget by
-  default**: its cloud spend is visible (every attempt row) but uncapped
-  until you add a budget covering `chat` — then every metered chat row
-  needs a price/ceiling and an output cap (§4). Preflight `ai_budgets` WARNs
-  with every purpose a metered row could serve that no active budget
-  covers.
+  `voice.tts`, preview included).
+- **`total_monthly` covers every gateway call** (Phase 23 D3), plain `chat`
+  included: 10 USD a month unless `AI_BUDGET_TOTAL_MONTHLY_USD` said
+  otherwise when the row was created. Change it with `manage.py
+  set_total_budget <usd>` (audited; 0 stops every paid call). The narrower
+  budgets still apply underneath it. When it is spent, paid rows stop until
+  the next month. A purpose whose first row is local keeps working; one
+  whose first row is paid is refused, even with a local row behind it. The
+  total leaves out only the harness CLI runs (`harness.discovery`,
+  `harness.implementation`, `harness.review`), which use other keys and have
+  their own caps.
+- Because every purpose is now budgeted, **a metered row with neither price
+  nor ceiling serves nothing**, and an OpenAI-compatible chat row also needs
+  an output cap (§4). Preflight `ai_budgets` WARNs with every purpose no
+  active budget covers, which now means someone switched `total_monthly`
+  off.
+- **The total does not replace the narrower budgets.** The preflight rows
+  that ask whether a purpose has its own cap (`voice_budget`,
+  `voice_eval_budget`, `learning_budget`, `trust_check`, `proactive_digest`,
+  `skills_ai`, `intents_ai`, `flows_ai`) and the `voice_eval` command ignore
+  `total_monthly`: they still fail, warn or refuse when the narrower budget
+  is missing or switched off. Without it, one purpose could spend the whole
+  month and stop chat.
 - A window never ends over its limit by a reservation: each metered attempt
   is reserved at its worst case first, concurrent calls included. The one
   exception is a reported or corrected cost above its estimate (§12), graded
@@ -442,7 +472,7 @@ Plus §6's image go/no-go (one local image generated, trashed, restored) and
   on `default` inside the caller's transaction; a caller rollback after a
   billed call loses that row (a reporting gap, never a budget bypass). Each
   use logs one content-free warning. Covering the purpose with a budget
-  removes the path.
+  removes the path, so it is unused while `total_monthly` is active.
 - **Cooldowns per process without Redis.** The circuit breaker and slot
   cooldowns live in the cache; with LocMem, web and worker each keep their
   own (preflight WARNs).

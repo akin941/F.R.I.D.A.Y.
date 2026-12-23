@@ -696,9 +696,10 @@ def test_a_non_cloud_eligible_setup_memory_never_reaches_a_cloud_payload(eval_mo
 
 
 @pytest.fixture
-def priced(monkeypatch, db):
-    """A priced chat provider whose every call costs exactly 2 USD, and the
-    seeded 5 USD monthly `learning_eval` cap."""
+def priced(monkeypatch, no_total_budget):
+    """A priced chat provider whose every call costs exactly 2 USD (the
+    embedding calls too, which `total_monthly` would count: it is off), and
+    the seeded 5 USD monthly `learning_eval` cap."""
     chat_provider(priced=True)
     ModelProvider.objects.create(
         name="fake-embedding-local",

@@ -70,6 +70,7 @@ from django.utils import timezone
 from ai_core import budgets
 from ai_core.models import AIBudget, ModelProvider, ModelUsage
 from ai_core.routing import CLOUD, LOCAL, effective_locality
+from ai_core.upstreams import may_receive_personal_data
 from approvals.models import ApprovalRequest
 from flows.selectors import hud_summary as flows_hud_summary
 from nodes.action_rules import repo_path_of
@@ -382,7 +383,8 @@ def health_section(workspace, actor=None):
                 "name": provider.name,
                 "capability": provider.capability,
                 "status": status,
-                "personal_data_allowed": provider.personal_data_allowed,
+                # Phase 23 D2: what the gateway would decide, not the bare flag.
+                "personal_data_allowed": may_receive_personal_data(provider),
                 # Phase 19 D3: locality, not price (an unpriced OpenRouter
                 # row is still cloud).
                 "local": effective_locality(provider) == LOCAL,

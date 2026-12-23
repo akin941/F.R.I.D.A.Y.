@@ -777,6 +777,13 @@ AI_UNTIERED_PURPOSES = frozenset(
 )
 
 # --- Gateway budgets (Phase 6 A3, ADR-003 amendment 2026-11-20) ---
+# Phase 23 D3 (ADR-023): the `total_monthly` cap over EVERY gateway call
+# (purposes `["*"]`; external harness CLI runs use other keys and are left
+# out). Seed value of the row (ai_core migration 0028 and seed_ai_defaults,
+# created once); afterwards `manage.py set_total_budget <usd>` changes it.
+# Unlike the caps below, an empty or unreadable value means the default, not
+# "no cap".
+AI_BUDGET_TOTAL_MONTHLY_USD = env("AI_BUDGET_TOTAL_MONTHLY_USD", default="10")
 # Seed values for the `audio` ai_core.AIBudget row (`seed_ai_defaults`
 # creates it once; afterwards the owner edits the row in the admin, and a
 # reseed never overwrites it). The budget covers AI_AUDIO_PURPOSES; local

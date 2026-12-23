@@ -405,3 +405,15 @@ registration). The MCP endpoint answers only from its own closed,
 side (decisions 1-3) is unchanged; `mcp_server` uses no MCP SDK server code
 (the "production code imports only the MCP client side" contract now lists
 it).
+
+## Amendment — Phase 23 D2: decision 5 for OpenRouter rows (2026-12-23)
+
+For a row whose host is `openrouter.ai` or a subdomain,
+`personal_data_allowed` is necessary but no longer sufficient. The row must
+also be a chat or embedding row (only those requests carry the no-retention
+`provider` object) and name its `upstream_providers`. OpenRouter audio and
+image rows never receive personal data, whatever their flag says. One helper
+(`ai_core.upstreams.personal_data_gap`) decides, for the gateway, preflight
+and `set_provider_personal_data --allow`, which refuses with its reason.
+Rows on other hosts are unchanged. Details: ADR-023, "As landed — Phase 23
+branch 1".

@@ -575,9 +575,14 @@ def _provider_call_skip(provider):
                 "(pool slots: provider_pools, --pool-calls)"
             )
     if not skip and provider.capability in AUDIO_CAPABILITIES:
+        from ai_core.upstreams import personal_data_gap
+
         # D5: audio is always personal data, so the gateway would refuse
         # a disallowed row anyway -- the owner's d2 toggle is off.
-        skip = "" if provider.personal_data_allowed else "not personal_data_allowed (d2)"
+        # Phase 23 D2: an OpenRouter audio row is refused whatever its flag.
+        skip = personal_data_gap(provider)
+        if skip and not provider.personal_data_allowed:
+            skip = f"{skip} (d2)"
     return skip
 
 
@@ -923,10 +928,12 @@ def _check_speech_provider(gateway, provider, *, name=None, extra=None):
 
 def _speech_row_skip(provider):
     """Why the gateway would never select this speech row ("" = eligible)."""
+    from ai_core.upstreams import personal_data_gap
+
     skip = _provider_skip_reason(provider)
     if skip:
         return skip
-    return "" if provider.personal_data_allowed else "not personal_data_allowed"
+    return personal_data_gap(provider)
 
 
 def _check_voice_providers(rows):
@@ -1046,12 +1053,12 @@ def _describe_budget(budget):
 
 
 def _check_voice_budget():
-    from ai_core.budgets import budgets_for
+    from ai_core.budgets import named_budgets_for
 
     purposes = tuple(getattr(settings, "AI_AUDIO_PURPOSES", ()) or ())
     if not purposes:
         return CheckResult("voice_budget", FAIL, "AI_AUDIO_PURPOSES is empty")
-    covers = {p: budgets_for(p) for p in purposes}
+    covers = {p: named_budgets_for(p) for p in purposes}
     uncovered = [p for p in purposes if not covers[p]]
     if uncovered:
         return CheckResult(
@@ -1075,10 +1082,10 @@ def _check_voice_eval_budget():
     """Phase 6 branch 3a: the evaluation set's own A3 row. `voice_eval`
     refuses to run without it, so a missing cover is only a warning here
     (live voice is unaffected)."""
-    from ai_core.budgets import budgets_for
+    from ai_core.budgets import named_budgets_for
 
     purposes = tuple(getattr(settings, "AI_VOICE_EVAL_PURPOSES", ()) or ())
-    covers = {p: budgets_for(p) for p in purposes}
+    covers = {p: named_budgets_for(p) for p in purposes}
     uncovered = [p for p in purposes if not covers[p]]
     if not purposes or uncovered:
         return CheckResult(
@@ -1109,9 +1116,10 @@ def check_voice_config():
     - `voice_catalogue` (Phase 19 D8): every extra voice row and every
       owner voice preference names an eligible TTS row; a broken one is a
       `warn` (the route serves).
-    - `voice_budget`: an active `AIBudget` covers every audio purpose
+    - `voice_budget`: an active `AIBudget` names every audio purpose
       (`fail` otherwise -- A3); a cover without a monthly cap is a `warn`.
-    - `voice_eval_budget` (branch 3a): an active budget covers the eval
+      `total_monthly` (`["*"]`) does not count, here or in the next row.
+    - `voice_eval_budget` (branch 3a): an active budget names the eval
       purposes (`AI_VOICE_EVAL_PURPOSES`); none is a `warn`.
     """
     from ai_core.models import ModelProvider
@@ -1385,7 +1393,7 @@ LEARNING_BUDGET_REQUIRED = (
 
 
 def _check_learning_budget():
-    from ai_core.budgets import budgets_for
+    from ai_core.budgets import named_budgets_for
 
     learning = tuple(getattr(settings, "AI_LEARNING_PURPOSES", ()) or ())
     if not learning:
@@ -1399,7 +1407,7 @@ def _check_learning_budget():
             f"{', '.join(not_configured)} not in AI_LEARNING_PURPOSES / AI_LEARNING_EVAL_PURPOSES",
         )
     purposes = tuple(dict.fromkeys(configured))
-    covers = {p: budgets_for(p) for p in purposes}
+    covers = {p: named_budgets_for(p) for p in purposes}
     uncovered = [p for p in purposes if not covers[p]]
     if uncovered:
         return CheckResult(
@@ -2430,7 +2438,7 @@ def _check_trust_check():
     """D9: the trust check and its evidence source are registered, and the
     registered check is not the branch-3 stub (`is_stub`); the model step's
     purpose has a tier, an active budget and a seeded prompt."""
-    from ai_core.budgets import budgets_for
+    from ai_core.budgets import named_budgets_for
     from ai_core.models import PromptTemplate
     from tools import node_action_ports
 
@@ -2450,7 +2458,7 @@ def _check_trust_check():
     tier = (getattr(settings, "AI_PURPOSE_TIERS", {}) or {}).get(TRUST_CHECK_PURPOSE)
     if not tier:
         problems.append(f"{TRUST_CHECK_PURPOSE} has no tier in AI_PURPOSE_TIERS")
-    budgets = budgets_for(TRUST_CHECK_PURPOSE)
+    budgets = named_budgets_for(TRUST_CHECK_PURPOSE)
     if not budgets:
         problems.append(f"no active budget covers {TRUST_CHECK_PURPOSE} (run migrate)")
     template = (
@@ -3077,16 +3085,16 @@ def _worker_beat_problems(tasks):
 
 def _purpose_seeding(purpose, prompt_name):
     """`(problems, budgets)` for one gateway purpose: a tier in
-    `AI_PURPOSE_TIERS`, an active budget, a seeded prompt with an active
-    version."""
-    from ai_core.budgets import budgets_for
+    `AI_PURPOSE_TIERS`, an active budget of its own (`total_monthly` does
+    not count), a seeded prompt with an active version."""
+    from ai_core.budgets import named_budgets_for
     from ai_core.models import PromptTemplate
 
     problems = []
     tier = (getattr(settings, "AI_PURPOSE_TIERS", {}) or {}).get(purpose)
     if not tier:
         problems.append(f"{purpose} has no tier in AI_PURPOSE_TIERS")
-    budgets = budgets_for(purpose)
+    budgets = named_budgets_for(purpose)
     if not budgets:
         problems.append(f"no active budget covers {purpose} (run migrate)")
     template = (
@@ -6067,11 +6075,12 @@ def grade_budget_overrun(rows, budget_rows, *, since, today):
     never a correction."""
     from decimal import Decimal
 
+    from ai_core import budgets
+
     start = max(_previous_month_start(today), since)
     fails, warns = [], []
     for budget in budget_rows:
-        purposes = set(budget.purposes or [])
-        mine = [r for r in rows if r["purpose"] in purposes and r["day"] >= start]
+        mine = [r for r in rows if budgets.covers(budget, r["purpose"]) and r["day"] >= start]
         windows = []
         if budget.daily_limit_usd is not None:
             days = sorted({r["day"] for r in mine})
@@ -6403,12 +6412,13 @@ def pool_call_slots():
     included, so a pooled row's whole pool is exercised in one run)."""
     from ai_core import pools
     from ai_core.models import ModelProvider
+    from ai_core.upstreams import personal_data_gap
 
     slots = []
     for provider in ModelProvider.objects.order_by("capability", "priority", "name"):
         if not pools.is_pool(provider) or _provider_skip_reason(provider):
             continue
-        if provider.capability in AUDIO_CAPABILITIES and not provider.personal_data_allowed:
+        if provider.capability in AUDIO_CAPABILITIES and personal_data_gap(provider):
             continue
         for slot, env_name in pools.slot_names(provider):
             if pools.slot_is_set(env_name):
@@ -6519,6 +6529,7 @@ def _check_image_rows():
 
 
 def _check_image_budget():
+    from ai_core.budgets import covers
     from ai_core.models import AIBudget
 
     budget = AIBudget.objects.filter(name="image").first()
@@ -6526,7 +6537,7 @@ def _check_image_budget():
         return CheckResult("image_budget", FAIL, "no `image` AIBudget row (run migrate)")
     if not budget.is_active:
         return CheckResult("image_budget", WARN, "the `image` budget is inactive")
-    if "image.generate" not in (budget.purposes or []):
+    if not covers(budget, "image.generate"):
         return CheckResult("image_budget", FAIL, "the `image` budget does not cover image.generate")
     return CheckResult(
         "image_budget",

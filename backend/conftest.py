@@ -329,6 +329,16 @@ def _kernel_tests_see_no_module_pack_preflight(request, monkeypatch):
 
 
 @pytest.fixture
+def no_total_budget(db):
+    """Phase 23 D3: switch the `total_monthly` budget off, for a test about a
+    call that no budget covers. With it on (as migrated) every gateway call is
+    budgeted, so a metered row without a price or ceiling serves nothing."""
+    from ai_core.models import AIBudget
+
+    AIBudget.objects.filter(name="total_monthly").update(is_active=False)
+
+
+@pytest.fixture
 def web_client(db):
     """THE way a test reaches a web-channel view (Phase 4 branch 2): an
     APIClient authenticated as `user` with a `WebSessionPrincipal`, i.e.

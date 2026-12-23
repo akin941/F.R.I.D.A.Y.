@@ -77,6 +77,7 @@ from ai_core.audio import wav_seconds_or_zero
 from ai_core.exceptions import BudgetExceeded, GatewayError, NoProviderAvailable
 from ai_core.models import ModelProvider, ModelUsage
 from ai_core.routing import LOCAL, effective_locality
+from ai_core.upstreams import may_receive_personal_data
 from core.context import get_request_id
 from core.unattended import current as unattended_current
 from core.unattended import deny_purpose_if_unattended
@@ -1385,7 +1386,9 @@ class InferenceGateway:
         """Active providers of `capability` that could serve a call right
         now, by priority: fake only behind `AI_FAKE_PROVIDER`, real ones
         only when their key env var is set, and -- with `personal_data` --
-        only `personal_data_allowed` rows. Inactive (`is_active=False`)
+        only rows that may receive it (`upstreams.personal_data_gap`: the
+        `personal_data_allowed` flag and, for an OpenRouter row, Phase 23 D2's
+        no-retention rule). Inactive (`is_active=False`)
         rows, e.g. the seeded-disabled OpenRouter audio rows, never
         appear.
 
@@ -1406,7 +1409,8 @@ class InferenceGateway:
                 # set (slot 0 alone for a row without a pool, as before).
                 eligible.append(provider)
         if personal_data:
-            eligible = [p for p in eligible if p.personal_data_allowed]
+            # Phase 23 D2: the flag alone is not enough for an OpenRouter row.
+            eligible = [p for p in eligible if may_receive_personal_data(p)]
         # Phase 7b D5/D6: a call carrying pictures reaches only rows flagged
         # for them -- read from the rows fetched here, every call.
         if vision:
@@ -1421,9 +1425,11 @@ class InferenceGateway:
         """A3: refuse BEFORE the attempts when a covering `AIBudget` cap is
         spent or this call's worst-case estimate would break it. The
         estimate is the dearest candidate's price for `units` (audio); a
-        call whose every candidate is unpriced (local) is never refused. A
-        refusal writes one final `budget_exceeded` row (provider None, cost
-        0) and raises `BudgetExceeded`.
+        call whose every candidate is unpriced (local) is never refused, and
+        the catch-all total never refuses one whose first candidate is free
+        (`budgets.find_refusal`). A refusal writes one final
+        `budget_exceeded` row (provider None, cost 0) and raises
+        `BudgetExceeded`.
 
         Phase 19 D6: the candidates are the ones this call's selection
         (`selection`, the `_select_providers` arguments: chain, L1-L3,
@@ -1443,6 +1449,8 @@ class InferenceGateway:
             candidates = self._eligible_providers(
                 capability=capability, personal_data=personal_data
             )
+        # Phase 23 D3: is the row that will be tried first free (local or fake)?
+        free_first = bool(candidates) and not metering.is_metered(candidates[0])
         priced = any(p.is_priced for p in candidates)
         estimate = Decimal("0")
         if capability in _AUDIO_CAPABILITIES and units:
@@ -1454,7 +1462,11 @@ class InferenceGateway:
         # window refuses here, and the per-attempt reservation is the binding
         # check, so a cloud row that would not fit falls through to a local one.
         refusal = budgets.find_refusal(
-            call.purpose, estimate=estimate, priced=priced, session=session
+            call.purpose,
+            estimate=estimate,
+            priced=priced,
+            session=session,
+            free_first=free_first,
         )
         if refusal is None:
             return
@@ -2165,6 +2177,11 @@ class InferenceGateway:
         generation_id = (getattr(result, "generation_id", "") or "") if result is not None else ""
         if generation_id:
             context_report["generation_id"] = generation_id
+        # Phase 23 D1: the host behind OpenRouter that answered (already
+        # cleaned by the adapter); absent when the answer named none.
+        upstream = getattr(result, "upstream", "") if result is not None else ""
+        if isinstance(upstream, str) and upstream:
+            context_report["upstream"] = upstream
         if is_final:
             context_report["attempts"] = list(call.summary)
             if call.compression is not None:

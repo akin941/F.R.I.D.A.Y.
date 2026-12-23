@@ -123,8 +123,8 @@ Rules: a preference can only pick among eligible rows (it never widens the
 set); an ineligible preference falls back to the route; a **local**
 preferred voice never falls back to a cloud row (L2). Unset = the route.
 Cloud voice ids for `openrouter-tts` are the closed list
-`OPENROUTER_TTS_VOICES` (default: `OPENROUTER_TTS_VOICE`), offered only
-while that row is active and personal-data-allowed (the d2 step below).
+`OPENROUTER_TTS_VOICES` (default: `OPENROUTER_TTS_VOICE`). They are not
+offered: OpenRouter rows cannot serve speech (see "Cloud audio" below).
 
 | Voice (model id) | Language | Licence (model card) | Pulled on | Notes |
 |---|---|---|---|---|
@@ -138,35 +138,34 @@ only if it is active, keyed and `personal_data_allowed`; otherwise the
 gateway falls back to priority order among eligible rows. The client never
 chooses the provider.
 
-### Cloud audio (OpenRouter, decision d2) — off by default
+### Cloud audio (OpenRouter) — not available since Phase 23
 
-`openrouter-stt` and `openrouter-tts` are always seeded **disabled** and
-**not personal-data-allowed**. To use one (e.g. Turkish TTS after the Piper
-listening test scores below 4/5):
+`openrouter-stt` and `openrouter-tts` are still seeded, **disabled**, but
+they **cannot serve speech** (Phase 23 D2, ADR-023). Speech is always
+personal data, and OpenRouter audio requests carry no no-retention setting.
+`set_provider_personal_data openrouter-tts --allow` is refused and says why;
+setting the flag by hand in the database changes nothing. Voice stays on
+this Mac.
+
+If you had enabled one of them earlier, voice now uses the local rows. If
+`VOICE_TTS_ROUTE_TR_PROVIDER=openrouter-tts` is in your `.env`, remove it,
+then switch the row off:
 
 ```bash
-# .env: OPENROUTER_API_KEY=<owner key>; optionally VOICE_TTS_ROUTE_TR_PROVIDER=openrouter-tts
-uv run python manage.py set_provider_personal_data openrouter-tts --allow --activate
-# and to turn it off again:
 uv run python manage.py set_provider_personal_data openrouter-tts --deny --deactivate
 ```
 
-Both flips are audited (`ai_core.provider_personal_data_set`). OpenRouter's
-`/audio/speech` returns raw PCM (or MP3), never WAV; the adapter wraps PCM
-into WAV using the rate in the `Content-Type`. It returns no cost, so the
-usage row carries the configured price and a Celery task
-(`ai_core.tasks.correct_usage_cost`) replaces it from OpenRouter's
-generation lookup. Reply **text** (not mic audio) leaves the device when TTS
-is routed there; STT stays local unless the STT row is also enabled.
+If the Piper voice scores below 4/5 in the listening test, add another local
+voice (§ 2a). A cloud speech row on a **different** provider that you add
+yourself is still your decision, with the same audited command; check that
+provider's retention terms first.
 
 **Phase 19 branch 2 (ADR-023 L2) — declared behaviour change.** A
 personal-data call (every audio call is one) whose primary is a **local**
-row never falls back to a cloud row. So with the `tr` route on
-`voice-tts-local` and `openrouter-tts` enabled behind it, a failing local
-voice now fails the sentence instead of sending its text to OpenRouter.
-Routing `tr` **to** `openrouter-tts` (a cloud primary) still falls back to
-the local row as before. To have a cloud voice serve Turkish, route to it
-explicitly.
+row never falls back to a cloud row. So a failing local voice fails the
+sentence instead of sending its text to a cloud row enabled behind it.
+Routing a language **to** an allowed cloud row still falls back to the local
+row as before.
 
 ### Budgets (A3)
 
@@ -176,7 +175,8 @@ default (`AI_BUDGET_AUDIO_*` seed values). The evaluation set's
 `voice.eval_stt`/`voice.eval_tts` have their own `voice_eval` row (§8.3),
 so an eval run never eats this cap. Local providers cost 0 and never
 trip it. A refused call is a `ModelUsage` row with
-`error_type="budget_exceeded"`.
+`error_type="budget_exceeded"`. `total_monthly` (all gateway calls together,
+`docs/runbooks/providers-media.md` § 8) applies as well.
 
 ## 3. Verify through the gateway (`manage.py shell`)
 
@@ -376,7 +376,7 @@ running stack (brief A7):
 | `provider:<tts row>` | the row synthesizes "Friday preflight." and the audio passes D3's output rule (the route's voice is used when a route names the row) | as above | the call errors or the audio is not a usable PCM16 WAV |
 | `voice_providers` | at least one eligible STT and one eligible TTS row (an eligible priced cloud row is named) | no eligible row (no `VOICE_API_KEY` / `AI_FAKE_PROVIDER`) | no STT or no TTS rows at all (run `seed_ai_defaults`) |
 | `voice_routes` | every `VOICE_TTS_ROUTES` language names an eligible TTS row | a route names a missing or ineligible row (the gateway falls back to priority order) | — |
-| `voice_budget` | an active `AIBudget` with a monthly cap covers `voice.stt` and `voice.tts` | a cover has no monthly cap | an audio purpose has no active budget |
+| `voice_budget` | an active `AIBudget` of its own (not `total_monthly`) with a monthly cap covers `voice.stt` and `voice.tts` | a cover has no monthly cap | an audio purpose has no active budget |
 | `voice_eval_budget` | an active budget covers `voice.eval_stt` and `voice.eval_tts` (the seeded `voice_eval` row, §8.3) | none does (`voice_eval` then refuses to run) | — |
 | `voice_mute` | `PREFLIGHT_VOICE_MUTE_CMD` exits 0 | the command is not set | it exits non-zero, times out or cannot start |
 
@@ -570,24 +570,24 @@ $COMPOSE run --rm --no-deps -T -v "$HOME/FridayEval:/FridayEval" -v "$PWD/docs:/
 ```
 
 synthesizes up to 20 Turkish references (`--tts-limit`) through
-`voice.eval_tts` on the `tr` route (`--tts-provider openrouter-tts` to
-rate the cloud voice, which needs the d2 toggle) into
+`voice.eval_tts` on the `tr` route (`--tts-provider <row>` to rate another
+eligible row; the OpenRouter rows are not) into
 `~/FridayEval/results/tts-<run>/`, with `ratings.csv`. Listen, fill in
 `intelligibility` and `naturalness` (1–5) per row, then
 `voice_eval --score-tts /FridayEval/results/tts-<run>/ratings.csv`. Below
-4.0 on either mean: route `tr` to OpenRouter (§2, A2) or record the gap.
+4.0 on either mean: try another local voice (§ 2a) or record the gap.
 
 **Budget.** The eval purposes (`voice.eval_stt`, `voice.eval_tts`) have
 their **own** A3 budget row, `voice_eval` (seeded once: 5 USD a month,
 2 USD per `voice_eval` run; `AI_BUDGET_VOICE_EVAL_MONTHLY_USD`,
 `AI_BUDGET_VOICE_EVAL_RUN_USD`; owner-editable in the admin). They are
 **not** under live voice's 20 USD/month `audio` row, so a long eval run
-against an enabled cloud row (e.g. rating `openrouter-tts`) can never
-exhaust the budget live voice runs on: it stops at its own cap with a
-`budget_exceeded` usage row and the run aborts. Local rows cost 0 and
-never touch either cap. `voice_eval --set` and `--tts-sheet` refuse to
-start when no active budget covers both eval purposes (run
-`seed_ai_defaults`, or re-activate the row); `--check-set`,
+against an enabled cloud row can never exhaust the budget live voice runs
+on: it stops at its own cap with a `budget_exceeded` usage row and the run
+aborts. Local rows cost 0 and never touch either cap. `voice_eval --set`
+and `--tts-sheet` refuse to start when no active budget names both eval purposes (run
+`seed_ai_defaults`, or re-activate the row); `total_monthly` does not count
+as one, so an eval run cannot spend the whole month; `--check-set`,
 `--fill-hashes` and `--score-tts` make no model call and need none.
 
 ### 8.4 Latency of live turns (A5)

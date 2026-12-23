@@ -1,5 +1,8 @@
 """OpenAI-compatible adapter (OpenAI, DeepSeek, Ollama, OpenRouter, and the
 local speech server -- speaches or the `deploy/voice/` sidecar, Phase 6 D4).
+
+Every chat and embedding request to OpenRouter carries the no-retention
+`provider` object (Phase 23 D1, `ai_core.upstreams`).
 """
 
 import base64
@@ -13,6 +16,7 @@ from django.conf import settings
 from openai import OpenAI
 
 from ai_core import images as image_checks
+from ai_core import upstreams
 from ai_core.adapters.base import (
     AdapterError,
     AdapterResult,
@@ -223,7 +227,25 @@ class OpenAICompatibleAdapter(BaseAdapter):
         row_cap = getattr(self.provider, "max_output_tokens", None)
         if "max_tokens" not in kwargs and row_cap:
             kwargs["max_tokens"] = int(row_cap)
+        kwargs.update(self._routing_kwargs())
         return kwargs
+
+    def _routing_kwargs(self):
+        """Phase 23 D1: `extra_body.provider` (no retention, plus `only`) for
+        a row that points at OpenRouter -- always, there is no switch; {} for
+        every other host, whose requests stay as they were. A malformed
+        `upstream_providers` sends nothing."""
+        try:
+            preferences = upstreams.provider_preferences(self.provider)
+        except ValueError as exc:
+            raise AdapterError("invalid_request", retryable=False, safe_message=str(exc)) from exc
+        return {} if preferences is None else {"extra_body": {"provider": preferences}}
+
+    def _upstream(self, response):
+        """The upstream an OpenRouter answer names; "" for other hosts."""
+        if not upstreams.is_openrouter(self.provider):
+            return ""
+        return upstreams.reported_upstream(response)
 
     def complete(self, messages, params, *, purpose="", images=()):
         kwargs = self._request_kwargs(messages, params, images)
@@ -245,6 +267,7 @@ class OpenAICompatibleAdapter(BaseAdapter):
             },
             reported_cost=reported_cost,
             generation_id=generation_id,
+            upstream=self._upstream(response),
         )
 
     def stream(self, messages, params, *, purpose=""):
@@ -252,6 +275,7 @@ class OpenAICompatibleAdapter(BaseAdapter):
         usage = None
         usage_chunk = None
         finish_reason = ""
+        upstream = ""
         try:
             response = self._client().chat.completions.create(
                 stream=True,
@@ -259,6 +283,7 @@ class OpenAICompatibleAdapter(BaseAdapter):
                 **self._request_kwargs(messages, params),
             )
             for chunk in response:
+                upstream = upstream or self._upstream(chunk)
                 if chunk.usage is not None:
                     usage = chunk.usage
                     usage_chunk = chunk
@@ -284,6 +309,7 @@ class OpenAICompatibleAdapter(BaseAdapter):
                 raw_usage={"prompt_tokens": usage.prompt_tokens},
                 reported_cost=reported_cost,
                 generation_id=generation_id,
+                upstream=upstream,
             )
         # Endpoint did not report usage — estimate, but never skip accounting.
         return AdapterResult(
@@ -292,25 +318,35 @@ class OpenAICompatibleAdapter(BaseAdapter):
             output_tokens=self.estimate_tokens(text),
             finish_reason=finish_reason,
             usage_estimated=True,
+            upstream=upstream,
         )
 
     def embed(self, texts, *, purpose=""):
+        kwargs = {"model": self.provider.model_id, "input": texts, **self._routing_kwargs()}
         try:
-            response = self._client().embeddings.create(model=self.provider.model_id, input=texts)
+            response = self._client().embeddings.create(**kwargs)
         except Exception as exc:  # noqa: BLE001 — mapped to safe errors
             raise _wrap_error(exc) from exc
         vectors = [item.embedding for item in response.data]
         usage = response.usage
         input_tokens = getattr(usage, "prompt_tokens", 0) or 0
+        # Phase 23 D1: read like a chat answer's (absent = priced from the row).
+        reported_cost, generation_id = _reported_chat_cost(response, usage)
+        reported = {
+            "reported_cost": reported_cost,
+            "generation_id": generation_id,
+            "upstream": self._upstream(response),
+        }
         if not input_tokens:
             input_tokens = sum(self.estimate_tokens(t) for t in texts)
             return EmbedAdapterResult(
-                vectors=vectors, input_tokens=input_tokens, usage_estimated=True
+                vectors=vectors, input_tokens=input_tokens, usage_estimated=True, **reported
             )
         return EmbedAdapterResult(
             vectors=vectors,
             input_tokens=input_tokens,
             raw_usage={"prompt_tokens": input_tokens},
+            **reported,
         )
 
     # --- speech (Phase 6 D3/D4, ADR-011) ---

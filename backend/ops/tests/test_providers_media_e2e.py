@@ -252,6 +252,7 @@ def assert_no_key_values():
 # --- 1. chain fallback ------------------------------------------------------
 
 
+@pytest.mark.usefixtures("no_total_budget")
 def test_chain_fallback_each_attempt_its_own_row(owner, workspace, providers, settings):
     chat_row("cloud-a", cloud("a.example.test"), priority=10)
     chat_row("cloud-b", cloud("b.example.test"), priority=20)
@@ -305,6 +306,7 @@ def test_chain_fallback_each_attempt_its_own_row(owner, workspace, providers, se
 # --- 2. 429 key-pool rotation -----------------------------------------------
 
 
+@pytest.mark.usefixtures("no_total_budget")
 def test_a_429_rotates_the_key_pool_without_sleeping(owner, workspace, providers, settings, sleeps):
     # A real backoff and retry budget: the rotation must not use them.
     settings.AI_MAX_RETRIES = 2
@@ -360,6 +362,7 @@ def test_a_429_rotates_the_key_pool_without_sleeping(owner, workspace, providers
 # --- 3. personal never local -> cloud (L2) ----------------------------------
 
 
+@pytest.mark.usefixtures("no_total_budget")
 def test_a_personal_call_never_falls_back_from_local_to_cloud(
     owner, workspace, providers, settings
 ):

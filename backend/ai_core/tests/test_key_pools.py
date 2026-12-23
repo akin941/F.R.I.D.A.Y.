@@ -39,7 +39,8 @@ from ai_core.gateway import InferenceGateway
 from ai_core.models import AIBudget, ModelProvider, ModelUsage
 from audit.models import AuditLog
 
-pytestmark = pytest.mark.django_db
+# The cloud rows here carry no price: these tests are about calls no budget covers.
+pytestmark = [pytest.mark.django_db, pytest.mark.usefixtures("no_total_budget")]
 
 FIXTURE = json.loads(
     (Path(__file__).resolve().parent / "fixtures" / "rate_limit_429.json").read_text()

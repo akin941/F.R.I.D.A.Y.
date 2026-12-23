@@ -493,6 +493,7 @@ def test_pinned_b_personal_call_with_an_allowed_cloud_primary_is_unchanged():
     assert selection(personal_data=True) == [("cloud", "priority"), ("local", "fallback:1")]
 
 
+@pytest.mark.usefixtures("no_total_budget")
 def test_pinned_c_personal_local_primary_drops_the_cloud_fallback(user, workspace, counting):
     row("local", priority=1, local=True, allowed=True)
     row("cloud", priority=2, allowed=True)
@@ -599,6 +600,7 @@ def test_local_only_fails_closed(user, workspace, counting):
     assert (usage.error_type, usage.routing_reason) == ("no_provider", "local_only_required")
 
 
+@pytest.mark.usefixtures("no_total_budget")
 def test_local_only_purposes_setting(user, workspace, settings, counting):
     row("cloud", priority=1)
     settings.AI_LOCAL_ONLY_PURPOSES = frozenset({"memory.extraction"})
@@ -636,6 +638,7 @@ def test_local_only_chain_keeps_only_local_entries(settings):
     assert selection(local_only=True) == [("local", "chain:1")]
 
 
+@pytest.mark.usefixtures("no_total_budget")
 def test_has_eligible_provider_applies_l3(settings):
     row("cloud", priority=1)
     assert gw().has_eligible_provider(purpose="chat") is True
@@ -651,6 +654,7 @@ def _cool(provider):
     cache.set(f"ai_core:provider_cooldown:{provider.pk}", 1, timeout=60)
 
 
+@pytest.mark.usefixtures("no_total_budget")
 def test_a_cooling_local_chain_primary_never_promotes_a_cloud_row(
     user, workspace, settings, counting
 ):
@@ -668,6 +672,7 @@ def test_a_cooling_local_chain_primary_never_promotes_a_cloud_row(
     assert {"provider": "local-llm", "skipped": "cooldown"} in attempts
 
 
+@pytest.mark.usefixtures("no_total_budget")
 def test_a_cooling_local_hint_primary_never_promotes_a_cloud_row(
     user, workspace, settings, counting
 ):
@@ -691,6 +696,7 @@ def test_a_cooling_local_primary_falls_to_a_later_local_row(settings):
     assert selection(personal_data=True) == [("local-2", "chain:2")]
 
 
+@pytest.mark.usefixtures("no_total_budget")
 def test_all_cooling_non_personal_fails_open(user, workspace, settings, counting):
     a = row("a", priority=1)
     b = row("b", priority=2)

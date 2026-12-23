@@ -353,6 +353,10 @@ def test_model_calling_modes_need_the_eval_budget(eval_env, mode):
     )
     with pytest.raises(CommandError, match="seed_ai_defaults"):
         _call(*mode)
+    AIBudget.objects.filter(name="voice_eval").delete()
+    assert AIBudget.objects.get(name="total_monthly").is_active  # not a substitute
+    with pytest.raises(CommandError, match="seed_ai_defaults"):
+        _call(*mode)
     assert not ModelUsage.objects.exists()
 
 

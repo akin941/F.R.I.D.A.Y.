@@ -10,8 +10,9 @@ atomic block (the fallback is judged on committed spend; the caller's
 rollback leaves no row `in_flight`), concurrent calls never end a window
 over its limit, no advisory lock is held across the provider call, a
 caller's `FOR UPDATE` turns the reserve step into a `budget_unavailable`
-skip instead of a hang, the alias down fails closed, the alias is recycled
-by `close_old_connections`, and a disconnected stream closes its row.
+skip instead of a hang (with `total_monthly` active: for every purpose),
+the alias down fails closed, the alias is recycled by
+`close_old_connections`, and a disconnected stream closes its row.
 
 Threads close their own connections (`connections.close_all()` in the
 thread): another thread's connection is out of reach of the session
@@ -42,7 +43,11 @@ MESSAGES = [{"role": "user", "content": "x" * 40}]  # 10 estimated input tokens
 
 
 @pytest.fixture(autouse=True)
-def real_alias(settings, monkeypatch):
+def real_alias(settings, monkeypatch, transactional_db):
+    # A transactional test flushes the tables, so whether the migrated
+    # `total_monthly` row exists depends on the test order: each test here
+    # starts without it, and the ones about it create it (`total`).
+    AIBudget.objects.filter(name=budgets.TOTAL_BUDGET_NAME).delete()
     settings.AI_RESERVATION_DB_ALIAS = ALIAS
     settings.AI_FAKE_PROVIDER = True
     settings.AI_RETRY_BACKOFF_SECONDS = 0
@@ -79,6 +84,14 @@ def priced(name, *, priority=1):
 def cap(limit):
     return AIBudget.objects.create(
         name="reservecap", purposes=[PURPOSE], monthly_limit_usd=Decimal(limit)
+    )
+
+
+def total(limit="10"):
+    return AIBudget.objects.create(
+        name=budgets.TOTAL_BUDGET_NAME,
+        purposes=[budgets.ALL_PURPOSES],
+        monthly_limit_usd=Decimal(limit),
     )
 
 
@@ -301,6 +314,112 @@ def test_unbudgeted_attempt_on_an_uncommitted_workspace_is_not_skipped():
             raise Rollback
     adapter.complete.assert_called_once()
     assert not ModelUsage.objects.using(ALIAS).filter(error_type="in_flight").exists()
+
+
+# --- Phase 23 D3: `total_monthly` covers every purpose, so the unbudgeted
+# fallback to `default` no longer applies ---
+
+
+@pytest.mark.parametrize("stream", [False, True])
+def test_with_the_total_a_call_on_an_uncommitted_workspace_fails_closed(stream):
+    priced("solo")
+    total()
+    adapter = mock.Mock()
+
+    class Rollback(Exception):
+        pass
+
+    with adapters({"solo": adapter}), pytest.raises(Rollback):
+        with transaction.atomic():
+            fresh = register_user(email="fresh@test.dev", password="Str0ngDevPass!42", name="F")
+            with pytest.raises(GatewayError) as caught:
+                result = InferenceGateway().complete(
+                    PURPOSE,
+                    MESSAGES,
+                    actor=fresh,
+                    workspace=fresh.owned_workspaces.first(),
+                    stream=stream,
+                )
+                list(result)
+            raise Rollback
+    assert caught.value.error_type == "reservation_unavailable"
+    assert adapter.method_calls == []
+
+
+def test_with_the_total_a_caller_holding_for_update_fails_closed(user, workspace):
+    priced("solo")
+    total()
+    adapter = mock.Mock()
+    started = time.monotonic()
+    with adapters({"solo": adapter}), transaction.atomic():
+        type(workspace).objects.select_for_update().get(pk=workspace.pk)
+        with pytest.raises(GatewayError) as caught:
+            InferenceGateway().complete(PURPOSE, MESSAGES, actor=user, workspace=workspace)
+    assert time.monotonic() - started < 10
+    assert caught.value.error_type == "reservation_unavailable"
+    assert adapter.method_calls == []
+
+
+def test_with_the_total_a_committed_workspace_in_an_open_atomic_is_served(user, workspace):
+    """The digest's shape (`proactive.runs.compose_digest`): an open atomic
+    block that neither created nor locked what the row points at."""
+    priced("solo")
+    total()
+    adapter = mock.Mock()
+    adapter.complete.return_value = ok()
+    with adapters({"solo": adapter}), transaction.atomic():
+        result = InferenceGateway().complete(PURPOSE, MESSAGES, actor=user, workspace=workspace)
+    assert result.text == "ok"
+    assert "reservation_db" not in result.usage.context_report
+
+
+def test_concurrent_calls_of_different_purposes_never_pass_the_total(user, workspace):
+    priced("solo")
+    limit = total("0.003")  # one 0.00201 reservation fits, two do not
+    outcomes = []
+    barrier = threading.Barrier(2)
+
+    def slow(*args, **kwargs):
+        time.sleep(0.5)
+        return ok()
+
+    def slow_stream(*args, **kwargs):
+        time.sleep(0.5)
+        yield "ok"
+        return ok()
+
+    adapter = mock.Mock()
+    adapter.complete.side_effect = slow
+    adapter.stream.side_effect = slow_stream
+
+    def worker(purpose, stream):
+        try:
+            barrier.wait()
+            result = InferenceGateway().complete(
+                purpose, MESSAGES, actor=user, workspace=workspace, stream=stream
+            )
+            if stream:
+                list(result)
+            outcomes.append("served")
+        except BudgetExceeded:
+            outcomes.append("refused")
+        except Exception as exc:  # noqa: BLE001 -- recorded for the assertion
+            outcomes.append(f"error:{exc!r}")
+        finally:
+            connections.close_all()
+
+    with adapters({"solo": adapter}):
+        threads = [
+            threading.Thread(target=worker, args=args)
+            for args in (("chat", True), ("harness.briefing", False))
+        ]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join(timeout=30)
+    assert sorted(outcomes) == ["refused", "served"]
+    assert len(adapter.method_calls) == 1
+    assert budgets.spent(limit, "monthly") <= limit.monthly_limit_usd
 
 
 def test_the_alias_is_closed_at_request_end():

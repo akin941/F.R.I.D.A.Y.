@@ -145,6 +145,7 @@ def _gateway_state():
     """`(status, notes)`: FAIL for a missing prompt, WARN for a missing or
     inactive budget row or a purpose none of whose candidates fits the
     build cap; candidates that would be skipped are listed as detail only."""
+    from ai_core import budgets
     from ai_core.models import AIBudget, PromptTemplate
     from apps.modules.workshop import seed
 
@@ -163,7 +164,7 @@ def _gateway_state():
             "the workshop budget row is missing or inactive: the gateway caps are gone; "
             "only the pack's own caps hold (manage.py workshop_seed re-creates it)"
         )
-    elif BUILD_FROM_IMAGE not in (budget.purposes or []):
+    elif not budgets.covers(budget, BUILD_FROM_IMAGE):
         status = WARN
         notes.append(
             f"the workshop budget row does not cover {BUILD_FROM_IMAGE}: picture builds "

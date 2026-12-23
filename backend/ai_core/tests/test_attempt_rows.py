@@ -21,7 +21,8 @@ from ai_core.gateway import InferenceGateway, record_external_usage
 from ai_core.models import AIBudget, ModelProvider, ModelUsage
 from ai_core.tasks import apply_cost_correction
 
-pytestmark = pytest.mark.django_db
+# The cloud rows here carry no price: these tests are about calls no budget covers.
+pytestmark = [pytest.mark.django_db, pytest.mark.usefixtures("no_total_budget")]
 
 KEY_ENV = "FRIDAY_TEST_ATTEMPT_KEY"
 SECRET = "sk-attempt-test-not-a-real-key-42"

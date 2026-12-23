@@ -26,6 +26,11 @@ REFERENCE_HELP = (
     "Image rows: may receive a reference image (generate_image(reference_image=...)); "
     "changed only by manage.py set_provider_image_inputs."
 )
+UPSTREAMS_HELP = (
+    "OpenRouter chat/embedding rows: the only upstream hosts a request may use "
+    "(slugs such as amazon-bedrock); empty = any no-retention upstream, and no "
+    "personal data. Changed only by manage.py set_provider_upstreams."
+)
 
 
 class ModelProvider(TimestampedModel):
@@ -87,6 +92,13 @@ class ModelProvider(TimestampedModel):
     # `InferenceGateway.complete(..., personal_data=True)` selects ONLY
     # providers with this flag and fails closed when there are none.
     personal_data_allowed = models.BooleanField(default=False)
+    # Phase 23 D1/D2 (ADR-023): the upstream hosts an OpenRouter row may use,
+    # sent as `provider.only` with every chat/embedding request (the
+    # no-retention part is always sent, `ai_core.upstreams`). While it is
+    # empty the row never receives personal data, whatever the flag above
+    # says. Read-only in the admin; changed only by the audited `manage.py
+    # set_provider_upstreams`; the adapter re-checks the stored value.
+    upstream_providers = models.JSONField(default=list, blank=True, help_text=UPSTREAMS_HELP)
     # Phase 6 A3 (ADR-003 amendment 2026-11-20): audio is metered like text.
     # STT is priced per second of input audio, TTS per million input
     # characters; both 0 for local providers (which therefore never trip a
@@ -224,7 +236,9 @@ class AIBudget(TimestampedModel):
     """A spending cap enforced by the gateway BEFORE provider selection
     (Phase 6 A3, ADR-003 amendment 2026-11-20).
 
-    Covers the purposes listed in `purposes`; each limit is optional (null =
+    Covers the purposes listed in `purposes` -- or, with `["*"]` (Phase 23
+    D3, the `total_monthly` row), every gateway call; `ai_core.budgets.covers`
+    is the one rule. Each limit is optional (null =
     no cap for that window): `daily_limit_usd` (calendar day,
     `settings.TIME_ZONE`), `monthly_limit_usd` (calendar month) and
     `session_limit_usd` (all calls a caller tagged with the same
