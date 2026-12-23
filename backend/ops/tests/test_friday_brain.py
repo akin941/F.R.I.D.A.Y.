@@ -49,7 +49,7 @@ class BrainMac(Mac):
         self.typed = []  # what the owner types at the hidden prompt
         self.setup_exit = 0
         self.setups = []
-        self.migrated = True
+        self.migrate_check = Result(0, b"", b"")
 
     def is_terminal(self):
         return self.terminal
@@ -75,9 +75,9 @@ class BrainMac(Mac):
                 if service in self.containers:
                     self.containers[service]["old_image"] = True  # replaced by `up`
                 self.events.append(f"recreate {service}")
-        if args[-2:] == ["migrate", "--check"]:
-            assert args[-7:-2] == ["web", "uv", "run", "python", "manage.py"] and "-T" in args
-            return "" if self.migrated else Result(1, b"", b"")
+        if args[-3:] == ["migrate", "--plan", "--check"]:
+            assert args[-8:-3] == ["web", "uv", "run", "python", "manage.py"] and "-T" in args
+            return self.migrate_check
         return super()._docker(args, cwd, env)
 
 
@@ -206,11 +206,44 @@ def test_a_key_that_was_never_tried_is_tried_on_the_next_run(friday, stop):
 
 def test_a_new_version_that_was_not_started_yet_comes_first(friday):
     """With a kept key `web` is not restarted, so nothing migrated."""
-    friday.mac.migrated = False
+    friday.mac.migrate_check = Result(1, b"Planned operations:\nmemory.0099_x\n", b"")
     code, output = friday.brain("")
     assert code == friday_brain.NEEDS_START
     assert friday.mac.setups == []
     assert "Önce `make friday`, o bitince yine `make friday-brain` yaz." in output
+
+
+@pytest.mark.parametrize(
+    "answer",
+    [
+        Result(1, b"", b"django.db.utils.OperationalError: connection refused"),
+        Result(1, b"", b'service "web" is not running'),
+        Result(137, b"", b"killed"),
+    ],
+)
+def test_a_database_that_cannot_be_asked_is_not_a_new_version(friday, answer):
+    friday.mac.migrate_check = answer
+    code, output = friday.brain("")
+    assert code == friday_start.CONTAINERS_FAILED and friday.mac.setups == []
+    assert "veritabanı kontrol edilemedi" in output and "yeni sürüm" not in output
+    assert answer.err.decode() in friday.log()
+
+
+def test_a_model_that_keeps_failing_does_not_repeat_the_others_trial(friday):
+    friday.mac.setup_exit = friday_brain.TRIED
+    code, output = friday.brain(NEW_KEY)
+    assert code == friday_brain.NOT_CONNECTED
+    assert "Sıradaki adım: onu düzelt, sonra yine `make friday-brain` yaz." in output
+    friday.mac.commands.clear()
+    assert friday.brain("")[0] == friday_brain.NOT_CONNECTED
+    assert friday.mac.setups[-1][-1] == "setup_brain"
+    assert not friday.mac.ran("--force-recreate")
+
+
+def test_both_sides_know_the_same_exit_code():
+    from ai_core.management.commands import setup_brain
+
+    assert friday_brain.TRIED == setup_brain.TRIED
 
 
 def test_it_works_from_a_stopped_friday(friday):

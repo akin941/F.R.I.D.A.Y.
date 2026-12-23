@@ -46,9 +46,11 @@ NO_KEY = 21
 ENV_FILE_FAILED = 22
 NOT_CONNECTED = 23
 NEEDS_START = 24
+# setup_brain's: every model was tried, something is still missing.
+TRIED = 3
 
-# In the state file: a key was typed and no setup has finished since, so the
-# models have not all been tried with it.
+# In the state file: a key was typed and the models have not all been tried with
+# it since.
 TRIAL_PENDING = "brain_trial_pending"
 
 KEYS_PAGE = "https://openrouter.ai/keys"
@@ -286,8 +288,13 @@ class Brain(friday_start.Friday):
     def migrations_step(self):
         """`web` migrates when it starts. With a kept key it was not restarted, so
         a new version may still wait for that; `make friday` does it in order."""
-        check = ("uv", "run", "python", "manage.py", "migrate", "--check")
-        if self.ask(*self.compose_command("exec", "-T", WEB, *check), timeout=120).code:
+        check = ("uv", "run", "python", "manage.py", "migrate", "--plan", "--check")
+        result = self.do(*self.compose_command("exec", "-T", WEB, *check), timeout=120)
+        # Only the plan itself says that migrations wait; a database or container
+        # that does not answer ends with 1 as well.
+        if result.code and b"Planned operations" not in result.out:
+            raise self._containers_failed("Friday'in veritabanı kontrol edilemedi.")
+        if result.code:
             raise Stop(
                 NEEDS_START,
                 "Friday'in yeni sürümü henüz tam açılmamış; beyin ayarlarına başlamadım.",
@@ -303,12 +310,13 @@ class Brain(friday_start.Friday):
         self.log(f"$ setup_brain\nexit {code}")
         if code == friday_start.INTERRUPTED:
             raise KeyboardInterrupt
+        if code in (friday_start.OK, TRIED):
+            self.stamp(TRIAL_PENDING, False)
         self.say("")
         if code:
             self.say("Beyin kurulumu tamamlanmadı; eksik olan yukarıda yazıyor.")
             self.say(f"Sıradaki adım: onu düzelt, sonra yine `{self.command}` yaz.")
             return NOT_CONNECTED
-        self.stamp(TRIAL_PENDING, False)
         self.say("Beyin bağlı.")
         self.say("Sıradaki adım: `make friday` yaz ve Friday'e bir soru sor.")
         return friday_start.OK

@@ -1023,10 +1023,14 @@ in the file, the last entry (the one Compose uses) is set and the earlier ones a
 removed. An `OPENROUTER_API_KEY` in the shell's environment is ignored, with a
 note: Compose would prefer it over the file. Enter keeps the key and does not
 force a recreation. `OPENROUTER_API_KEY=  # note` counts as no key.
-A new key sets `brain_trial_pending` in the state file until a setup finishes, so
-a run that stopped in between tries every row with it the next time. With a kept
-key `web` is not restarted; if migrations are waiting, the command stops and names
-`make friday`.
+A new key sets `brain_trial_pending` in the state file until every listed row was
+tried with it (`setup_brain` exits 0, or 3 when some failed), so a run that stopped
+in between tries them all the next time and a failing model does not repeat the
+others' trials. A row that was connected keeps its place when its new trial meets a
+429, a timeout or a 5xx.
+With a kept key `web` is not restarted; if migrations are waiting, the command
+stops and names `make friday`. A check that itself fails is said as such, with the
+cause in `start.log`.
 
 ### D9 — the month and the brain on screen
 - `GET /api/v1/hud/brain` (owner's web session only; reads rows, asks no

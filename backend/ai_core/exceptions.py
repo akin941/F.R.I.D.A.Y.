@@ -2,7 +2,7 @@ from core.exceptions import FridayError
 
 # Why OpenRouter did not answer, where the error type alone does not say
 # (Phase 23). Closed codes; the provider's own words are never passed on.
-NO_CREDIT = "no_credit"  # 402
+NO_CREDIT = "no_credit"  # 402: no balance, or the key's own limit is spent
 KEY_LIMIT = "key_limit"  # 403: the key's own limit is spent
 NO_ROUTE = "no_route"  # no server of the model matches the no-retention filter
 UPSTREAM_TROUBLE = "upstream_trouble"  # the model's server failed or is overloaded

@@ -27,7 +27,8 @@ no longer supports loses `personal_data_allowed`. A list that cannot be read
 changes nothing.
 
 Exit code: 0 when all three rows are connected (`--check`: when nothing had to
-be taken away), 1 otherwise, 130 when interrupted.
+be taken away), 3 when every listed row was tried and something is still missing
+(the key needs no second round: friday_brain.py), 130 when interrupted, else 1.
 """
 
 import io
@@ -67,6 +68,7 @@ OWNER_DECISION = "owner decision 2026-12-23"
 YES = "evet"
 # How the owner repeats a command, from the Mac's own terminal.
 MANAGE = "docker exec -it friday-web-1 uv run python manage.py"
+TRIED = 3  # known to deploy/host/friday_brain.py
 INTERRUPTED = 130
 _THOUSANDS = re.compile(r"[1-9]\d{0,2}(?:[.,]\d{3})+")
 _CONTROL = re.compile(r"[\x00-\x1f\x7f-\x9f]+")
@@ -115,7 +117,10 @@ CALL_PROBLEMS = {
     "provider_error": "OpenRouter isteği yerine getirmedi; biraz sonra yinele",
     EMPTY_ANSWER: "model yanıt yazamadan sınıra takıldı; yinele",
     # The reasons OpenRouter documents, when it gave one.
-    NO_CREDIT: "OpenRouter hesabında bakiye yok; openrouter.ai'de bakiye ekle, sonra yinele",
+    NO_CREDIT: (
+        "OpenRouter hesabında bakiye yok ya da anahtara koyduğun sınır doldu; openrouter.ai'de "
+        "bakiyene ve anahtarın sınırına bak, sonra yinele"
+    ),
     KEY_LIMIT: (
         "anahtarın OpenRouter'daki kendi sınırı doldu; openrouter.ai/keys sayfasında sınırı "
         "yükselt, sonra yinele"
@@ -123,6 +128,9 @@ CALL_PROBLEMS = {
     NO_ROUTE: "şu an saklama yapmayan izinli bir sunucu yok; daha sonra yinele",
     UPSTREAM_TROUBLE: "modelin sunucusunda geçici bir sorun var; biraz sonra yinele",
 }
+
+# With `retryable`: a 429, a timeout or a 5xx. They say nothing about the row.
+PASSING = {"rate_limit", "timeout", "provider_error"}
 
 
 # Seams for the tests.
@@ -159,7 +167,11 @@ def _plain(text, limit=60):
 
 
 class _NotConnected(Exception):  # noqa: N818 -- an ending, not a crash
-    pass
+    code = 1
+
+
+class _Tried(_NotConnected):
+    code = TRIED
 
 
 class Command(BaseCommand):
@@ -184,7 +196,7 @@ class Command(BaseCommand):
         except _NotConnected as ending:
             if str(ending):
                 self.say(str(ending))
-            sys.exit(1)
+            sys.exit(ending.code)
         except KeyboardInterrupt:
             self.say("\nYarıda kesildi. Aynı komut kaldığı yerden sürdürür.")
             sys.exit(INTERRUPTED)
@@ -215,13 +227,12 @@ class Command(BaseCommand):
             if row.name in listed and (new_key or not brain.is_connected(rows[row.name]))
         ]
         if to_try or dead:
-            connected = any(brain.is_connected(row) for row in rows.values())
-            self.ask_consent(to_try, dead, connected)
+            self.ask_consent(to_try, dead)
             self.switch_off(dead)
-        passed = [self.try_row(row) for row in to_try]
+        passed = [self.try_row(row, brain.is_connected(rows[row.name])) for row in to_try]
 
         if len(listed) < len(brain.ROWS) or not all(passed):
-            raise _NotConnected("Beyin tam bağlanmadı; bağlanan satırlar çalışır.")
+            raise _Tried("Her şey tamam değil; bağlı olan satırlar çalışır.")
         self.say("Beyin bağlı: üç satır da denendi ve kişisel veriye izinli.")
 
     # --- 1. the limit
@@ -382,7 +393,7 @@ class Command(BaseCommand):
 
     # --- 5. the consent
 
-    def ask_consent(self, to_try, dead, connected):
+    def ask_consent(self, to_try, dead):
         if not self.terminal:
             raise _NotConnected(
                 "Onay için bir Terminal penceresi gerekli; deneme yapılmadı, kişisel veri kapalı. "
@@ -407,21 +418,29 @@ class Command(BaseCommand):
             },
         )
         if not agreed:
+            now = ModelProvider.objects.filter(name__in=brain.NAMES)
+            connected = any(brain.is_connected(row) for row in now)
             still = " Daha önce bağlanan satırlar bağlı kalır." if connected else ""
             raise _NotConnected(f"Onay verilmedi; hiçbir şey gönderilmedi ve açılmadı.{still}")
 
     # --- 6. and 7. the trial, then personal data
 
-    def try_row(self, row):
+    def try_row(self, row, was_connected):
         """One call on `row`. It is active, without personal data, only while
-        the call runs; whatever ends the call early switches it off again."""
-        problem = "interrupted"
+        the call runs; whatever ends the call early switches it off again. Only a
+        row that had passed before and now met a passing trouble stays on."""
+        problem, self.passing_trouble = "interrupted", False
         self.set_provider(row.name, allow=False, activate=True, reason="trial")
         try:
             problem = self.trial(row)
         finally:
-            if problem:
+            keep = was_connected and self.passing_trouble
+            if problem and not keep:
                 self.set_provider(row.name, allow=False, deactivate=True, reason="trial failed")
+        if problem and keep:
+            self.set_provider(row.name, allow=True, reason="passed before; passing trouble")
+            self.say(f"{row.title}: deneme olmadı ama satır bağlı kaldı. Neden: {problem}")
+            return False
         if problem:
             self.say(f"{row.title}: olmadı, satır kapalı kaldı. Neden: {problem}")
             return False
@@ -445,6 +464,7 @@ class Command(BaseCommand):
         except GatewayError as error:
             code = error.reason or error.error_type
             problem = CALL_PROBLEMS.get(code, f"beklenmeyen hata ({code})")
+            self.passing_trouble = error.retryable and error.error_type in PASSING
             self.audit_trial(row, passed=False, problem=code)
             return problem
 

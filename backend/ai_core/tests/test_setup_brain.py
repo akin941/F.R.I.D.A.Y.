@@ -276,10 +276,42 @@ def test_a_new_key_tries_every_row_again(vendor, owner):
     assert flags() == ON
     vendor.broken = {brain.DAILY.model_id: (401, {"error": {"message": KEY}})}
     code, text = run("--new-key")
-    assert code == 1
+    assert code == setup_brain.TRIED == 3
     assert flags() == {**ON, "brain-daily": (False, False)}
     assert "OpenRouter anahtarı kabul etmedi" in text
     assert KEY not in text
+
+
+@pytest.mark.parametrize("trouble", [429, 500, 502, 503, httpx.ReadTimeout("slow")])
+def test_a_passing_trouble_keeps_a_row_that_worked(vendor, owner, trouble):
+    broken = trouble if isinstance(trouble, Exception) else (trouble, {"error": {}})
+    vendor.broken = {brain.DAILY.model_id: broken}
+    assert run()[0] == setup_brain.TRIED
+    assert flags() == {**ON, "brain-daily": (False, False)}  # it never passed
+    vendor.broken = {}
+    run()
+    vendor.broken = {brain.DAILY.model_id: broken}
+    code, text = run("--new-key")
+    assert code == setup_brain.TRIED and flags() == ON
+    assert "deneme olmadı ama satır bağlı kaldı" in text
+
+
+@pytest.mark.parametrize("status", [401, 402, 403])
+def test_a_lasting_refusal_switches_a_row_off_that_worked(vendor, owner, status):
+    run()
+    vendor.broken = {brain.DAILY.model_id: (status, {"error": {}})}
+    assert run("--new-key")[0] == setup_brain.TRIED
+    assert flags() == {**ON, "brain-daily": (False, False)}
+
+
+def test_a_refusal_after_the_permissions_were_withdrawn_promises_nothing(vendor, owner):
+    run()
+    ModelProvider.objects.filter(name="brain-embedding").update(is_active=False)
+    vendor.endpoints = [e for e in GOOD_LIST if e.model_id == brain.MEMORY.model_id]
+    owner.answers["Kabul"] = "hayır"
+    code, text = run()
+    assert code == 1 and text.count("kişisel veri izni kaldırıldı") == 2
+    assert "Onay verilmedi" in text and "bağlı kalır" not in text
 
 
 # --- the consent
@@ -419,7 +451,7 @@ def test_an_unreadable_limit_option_changes_nothing(vendor, owner):
 
 def test_a_limit_too_small_for_the_trial_leaves_the_row_off(vendor, owner):
     code, text = run("--limit", "0")
-    assert code == 1
+    assert code == setup_brain.TRIED
     assert vendor.calls == [] and flags() == OFF
     assert "aylık sınır bu denemeye yetmiyor" in text
 
@@ -443,7 +475,7 @@ def test_a_model_the_list_does_not_support_is_never_tried(vendor, owner, change,
         if new
     ]
     code, text = run()
-    assert code == 1
+    assert code == setup_brain.TRIED
     assert flags() == {**ON, "brain-strong": (False, False)}
     assert brain.STRONG.model_id not in [model for model, _ in vendor.calls]
     assert message in text
@@ -525,7 +557,7 @@ def test_a_failed_trial_leaves_the_row_off(vendor, owner, change, row, problem):
     for name, value in change.items():
         setattr(vendor, name, value)
     code, text = run()
-    assert code == 1 and problem in text
+    assert code == setup_brain.TRIED and problem in text
     failed = {
         None: brain.NAMES,
         "chat": ("brain-daily", "brain-strong"),
@@ -572,7 +604,7 @@ def test_google_is_not_allowed_for_the_memory_row():
         ),
         (502, {}, "geçici bir sorun"),
         (529, {}, "geçici bir sorun"),
-        (200, {"code": 402}, "bakiye yok"),
+        (200, {"code": 402}, "bakiye yok ya da anahtara koyduğun sınır doldu"),
         (200, {"code": 502}, "geçici bir sorun"),
     ],
 )
@@ -580,7 +612,7 @@ def test_a_vendor_failure_is_said_in_plain_words(vendor, owner, status, error, w
     body = {"error": {"message": "raw vendor words", **error}}
     vendor.broken = {brain.DAILY.model_id: (status, body), brain.MEMORY.model_id: (status, body)}
     code, text = run()
-    assert code == 1
+    assert code == setup_brain.TRIED
     assert "raw vendor" not in text and "routing requirements" not in text
     assert text.count(words) == 2
     assert flags() == {
@@ -593,7 +625,7 @@ def test_a_vendor_failure_is_said_in_plain_words(vendor, owner, status, error, w
 def test_an_answer_that_was_only_thinking_fails_with_its_own_words(vendor, owner):
     vendor.text, vendor.finish = "", "length"
     code, text = run()
-    assert code == 1 and "yanıt yazamadan sınıra takıldı" in text
+    assert code == setup_brain.TRIED and "yanıt yazamadan sınıra takıldı" in text
     assert flags() == {**OFF, "brain-embedding": (True, True)}
 
 
@@ -631,7 +663,7 @@ def test_ctrl_c_anywhere_leaves_nothing_half_open(vendor, owner, moment, monkeyp
 
 def test_a_run_after_an_interrupted_one_only_tries_what_is_missing(vendor, owner):
     vendor.broken = {brain.STRONG.model_id: (500, {"error": {}})}
-    assert run()[0] == 1
+    assert run()[0] == setup_brain.TRIED
     vendor.broken = {}
     vendor.calls.clear()
     assert run()[0] == 0

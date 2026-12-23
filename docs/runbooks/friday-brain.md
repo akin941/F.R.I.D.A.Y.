@@ -53,7 +53,9 @@ In step 4:
 6. **"Beyin bağlı."** Then `make friday`, and ask Friday something.
 
 A model is switched on, and allowed to see personal data, only after its trial
-passed. One that failed stays off and the others work.
+passed. One that failed stays off and the others work. A model that already
+worked stays on when only a passing trouble (too busy, no answer, a server fault)
+stopped its new trial.
 
 ## Everyday use
 
@@ -120,8 +122,9 @@ Every ending names one next step.
 | "OpenRouter anahtarı kabul etmedi; hiçbir şey gönderilmedi." | The key was deleted or mistyped. Paste a new one. |
 | "… listesi okunamadı; hiçbir izin değişmedi." | No internet, or OpenRouter is away. Try again later. |
 | "… saklama yapmayan sunucular listesinde yok" or "… veri saklayabiliyor" | OpenRouter changed something. That model stays off, or loses personal data. Do not force it; ask for the row to be looked at. |
-| "olmadı, satır kapalı kaldı. Neden: …" | The trial of one model failed; the reason follows and says what to do: add credit ("bakiye yok"), raise the key's own limit ("kendi sınırı doldu"), or wait ("izinli bir sunucu yok", "geçici bir sorun"). |
+| "olmadı, satır kapalı kaldı. Neden: …" | The trial of one model failed; the reason follows and says what to do: add credit or raise the limit you put on the key ("bakiye yok ya da …"), raise the key's own limit ("kendi sınırı doldu"), or wait ("izinli bir sunucu yok", "geçici bir sorun"). |
 | "Friday'in yeni sürümü henüz tam açılmamış; …" | Friday was updated but not started since. Run `make friday`, then this command. |
+| "Friday'in veritabanı kontrol edilemedi." | The database or the main server did not answer. The cause is at the end of `start.log`; run the command again. |
 | "Uyarı: deneme modu açık (AI_FAKE_PROVIDER)…" | Friday may give made-up test answers. Set `AI_FAKE_PROVIDER=false` in `deploy/docker/.env`, then run this command again. |
 | "Friday'in bir komutu başka bir pencerede zaten çalışıyor." | Wait for the other window. |
 
@@ -133,7 +136,7 @@ In Friday itself:
 | "Beyin bağlı değil; …" | Run `make friday-brain`. |
 | "Bu Mac'teki model yanıt vermedi. …" | You use only a local model and it is closed or slow. Open it, or connect the brain. |
 | "Bu sohbette buluta göndermemeyi seçtiğin bir dosya var; …" | Only a model on this Mac may go on with this chat, and none answers. Start a new chat. |
-| "OpenRouter hesabında bakiye kalmamış …", "Anahtarın … kendi sınırı dolmuş …" | Add credit, or raise the key's limit, at OpenRouter. |
+| "OpenRouter hesabında bakiye kalmamış ya da …", "Anahtarın … kendi sınırı dolmuş …" | Add credit, or raise the key's limit, at OpenRouter. |
 | "Beyin bağlı ama kişisel veriye izinli değil; …" | `--check` took the permission away. Run `make friday-brain`. |
 
 The number in `make: *** [friday-brain] Error N`: 20 no terminal, or typing

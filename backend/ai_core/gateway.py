@@ -1995,6 +1995,7 @@ class InferenceGateway:
                     break
                 except AdapterError as exc:
                     error_type = exc.error_type
+                    result = exc.billed  # reported cost, when it was answered
                     # Phase 19 D6 (branch 3 review): a 429 or an auth error
                     # after the first chunk is still terminal for this
                     # stream, but it says the same about the KEY as one

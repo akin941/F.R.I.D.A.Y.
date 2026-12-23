@@ -1084,7 +1084,7 @@ export const tr = {
     // (ai_core.exceptions.REASONS); more precise than its `error_type`.
     streamReasons: {
       no_credit:
-        "OpenRouter hesabında bakiye kalmamış. openrouter.ai'de bakiye ekle, sonra tekrar dene.",
+        "OpenRouter hesabında bakiye kalmamış ya da anahtara koyduğun sınır dolmuş. openrouter.ai'de ikisine de bak, sonra tekrar dene.",
       key_limit:
         "Anahtarın OpenRouter'daki kendi sınırı dolmuş. openrouter.ai/keys sayfasında sınırı yükselt, sonra tekrar dene.",
       no_route:

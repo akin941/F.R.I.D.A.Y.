@@ -240,6 +240,17 @@ def test_an_empty_answer_at_the_limit_is_an_error_that_was_paid_for(user, wire, 
     assert (row.output_tokens, row.estimated_cost) == (2112, Decimal("0.002"))
 
 
+def test_only_spaces_before_the_limit_keep_the_reported_cost(user, wire):
+    brain_row(brain.STRONG)
+    wire.answer = [chunk(content=" \n"), chunk("length", usage(2112), content="")]
+    with pytest.raises(GatewayError) as raised:
+        list(ask(user, stream=True))
+    assert raised.value.error_type == "empty_answer"
+    row = ModelUsage.objects.get()
+    assert (row.success, row.output_tokens, row.estimated_cost) == (False, 2112, Decimal("0.002"))
+    assert "usage_estimated" not in row.context_report
+
+
 def test_another_row_answers_after_an_empty_one(user, wire):
     brain_row(brain.STRONG, name="first", priority=1)
     brain_row(brain.DAILY, name="second")
