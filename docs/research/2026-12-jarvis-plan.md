@@ -88,7 +88,7 @@ incelemesi, APPROVE olmadan birleşme yok. Büyüklükler dal sayısıdır.
 
 | Dal | İçerik |
 |---|---|
-| `feat/p23-brain-setup` | Terminalde anahtarı gizli soran, `.env`'e yazan kurulum. İki model için iki fiyatlı sağlayıcı satırı ve **tüm amaçları kapsayan yeni bir aylık bütçe** ekler: bugünkü bütçeler sohbeti ve yönlendirmeyi kapsamıyor, fiyatsız satır da hiç durdurulmuyor. Sınır dolunca durur ve söyler. Deneme çağrısı sahibin onayıyla yapılır |
+| `feat/p23-brain-setup` | Terminalde anahtarı gizli soran, `.env`'e yazan kurulum. İki model için iki fiyatlı sağlayıcı satırı ve **tüm amaçları kapsayan yeni bir aylık bütçe** ekler: bugünkü bütçeler sohbeti ve yönlendirmeyi kapsamıyor, fiyatsız satır da hiç durdurulmuyor. Yeni bir amaç bütçe dışında kalırsa test kırılır. İstekler yalnızca veriyi saklamayan sağlayıcılara gitsin diye gereken OpenRouter ayarı bağdaştırıcıya eklenir (bugün yok). Sınır dolunca durur ve söyler. Deneme çağrısı sahibin onayıyla yapılır |
 | `feat/p23-start` | `make friday`: mevcut `make up-mac-server` üzerine Docker, ses sunucusu ve Mac uygulamasını ekler, sağlığını bekler, sayfayı açar. `make friday-stop`. **Oturum açılışında otomatik başlatma yok** |
 | `spike/p23-node-signing` → `feat/p23-node-signing` | Mac uygulamasını süresi dolan profilden kurtarmak: anahtarlık erişim grubu olmadan imzalanabiliyor mu? Anahtarın saklanma yeri değişirse ADR-013'e ek gerekir. Olmazsa ücretli Apple hesabı seçeneği sahibe sunulur |
 | `feat/p23-setup-page` | `/kurulum`: beyin, ses, Mac, Google, brifing için canlı durum ve sıradaki tek adım. Mevcut preflight ve `core.probes` denetimlerini kullanır, yenisini yazmaz |
@@ -105,7 +105,7 @@ az beş onaylı bilgi vardır; harcama ekranda görünür.
 | Dal | İçerik |
 |---|---|
 | `feat/p24-persona` | `friday_system` yeni sürümü: sakin, zeki, hafif esprili, kısa konuşan; hitap ve mizah düzeyi ayarlanır. Bilmediğini söyler, yapmadığı işi yaptım demez |
-| `feat/p24-voice-stack` | Türkçe tanıma karşılaştırması (macOS dikte, faster-whisper) ve ses karşılaştırması (Piper, sistem sesi). Mevcut `voice_eval` ile ölçülür, kazanan seçilir. Bulut sesi yalnızca karar 2 sesi de kapsarsa katılır |
+| `feat/p24-voice-stack` | Türkçe tanıma karşılaştırması (macOS dikte, faster-whisper) ve ses karşılaştırması (Piper, sistem sesi). Mevcut `voice_eval` ile ölçülür, kazanan seçilir. Ses kaydı buluta gitmez |
 | `feat/p24-instant-ack` | İş uzarsa hazır kısa cümleler ("Bakıyorum."); sonuç gelince devam eder |
 | `feat/p24-hud-panel` | Mac'te küçük, odağı çalmayan pencere: dinliyor / düşünüyor / konuşuyor ve son cümle. Web HUD'daki durumları Mac'e taşır; tarayıcı gerekmez |
 | `feat/p24-timers` | Zamanlayıcı ve kendine hatırlatma. Bugün böyle bir yetenek yok |
@@ -193,12 +193,13 @@ Her aşamadan sonra aynı on istek denenir. Bugünkü sonuç: **0/10** (çalış
    1,6 $, %15 Sonnet ile yaklaşık 6 $, yalnızca Sonnet yaklaşık 32 $. Çok adımlı işler ve
    hafıza çıkarımı ayrıca ekler. Sınır dolarsa Friday ay sonuna kadar susar ya da sahip
    sınırı yükseltir. (2026-12-23 liste fiyatı, 1M token: Haiku 0,10/0,50 $, Sonnet 2/10 $.)
-2. **Kişisel verinin buluta gitmesi.** Bugün OpenRouter satırına kişisel veri **yasak**.
-   İzin verilmezse takvim, posta ve ekran metni içeren yanıtlar üretilemez; Phase 25, 26
-   ve 27'nin çoğu çalışmaz. Öneri: izin ver, ama yalnızca girdileri saklamayan ve eğitimde
-   kullanmayan sağlayıcılara yönlendir (kurulumda doğrulanacak). İzin verilirse onaylı
-   normal hafıza, sohbet, takvim ve posta metni buluta gidebilir. "Private" işaretli hafıza
-   hiçbir modele gitmez; ekran görüntüsünün kendisi de gitmez.
+2. **Kişisel verinin buluta gitmesi.** Karar 1 ile sohbet metni ve onaylı normal hafıza
+   zaten buluta gider. Bu karar **ek olarak** takvim, posta ve ekran metnini, ve bunları
+   okumuş sohbetlerin tamamını açar (iki model satırı için de). Bugün yasak. İzin
+   verilmezse bunları içeren yanıtlar üretilemez; Phase 25, 26 ve 27'nin çoğu çalışmaz.
+   Öneri: izin ver, ama ancak veriyi saklamayan sağlayıcı ayarı `p23-brain-setup` içinde
+   eklenip doğrulandıktan sonra. Her durumda Mac'te kalanlar: "private" işaretli hafıza
+   (hiçbir modele gitmez), ekran görüntüsünün kendisi, ses kaydı.
 3. **Bağlanacak ilk hesap.** Öneri: Google (takvim ve posta, önce yalnızca okuma).
 4. **Sesle kartsız güvenli liste (ADR-029).** CLAUDE.md 4. kuralında ikinci istisna olur.
    Bilinen risk: odadaki başka biri veya televizyon da bu eylemleri tetikleyebilir; bu
