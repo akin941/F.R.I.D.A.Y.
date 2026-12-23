@@ -91,7 +91,8 @@ def select_context_memories(*, actor, workspace, query_text, personal_data=False
     conversation that already holds personal-class data, so the embedding
     provider must be one with `personal_data_allowed` too; with none, the
     embed fails closed and ranking degrades to the deterministic order.
-    `local_only`: the query itself is private (an eval case).
+    `local_only`: the query itself is private (an eval case) or belongs to a
+    conversation that must stay on this machine.
     """
     priority = Case(
         *(When(memory_type=t, then=Value(p)) for t, p in _TYPE_PRIORITY.items()),

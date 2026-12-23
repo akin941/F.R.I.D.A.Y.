@@ -78,6 +78,13 @@ class Conversation(WorkspaceScopedModel, TimestampedModel):
     # `personal_data=True` (read fresh off this row before each call), so
     # only providers with `personal_data_allowed` can ever see it.
     personal_data = models.BooleanField(default=False)
+    # Phase 23 (ADR-028 amendment): a turn of this conversation was answered
+    # from a file the owner did not allow to reach the cloud, so its history
+    # may repeat that file. One-way, set by `assistant.services.
+    # mark_conversation_local_only` with the message that carries the file and
+    # copied by a fork; never from a request. From then on every gateway call
+    # of this conversation is `local_only=True`, whatever its purpose.
+    local_only = models.BooleanField(default=False)
     # Phase 11 D5: the non-web channel that opened this conversation
     # (`node_voice` for a live voice session, `openai` for the facade), ""
     # for the web, the CLI and every row older than the column. Written once

@@ -52,6 +52,7 @@ from ai_core.exceptions import GatewayError
 from ai_core.gateway import InferenceGateway
 from assistant.models import Conversation, Message
 from assistant.services import (
+    CONVERSATION_LOCAL_ONLY,
     build_gateway_stream,
     classify_intent,
     iter_assistant_reply_events,
@@ -487,7 +488,7 @@ def _collect(events):
             elif event["type"] == "error":
                 error_type = event["error_type"]
                 raise FacadeError(
-                    503 if error_type == "no_provider" else 502,
+                    503 if error_type in ("no_provider", CONVERSATION_LOCAL_ONLY) else 502,
                     f"The model provider failed ({error_type}).",
                     openai_type="server_error",
                     code=error_type,

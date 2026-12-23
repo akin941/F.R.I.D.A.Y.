@@ -495,8 +495,10 @@ def test_a_turn_without_attachments_calls_the_gateway_as_before(
         "context_report",
         "on_usage",
         "personal_data",
+        "local_only",
     }
-    assert kwargs["stream"] is True and kwargs["personal_data"] is False
+    assert kwargs["stream"] is True
+    assert kwargs["personal_data"] is kwargs["local_only"] is False
     assert kwargs["messages"][1:] == [{"role": "user", "content": "selam"}]
     assert "attachment" not in json.dumps([kwargs["messages"], kwargs["context_report"]])
     assert models.of("chat")[0]["read_timeout"] == 60

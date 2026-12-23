@@ -260,7 +260,7 @@ def retrieve(
     only -- the query is never embedded, so no gateway call is made at all
     (`query_vector=None`, both vector lists empty). The report then says
     `retrieval_semantic: false`, not "degraded". `local_only`: the query itself
-    is private (an eval case)."""
+    is private (an eval case, a conversation that must stay on this machine)."""
     reference = as_of or timezone.now()
     hops = configured_hops()
     query_vector = provider_id = None

@@ -10,11 +10,13 @@ from unittest import mock
 import pytest
 from django.utils import timezone
 
+from ai_core.exceptions import GatewayError
 from ai_core.models import ModelUsage
 from approvals.models import ApprovalRequest
 from assistant.models import Conversation, Message
+from assistant.services import CONVERSATION_LOCAL_ONLY, CONVERSATION_LOCAL_ONLY_REPLY
 from audit.models import AuditLog
-from channels import tasks
+from channels import pipeline, tasks
 from channels.ingest import EnvelopeRefused, accept_envelope
 from channels.models import InboundMessage, PairingRequest
 from channels.tests.conftest import envelope
@@ -544,3 +546,15 @@ def test_a_learn_command_is_web_only(make_account, owner, llm, adapters, deliver
     assert not ModelUsage.objects.exists()
     assert not SkillLearnJob.objects.exists()
     assert not Message.objects.exists()
+
+
+def test_a_conversation_kept_local_answers_with_the_reason(workspace, owner):
+    """Phase 23: a channel has no catalog of its own, so it gets the sentence."""
+    conversation = Conversation.objects.create(workspace=workspace, created_by=owner)
+
+    def refused():
+        raise GatewayError(CONVERSATION_LOCAL_ONLY)
+        yield
+
+    reply = pipeline._consume(conversation, refused(), {}, [], [], "telegram")
+    assert reply == (CONVERSATION_LOCAL_ONLY_REPLY, CONVERSATION_LOCAL_ONLY)

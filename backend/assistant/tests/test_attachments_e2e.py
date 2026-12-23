@@ -127,7 +127,7 @@ def test_attachments_from_upload_to_purge(
     # The whole turn stays on the row allowed for personal data.
     assert {call["row"] for call in models.calls} == {"local-eye"}
 
-    # 4. Attached again, no new upload. Consent does not overrule the mark ...
+    # 4. Attached again, no new upload. Consent does not reopen this conversation ...
     models.calls.clear()
     events(send(client, conversation, reference(picture, True), ack=False))
     assert [(c["row"], len(c["images"])) for c in models.calls] == [("local-eye", 1)]
@@ -225,7 +225,7 @@ def test_attachments_from_upload_to_purge(
     # and records without a name or content.
     assert MessageAttachment.objects.count() == answer_usage().count() == 5
     local_only = answer_usage().filter(context_report__attachments__local_only=True)
-    assert [usage.provider.name for usage in local_only] == ["local-eye"] * 3
+    assert [usage.provider.name for usage in local_only] == ["local-eye"] * 4
     assert set(
         AuditLog.objects.filter(action__startswith="attachments.").values_list("action", flat=True)
     ) == {
