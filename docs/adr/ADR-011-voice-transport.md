@@ -50,7 +50,8 @@ audio call from reaching a cloud provider.
    `openrouter-stt`/`openrouter-tts`, seeded disabled and disallowed)
    qualifies only after the owner's deliberate, audited toggle
    (`manage.py set_provider_personal_data <name> --allow --activate`,
-   decision d2 of the Friday 3.0 roadmap). TTS is included because it
+   decision d2 of the Friday 3.0 roadmap; withdrawn for OpenRouter rows by
+   Phase 23 D2, ADR-023: they can no longer be allowed). TTS is included because it
    speaks reply text that may come from a personal connector read.
 5. **A spoken utterance is never the explicit decision of ADR-008
    decision 3 nor a confirm-class confirmation.** Voice cannot approve,

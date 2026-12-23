@@ -568,7 +568,8 @@ selection by default (no chain, no hint, no local-only purpose), with **one
 declared exception**: a personal-data call whose primary is a local row no
 longer falls back to a cloud row (L2) — e.g. the `tr` TTS route on
 `voice-tts-local` with `openrouter-tts` enabled behind it now fails closed
-instead of reaching OpenRouter (`docs/runbooks/voice-setup.md`).
+instead of reaching OpenRouter (`docs/runbooks/voice-setup.md`; since
+Phase 23 the OpenRouter audio rows cannot serve speech at all).
 
 Optional owner settings (env, in `deploy/docker/.env`; restart web and
 worker; invalid JSON or a malformed chain refuses to start):

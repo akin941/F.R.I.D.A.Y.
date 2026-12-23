@@ -28,6 +28,9 @@ has landed; the e2e, the owner runbook (`docs/runbooks/providers-media.md`)
 and the branch-5 review follow-ups are recorded in "Closeout". Still
 **Proposed**: becomes Accepted on the owner's review (the go/no-go month in
 the runbook is the owner's).
+Amended 2026-12-23 by Phase 23 branch 1 (`feat/p23-brain-gateway`):
+no-retention routing for OpenRouter rows, one personal-data rule and one
+budget over every gateway call (see "As landed — Phase 23 branch 1").
 
 **Implements the ADR-003 amendment of 2026-11-20** ("each attempt is its
 own `ModelUsage` row") and corrects the gateway's former "exactly one row
@@ -809,3 +812,107 @@ The approved 1b review's minor findings, fixed in their own commit:
   images, voices, budgets, retention, `max_connections`, preflight rows,
   the monthly go/no-go table, the drill, residual risks);
   `providers-media-images.md` now points to its § 6.
+
+## As landed — Phase 23 branch 1 (`feat/p23-brain-gateway`)
+
+Brief: `docs/prompts/phase-23-awakening/brief.md`, decisions D1–D3.
+
+### D1 — no retention, on every OpenRouter chat and embedding request
+- `ai_core/upstreams.py` decides from the row's `base_url`: host
+  `openrouter.ai` or a real subdomain, as parsed by the HTTP client that
+  connects (`httpx`: case, port, user info, IDNA dots and a root dot
+  handled; `openrouter.ai.example.com` is another host). An empty `base_url`
+  is judged by the environment variable the SDK itself falls back to.
+- Those requests (sync, stream, embeddings) always carry `provider =
+  {"zdr": true, "data_collection": "deny"}`, plus `only` when the row names
+  `upstream_providers`. There is no setting that removes it.
+  `require_parameters` is not sent. Requests to every other host are
+  byte-identical to before (tested on the raw body).
+- `ModelProvider.upstream_providers` (migration 0027): a list of at most 10
+  slugs, read-only in the admin, changed by `manage.py
+  set_provider_upstreams <row> <slug>… | --clear` (audited
+  `ai_core.provider_upstreams_set`, refusals included). A malformed stored
+  list sends nothing (`invalid_request`): dropping the restriction would
+  widen where the request may go.
+- The Anthropic adapter cannot send the object, so it refuses a row that
+  points at OpenRouter.
+- The upstream an answer names goes to `context_report["upstream"]`
+  (cleaned, at most 40 characters). The field is not documented for every
+  answer, so several spellings are read and its absence is normal.
+- `embed()` reads a reported `usage.cost`, like chat.
+- OpenRouter's 402 (no credit) and 404 (no endpoint matches the
+  restrictions) are `provider_error`, not retried on the same row.
+
+### D2 — one answer to "may this row receive personal data?"
+- `upstreams.personal_data_gap()`: the owner's flag, and for an OpenRouter
+  row also: it is chat or embedding and `upstream_providers` is not empty.
+  Used by the gateway's eligibility check (every call, never cached),
+  preflight and the HUD's provider row. `set_provider_personal_data --allow`
+  uses the part that does not depend on the flag and refuses with its
+  reason, changing nothing (`--activate` included), audited.
+- OpenRouter audio and image rows can therefore never receive personal
+  data, even with the flag set by hand in the database. Speech is always
+  personal data, so `openrouter-stt`/`openrouter-tts` cannot serve; this
+  withdraws the "after the owner's toggle" path of ADR-011 decision 4 for
+  OpenRouter. Audio rows on another host stay the owner's decision.
+
+### D3 — `total_monthly`
+- `budgets.covers(budget, purpose)` / `covered_rows()` are the one coverage
+  rule. `["*"]` covers every gateway purpose, including one added tomorrow,
+  except exactly `harness.discovery`, `harness.implementation` and
+  `harness.review` (external CLI runs with their own keys and caps). A
+  budget that names one of the three still covers it.
+  `metering.purpose_capability` now uses the same three names instead of a
+  prefix, so the harness summaries (gateway calls) are reported as chat.
+- The row is created once by migration 0028 and by `seed_ai_defaults`
+  (`AI_BUDGET_TOTAL_MONTHLY_USD`, default 10) and never overwritten. An
+  empty or unusable value means 10, never "no limit", unlike the other
+  budget seeds. `manage.py set_total_budget <usd>` changes it (audited
+  `ai_core.total_budget_set`), recreates a deleted row and puts a
+  switched-off or narrowed one back in force. 0 stops every paid call.
+- A metered row with neither price nor ceiling serves nothing while the
+  total is active (before: only for budgeted purposes).
+- **The entry check treats a `["*"]` budget differently in one case.** It
+  refuses a call in a spent window as soon as *some* candidate has a price.
+  With a budget over every purpose, that would have stopped local chat at
+  the end of the month whenever a paid fallback was configured. So a `["*"]`
+  budget does not refuse a call whose **first** candidate is free (local or
+  fake, unpriced); if that row fails, the per-attempt reservation refuses the
+  paid one. A call whose first candidate is metered is refused at entry, even
+  with a local fallback behind it. Budgets that name their purposes behave
+  exactly as before.
+
+### Call sites and the reservation fallback
+The "reserved on `default`" fallback of branch 1b applies only to a purpose
+no active budget covers, so it is off while the total is active. A metered
+call then fails closed (`reservation_unavailable`, nothing sent) when its
+caller's open transaction created the workspace, user or provider row it
+points at, or holds `FOR UPDATE` on one of them. Every caller of the gateway
+was traced, statically (call graph from each `complete`, `embed`,
+`transcribe`, `synthesize` and `generate_image` call up to its Celery task,
+view or command) and by recording the transactions open at each gateway call
+while the assistant, memory, knowledge, proactive, skills, voice, agents,
+harness, integrations, hud, media, attachments and flows suites ran:
+
+- **One call runs inside an open transaction:** `proactive.runs.compose_digest`
+  → `proactive.digest`. Its schedule, workspace and owner were committed
+  long before and it locks none of them, so its reservation is unaffected.
+  It keeps a database transaction open during the model call, as before.
+- **A flow poll reads a tool inside its transaction** (`flows.polling.poll`),
+  but under an unattended context with no allowed purpose, so a model call
+  there is denied before any reservation. Runs it starts are dispatched
+  after the commit. Event handlers (`core.events`) also run in a
+  transaction and only write bookkeeping rows.
+- **No call site creates its workspace or user in the same transaction, and
+  none holds `FOR UPDATE` on them during the call.** The callers that do
+  lock the workspace (reflection, delegate start, voice session open,
+  consolidation, MCP proposals) commit first or make no model call. Agent
+  steps, harness jobs, image jobs and Workshop calls lock their own job
+  row, which a usage row does not reference, and release it before calling.
+  Node-action prechecks (the trust check) run before the card's
+  transaction. `ATOMIC_REQUESTS` is off.
+- No production code had to change. A new call site of that shape fails
+  closed rather than overspending. `ai_core/tests/test_reservations_db.py`
+  covers it on two real connections: uncommitted workspace (sync and
+  stream), `FOR UPDATE` holder, the digest's shape (served), and two
+  concurrent calls of different purposes against one total.
