@@ -94,6 +94,24 @@ UI_IGNORED_SUFFIXES = (".tsbuildinfo", ".log", ".md")
 
 _NEXT_START = re.compile(r"(?:^|[/\s])next(?:\.js)? start\b|\bnpm (?:run(?:-script)? )?start\b")
 _NEXT_DEV = re.compile(r"(?:^|[/\s])next(?:\.js)? dev\b|\bnpm run(?:-script)? dev\b")
+_NEXT_BUILD = re.compile(r"(?:^|[/\s])next(?:\.js)? build\b|\bnpm run(?:-script)? build\b")
+
+# An env file as Compose reads it; the values in the tests are Compose's own.
+_ENV_KEY = re.compile(
+    r"(?:\s|#[^\n]*(?:\n|$))*(?:export\s+)?([A-Za-z_][\w.\[\]-]*)[^\S\n]*[=:][^\S\n]*"
+)
+_ENV_QUOTED = re.compile(
+    r"'(?P<single>(?:[^'\\]|\\.)*)'|\"(?P<double>(?:[^\"\\]|\\.)*)\"", re.DOTALL
+)
+_VARIABLE = (
+    r"\$(?:(?P<dollar>\$)|\{(?P<braced>\w+)(?:(?P<how>:?[-+?])(?P<other>[^}]*))?\}"
+    r"|(?P<plain>[A-Za-z_]\w*))"
+)
+_ENV_VARIABLE = re.compile(_VARIABLE)
+_ENV_ESCAPE_OR_VARIABLE = re.compile(r"\\(?P<escape>.)|" + _VARIABLE, re.DOTALL)
+# Environment variables whose value never reaches the log.
+_SECRET_NAME = re.compile(r"KEY|SECRET|TOKEN|PASSWORD", re.IGNORECASE)
+SHORTEST_REDACTED = 6
 
 Result = namedtuple("Result", "code out err")
 Process = namedtuple("Process", "pid ppid started args")
@@ -231,23 +249,48 @@ class Host:
         return datetime.now(timezone.utc)
 
 
-def read_env(path):
-    """KEY -> value of an env file. The values are for a child's environment
-    and for `scrub` only; never print one."""
-    values = {}
+def read_env(path, outside=None):
+    """KEY -> value of an env file, read the way Compose reads it: `export`,
+    quotes over several lines, notes after a value, `$OTHER` and `${OTHER:-x}`
+    (`outside`, the environment, wins over the file). The values are for a
+    child's environment and for redaction only; never print one."""
+    values, at = {}, 0
     try:
         text = Path(path).read_text(encoding="utf-8", errors="replace")
     except OSError:
         return values
-    for line in text.splitlines():
-        key, separator, value = line.strip().partition("=")
-        if separator and re.match(r"^[A-Za-z_][A-Za-z0-9_]*$", key):
-            value = value.strip()
-            if len(value) >= 2 and value[0] == value[-1] and value[0] in "\"'":
-                value = value[1:-1]
+
+    def expand(match):
+        parts = match.groupdict()
+        if parts.get("escape"):
+            known = {"n": "\n", "r": "\r", "t": "\t", '"': '"', "\\": "\\", "$": "$"}
+            return known.get(parts["escape"], match.group())
+        if parts["dollar"]:
+            return "$"
+        name, how, other = parts["braced"] or parts["plain"], parts["how"] or "", parts["other"]
+        value = (outside or {}).get(name, values.get(name))
+        if value is None or (how.startswith(":") and not value):
+            return other if how.endswith("-") else ""
+        return other if how.endswith("+") else value
+
+    while at < len(text):
+        key = _ENV_KEY.match(text, at)
+        if key is None:
+            at = (text.find("\n", at) + 1) or len(text)
+            continue
+        at = key.end()
+        quoted = _ENV_QUOTED.match(text, at)
+        if quoted is None:
+            line = text[at:].partition("\n")[0]
+            at += len(line)
+            value = _ENV_VARIABLE.sub(expand, line.partition(" #")[0].rstrip())
+        else:
+            at = quoted.end()
+            if quoted["single"] is not None:
+                value = quoted["single"].replace("\\'", "'")
             else:
-                value = re.split(r"\s+#", value, maxsplit=1)[0]
-            values[key] = value
+                value = _ENV_ESCAPE_OR_VARIABLE.sub(expand, quoted["double"])
+        values[key[1]] = value
     return values
 
 
@@ -303,11 +346,23 @@ class Friday:
         self.notices.insert(0 if first else len(self.notices), next_step)
         self.say(f"  Not: {message}")
 
+    def secrets(self):
+        """What must not reach the log: every value of the env files, whole, by
+        line and as written, and the environment's own keys and passwords."""
+        found = {value for name, value in self.host.env.items() if _SECRET_NAME.search(name)}
+        paths = [path for path in self.frontend.glob(".env*") if path.name != ".env.example"]
+        for path in [self.docker_dir / ".env", *paths]:
+            found.update(read_env(path, self.host.env).values())
+            try:
+                written = path.read_text(encoding="utf-8", errors="replace").splitlines()
+            except OSError:
+                continue
+            found.update(line.partition("=")[2].strip().strip("\"'") for line in written)
+        found.update([line.strip() for value in found for line in value.splitlines()])
+        return {value for value in found if len(value) >= SHORTEST_REDACTED}
+
     def scrub(self, text):
-        values = set()
-        for path in (self.docker_dir / ".env", self.frontend / ".env.local"):
-            values |= {value for value in read_env(path).values() if len(value) >= 6}
-        for value in sorted(values, key=len, reverse=True):
+        for value in sorted(self.secrets(), key=len, reverse=True):
             text = text.replace(value, "[gizli]")
         return text
 
@@ -397,6 +452,12 @@ class Friday:
             return None
         return Process(int(fields[0]), int(fields[1]), " ".join(fields[3:8]), fields[8].strip())
 
+    def programs(self):
+        """(pid, command line) of every running program."""
+        listed = self.ask("ps", "-axww", "-o", "pid=,args=")
+        rows = (line.split(None, 1) for line in listed.out.decode("utf-8", "replace").splitlines())
+        return [(int(row[0]), row[1].strip()) for row in rows if len(row) == 2]
+
     def folder_of(self, pid):
         result = self.ask("lsof", "-a", "-p", str(pid), "-d", "cwd", "-Fn")
         for line in result.out.decode("utf-8", "replace").splitlines():
@@ -458,6 +519,18 @@ class Friday:
         self.state["processes"][kind] = {"pid": process.pid, "started": process.started}
         self._save_state()
 
+    def _record_new(self, kind, pid):
+        """Record a process this command just spawned (None: it did not start)."""
+        try:
+            process = self.process(pid) if pid else None
+            if process is not None:
+                self.record(kind, process)
+            return process
+        except BaseException:
+            # Unrecorded, it could not be proved ours later: do not leave it.
+            self.host.signal(pid, signal.SIGTERM)
+            raise
+
     def on_port(self, kind, port):
         """(our process or None, is somebody else there?, loopback only?)"""
         listeners = self.listeners(port)
@@ -502,6 +575,13 @@ class Friday:
     def docker_ready(self):
         result = self.ask("docker", "version", "--format", "{{.Server.Version}}", timeout=15)
         return result.code == 0
+
+    def docker_open(self):
+        """Is the Docker (or OrbStack) app itself running, whatever it answers?"""
+        programs = self.programs()
+        inside = ("/Docker.app/Contents/", "/OrbStack.app/Contents/")
+        # Without a list of programs nobody can say that it is off.
+        return not programs or any(part in args for _, args in programs for part in inside)
 
     def docker_app(self):
         for name in ("Docker", "OrbStack"):
@@ -743,6 +823,11 @@ class Friday:
     def _targets(self):
         return (("node_modules", self.frontend / "node_modules"), ("next", self.next))
 
+    # The set-aside folder says by itself what to undo, whatever moment a power
+    # cut picks: `<name>` is the old one, moved here in one rename;
+    # `<name>.absent` means that there was no old one. With neither, the
+    # original is still (or again) in its place and is left alone.
+
     def set_aside(self, install):
         """Move what the build replaces out of its way; keep `.next/cache`."""
         self._remove(self.discard)
@@ -750,32 +835,31 @@ class Friday:
         for name, target in self._targets():
             if name == "node_modules" and not install:
                 continue
-            (self.aside / f"{name}.replacing").touch()
             if target.is_dir():
                 target.rename(self.aside / name)
+            else:
+                (self.aside / f"{name}.absent").touch()
         cache = self.aside / "next/cache"
         if cache.is_dir():
             self.next.mkdir()
             cache.rename(self.next / "cache")
 
     def put_back(self):
-        """Undo `set_aside`, also one that a crash cut short at any point."""
+        """Undo `set_aside`, also one (or a `put_back`) that was cut short."""
         for name, target in self._targets():
-            kept, marker = self.aside / name, self.aside / f"{name}.replacing"
+            kept, absent = self.aside / name, self.aside / f"{name}.absent"
             if kept.is_dir():
                 cache = self.next / "cache"
                 if name == "next" and cache.is_dir() and not (kept / "cache").exists():
                     cache.rename(kept / "cache")
                 self._remove(target)
-                if marker.exists():
-                    marker.unlink()
                 kept.rename(target)
-            elif marker.exists():
-                # There was nothing before: leave no half-made result.
+            elif absent.exists():
+                # Leave no half-made result; a warm cache may stay.
                 for child in list(target.iterdir()) if target.is_dir() else []:
-                    if child.name != "cache":
+                    if name != "next" or child.name != "cache":
                         self._remove(child)
-                marker.unlink()
+                absent.unlink()
         self._remove(self.aside)
 
     @staticmethod
@@ -799,15 +883,16 @@ class Friday:
                 command = ("npm", "run", "build")
                 built = self.do(*command, cwd=self.frontend, timeout=3600).code == 0
             built = built and self.build_id() is not None
+            if built:
+                # The old build leaves in one rename, and only then is the new one
+                # stamped: a crash in between costs a rebuild, never a wrong stamp.
+                self.aside.rename(self.discard)
         except BaseException:
             self.put_back()
             raise
         if not built:
             self.put_back()
             return False
-        # The old build leaves in one rename, and only then is the new one
-        # stamped: a crash in between costs a rebuild, never a wrong stamp.
-        self.aside.rename(self.discard)
         self.stamp("ui", {**stamps, "build_id": self.build_id()})
         shutil.rmtree(self.discard, ignore_errors=True)
         return True
@@ -822,10 +907,7 @@ class Friday:
             cwd=self.frontend,
             log=self.logs / "frontend.log",
         )
-        process = self.process(pid) if pid else None
-        if process is not None:
-            self.record("web", process)
-        return process
+        return self._record_new("web", pid)
 
     def ui_ready_to_change(self):
         """(our running UI or None, is it on the loopback only?), or Stop."""
@@ -850,23 +932,56 @@ class Friday:
             )
         return ours, loopback
 
+    def other_next(self, ours):
+        """Another Next.js program working in this very folder (say `next dev` on
+        another port), or None. A build would move its files away under it."""
+        family = set()
+        process = ours
+        while process is not None and process.pid not in family:
+            family.add(process.pid)
+            process = self.process(process.ppid) if process.ppid > 1 else None
+        for pid, args in self.programs():
+            if pid in family or not (
+                args.startswith("next-server")
+                or any(kind.search(args) for kind in (_NEXT_START, _NEXT_DEV, _NEXT_BUILD))
+            ):
+                continue
+            if same_folder(self.folder_of(pid) or "", self.frontend):
+                return pid
+        return None
+
+    def _refuse_to_build(self, other):
+        if other is not None:
+            raise Stop(
+                UI_FAILED,
+                f"Arayüz klasöründe başka bir Next.js programı çalışıyor (numarası {other}); "
+                "onu bozmamak için arayüzü derlemedim.",
+                "O programı (örneğin `next dev`) kapat, sonra yine `make friday` yaz.",
+            )
+
     def ui_step(self):
         self.say("3/5 Arayüz hazırlanıyor")
         ours, loopback = self.ui_ready_to_change()
+        others = self.other_next(ours)
+        # What a finished build could not throw away any more.
+        shutil.rmtree(self.discard, ignore_errors=True)
         if self.aside.exists():
             # An earlier run died during a build.
+            self._refuse_to_build(others)
             self._stop_ui(ours)
             ours = None
             self.put_back()
 
         install, build, stamps = self.ui_work()
         if build:
+            self._refuse_to_build(others)
             self._stop_ui(ours)
             ours = None
             try:
                 built = self.build_ui(install, stamps)
             except BaseException:
-                if self.build_id():
+                # Never serve a folder that still waits to be put back.
+                if self.build_id() and not self.aside.exists():
                     self.spawn_ui()
                 raise
             if not built:
@@ -921,13 +1036,17 @@ class Friday:
 
     def voice_state(self):
         """'off', 'missing', 'unset' or 'on'."""
-        env = read_env(self.docker_dir / ".env")
-        wanted = self.host.env.get("FRIDAY_START_VOICE") or env.get("FRIDAY_START_VOICE") or "true"
+        env = self.docker_env()
+        wanted = env.get("FRIDAY_START_VOICE") or "true"
         if wanted.strip().lower() in ("false", "0", "no", "off"):
             return "off"
         if not (self.speaches / ".venv/bin/uvicorn").is_file():
             return "missing"
         return "on" if env.get("VOICE_API_KEY") else "unset"
+
+    def docker_env(self):
+        """What Compose works with: the env file, and the environment over it."""
+        return {**read_env(self.docker_dir / ".env", self.host.env), **self.host.env}
 
     def voice_step(self):
         self.say("4/5 Ses")
@@ -974,17 +1093,14 @@ class Friday:
             log=self.logs / "speaches.log",
             # In the environment, never on the command line, where `ps` shows it.
             env={
-                "API_KEY": read_env(self.docker_dir / ".env")["VOICE_API_KEY"],
+                "API_KEY": self.docker_env()["VOICE_API_KEY"],
                 "ENABLE_UI": "false",
                 "UNSTABLE_ORT_OPTS__EXCLUDE_PROVIDERS": json.dumps(
                     ["TensorrtExecutionProvider", "CoreMLExecutionProvider"]
                 ),
             },
         )
-        process = self.process(pid) if pid else None
-        if process is not None:
-            self.record("speaches", process)
-        return process
+        return self._record_new("speaches", pid)
 
     # --- 5. the Mac app
 
@@ -1009,11 +1125,9 @@ class Friday:
     def node_pid(self, app):
         """The pid of this very app, found by the path of its program."""
         program = str(app / "Contents/MacOS/FridayNode")
-        listed = self.ask("ps", "-axww", "-o", "pid=,args=")
-        for line in listed.out.decode("utf-8", "replace").splitlines():
-            pid, _, args = line.strip().partition(" ")
-            if args.strip() == program or args.strip().startswith(program + " "):
-                return int(pid)
+        for pid, args in self.programs():
+            if args == program or args.startswith(program + " "):
+                return pid
         return None
 
     def app_step(self):
@@ -1103,9 +1217,13 @@ class Friday:
 
     def _plan_ui(self):
         ours, loopback = self.ui_ready_to_change()
+        others = self.other_next(ours)
         if self.aside.exists():
+            self._refuse_to_build(others)
             self.say("- Yarım kalmış derlemeden önceki arayüzü geri koyar")
         install, build, _ = self.ui_work()
+        if build:
+            self._refuse_to_build(others)
         if ours and (build or not (loopback and self._ui_serves_this_build(ours))):
             self.say("- Eski arayüzü kapatır")
             ours = None
@@ -1118,7 +1236,10 @@ class Friday:
     # --- stop
 
     def stop(self):
-        docker = self.docker_ready()
+        # An app that is just opening gets a moment before it counts as silent.
+        docker = self.docker_ready() or (
+            self.docker_open() and self.wait(self.docker_ready, 30, every=3)
+        )
         if docker:
             self.refuse_other_install(self.containers(), check_files=False)
         self.say("Friday kapatılıyor")
@@ -1127,13 +1248,19 @@ class Friday:
         self._quit_node_app()
         if docker:
             self._stop_containers()
+        elif self.docker_open():
+            self.exit_code = NO_DOCKER
+            self.notice(
+                "Docker açık ama yanıt vermiyor; çekirdeğin kapanıp kapanmadığına bakamadım.",
+                "Docker'ı kapatıp aç, sonra yine `make friday-stop` yaz.",
+            )
         else:
             self.say("  Docker kapalı; çekirdek zaten çalışmıyor.")
         self.say("")
         if self.exit_code == OK:
             self.say("Friday kapandı. Verilerin yerinde duruyor.")
         else:
-            self.say("Friday'in bir bölümü kapanmadı.")
+            self.say("Friday'in bir bölümü kapanmamış olabilir.")
         again = "yeniden açmak için `make friday` yaz."
         self.say(f"Sıradaki adım: {(self.notices or [again])[0]}")
         return self.exit_code
