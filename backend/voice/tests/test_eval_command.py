@@ -342,6 +342,7 @@ def test_the_oldest_personal_workspace_is_chosen(owner, workspace):
 # --- follow-ups (fix/p6-voice-eval-followups) -------------------------------------
 
 
+@pytest.mark.usefixtures("no_total_budget")  # it would cover both purposes
 @pytest.mark.parametrize("mode", [(), ("--tts-sheet",)])
 def test_model_calling_modes_need_the_eval_budget(eval_env, mode):
     _call("--fill-hashes")

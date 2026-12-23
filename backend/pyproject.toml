@@ -272,11 +272,13 @@ ignore_imports = [
     # the same way; its tests read the audit rows back.
     "ai_core.management.commands.set_provider_image_inputs -> audit.services",
     "ai_core.tests.test_image_inputs -> audit.models",
-    # Phase 23 D1 (ADR-023): `set_provider_upstreams` (which hosts an
-    # OpenRouter row may use) is audited the same way; its tests read the
-    # audit rows back.
+    # Phase 23 D1/D3 (ADR-023): `set_provider_upstreams` (which hosts an
+    # OpenRouter row may use) and `set_total_budget` are audited the same
+    # way; their tests read the audit rows back.
     "ai_core.management.commands.set_provider_upstreams -> audit.services",
+    "ai_core.management.commands.set_total_budget -> audit.services",
     "ai_core.tests.test_upstreams -> audit.models",
+    "ai_core.tests.test_total_budget -> audit.models",
 ]
 
 [[tool.importlinter.contracts]]

@@ -19,7 +19,7 @@ from django.conf import settings
 from django.core.management.base import BaseCommand, CommandError
 from django.db import transaction
 
-from ai_core import metering, pricing_report, voices
+from ai_core import budgets, metering, pricing_report, voices
 from ai_core.models import AIBudget, ModelProvider, ModelTier, PromptTemplate, PromptVersion
 from ai_core.routing import CLOUD, LOCAL, effective_locality
 
@@ -1554,6 +1554,17 @@ class Command(BaseCommand):
                 },
             )
             self._log(f"{name} provider (disabled)", created)
+
+        # Phase 23 D3: the cap over every gateway call (also migration 0028).
+        # Never overwritten; `set_total_budget` changes it.
+        _, created = AIBudget.objects.get_or_create(
+            name=budgets.TOTAL_BUDGET_NAME,
+            defaults={
+                "purposes": [budgets.ALL_PURPOSES],
+                "monthly_limit_usd": budgets.default_total_monthly_usd(),
+            },
+        )
+        self._log(f"{budgets.TOTAL_BUDGET_NAME} budget", created)
 
         _, created = AIBudget.objects.get_or_create(
             name="audio",

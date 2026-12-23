@@ -227,6 +227,7 @@ def test_estimate_uses_max_of_price_and_ceiling():
     assert estimate == Decimal("0.011000")  # 500*2/1e6 + 1000*10/1e6
 
 
+@pytest.mark.usefixtures("no_total_budget")
 def test_no_ceiling_row_is_skipped_for_a_budgeted_purpose_and_served_otherwise(user, workspace):
     cloud("cloudy", priority=1, max_output_tokens=100)  # metered, no price, no ceiling
     fake(priority=2)
@@ -245,6 +246,7 @@ def test_no_ceiling_row_is_skipped_for_a_budgeted_purpose_and_served_otherwise(u
     assert cloudy.complete.call_count == 1
 
 
+@pytest.mark.usefixtures("no_total_budget")
 def test_unknown_output_cap_is_treated_like_no_ceiling(user, workspace):
     cloud("capless", priority=1, ceiling_input_price_per_mtok=Decimal("1"))
     budget("1")
@@ -440,6 +442,7 @@ def test_reservation_unavailable_still_serves_an_unmetered_candidate(user, works
     }
 
 
+@pytest.mark.usefixtures("no_total_budget")
 def test_unbudgeted_purpose_falls_back_to_reserving_on_default(user, workspace, caplog):
     """No budget covers `chat`: an unavailable alias does not skip the
     metered attempt; it is reserved and closed on `default` instead."""
@@ -464,6 +467,7 @@ def test_unbudgeted_purpose_falls_back_to_reserving_on_default(user, workspace, 
     assert "unbudgeted purpose chat" in warnings[0]
 
 
+@pytest.mark.usefixtures("no_total_budget")
 def test_unbudgeted_fallback_failing_too_skips_the_attempt(user, workspace):
     priced()
     adapter = mock.Mock()

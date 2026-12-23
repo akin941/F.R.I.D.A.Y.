@@ -236,7 +236,9 @@ class AIBudget(TimestampedModel):
     """A spending cap enforced by the gateway BEFORE provider selection
     (Phase 6 A3, ADR-003 amendment 2026-11-20).
 
-    Covers the purposes listed in `purposes`; each limit is optional (null =
+    Covers the purposes listed in `purposes` -- or, with `["*"]` (Phase 23
+    D3, the `total_monthly` row), every gateway call; `ai_core.budgets.covers`
+    is the one rule. Each limit is optional (null =
     no cap for that window): `daily_limit_usd` (calendar day,
     `settings.TIME_ZONE`), `monthly_limit_usd` (calendar month) and
     `session_limit_usd` (all calls a caller tagged with the same

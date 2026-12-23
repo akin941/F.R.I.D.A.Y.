@@ -87,6 +87,7 @@ def test_the_beat_row_fails_without_the_expiry(monkeypatch):
     assert row.status == FAIL and "intents.tasks.expire not on the worker beat" in row.detail
 
 
+@pytest.mark.usefixtures("no_total_budget")
 def test_the_ai_row_fails_without_the_prompt_or_the_budget():
     PromptTemplate.objects.filter(name="friday_intents_draft").delete()
     assert _rows()["intents_ai"].status == FAIL

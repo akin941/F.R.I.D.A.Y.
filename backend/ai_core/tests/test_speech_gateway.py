@@ -488,6 +488,7 @@ def test_previous_month_and_day_spend_do_not_count(user, workspace, calls):
     assert ModelUsage.objects.filter(error_type="budget_exceeded").count() == 0
 
 
+@pytest.mark.usefixtures("no_total_budget")
 def test_other_session_and_other_purposes_do_not_count(user, workspace, calls):
     _budget(session_limit_usd=Decimal("1"))
     _priced_tts()
@@ -575,8 +576,11 @@ def test_seed_fake_speech_rows_and_audio_budget():
     assert set(eval_budget.purposes) == {"voice.eval_stt", "voice.eval_tts"}
     assert eval_budget.monthly_limit_usd == Decimal("5")
     assert eval_budget.session_limit_usd == Decimal("2")
-    assert [b.name for b in budgets.budgets_for("voice.eval_stt")] == ["voice_eval"]
-    assert [b.name for b in budgets.budgets_for("voice.stt")] == ["audio"]
+    assert [b.name for b in budgets.budgets_for("voice.eval_stt")] == [
+        "total_monthly",
+        "voice_eval",
+    ]
+    assert [b.name for b in budgets.budgets_for("voice.stt")] == ["audio", "total_monthly"]
     for name in ("openrouter-stt", "openrouter-tts"):
         row = ModelProvider.objects.get(name=name)
         assert (row.is_active, row.personal_data_allowed) == (False, False)
@@ -645,6 +649,8 @@ def test_seed_local_speech_rows_with_voice_key_and_idempotent(monkeypatch):
         "image",
         # Phase 6 branch 3a: the evaluation set's own audio cap.
         "voice_eval",
+        # Phase 23 D3 (ai_core 0028): the cap over every gateway call.
+        "total_monthly",
     }
 
 

@@ -1,4 +1,5 @@
 import json
+from decimal import Decimal
 
 import pytest
 from django.core.cache import cache
@@ -515,6 +516,9 @@ def test_fallback_chat_links_the_final_attempt_row(
         model_id="test-model",
         api_key_env_var="ANTHROPIC_API_KEY",
         priority=1,
+        # A metered row needs a price to be reservable under `total_monthly`.
+        input_price_per_mtok=Decimal("1"),
+        output_price_per_mtok=Decimal("2"),
     )
     failing = mock.Mock()
     failing.complete.side_effect = AdapterError("auth_error", retryable=False)

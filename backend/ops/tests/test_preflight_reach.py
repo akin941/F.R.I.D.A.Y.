@@ -296,6 +296,7 @@ def test_digest_passes_when_seeded():
     assert row.detail.startswith("proactive.digest (cheap); proactive: monthly 3 USD")
 
 
+@pytest.mark.usefixtures("no_total_budget")
 def test_digest_fails_without_prompt_tier_or_budget(settings):
     PromptTemplate.objects.filter(name="friday_proactive_digest").delete()
     AIBudget.objects.filter(purposes__contains=["proactive.digest"]).update(is_active=False)
@@ -307,6 +308,7 @@ def test_digest_fails_without_prompt_tier_or_budget(settings):
     assert "friday_proactive_digest is not seeded" in row.detail
 
 
+@pytest.mark.usefixtures("no_total_budget")
 def test_digest_warns_without_a_monthly_cap():
     AIBudget.objects.filter(purposes__contains=["proactive.digest"]).update(monthly_limit_usd=None)
     row = _one("proactive_digest", preflight.check_proactive())
@@ -530,6 +532,7 @@ def test_skills_ai_fails_on_a_missing_prompt():
     )
 
 
+@pytest.mark.usefixtures("no_total_budget")
 def test_skills_ai_fails_on_a_missing_budget():
     for budget in AIBudget.objects.all():
         if "skills.match" in (budget.purposes or []):

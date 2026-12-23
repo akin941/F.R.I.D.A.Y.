@@ -250,6 +250,7 @@ def _ok():
     return AdapterResult(text="ok", input_tokens=1, output_tokens=1)
 
 
+@pytest.mark.usefixtures("no_total_budget")
 def test_a_local_row_edited_to_a_cloud_host_is_cloud_at_the_next_call():
     row = _row(locality=LOCAL)
     adapter = mock.Mock()

@@ -26,12 +26,18 @@ grades it as a "correction").
 
 The same primitive later carries ADR-012's learning caps: add an
 `AIBudget` row covering those purposes.
+
+Phase 23 D3: a budget whose `purposes` is `["*"]` (the `total_monthly` row)
+covers every gateway call. `covers()` is the one rule; `spent()` sums by the
+same rule. External CLI runs (`EXTERNAL_PURPOSES`) use other keys and have
+their own caps, so `*` leaves out exactly those three.
 """
 
 from dataclasses import dataclass
 from datetime import timedelta
-from decimal import Decimal
+from decimal import Decimal, InvalidOperation
 
+from django.conf import settings
 from django.db.models import Sum
 from django.utils import timezone
 
@@ -39,6 +45,13 @@ from ai_core.models import AIBudget, ModelUsage
 
 ZERO = Decimal("0")
 SESSION_KEY = "budget_session"
+ALL_PURPOSES = "*"
+TOTAL_BUDGET_NAME = "total_monthly"
+DEFAULT_TOTAL_MONTHLY_USD = Decimal("10")
+# Usage rows written by `record_external_usage` (harness CLI runs). Named one
+# by one: `harness.briefing`, `.diff_summary` and `.review_summary` are gateway
+# calls and count.
+EXTERNAL_PURPOSES = frozenset({"harness.discovery", "harness.implementation", "harness.review"})
 
 
 @dataclass(frozen=True)
@@ -61,14 +74,49 @@ class BudgetRefusal:
         }
 
 
+def parse_usd(value):
+    """`value` as a non-negative amount the budget columns can hold exactly
+    (4 decimals, below 1,000,000), or None."""
+    try:
+        amount = Decimal(str(value).strip())
+    except InvalidOperation:
+        return None
+    if not amount.is_finite() or not 0 <= amount < 1_000_000:
+        return None
+    return amount if amount == amount.quantize(Decimal("0.0001")) else None
+
+
+def default_total_monthly_usd():
+    """The seed value of `total_monthly`. An empty or unreadable setting is
+    the default 10 USD: this row must never be created without a limit."""
+    amount = parse_usd(getattr(settings, "AI_BUDGET_TOTAL_MONTHLY_USD", ""))
+    return DEFAULT_TOTAL_MONTHLY_USD if amount is None else amount
+
+
+def covers(budget, purpose):
+    """Does `budget` cover `purpose`? Named in its `purposes`, or -- for a
+    `*` budget -- any purpose that is not an external CLI run's."""
+    purposes = budget.purposes or []
+    return purpose in purposes or (ALL_PURPOSES in purposes and purpose not in EXTERNAL_PURPOSES)
+
+
+def covered_rows(budget, rows):
+    """The `ModelUsage` queryset `rows` narrowed to what `budget` covers
+    (`covers()` as a filter)."""
+    purposes = list(budget.purposes or [])
+    if ALL_PURPOSES in purposes:
+        return rows.exclude(purpose__in=EXTERNAL_PURPOSES.difference(purposes))
+    return rows.filter(purpose__in=purposes)
+
+
 def budgets_for(purpose, using=None):
-    """Active budgets whose `purposes` list contains `purpose`."""
+    """Active budgets that cover `purpose`."""
     return [
         budget
         for budget in (AIBudget.objects.using(using) if using else AIBudget.objects).filter(
             is_active=True
         )
-        if purpose in (budget.purposes or [])
+        if covers(budget, purpose)
     ]
 
 
@@ -88,7 +136,7 @@ def spent(budget, window, *, session="", now=None, using=None):
     gateway stores it as `context_report["budget_session"]`), at most 1 day
     back so the lookup stays index-bounded."""
     manager = ModelUsage.objects.using(using) if using else ModelUsage.objects
-    rows = manager.filter(purpose__in=list(budget.purposes or []))
+    rows = covered_rows(budget, manager.all())
     if window == "session":
         rows = rows.filter(
             created_at__gte=(now or timezone.now()) - timedelta(days=1),
@@ -131,15 +179,23 @@ def refusal_for(budget_rows, *, estimate, session="", using=None):
     return None
 
 
-def find_refusal(purpose, *, estimate=ZERO, priced=False, session=""):
+def find_refusal(purpose, *, estimate=ZERO, priced=False, session="", free_first=False):
     """The first cap this call would break, or None. `priced`: could the
     call cost anything at all (some candidate provider has a non-zero
     price)? `estimate`: the call's worst-case pre-call cost (0 when it
     cannot be known before the call, e.g. chat tokens). A session window
-    applies only to calls that carry a `session` key."""
+    applies only to calls that carry a `session` key.
+
+    `free_first`: the row that will be tried first costs nothing. A `["*"]`
+    budget covers every call, so once it is spent it must not stop local work
+    only because a paid row stands behind the local one; it is skipped here,
+    and the per-attempt reservation still refuses the paid row. A budget that
+    names its purposes refuses such a call, as it always did."""
     if not priced and estimate <= 0:
         return None
     for budget in budgets_for(purpose):
+        if free_first and ALL_PURPOSES in budget.purposes:
+            continue
         for window, limit in _windows(budget, session):
             already = spent(budget, window, session=session)
             if already >= limit or already + estimate > limit:

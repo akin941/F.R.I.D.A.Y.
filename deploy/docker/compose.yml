@@ -101,6 +101,9 @@ services:
       VOICE_TTS_EN_MODEL_ID: "${VOICE_TTS_EN_MODEL_ID:-}"
       VOICE_STT_LANGUAGE: "${VOICE_STT_LANGUAGE:-tr}"
       VOICE_TTS_VOICE: "${VOICE_TTS_VOICE:-tr_TR-dfki-medium}"
+      # Phase 23 D3: seed value of `total_monthly`, the cap over every gateway
+      # call; afterwards `manage.py set_total_budget <usd>`.
+      AI_BUDGET_TOTAL_MONTHLY_USD: "${AI_BUDGET_TOTAL_MONTHLY_USD:-10}"
       AI_BUDGET_AUDIO_MONTHLY_USD: "${AI_BUDGET_AUDIO_MONTHLY_USD:-20}"
       AI_BUDGET_AUDIO_SESSION_USD: "${AI_BUDGET_AUDIO_SESSION_USD:-1}"
       # Images (Phase 19 D7): a local OpenAI-compatible image server runs

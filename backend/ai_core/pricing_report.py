@@ -17,10 +17,13 @@ _TOKEN_CAPABILITIES = {ModelProvider.Capability.CHAT, ModelProvider.Capability.E
 
 
 def budgeted_purposes():
-    """Every purpose an active AIBudget covers, sorted."""
+    """Every purpose an active AIBudget covers, sorted: the ones it names and,
+    for a `*` budget (Phase 23 D3), every known purpose it covers."""
+    known = metering.known_purposes()
     purposes = set()
     for budget in AIBudget.objects.filter(is_active=True):
-        purposes.update(budget.purposes or [])
+        named = set(budget.purposes or []) - {budgets.ALL_PURPOSES}
+        purposes |= {p for p in named | known if budgets.covers(budget, p)}
     return sorted(purposes)
 
 

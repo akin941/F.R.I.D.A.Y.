@@ -1425,9 +1425,11 @@ class InferenceGateway:
         """A3: refuse BEFORE the attempts when a covering `AIBudget` cap is
         spent or this call's worst-case estimate would break it. The
         estimate is the dearest candidate's price for `units` (audio); a
-        call whose every candidate is unpriced (local) is never refused. A
-        refusal writes one final `budget_exceeded` row (provider None, cost
-        0) and raises `BudgetExceeded`.
+        call whose every candidate is unpriced (local) is never refused, and
+        the catch-all total never refuses one whose first candidate is free
+        (`budgets.find_refusal`). A refusal writes one final
+        `budget_exceeded` row (provider None, cost 0) and raises
+        `BudgetExceeded`.
 
         Phase 19 D6: the candidates are the ones this call's selection
         (`selection`, the `_select_providers` arguments: chain, L1-L3,
@@ -1447,6 +1449,8 @@ class InferenceGateway:
             candidates = self._eligible_providers(
                 capability=capability, personal_data=personal_data
             )
+        # Phase 23 D3: is the row that will be tried first free (local or fake)?
+        free_first = bool(candidates) and not metering.is_metered(candidates[0])
         priced = any(p.is_priced for p in candidates)
         estimate = Decimal("0")
         if capability in _AUDIO_CAPABILITIES and units:
@@ -1458,7 +1462,11 @@ class InferenceGateway:
         # window refuses here, and the per-attempt reservation is the binding
         # check, so a cloud row that would not fit falls through to a local one.
         refusal = budgets.find_refusal(
-            call.purpose, estimate=estimate, priced=priced, session=session
+            call.purpose,
+            estimate=estimate,
+            priced=priced,
+            session=session,
+            free_first=free_first,
         )
         if refusal is None:
             return

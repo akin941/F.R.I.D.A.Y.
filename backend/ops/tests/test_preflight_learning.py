@@ -309,6 +309,7 @@ def test_scrubber_fails_on_an_unreadable_or_empty_corpus(settings, tmp_path):
 # --- learning_budget ----------------------------------------------------------
 
 
+@pytest.mark.usefixtures("no_total_budget")
 def test_budget_fails_before_seed_and_passes_after():
     assert _learning()["learning_budget"].status == FAIL
     call_command("seed_ai_defaults", stdout=StringIO())
@@ -318,6 +319,7 @@ def test_budget_fails_before_seed_and_passes_after():
     assert "learning_extraction_daily: daily 1 USD" in result.detail
 
 
+@pytest.mark.usefixtures("no_total_budget")
 def test_budget_warns_without_a_monthly_cap(settings):
     purposes = list(settings.AI_LEARNING_PURPOSES) + list(settings.AI_LEARNING_EVAL_PURPOSES)
     AIBudget.objects.create(name="daily-only", purposes=purposes)
@@ -340,6 +342,7 @@ def test_budget_fails_when_a_phase_8b_purpose_is_not_configured(settings):
     assert "memory.fact_reconciliation, memory.reflection" in result.detail
 
 
+@pytest.mark.usefixtures("no_total_budget")
 def test_budget_fails_when_the_eval_budget_is_missing():
     call_command("seed_ai_defaults", stdout=StringIO())
     AIBudget.objects.filter(name="learning_eval").update(is_active=False)
@@ -347,6 +350,7 @@ def test_budget_fails_when_the_eval_budget_is_missing():
     assert result.status == FAIL and "memory.eval_answer" in result.detail
 
 
+@pytest.mark.usefixtures("no_total_budget")
 def test_budget_ignores_inactive_budgets(settings):
     AIBudget.objects.create(
         name="off",

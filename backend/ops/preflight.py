@@ -6074,11 +6074,12 @@ def grade_budget_overrun(rows, budget_rows, *, since, today):
     never a correction."""
     from decimal import Decimal
 
+    from ai_core import budgets
+
     start = max(_previous_month_start(today), since)
     fails, warns = [], []
     for budget in budget_rows:
-        purposes = set(budget.purposes or [])
-        mine = [r for r in rows if r["purpose"] in purposes and r["day"] >= start]
+        mine = [r for r in rows if budgets.covers(budget, r["purpose"]) and r["day"] >= start]
         windows = []
         if budget.daily_limit_usd is not None:
             days = sorted({r["day"] for r in mine})
@@ -6527,6 +6528,7 @@ def _check_image_rows():
 
 
 def _check_image_budget():
+    from ai_core.budgets import covers
     from ai_core.models import AIBudget
 
     budget = AIBudget.objects.filter(name="image").first()
@@ -6534,7 +6536,7 @@ def _check_image_budget():
         return CheckResult("image_budget", FAIL, "no `image` AIBudget row (run migrate)")
     if not budget.is_active:
         return CheckResult("image_budget", WARN, "the `image` budget is inactive")
-    if "image.generate" not in (budget.purposes or []):
+    if not covers(budget, "image.generate"):
         return CheckResult("image_budget", FAIL, "the `image` budget does not cover image.generate")
     return CheckResult(
         "image_budget",
