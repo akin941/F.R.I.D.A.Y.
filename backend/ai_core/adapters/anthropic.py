@@ -2,6 +2,7 @@
 
 import anthropic
 
+from ai_core import upstreams
 from ai_core.adapters.base import (
     AdapterError,
     AdapterResult,
@@ -74,6 +75,14 @@ class AnthropicAdapter(BaseAdapter):
         ]
 
     def _request_kwargs(self, messages, params, images=()):
+        if upstreams.is_openrouter(self.provider):
+            # Phase 23 D1: only the OpenAI-compatible adapter sends the
+            # no-retention object, so this one never talks to OpenRouter.
+            raise AdapterError(
+                "invalid_request",
+                retryable=False,
+                safe_message="OpenRouter rows must be openai_compatible",
+            )
         system, rest = self._split_messages(messages)
         if images:
             rest = with_image_parts(rest, self._image_blocks(images))

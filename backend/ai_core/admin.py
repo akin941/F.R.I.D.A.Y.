@@ -84,6 +84,8 @@ class ModelProviderAdmin(admin.ModelAdmin):
         # Phase 7b D5/D6: image inputs (read-only below).
         "supports_vision",
         "supports_image_reference",
+        # Phase 23 D1: the upstream hosts of an OpenRouter row (read-only).
+        "upstream_providers",
     ]
     list_filter = [
         "provider_type",
@@ -102,12 +104,15 @@ class ModelProviderAdmin(admin.ModelAdmin):
     # Phase 7b D5/D6 (ADR-027 decision 3): `supports_vision` and
     # `supports_image_reference` only by the audited
     # `manage.py set_provider_image_inputs`.
+    # Phase 23 D1: `upstream_providers` only by the audited
+    # `manage.py set_provider_upstreams`.
     readonly_fields = [
         "personal_data_allowed",
         "locality",
         "api_key_env_vars",
         "supports_vision",
         "supports_image_reference",
+        "upstream_providers",
     ]
 
 

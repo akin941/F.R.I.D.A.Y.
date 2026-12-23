@@ -28,6 +28,9 @@ class AdapterResult:
     # configuration, `cost_source="configured_price"`).
     reported_cost: Decimal | None = None
     generation_id: str = ""
+    # Phase 23 D1: the host behind OpenRouter that answered, cleaned
+    # (`ai_core.upstreams.reported_upstream`); "" when not reported.
+    upstream: str = ""
 
 
 @dataclass
@@ -42,6 +45,7 @@ class EmbedAdapterResult:
     usage_estimated: bool = False
     reported_cost: Decimal | None = None
     generation_id: str = ""
+    upstream: str = ""  # see AdapterResult
 
 
 @dataclass

@@ -92,8 +92,8 @@ services:
       OLLAMA_EMBED_DIMENSION: "${OLLAMA_EMBED_DIMENSION:-}"
       # Voice (Phase 6, ADR-011): the local speech server (speaches) runs
       # natively on the host like Ollama; VOICE_API_KEY is a placeholder
-      # opt-in. OpenRouter audio rows stay disabled until the owner's d2
-      # toggle; the key only matters after it. See docs/runbooks/voice-setup.md.
+      # opt-in. OpenRouter audio rows never serve speech (Phase 23 D2). See
+      # docs/runbooks/voice-setup.md.
       VOICE_API_KEY: "${VOICE_API_KEY:-}"
       VOICE_BASE_URL: "${VOICE_BASE_URL:-http://host.docker.internal:8000/v1}"
       VOICE_STT_MODEL_ID: "${VOICE_STT_MODEL_ID:-}"

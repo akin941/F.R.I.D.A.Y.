@@ -114,7 +114,8 @@ def test_the_closed_voice_list_comes_from_ai_core(seeded, monkeypatch):
     is made eligible with a placeholder key value (no call is made)."""
     row = ModelProvider.objects.get(name="openrouter-tts")
     row.is_active, row.personal_data_allowed = True, True
-    row.save(update_fields=["is_active", "personal_data_allowed"])
+    row.base_url = "https://audio.example.test/v1"  # D2: never eligible on OpenRouter
+    row.save(update_fields=["is_active", "personal_data_allowed", "base_url"])
     monkeypatch.setenv(row.api_key_env_var, "placeholder-not-a-key")
     seeded.OPENROUTER_TTS_VOICES = ["alloy", "nova"]
     _prefer("tr", "openrouter-tts", voice="nova")

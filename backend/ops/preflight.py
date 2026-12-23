@@ -575,9 +575,14 @@ def _provider_call_skip(provider):
                 "(pool slots: provider_pools, --pool-calls)"
             )
     if not skip and provider.capability in AUDIO_CAPABILITIES:
+        from ai_core.upstreams import personal_data_gap
+
         # D5: audio is always personal data, so the gateway would refuse
         # a disallowed row anyway -- the owner's d2 toggle is off.
-        skip = "" if provider.personal_data_allowed else "not personal_data_allowed (d2)"
+        # Phase 23 D2: an OpenRouter audio row is refused whatever its flag.
+        skip = personal_data_gap(provider)
+        if skip and not provider.personal_data_allowed:
+            skip = f"{skip} (d2)"
     return skip
 
 
@@ -923,10 +928,12 @@ def _check_speech_provider(gateway, provider, *, name=None, extra=None):
 
 def _speech_row_skip(provider):
     """Why the gateway would never select this speech row ("" = eligible)."""
+    from ai_core.upstreams import personal_data_gap
+
     skip = _provider_skip_reason(provider)
     if skip:
         return skip
-    return "" if provider.personal_data_allowed else "not personal_data_allowed"
+    return personal_data_gap(provider)
 
 
 def _check_voice_providers(rows):
@@ -6403,12 +6410,13 @@ def pool_call_slots():
     included, so a pooled row's whole pool is exercised in one run)."""
     from ai_core import pools
     from ai_core.models import ModelProvider
+    from ai_core.upstreams import personal_data_gap
 
     slots = []
     for provider in ModelProvider.objects.order_by("capability", "priority", "name"):
         if not pools.is_pool(provider) or _provider_skip_reason(provider):
             continue
-        if provider.capability in AUDIO_CAPABILITIES and not provider.personal_data_allowed:
+        if provider.capability in AUDIO_CAPABILITIES and personal_data_gap(provider):
             continue
         for slot, env_name in pools.slot_names(provider):
             if pools.slot_is_set(env_name):

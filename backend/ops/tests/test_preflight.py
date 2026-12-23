@@ -631,9 +631,12 @@ def test_voice_config_names_an_enabled_cloud_audio_row(settings, monkeypatch):
     call_command("seed_ai_defaults", stdout=StringIO())
     monkeypatch.setenv("OPENROUTER_API_KEY", "k" * 20)
     # The owner's deliberate d2 toggle.
-    ModelProvider.objects.filter(name="openrouter-tts").update(
-        is_active=True, personal_data_allowed=True
-    )
+    rows = ModelProvider.objects.filter(name="openrouter-tts")
+    rows.update(is_active=True, personal_data_allowed=True)
+    # Phase 23 D2: it means nothing on an OpenRouter audio row ...
+    assert "cloud audio enabled" not in _voice_config()["voice_providers"].detail
+    # ... and stays the owner's decision on another host.
+    rows.update(base_url="https://audio.example.test/v1")
     detail = _voice_config()["voice_providers"].detail
     assert detail.endswith("; cloud audio enabled: openrouter-tts")
 

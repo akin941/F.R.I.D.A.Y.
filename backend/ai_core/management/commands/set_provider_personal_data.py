@@ -1,27 +1,33 @@
 """Allow or disallow one provider to receive personal-class data (D5,
 Phase 5 branch 2, ADR-010 decision 5) -- and, optionally, (de)activate it
-in the same audited act (Phase 6 A1/d2: the seeded-disabled OpenRouter
-audio rows need both the flag and `is_active` before the gateway can
-select them).
+in the same audited act (Phase 6 A1/d2: a seeded-disabled row needs both the
+flag and `is_active` before the gateway can select it).
 
 `ModelProvider.personal_data_allowed` decides whether a gateway call made
 with `personal_data=True` (mail, calendar, Home Assistant, sensitive-repo
 reads, and every STT/TTS call) may reach that provider. `seed_ai_defaults`
 sets it only for the local, no-network providers it creates; this command
 is the one sanctioned way to change it afterwards (the admin shows it
-read-only), and every change -- a no-op included, so an attempted flip is
-never silent -- writes an `ai_core.provider_personal_data_set` audit row.
+read-only), and every change -- a no-op or a refusal included, so an
+attempted flip is never silent -- writes an
+`ai_core.provider_personal_data_set` audit row.
+
+Phase 23 D2: `--allow` is refused, and nothing on the row changes, when its
+requests would not carry the no-retention setting personal data needs
+(`ai_core.upstreams.no_retention_gap`): an OpenRouter audio or image row, or an
+OpenRouter chat/embedding row without `upstream_providers`.
 
     manage.py set_provider_personal_data <provider-name> --allow
     manage.py set_provider_personal_data <provider-name> --deny
-    manage.py set_provider_personal_data openrouter-tts --allow --activate
-    manage.py set_provider_personal_data openrouter-tts --deny --deactivate
+    manage.py set_provider_personal_data <provider-name> --allow --activate
+    manage.py set_provider_personal_data <provider-name> --deny --deactivate
 """
 
 from django.core.management.base import BaseCommand, CommandError
 from django.db import transaction
 
 from ai_core.models import ModelProvider
+from ai_core.upstreams import no_retention_gap
 
 # ADR-003 keeps ai_core free of business-app imports; this operator command
 # is the one narrow exception (pyproject.toml `ignore_imports`), because D5
@@ -59,6 +65,9 @@ class Command(BaseCommand):
                 raise CommandError(f"No ModelProvider named {options['provider']!r}.")
             previous = provider.personal_data_allowed
             previous_active = provider.is_active
+            refused = no_retention_gap(provider) if allowed else ""
+            if refused:
+                allowed, activate = previous, None
             fields = []
             if previous != allowed:
                 provider.personal_data_allowed = allowed
@@ -84,11 +93,15 @@ class Command(BaseCommand):
                         "active_changed": previous_active != activate,
                     }
                 )
+            if refused:
+                metadata["refused"] = refused
             record_audit(
                 action="ai_core.provider_personal_data_set",
                 resource=provider,
                 metadata=metadata,
             )
+        if refused:
+            raise CommandError(f"{provider.name}: personal-class data refused -- {refused}.")
         state = "allowed" if allowed else "denied"
         suffix = "" if previous != allowed else " (unchanged)"
         if activate is not None:
