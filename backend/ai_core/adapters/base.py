@@ -130,11 +130,19 @@ class AdapterError(Exception):
     """Provider failure with a secret-safe classification.
 
     `safe_message` must never contain API keys or raw provider payloads.
-    """
 
-    def __init__(self, error_type, *, retryable, safe_message="", retry_after=None):
+    `reason` (Phase 23) is one of `ai_core.exceptions.REASONS` or "": what the
+    owner can do about it, where the error type alone does not say. `billed` is
+    an `AdapterResult` for an answer that was paid for and is no use, so that
+    its attempt row keeps the tokens and the cost."""
+
+    def __init__(
+        self, error_type, *, retryable, safe_message="", retry_after=None, reason="", billed=None
+    ):
         self.error_type = error_type
         self.retryable = retryable
+        self.reason = reason
+        self.billed = billed
         # Phase 19 D6: seconds the provider asked us to wait (a 429's
         # `Retry-After`), parsed by the adapter; None when absent/unreadable.
         self.retry_after = retry_after

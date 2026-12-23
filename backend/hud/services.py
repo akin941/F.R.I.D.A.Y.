@@ -96,6 +96,7 @@ _NOT_PROVIDER_FAILURES = {
     "lost",
     "reservation_unavailable",
     "invalid_output",
+    "empty_answer",
 }
 _HEALTH_CAPABILITIES = (
     ModelProvider.Capability.CHAT,

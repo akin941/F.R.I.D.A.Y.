@@ -677,6 +677,7 @@ class InferenceGateway:
         only_provider=None,
         only_key_slot=None,
         preference=None,
+        local_only=False,
     ):
         """Text-to-speech (MVP 12, Phase 6 D4/D5/A2). Same contract as
         `transcribe()`, personal data included. `params["language"]` selects
@@ -699,7 +700,7 @@ class InferenceGateway:
         the resulting order as to any personal call: a local preferred voice
         is never followed by a cloud row. Its voice id is sent only to the
         preferred row (a voice id belongs to one provider). No preference =
-        exactly today's route selection."""
+        exactly today's route selection. `local_only`: L3, as in `complete()`."""
         deny_purpose_if_unattended(purpose)
         params = dict(params or {})
         started = time.monotonic()
@@ -741,6 +742,7 @@ class InferenceGateway:
             preferred=preferred,
             only_provider=only_provider,
             only_key_slot=only_key_slot,
+            local_only=local_only,
         )
         return SynthesizeGatewayResult(
             audio=result.audio,
@@ -971,6 +973,7 @@ class InferenceGateway:
         preferred_reason="",
         only_provider=None,
         only_key_slot=None,
+        local_only=False,
     ):
         """Shared STT/TTS execution: budget check, then provider selection
         (personal-data providers only, D5 -- unconditionally), retry/fallback
@@ -994,7 +997,7 @@ class InferenceGateway:
         call.key_slot_pin = self._key_slot_pin(only_provider, only_key_slot)
         self._prepare_metering(call, capability=capability, params={}, session=budget_session)
         call.units = units
-        local_only = routing.local_only_purpose(purpose)
+        local_only = bool(local_only) or routing.local_only_purpose(purpose)
         selection = {
             "capability": capability,
             "purpose": purpose,
@@ -1342,6 +1345,7 @@ class InferenceGateway:
             raise GatewayError(
                 last_error.error_type if last_error else "unknown",
                 retryable=last_error.retryable if last_error else False,
+                reason=last_error.reason if last_error else "",
             )
         if failure.refusal is not None:
             refusal = failure.refusal
@@ -1881,8 +1885,8 @@ class InferenceGateway:
         self, call, provider, attempt, exc, reservation=None, *, count_failure=True
     ):
         """One failed adapter request: its summary entry and its own,
-        non-final `ModelUsage` row (cost 0 -- nothing was served, and no
-        adapter error carries a provider-reported cost today). A metered
+        non-final `ModelUsage` row (cost 0 -- nothing was served -- unless
+        the error carries an answer that was billed, `exc.billed`). A metered
         attempt's reserved row is closed (its reservation released).
         A retryable failure also counts towards the provider's cooldown
         (Phase 19 D6, `ai_core.routing.note_failure`) -- except, with
@@ -1894,10 +1898,11 @@ class InferenceGateway:
         self._record(
             call,
             provider=provider,
-            result=None,
+            result=exc.billed,
             success=False,
             error_type=exc.error_type,
             is_final=False,
+            extra_report={"error_reason": exc.reason} if exc.reason else None,
             reservation=reservation,
         )
 
@@ -1978,6 +1983,7 @@ class InferenceGateway:
 
         streamed_chars = len(first_chunk or "")
         error_type = None
+        error_reason = ""
         result = None
         try:
             yield first_chunk
@@ -2000,7 +2006,10 @@ class InferenceGateway:
                     # classification still matters to a caller deciding
                     # whether to retry the WHOLE call later (e.g. a
                     # background extraction job).
-                    raise GatewayError(exc.error_type, retryable=exc.retryable) from exc
+                    error_reason = exc.reason
+                    raise GatewayError(
+                        exc.error_type, retryable=exc.retryable, reason=exc.reason
+                    ) from exc
                 streamed_chars += len(chunk)
                 yield chunk
         except GeneratorExit:
@@ -2015,7 +2024,10 @@ class InferenceGateway:
                 error_type=error_type or ("" if result is not None else "unknown"),
                 is_final=True,
                 # Interrupted stream: estimate what we managed to send.
-                extra_report={"usage_estimated": True} if result is None else None,
+                extra_report={
+                    **({"usage_estimated": True} if result is None else {}),
+                    **({"error_reason": error_reason} if error_reason else {}),
+                },
                 fallback_output_chars=streamed_chars,
                 reservation=reservation,
             )
