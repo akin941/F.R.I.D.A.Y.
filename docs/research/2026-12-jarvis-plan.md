@@ -91,7 +91,7 @@ incelemesi, APPROVE olmadan birleşme yok. Büyüklükler dal sayısıdır.
 | Dal | İçerik |
 |---|---|
 | `feat/p23-brain-setup` | Terminalde anahtarı gizli soran, `.env`'e yazan kurulum. İki model için iki fiyatlı sağlayıcı satırı ve **tüm amaçları kapsayan yeni bir aylık bütçe** ekler: bugünkü bütçeler sohbeti ve yönlendirmeyi kapsamıyor, fiyatsız satır da hiç durdurulmuyor. Yeni bir amaç bütçe dışında kalırsa test kırılır. İstekler yalnızca veriyi saklamayan sağlayıcılara gitsin diye gereken OpenRouter ayarı bağdaştırıcıya eklenir (bugün yok). Sınır dolunca durur ve söyler. Deneme çağrısı sahibin onayıyla yapılır |
-| `feat/p23-start` | `make friday`: mevcut `make up-mac-server` üzerine Docker, ses sunucusu ve Mac uygulamasını ekler, sağlığını bekler, sayfayı açar. `make friday-stop`. **Oturum açılışında otomatik başlatma yok** |
+| `feat/p23-start` | `make friday`: bugün çalışan düzeni (Docker ve web arayüzü) açar, ses sunucusu ve Mac uygulamasını ekler (`make up-mac-server` üzerine kurmak PIN eşleştirmesini kapatacaktı; brief D8), sağlığını bekler, sayfayı açar. `make friday-stop`. **Oturum açılışında otomatik başlatma yok** |
 | `spike/p23-node-signing` → `feat/p23-node-signing` | Mac uygulamasını süresi dolan profilden kurtarmak: anahtarlık erişim grubu olmadan imzalanabiliyor mu? Anahtarın saklanma yeri değişirse ADR-013'e ek gerekir. Olmazsa ücretli Apple hesabı seçeneği sahibe sunulur |
 | `feat/p23-setup-page` | `/kurulum`: beyin, ses, Mac, Google, brifing için canlı durum ve sıradaki tek adım. Mevcut preflight ve `core.probes` denetimlerini kullanır, yenisini yazmaz |
 | `feat/p23-intro` | "Tanışalım": yaklaşık on soru (hitap, iş, düzen, sevdikleri, rahatsız edilmeyecek saatler). Yanıtlar normal hafıza önerisi olur, sahip onaylar |

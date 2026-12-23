@@ -11,7 +11,8 @@ the same day ("Evet, başla"), which records two decisions of its section F:
 
 Decisions 3–6 are not taken; no branch here may assume them. Integration branch:
 `integ/phase-13` (tip `b48e5ec2`). Every branch, and this brief, needs APPROVE
-from an independent Sonnet reviewer before merge.
+from an independent Sonnet reviewer before merge. Revised once after that review
+(7 major, 7 minor findings, all accepted).
 
 ## Goal
 From a Mac that is switched on, one command gives a Friday that answers in
@@ -50,8 +51,17 @@ no cloud speech, no Google link. No model, voice or image download without the o
   as a host process (`next start` on 127.0.0.1:3001). speaches and its three
   models are installed but not running.
 - `make up-mac-server` adds `compose.daily.yml` (web UI in a container, same port
-  3001) and `compose.home.yml`, which binds `$HOME_BACKUP_HOST_DIR/status` with
-  `create_host_path: false`: without that directory it refuses to start.
+  3001) and `compose.home.yml`. It is **not** a drop-in for the live stack: its
+  frontend container runs `npm ci && npm run build` on every start
+  (`compose.daily.yml:88`), production settings refuse web PIN pairing without a
+  trusted IP header (`compose.daily.yml:51`) and hide `/admin`
+  (`base.py:513`), and `compose.home.yml` needs a backup status directory, which
+  turns `home_backup_fresh` red while no backup exists.
+- `OpenAICompatibleAdapter` also sends `transcribe`, `synthesize` and
+  `generate_image` to a row's host, and `docs/runbooks/voice-setup.md` §2 tells
+  the owner how to allow personal data on `openrouter-tts`.
+- `_eligible_providers` has no per-row purpose filter: an active chat row is a
+  candidate for every chat purpose.
 
 ### OpenRouter facts (public docs and endpoint lists, read 2026-12-23)
 - `provider.zdr: true` allows only endpoints on the zero-data-retention list; it
@@ -62,9 +72,11 @@ no cloud speech, no Google link. No model, voice or image download without the o
 - `GET /api/v1/endpoints/zdr` (public) lists both `anthropic/claude-haiku-5.5` and
   `anthropic/claude-sonnet-5.6` on `amazon-bedrock` and `google-vertex/global`,
   each with `safety_retention: false`. Anthropic's own endpoint is **not** listed
-  for either. `cohere/embed-v4` is listed on Amazon Bedrock (`safety_retention: false`).
+  for either. `amazon/titan-embed-text-v2` is listed on `amazon-bedrock`
+  (`safety_retention: false`); it takes no query/document input type, so the
+  adapter's plain embedding call fits it (Cohere's models need one).
 - Prices per 1M tokens: Haiku 0.10 / 0.50 USD, but **0.50 / 2.50 USD when the
-  prompt has 100,000 tokens or more**; Sonnet 2 / 10 USD; `cohere/embed-v4` 0.12 USD.
+  prompt has 100,000 tokens or more**; Sonnet 2 / 10 USD; Titan embedding 0.02 USD.
 - `temperature` is not among the parameters these Haiku endpoints support, so
   `require_parameters: true` could leave no endpoint. Do not send it.
 - `GET /api/v1/key` (with the key, free) returns `limit`, `limit_reset`,
@@ -85,42 +97,60 @@ endpoints as listed today. Other hosts' requests stay byte-for-byte as they are
 (tested). The upstream name in an answer, when present, is written to
 `context_report["upstream"]` (cleaned, at most 40 characters).
 
-**D2 — Personal data needs D1.** `personal_data_allowed` on an OpenRouter
-chat or embedding row counts only while `upstream_providers` is non-empty: the
-gateway's eligibility check applies this on every call, and
-`set_provider_personal_data --allow` refuses such a row with a reason. Audio and
-image rows stay disabled and are outside this phase.
+**D2 — Personal data needs D1.** One helper answers "may this row receive
+personal data?"; the gateway's eligibility check uses it on every call and
+`set_provider_personal_data --allow` refuses with its reason. For an OpenRouter
+row it is true only when the row is chat or embedding **and**
+`upstream_providers` is non-empty. OpenRouter audio and image rows are therefore
+never allowed personal data, whatever their flag says: those requests do not
+carry D1's fields. Speech is always personal data, so cloud speech is blocked
+entirely; the voice runbook's step is corrected in the same branch. Image rows
+stay disabled; an image prompt the owner approves on a row they switch on
+themselves has no no-retention promise, and the images runbook says so.
 
 **D3 — One budget over everything.** An `AIBudget` whose `purposes` is `["*"]`
-covers every gateway call. One helper decides coverage; `budgets_for`, `spent`
-and `pricing_report.budgeted_purposes` all use it. New row `total_monthly`
-(default 10 USD, `AI_BUDGET_TOTAL_MONTHLY_USD`), created once by migration and by
-`seed_ai_defaults`, never overwritten afterwards. Existing narrower budgets keep
-working. Consequences:
+covers every gateway call. One helper decides coverage, used by `budgets_for`,
+`spent`, `pricing_report.budgeted_purposes` (which expands `*` to the known
+purposes) and preflight's `grade_budget_overrun` (`ops/preflight.py:6073`, today
+a literal membership test). New row `total_monthly` (default 10 USD,
+`AI_BUDGET_TOTAL_MONTHLY_USD`, forwarded in `compose.yml` and listed in both
+`.env.example` files), created once by migration and by `seed_ai_defaults`, never
+overwritten afterwards. An audited command `set_total_budget <usd>` changes it.
+Existing narrower budgets keep working. Consequences:
 - a metered row with neither price nor ceiling now serves nothing (intended);
 - calls that cost nothing (local, fake) are never refused;
-- harness container runs (`record_external_usage`) use other keys and have their
-  own caps: the total does **not** count them, and the screen says so;
-- the "unbudgeted" reservation fallback stops applying. A metered call made
-  inside a transaction that also creates its workspace or user now fails closed.
-  The implementer checks every such call site and records the result.
-Tests: every purpose in `AI_PURPOSE_TIERS` and `AI_UNTIERED_PURPOSES`, and one
-invented in the test, is refused when the total is spent.
+- external CLI runs use other keys and have their own caps, so the total leaves
+  out exactly `harness.discovery`, `harness.implementation` and `harness.review`.
+  Not the `harness.` prefix: `harness.briefing`, `.diff_summary` and
+  `.review_summary` are gateway calls and count. Tested both ways; the screen
+  says harness runs are separate;
+- the "unbudgeted" reservation fallback stops applying while the total is active.
+  A metered call inside a transaction that created its workspace or user, or that
+  holds `FOR UPDATE` on it, now fails closed. The implementer checks every such
+  call site, covers it in the real-database reservation tests, and records the
+  result in the ADR note. Tests that relied on "no budget" say so explicitly by
+  switching the total off, never by loosening an assertion.
+Tests: every purpose in `AI_PURPOSE_TIERS` and `AI_UNTIERED_PURPOSES` (minus the
+three above), and one invented in the test, is refused when the total is spent.
 
 **D4 — Three brain rows.** `setup_brain` creates or updates:
 
-| Row | Model | Tiers | Price in/out | Ceiling in/out |
-|---|---|---|---|---|
-| `brain-daily` | `anthropic/claude-haiku-5.5` | cheap, mid | 0.10 / 0.50 | 0.50 / 2.50 |
-| `brain-strong` | `anthropic/claude-sonnet-5.6` | strong | 2 / 10 | 2 / 10 |
-| `brain-embedding` | `cohere/embed-v4` | — | 0.12 | 0.12 |
+| Row | Model | Priority | Tiers | Price in/out | Ceiling in/out | Upstreams |
+|---|---|---|---|---|---|---|
+| `brain-daily` | `anthropic/claude-haiku-5.5` | 2 | cheap, mid | 0.10 / 0.50 | 0.50 / 2.50 | Bedrock, Vertex |
+| `brain-strong` | `anthropic/claude-sonnet-5.6` | 3 | strong | 2 / 10 | 2 / 10 | Bedrock, Vertex |
+| `brain-embedding` | `amazon/titan-embed-text-v2` | 2 | — | 0.02 | 0.02 | Bedrock |
+
+The priorities put them before every seeded real row (5 and up). A seeded cloud
+row that is active and shares a tier is listed by the command, not changed.
 
 Output cap 4096 for the chat rows. The ceiling covers the long-prompt price.
 Today only `agent.plan` and two Workshop purposes are `strong`; moving hard chat
 turns up is Phase 25. The gateway's one fallback stays, so a Haiku outage can use
 Sonnet at a higher price: the total budget is the guard, and the attempt row
-shows it. The embedding width is read from the first real answer; a mismatch
-leaves the row inactive with a clear message. Vectors of different rows never mix
+shows it. The embedding width is read from the first real answer and stored; the trial also
+checks that two fixed Turkish paraphrases are closer to each other than to an
+unrelated sentence. If either fails, the row stays inactive with a clear message. Vectors of different rows never mix
 (existing rule); live has none.
 
 **D5 — Dead local rows are switched off, visibly.** `setup_brain` probes active
@@ -138,8 +168,9 @@ stdlib-only host script:
    argument, never printed, never logged, never in an exception message. An empty
    answer keeps the existing key;
 3. recreates only the services that read it, with the compose files of the
-   **running** stack (label `com.docker.compose.project.config_files`), so it
-   works before and after D8;
+   existing `friday` project, running or stopped (label
+   `com.docker.compose.project.config_files`, read with `docker ps -a`); with no
+   container at all it uses D8's file set;
 4. runs `manage.py setup_brain` in `web`: limit (default 10), the rows, D5, the
    check below, then the trial.
 No agent and no CI job runs it with a real key.
@@ -154,26 +185,42 @@ No agent and no CI job runs it with a real key.
    cost. This is the owner's approval of the trial call;
 4. only if 1 and 3 passed and the upstream, when reported, is an allowed one:
    sets `personal_data_allowed` (audited, reason "owner decision 2026-12-23").
+   A reported upstream may be a display name ("Amazon Bedrock"): a small closed
+   map turns it into a slug; an unknown name counts as not allowed.
+The text before `evet` names what goes where: messages, approved normal memories
+and, from later phases, calendar, mail and screen text; to Claude models and one
+Amazon embedding model, on Amazon and Google servers, through OpenRouter.
 A failed step leaves personal data off and says what is missing. `--check`
 repeats step 1 and changes only one thing: a brain model no longer listed loses
 `personal_data_allowed`. Preflight gets a row for the stored state (no network).
 
-**D8 — `make friday` / `make friday-stop`.** Host script, no new listener:
+**D8 — `make friday` / `make friday-stop`.** The accepted plan said "on top of
+`make up-mac-server`". The review showed that this would take away web PIN
+pairing and `/admin` and rebuild the web UI on every start, so the command keeps
+**the stack that runs today**: `compose.yml` + `compose.local-tls.yml`, and the
+production web UI as a host process on 127.0.0.1:3001. `up-mac-server` stays as
+it is for the home-server track. Host script, no new listener:
 1. checks Docker (opens it, waits), disk and memory, in plain Turkish;
-2. prepares what `up-mac-server` needs: a private status directory, and
-   `HOME_BACKUP_HOST_DIR` only if missing in `.env`;
-3. if port 3001 is held by **this repository's** `next start`, stops exactly that
-   process; anything else is reported, never killed;
-4. runs `make up-mac-server`, waits for health with a deadline;
+2. starts the containers. `--build` only when the image inputs
+   (`Dockerfile.dev`, `backend/uv.lock`, `backend/pyproject.toml`) changed since
+   the recorded stamp. When the checked-out commit changed, the long-running
+   Python services (worker, node-gateway, channels) are restarted, because the
+   source is bind-mounted and they do not reload;
+3. web UI: `npm ci` only when `package-lock.json` changed, `next build` only when
+   the frontend sources changed (content hash, stamp written after success), then
+   `next start -H 127.0.0.1`. A `next start` of **this repository** already
+   serving the current build is kept; an outdated one is replaced; anything else
+   on the port is reported, never killed;
+4. waits for health with a deadline;
 5. starts speaches on 127.0.0.1:8000 if installed and configured
    (`FRIDAY_START_VOICE=false` skips it: 8 GB Mac), keeping its pid;
 6. opens FridayNode if installed; an expired signing profile is a one-line notice;
 7. opens the page and prints one summary with a single next step.
-Voice and Mac app problems never fail the command; a missing core does.
-`friday-stop` stops the containers (never `down -v`, never a volume), speaches by
-its recorded pid after checking it is ours, and quits FridayNode.
-Running either twice is safe. A second `make friday` with nothing changed must
-not rebuild the web UI.
+Voice and Mac app problems never fail the command; a missing core does. Stamps,
+pids and logs live under `~/Library/{Application Support,Logs}/Friday`.
+`friday-stop` stops the containers (`stop`, never `down -v`, never a volume), the
+web UI and speaches by recorded pid after checking each is ours, and quits
+FridayNode. Running either twice is safe.
 
 **D9 — Money is visible, silence is explained.** The HUD and chat show "Bu ay
 1,24 $ / 10 $" from a read-only endpoint over `total_monthly` (owner only).
@@ -200,18 +247,21 @@ account and regular rebuilds (decision 5).
 
 **D13 — The Mac's own model.** A small Swift helper on 127.0.0.1 with a random
 token, OpenAI-compatible chat only, a new **local** row with its own provider
-name, inactive by default. A refusal is an adapter error, never an answer.
+name, inactive by default. A new row field `allowed_purposes` (JSON list, empty =
+all, as today) is enforced in `_eligible_providers` before every ordering, so the
+row can be neither primary nor fallback for anything else; read-only in the
+admin, set by an audited command. A refusal is an adapter error, never an answer.
 Non-personal calls may fall back to the cloud row; personal ones do not (L2). It
-serves only purposes an ADR-023 amendment lists after measuring; it never becomes
-the primary for `chat`.
+serves only purposes an ADR-023 amendment lists after measuring; `chat` is never
+one of them.
 
 ## Branches
 
 | # | Branch | Decisions | After |
 |---|---|---|---|
 | 1 | `feat/p23-brain-gateway` | D1, D2, D3; ADR-023 and ADR-010 amendments | — |
-| 2 | `feat/p23-brain-setup` | D4–D7, D9; runbook `docs/runbooks/friday-start.md` part 1 | 1 |
-| 3 | `feat/p23-start` | D8; runbook part 2 | — |
+| 2 | `feat/p23-brain-setup` | D4–D7, D9; runbook `docs/runbooks/friday-brain.md` | 1, 3 |
+| 3 | `feat/p23-start` | D8; runbook `docs/runbooks/friday-start.md` | — |
 | 4 | `spike/p23-node-signing`, `feat/p23-node-signing` | D12 | — |
 | 5 | `feat/p23-setup-page` | D10 | 2, 3 |
 | 6 | `feat/p23-intro` | D11 | 2 |
@@ -219,8 +269,9 @@ the primary for `chat`.
 | 8 | `chore/p23-closeout` | live acceptance, docs | all |
 
 Branch 1 of the plan (`feat/p23-brain-setup`) is split in two so the gateway
-change is reviewed alone. 1 and 3 can run at the same time; both edit neither the
-same module nor the same docs file. Friday is usable after branches 2 and 3.
+change is reviewed alone. 1, 3 and the spike in 4 share no file and can run at the
+same time. 2 starts after 3 because both edit the `Makefile`; 5 and 6 both edit
+`tr.ts`, so they merge one after the other. Friday is usable after branch 2.
 
 ## Tests (beyond the usual gates)
 - Real adapter over `httpx.MockTransport`: the exact `provider` object on sync,
@@ -228,10 +279,13 @@ same module nor the same docs file. Friday is usable after branches 2 and 3.
   (`openrouter.ai.example.com`) are not treated as OpenRouter.
 - A 404 or 402 from OpenRouter is a safe, non-retryable error.
 - Personal call × OpenRouter row with an empty upstream list → fails closed.
+- OpenRouter audio and image rows with the personal flag set by hand in the
+  database still never receive a personal call.
 - Total budget: entry check, reservation, two concurrent calls, streaming, embeddings.
 - Host scripts under a temporary HOME and fake `docker`/`open`/`lsof`: no key in
   output, arguments or errors; `.env` other lines untouched; interrupted write
-  leaves the old file; foreign process on 3001 survives; no volume flag is ever passed.
+  leaves the old file; foreign process on 3001 survives; no volume flag is ever
+  passed; the "nothing changed" and "sources changed" paths of D8.
 - Role × endpoint tests for every new endpoint.
 
 ## Owner steps
@@ -246,11 +300,14 @@ same module nor the same docs file. Friday is usable after branches 2 and 3.
 |---|---|
 | OpenRouter's list changes later | requests always carry `zdr` and `only`: no match means an error, not a leak; `--check` and the preflight row show it |
 | "No retention" is the vendor's promise | said plainly in the runbook; private memories, screenshots and audio never go |
-| Embeddings send approved memory text to a second model vendor's model | hosted on Amazon Bedrock under the same rule; named in the consent text |
+| Embeddings send approved memory text to a third model | Amazon's own, on Amazon Bedrock under the same rule; named in the text before `evet` |
 | Turkish text costs more tokens than characters / 4 | the reservation uses ceilings, and the reported cost replaces the estimate |
-| First `make friday` build is slow on 8 GB | says so before it starts; later runs reuse images |
+| A build is slow on 8 GB | only when sources changed; the command says so before it starts |
 
 ## Rollback
-Brain: `set_provider_personal_data brain-daily --deny --deactivate` (and the other
-rows), or empty `OPENROUTER_API_KEY`. Budget: the `total_monthly` row's active flag.
-Start: `make friday-stop`, then `make up-local-tls` as before.
+- Brain: `set_provider_personal_data brain-daily --deny --deactivate` (and the
+  other two rows), or empty `OPENROUTER_API_KEY` and recreate the services.
+- Budget: `/admin`, the `total_monthly` row's active flag, or `set_total_budget`.
+- Start: `make friday-stop`, then as before `make up-local-tls` and, from
+  `frontend/`, `npx next start -H 127.0.0.1 --port 3001`. The container set is the
+  same, so nothing is left over.
