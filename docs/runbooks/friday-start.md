@@ -1,0 +1,142 @@
+# Runbook — start and stop Friday with one command
+
+Phase 23 D8 (`docs/prompts/phase-23-awakening/brief.md`). For the owner's Mac.
+Two commands, typed in a terminal in the Friday folder:
+
+```bash
+make friday         # start everything, or bring it up to date
+make friday-stop    # stop everything; no data is touched
+```
+
+Running either twice is safe. Friday does not start at login (owner decision),
+and nothing it starts listens beyond `127.0.0.1`. The messages are in Turkish
+and end with exactly one next step, "Sıradaki adım: …".
+
+The script is `deploy/host/friday_start.py` (standard library only, macOS's own
+Python is enough). `make up`, `make up-local-tls` and `make up-mac-server` stay
+as they were.
+
+## Before the first run
+
+- Docker Desktop (or OrbStack) is installed and was opened once.
+- Node.js 24 is installed.
+- `frontend/.env.local` exists (`cp frontend/.env.example frontend/.env.local`).
+
+`deploy/docker/.env` and the loopback certificate are created when missing,
+as `make up-local-tls` does.
+
+To see what would happen without changing anything:
+
+```bash
+make friday FRIDAY_ARGS=--dry-run
+```
+
+**The first run is the slow one.** Nothing is recorded yet, so it prepares the
+backend image, restarts the containers, reinstalls the web UI's packages and
+builds it: this takes several minutes and needs the network. Later runs do only
+what changed.
+
+## What `make friday` does
+
+1. **"Bilgisayar kontrol ediliyor".** Less than 3 GB of free disk stops the
+   command, less than 10 GB is a note; so is low memory. If Docker is off, it is
+   opened and gets three minutes.
+2. **"Friday'in çekirdeği başlatılıyor".** The containers of `compose.yml` +
+   `compose.local-tls.yml`.
+   - The image is built only when `Dockerfile.dev`, `backend/uv.lock` or
+     `backend/pyproject.toml` changed.
+   - After a new commit, `web` restarts first: its start command runs `migrate`
+     and `seed_ai_defaults`. Only when it is healthy do `worker`,
+     `node-gateway` and `channels` restart. If `web` does not become healthy
+     within five minutes, they are left as they are and the command fails.
+   - "New commit" means `git rev-parse HEAD`. After an uncommitted change to
+     backend code, restart the worker yourself.
+   - A changed `Caddyfile.local` needs `make up-local-tls`, as before.
+3. **"Arayüz hazırlanıyor".** `npm ci` only when `package-lock.json` changed,
+   `next build` only when something in `frontend/` that reaches the build changed
+   (`.env.local` counts; documents and `e2e/` do not). Then `next start` on
+   `127.0.0.1:3001`. A server that already serves the current build is kept.
+   Otherwise it is stopped **before** the install and the build, so the page is
+   away for those minutes. The previous build (and, with a new lock file, the
+   previous `node_modules`) waits in `frontend/.friday-previous/`; if anything
+   fails, or you press Ctrl-C, it comes back and is served again. After a power
+   cut the next `make friday` puts it back.
+4. **"Ses".** Starts speaches on `127.0.0.1:8000` if it is installed
+   (`docs/runbooks/voice-setup.md` §1) and `VOICE_API_KEY` is set. On an 8 GB Mac
+   you can leave it off: `FRIDAY_START_VOICE=false` in `deploy/docker/.env`, or
+   for one run `FRIDAY_START_VOICE=false make friday`. This does not stop a
+   server that already runs.
+5. **"FridayNode".** Opens the app if it is installed, and says until when its
+   signature is valid.
+
+Then it opens `http://localhost:3001` and prints the summary. A problem with the
+voice or the Mac app is a note ("Not: …"), never a failure.
+
+## What `make friday-stop` does
+
+Stops the web UI and speaches, quits FridayNode and stops the containers.
+Containers are only stopped: no container and no volume is removed. Docker
+itself stays open; quit it from its own menu if you need the memory.
+
+## When something is wrong
+
+| Message | Meaning and what to do |
+|---|---|
+| "Docker üç dakika içinde hazır olmadı." | Look at the Docker window (an update or a question may wait there), then `make friday`. |
+| "Ana sunucu sağlıklı açılmadı. Yardımcı servislere dokunmadım." | Usually a failed migration. `make logs`, last lines of `web`. |
+| "Yeni arayüz derlenemedi; önceki sürüm geri açıldı." | Friday works with the previous web UI. The reason is at the end of `start.log`; every `make friday` tries again. |
+| "3001 numaralı kapıyı başka bir program kullanıyor; onu kapatmadım." | `lsof -i :3001` names it. A `next dev` server counts as another program. So does Friday's own server if `state.json` was deleted: then end it with `kill <pid>`. |
+| "8000 numaralı kapıyı başka bir program kullanıyor…" | The same for the voice; the rest of Friday runs. |
+| "Bu bilgisayardaki Friday başka bir klasörden kurulmuş; ona dokunmadım." | The running containers belong to another copy of the repository. Run the command there. |
+| "Friday şu an başka bir düzenle çalışıyor (…)." | The daily or home-server stack runs. `make friday-stop` first if you want to leave it. |
+| "Bu komut başka bir pencerede zaten çalışıyor." | Wait for the other window. |
+
+The number in `make: *** [friday] Error N`:
+
+| N | Meaning |
+|---|---|
+| 1 | unexpected error, details in `start.log` |
+| 10 | Docker is missing or does not answer |
+| 11 | not enough disk space |
+| 12 | the containers could not be built, started or stopped |
+| 13 | `web` is not healthy |
+| 14 | the web UI could not be built or started (the previous one may be running) |
+| 15 | another program holds port 3001 |
+| 16 | the containers belong to another folder or another mode |
+| 17 | the command already runs |
+| 130 | interrupted |
+
+### FridayNode: "imzasının süresi … günü doldu"
+
+A free Apple account signs the app for seven days. Build and install it again:
+`node/friday-node/scripts/build-sign-local.sh --install`
+(`docs/runbooks/mac-session-handoff.md`). Until then macOS may refuse to open it;
+everything else works.
+
+## Files
+
+| Path | Content |
+|---|---|
+| `~/Library/Application Support/Friday/start/state.json` | what was last built and started, and the pids of the web UI and speaches; deleting it means a full first run |
+| `~/Library/Logs/Friday/start.log` | the commands and their output |
+| `~/Library/Logs/Friday/frontend.log`, `speaches.log` | the two servers |
+
+Values from `deploy/docker/.env` and `frontend/.env.local` are never printed and
+are replaced with `[gizli]` in `start.log`. A process is ended only if its pid,
+start time, command and working folder all show that it is Friday's.
+
+Each image build leaves the previous image behind. The command never cleans up
+Docker for you; `docker image prune` removes untagged leftovers (of every
+project on this Mac) and no volume.
+
+## Rollback
+
+Nothing needs undoing: the containers and the volumes are the same ones.
+
+```bash
+make friday-stop
+make up-local-tls
+cd frontend && npx next start -H 127.0.0.1 --port 3001
+```
+
+A later `make friday` recognises a server started this way and takes it over.

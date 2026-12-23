@@ -35,7 +35,8 @@ cd "$D" && API_KEY=voice-local ENABLE_UI=false \
 ```
 
 It does not start at login; start it again after a reboot (a launchd
-agent is a later owner choice).
+agent is a later owner choice). `make friday` starts it the same way
+(`docs/runbooks/friday-start.md`).
 
 Pull the models through the server (speaches downloads from Hugging Face on
 first use or via its model API):
