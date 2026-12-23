@@ -521,8 +521,7 @@ def test_trust_check_passes_with_the_real_check(seams):
     result = _control()["trust_check"]
     assert result.status == PASS
     assert result.detail == (
-        "assistant.trust_check.check_node_action, tier cheap, control: monthly 5 USD; "
-        "total_monthly: monthly 10 USD"
+        "assistant.trust_check.check_node_action, tier cheap, control: monthly 5 USD"
     )
 
 
@@ -561,7 +560,6 @@ def test_trust_check_fails_without_a_tier(seams, settings):
     )
 
 
-@pytest.mark.usefixtures("no_total_budget")
 def test_trust_check_fails_without_a_budget(seams):
     AIBudget.objects.filter(name="control").update(is_active=False)
     result = _control()["trust_check"]
@@ -580,7 +578,6 @@ def test_trust_check_fails_without_the_prompt(seams):
     )
 
 
-@pytest.mark.usefixtures("no_total_budget")
 def test_trust_check_warns_on_an_uncapped_budget(seams):
     AIBudget.objects.filter(name="control").update(monthly_limit_usd=None)
     result = _control()["trust_check"]

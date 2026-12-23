@@ -161,6 +161,14 @@ def test_the_total_covers_everything_but_the_three_external_purposes(total):
         assert budgets.budgets_for(purpose) == [], purpose
 
 
+def test_named_budgets_leave_the_total_out(total):
+    assert budgets.named_budgets_for("chat") == []
+    named = AIBudget.objects.create(name="narrow", purposes=["chat"], monthly_limit_usd=1)
+    AIBudget.objects.create(name="off", purposes=["chat"], is_active=False)
+    assert budgets.named_budgets_for("chat") == [named]
+    assert set(budgets.budgets_for("chat")) == {named, total}
+
+
 def test_harness_summaries_count_and_external_runs_do_not(total, workspace):
     record_external_usage(
         workspace=workspace,

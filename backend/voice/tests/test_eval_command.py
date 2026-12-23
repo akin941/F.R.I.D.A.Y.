@@ -342,7 +342,6 @@ def test_the_oldest_personal_workspace_is_chosen(owner, workspace):
 # --- follow-ups (fix/p6-voice-eval-followups) -------------------------------------
 
 
-@pytest.mark.usefixtures("no_total_budget")  # it would cover both purposes
 @pytest.mark.parametrize("mode", [(), ("--tts-sheet",)])
 def test_model_calling_modes_need_the_eval_budget(eval_env, mode):
     _call("--fill-hashes")
@@ -352,6 +351,10 @@ def test_model_calling_modes_need_the_eval_budget(eval_env, mode):
     AIBudget.objects.filter(name="voice_eval").update(
         purposes=["voice.eval_stt", "voice.eval_tts"], is_active=False
     )
+    with pytest.raises(CommandError, match="seed_ai_defaults"):
+        _call(*mode)
+    AIBudget.objects.filter(name="voice_eval").delete()
+    assert AIBudget.objects.get(name="total_monthly").is_active  # not a substitute
     with pytest.raises(CommandError, match="seed_ai_defaults"):
         _call(*mode)
     assert not ModelUsage.objects.exists()

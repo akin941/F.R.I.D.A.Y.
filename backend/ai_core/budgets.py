@@ -30,7 +30,8 @@ The same primitive later carries ADR-012's learning caps: add an
 Phase 23 D3: a budget whose `purposes` is `["*"]` (the `total_monthly` row)
 covers every gateway call. `covers()` is the one rule; `spent()` sums by the
 same rule. External CLI runs (`EXTERNAL_PURPOSES`) use other keys and have
-their own caps, so `*` leaves out exactly those three.
+their own caps, so `*` leaves out exactly those three. A guard that wants a
+purpose's own cap asks `named_budgets_for()`, which ignores `*`.
 """
 
 from dataclasses import dataclass
@@ -118,6 +119,16 @@ def budgets_for(purpose, using=None):
         )
         if covers(budget, purpose)
     ]
+
+
+def named_budgets_for(purpose):
+    """Active budgets that name `purpose`; a `["*"]` budget never counts.
+
+    For guards that ask "does this purpose have its own cap?" (preflight's
+    budget rows, `voice_eval`): `total_monthly` covers everything, so with
+    `budgets_for()` they could never fail, and one runaway purpose could
+    spend the whole month. Enforcement uses `budgets_for()`."""
+    return [b for b in budgets_for(purpose) if ALL_PURPOSES not in b.purposes]
 
 
 def window_start(window, now=None):

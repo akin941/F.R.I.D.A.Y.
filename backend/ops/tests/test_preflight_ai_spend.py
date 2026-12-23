@@ -312,6 +312,50 @@ def test_ai_budgets_passes_with_the_total_and_warns_without_it():
     assert "chat" in result.detail
 
 
+GUARDS = {
+    "voice_budget": (preflight._check_voice_budget, FAIL),
+    "voice_eval_budget": (preflight._check_voice_eval_budget, WARN),
+    "learning_budget": (preflight._check_learning_budget, FAIL),
+    "trust_check": (preflight._check_trust_check, FAIL),
+    "proactive_digest": (preflight._check_proactive_digest, FAIL),
+    "skills_ai": (preflight._check_skills_ai, FAIL),
+    "intents_ai": (preflight._check_intents_ai, FAIL),
+    "flows_ai": (preflight._check_flows_ai, FAIL),
+}
+
+
+@pytest.mark.parametrize("how", ["deleted", "inactive"])
+@pytest.mark.parametrize("name", sorted(GUARDS))
+def test_the_total_never_stands_in_for_a_purposes_own_budget(name, how):
+    """`total_monthly` stays active; every narrower budget is gone."""
+    check, status = GUARDS[name]
+    narrow = AIBudget.objects.exclude(name="total_monthly")
+    if how == "deleted":
+        narrow.delete()
+    else:
+        narrow.update(is_active=False)
+    assert AIBudget.objects.get(is_active=True).name == "total_monthly"
+    result = check()
+    assert result.status == status
+    assert "no active budget covers" in result.detail
+
+
+@pytest.mark.parametrize("name", ["voice_budget", "learning_budget"])
+def test_the_total_never_hides_a_missing_monthly_cap(name):
+    call_command("seed_ai_defaults", stdout=StringIO())
+    check, _ = GUARDS[name]
+    assert check().status == PASS
+    AIBudget.objects.exclude(name="total_monthly").update(monthly_limit_usd=None)
+    result = check()
+    assert result.status == WARN
+    assert "no monthly cap on" in result.detail
+
+
+def test_the_image_row_must_name_its_own_purpose():
+    AIBudget.objects.filter(name="image").update(purposes=["chat"])
+    assert preflight._check_image_budget().status == FAIL
+
+
 # --- personal data on OpenRouter rows (Phase 23 D2) ---
 
 
