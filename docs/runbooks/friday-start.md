@@ -86,6 +86,8 @@ itself stays open; quit it from its own menu if you need the memory.
 | "Ana sunucu sağlıklı açılmadı. Yardımcı servislere dokunmadım." | Usually a failed migration. `make logs`, last lines of `web`. |
 | "Yeni arayüz derlenemedi; önceki sürüm geri açıldı." | Friday works with the previous web UI. The reason is at the end of `start.log`; every `make friday` tries again. |
 | "3001 numaralı kapıyı başka bir program kullanıyor; onu kapatmadım." | `lsof -i :3001` names it. A `next dev` server counts as another program. So does Friday's own server if `state.json` was deleted: then end it with `kill <pid>`. |
+| "Arayüz klasöründe başka bir Next.js programı çalışıyor…" | A `next dev`, `next build` or second `next start` of this folder runs, on any port. A build would move its files away, so nothing was built. Close it, then `make friday`. |
+| "Docker açık ama yanıt vermiyor; çekirdeğin kapanıp kapanmadığına bakamadım." | From `make friday-stop`: the web UI, voice and app were handled, the containers may still run. Quit and reopen Docker, then `make friday-stop`. |
 | "8000 numaralı kapıyı başka bir program kullanıyor…" | The same for the voice; the rest of Friday runs. |
 | "Bu bilgisayardaki Friday başka bir klasörden kurulmuş; ona dokunmadım." | The running containers belong to another copy of the repository. Run the command there. |
 | "Friday şu an başka bir düzenle çalışıyor (…)." | The daily or home-server stack runs. `make friday-stop` first if you want to leave it. |
@@ -95,12 +97,12 @@ The number in `make: *** [friday] Error N`:
 
 | N | Meaning |
 |---|---|
-| 1 | unexpected error, details in `start.log` |
-| 10 | Docker is missing or does not answer |
+| 1 | an unexpected error (details in `start.log`), or a process that would not close |
+| 10 | Docker is missing or does not answer; after `make friday-stop`: the containers could not be checked |
 | 11 | not enough disk space |
 | 12 | the containers could not be built, started or stopped |
 | 13 | `web` is not healthy |
-| 14 | the web UI could not be built or started (the previous one may be running) |
+| 14 | the web UI could not be built or started (the previous one may be running), or another Next.js program works in `frontend/` |
 | 15 | another program holds port 3001 |
 | 16 | the containers belong to another folder or another mode |
 | 17 | the command already runs |
@@ -121,8 +123,14 @@ everything else works.
 | `~/Library/Logs/Friday/start.log` | the commands and their output |
 | `~/Library/Logs/Friday/frontend.log`, `speaches.log` | the two servers |
 
-Values from `deploy/docker/.env` and `frontend/.env.local` are never printed and
-are replaced with `[gizli]` in `start.log`. A process is ended only if its pid,
+Values from `deploy/docker/.env` and `frontend/.env*`, and environment variables
+whose name contains KEY, SECRET, TOKEN or PASSWORD, are never printed and are
+replaced with `[gizli]` in `start.log`. The limit: a value shorter than 6
+characters is not replaced (it would match ordinary words), and a value that a
+program prints in another form (encoded, or cut in pieces) is not recognised.
+`start.log` is readable by you only; look through it before you share it. The two
+servers write `frontend.log` and `speaches.log` themselves, without this filter.
+A process is ended only if its pid,
 start time, command and working folder all show that it is Friday's.
 
 Each image build leaves the previous image behind. The command never cleans up
