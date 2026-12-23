@@ -414,7 +414,7 @@ def test_the_budget_refuses_a_cloud_call_and_never_a_local_one(
     make_row("cloud-eye", local=False)
     row = add(owner, workspace)
     sent = events(send(client, conversation, reference(row, True)))
-    assert sent[-1] == {"type": "error", "error_type": "budget_exceeded"}
+    assert sent[-1] == {"type": "error", "error_type": "budget_exceeded", "budget": "attachments"}
     assert models.calls == [] and answer_usage().count() == 1
     make_row("local-eye", local=True)
     assert events(send(client, conversation, reference(row)))[-1]["type"] == "done"

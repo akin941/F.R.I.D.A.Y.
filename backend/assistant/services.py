@@ -11,7 +11,7 @@ from datetime import date
 from django.core.exceptions import ImproperlyConfigured
 from django.db import transaction
 
-from ai_core.exceptions import GatewayError, NoProviderAvailable
+from ai_core.exceptions import BudgetExceeded, GatewayError, NoProviderAvailable
 from ai_core.gateway import InferenceGateway
 from ai_core.models import PromptTemplate
 from assistant import intent_draft
@@ -1758,7 +1758,8 @@ def iter_assistant_reply_events(
     more `{"type": "chunk", "text"}`, then -- only on success -- the
     optional `draft_event`, then exactly one terminal event, `{"type":
     "done", "message_id", "usage", "memories_used", "chunks_used",
-    "overlay_source_workspaces"}` or `{"type": "error", "error_type"}`. The
+    "overlay_source_workspaces"}` or `{"type": "error", "error_type"}` (plus
+    `"budget"`, its name, when a spending limit refused the call). The
     assistant Message row is persisted (single write site) before the
     terminal event is yielded. Every consumer reads these dicts: the web
     chat through the SSE encoder (`stream_assistant_reply`), the Telegram
@@ -1876,6 +1877,9 @@ def _assistant_reply_events(
     except GatewayError as exc:
         status = Message.Status.PARTIAL if accumulated else Message.Status.FAILED
         terminal_event = {"type": "error", "error_type": exc.error_type}
+        if isinstance(exc, BudgetExceeded):
+            # Which limit: the web chat explains the monthly total (Phase 23 D9).
+            terminal_event["budget"] = exc.budget
     except GeneratorExit:
         status = Message.Status.PARTIAL if accumulated else Message.Status.FAILED
         gateway_stream.close()  # close the inner gateway generator explicitly

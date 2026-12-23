@@ -5,13 +5,15 @@ view to be refused with a 403 (the voice/deploys pattern)."""
 
 from django.urls import path
 
-from hud.views import HudEventsView, HudTerminalStreamView
+from hud.views import HudBrainView, HudEventsView, HudTerminalStreamView
 
 
 def build_urlpatterns(*, authentication_classes):
     auth = {"authentication_classes": list(authentication_classes)}
     return [
         path("hud/events", HudEventsView.as_view(**auth), name="hud-events"),
+        # Phase 23 D9: this month's spend, the limit and the brain's state.
+        path("hud/brain", HudBrainView.as_view(**auth), name="hud-brain"),
         # Phase 10 D12: one node action execution's scrubbed output.
         path(
             "hud/terminal/<uuid:execution_id>/stream",
