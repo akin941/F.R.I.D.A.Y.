@@ -138,6 +138,21 @@ def test_session_search_own_conversations_only(personal_token, owner, personal, 
     assert "secret" not in str(items)
 
 
+def test_session_search_leaves_out_what_is_kept_on_this_mac(personal_token, owner, personal):
+    kept = Conversation.objects.create(
+        workspace=personal,
+        created_by=owner,
+        title="Kept",
+        private=True,
+        personal_data=True,
+        local_only=True,
+    )
+    Message.objects.create(
+        workspace=personal, conversation=kept, role="assistant", content="zeppelin secret"
+    )
+    assert result_json(call(personal_token, "session_search", {"query": "zeppelin"}))["items"] == []
+
+
 def test_session_search_refuses_a_blank_query(personal_token):
     data = body(call(personal_token, "session_search", {"query": "   "}))
     assert data["result"]["isError"] is True

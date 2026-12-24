@@ -11,9 +11,12 @@ reply stream:
 - documents only: one streamed `chat.document` call.
 
 Without cloud consent for every attachment the call is local-only and
-personal, and the conversation becomes personal and private for good in the
-transaction that stores the message. An attachment is sent once: later turns
-see a marker line (`assistant.context`).
+personal, and the conversation becomes personal, private and local-only for
+good in the transaction that stores the message: the answer may repeat the
+file, and later turns carry the answer (ADR-028 amendment, Phase 23). In such a
+conversation a later attachment is answered locally too, whatever its consent.
+An attachment is sent once: later turns see a marker line
+(`assistant.context`).
 
 The gateway call runs in a helper thread (`_relay`), so the reply stream can
 send `status` events while a local model is busy for minutes.
@@ -32,13 +35,14 @@ from django.db import connections, transaction
 from ai_core import vision
 from ai_core.exceptions import GatewayError, NoProviderAvailable
 from ai_core.gateway import InferenceGateway
-from assistant.context import build_context, render_attachment_block
+from assistant.context import build_context, conversation_limits, render_attachment_block
 from assistant.learn import split_learn_prefix
 from assistant.models import Message, MessageAttachment
 from assistant.services import (
+    CONVERSATION_LOCAL_ONLY,
     MODEL_WAITING,
     conversation_has_personal_data,
-    mark_conversation_personal_data,
+    mark_conversation_local_only,
     split_skill_prefix,
 )
 from attachments import services as store
@@ -110,6 +114,12 @@ class AttachmentModelCooling(AttachmentModelUnavailable):
     code = "attachment_model_cooling"
 
 
+class ConversationLocalOnly(AttachmentModelUnavailable):
+    """This conversation holds a file kept from the cloud; no local model."""
+
+    code = CONVERSATION_LOCAL_ONLY
+
+
 # The gateway's `routing_reason` -> error (brief D6); any other reason is the
 # plain `no_provider`.
 MODEL_ERRORS = {
@@ -177,9 +187,11 @@ def start_turn(
     image_rows = [row for row in rows if row.kind == Attachment.Kind.IMAGE]
     if len(image_rows) > vision.max_images():
         raise AttachmentTooMany()
-    local_only = not all(consents)
+    already_local = conversation_limits(conversation)["local_only"]
+    local_only = already_local or not all(consents)
     _require_model(conversation, images=bool(image_rows), local_only=local_only)
-    if local_only and not acknowledge_private and not conversation_has_personal_data(conversation):
+    # Also in a personal conversation: "only this Mac's models" is a new limit.
+    if local_only and not already_local and not acknowledge_private:
         raise AttachmentPrivateAckRequired(_privacy_effects(conversation))
 
     # The content is read before anything is stored, so a purge between here
@@ -213,7 +225,8 @@ def start_turn(
 def _require_model(conversation, *, images, local_only):
     """The gateway's own selection, without a call or a usage row."""
     gateway = InferenceGateway()
-    personal = conversation_has_personal_data(conversation)
+    limits = conversation_limits(conversation)
+    personal = limits["personal_data"]
     probe = {
         "purpose": VISION_PURPOSE if images else DOCUMENT_PURPOSE,
         "vision": images,
@@ -222,12 +235,16 @@ def _require_model(conversation, *, images, local_only):
     gap = gateway.provider_gap(**probe, local_only=local_only, personal_data=local_only or personal)
     if gap is None:
         return
-    raise MODEL_ERRORS.get(gap, AttachmentModelUnavailable)(
+    error = MODEL_ERRORS.get(gap, AttachmentModelUnavailable)
+    if limits["local_only"] and gap != "all_cooling":
+        error = ConversationLocalOnly
+    raise error(
         {
             # Would the same message find a model if every attachment were
             # allowed to reach the cloud? Answered for THIS conversation, so
             # the UI never offers consent where it cannot help.
             "cloud_consent_helps": local_only
+            and not limits["local_only"]
             and gateway.has_eligible_provider(**probe, personal_data=personal),
             **store.model_availability(personal_data=personal),
         },
@@ -235,10 +252,12 @@ def _require_model(conversation, *, images, local_only):
 
 
 def _privacy_effects(conversation):
-    """What marking this conversation personal changes: counts and flags."""
+    """What keeping this conversation local changes: counts and flags."""
     approved, pending = (0, 0) if conversation.private else conversation_memory_counts(conversation)
     # Cooldowns are ignored: they pass, the mark does not.
-    later = InferenceGateway().eligible_providers(purpose="chat", personal_data=True)
+    later = InferenceGateway().eligible_providers(
+        purpose="chat", personal_data=True, local_only=True
+    )
     return {
         "already_private": conversation.private,
         "memories_to_archive": approved,
@@ -261,7 +280,7 @@ def _picture(row):
 def _store_message(conversation, *, actor, channel, content, rows, consents, local_only):
     """The mark, the message, its links and the audit rows: all or nothing."""
     if local_only:
-        mark_conversation_personal_data(conversation=conversation, actor=actor)
+        mark_conversation_local_only(conversation=conversation, actor=actor)
     message = Message.objects.create(
         workspace=conversation.workspace,
         conversation=conversation,

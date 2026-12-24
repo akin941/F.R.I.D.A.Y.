@@ -1,10 +1,22 @@
 from core.exceptions import FridayError
 
+# Why OpenRouter did not answer, where the error type alone does not say
+# (Phase 23). Closed codes; the provider's own words are never passed on.
+NO_CREDIT = "no_credit"  # 402: no balance, or the key's own limit is spent
+KEY_LIMIT = "key_limit"  # 403: the key's own limit is spent
+NO_ROUTE = "no_route"  # no server of the model matches the no-retention filter
+UPSTREAM_TROUBLE = "upstream_trouble"  # the model's server failed or is overloaded
+REASONS = frozenset({NO_CREDIT, KEY_LIMIT, NO_ROUTE, UPSTREAM_TROUBLE})
+
+# The answer's limit was spent before the first word (Phase 23).
+EMPTY_ANSWER = "empty_answer"
+
 
 class GatewayError(FridayError):
     """Raised when a gateway call ultimately fails. `error_type` is a short,
     secret-safe string (provider_error, timeout, rate_limit, auth_error,
-    client_disconnect, no_provider, unknown).
+    client_disconnect, no_provider, empty_answer, unknown). `reason` is one of
+    `REASONS` or "".
 
     `retryable` classifies whether the *caller* (e.g. a background job) may
     reasonably retry the whole call: timeouts, 5xx, rate limits and
@@ -14,9 +26,10 @@ class GatewayError(FridayError):
     since an unknown failure should not be assumed transient.
     """
 
-    def __init__(self, error_type, message="", *, retryable=False):
+    def __init__(self, error_type, message="", *, retryable=False, reason=""):
         self.error_type = error_type
         self.retryable = retryable
+        self.reason = reason
         super().__init__(message or error_type)
 
 

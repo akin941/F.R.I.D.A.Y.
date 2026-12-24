@@ -55,6 +55,8 @@ from assistant.learn import REPLY_WEB_ONLY as LEARN_REPLY_WEB_ONLY
 from assistant.learn import split_learn_prefix
 from assistant.models import Conversation, Message
 from assistant.services import (
+    CONVERSATION_LOCAL_ONLY,
+    CONVERSATION_LOCAL_ONLY_REPLY,
     build_gateway_stream,
     classify_intent,
     iter_assistant_reply_events,
@@ -396,6 +398,8 @@ def _consume(conversation, gateway_stream, usage_holder, memory_ids, chunk_ids, 
             chunks.append(event["text"])
         elif event["type"] == "error":
             error_type = event["error_type"]
+    if error_type == CONVERSATION_LOCAL_ONLY:
+        return CONVERSATION_LOCAL_ONLY_REPLY, error_type
     if error_type is not None:
         return f"(Something went wrong: {error_type}.)", error_type
     return "".join(chunks), None

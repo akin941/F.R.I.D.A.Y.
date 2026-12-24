@@ -414,7 +414,7 @@ def test_the_budget_refuses_a_cloud_call_and_never_a_local_one(
     make_row("cloud-eye", local=False)
     row = add(owner, workspace)
     sent = events(send(client, conversation, reference(row, True)))
-    assert sent[-1] == {"type": "error", "error_type": "budget_exceeded"}
+    assert sent[-1] == {"type": "error", "error_type": "budget_exceeded", "budget": "attachments"}
     assert models.calls == [] and answer_usage().count() == 1
     make_row("local-eye", local=True)
     assert events(send(client, conversation, reference(row)))[-1]["type"] == "done"
@@ -495,8 +495,10 @@ def test_a_turn_without_attachments_calls_the_gateway_as_before(
         "context_report",
         "on_usage",
         "personal_data",
+        "local_only",
     }
-    assert kwargs["stream"] is True and kwargs["personal_data"] is False
+    assert kwargs["stream"] is True
+    assert kwargs["personal_data"] is kwargs["local_only"] is False
     assert kwargs["messages"][1:] == [{"role": "user", "content": "selam"}]
     assert "attachment" not in json.dumps([kwargs["messages"], kwargs["context_report"]])
     assert models.of("chat")[0]["read_timeout"] == 60

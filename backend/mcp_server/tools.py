@@ -282,6 +282,8 @@ def memory_search(ctx, args):
 
 
 def session_search(ctx, args):
+    """The client hands what it reads to its own model, so conversations kept on
+    this Mac stay out (`search_messages`' default)."""
     from assistant.search import SearchError, plain_snippet, search_messages
 
     try:
@@ -409,7 +411,8 @@ TOOLS = (
         name="session_search",
         title="Geçmiş sohbet araması",
         description=(
-            "Full-text search over the owner's past Friday conversations (snippets). "
+            "Full-text search over the owner's past Friday conversations (snippets), "
+            "except those kept on the owner's Mac. "
             "Returns personal data. Read-only."
         ),
         input_schema=_schema({"query": _QUERY, "limit": _SEARCH_LIMIT}, required=("query",)),

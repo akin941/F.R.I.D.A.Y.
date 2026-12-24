@@ -424,6 +424,19 @@ def _past_attachment_note(counts):
     return f"[Bu mesajda {kinds} vardı; içerikleri artık görünmüyor.]"
 
 
+def conversation_limits(conversation):
+    """What every gateway call of this conversation must carry, read fresh from
+    the database (either flag can be set in the middle of a turn, so a cached
+    instance is never trusted): `personal_data` (D5) and `local_only` (Phase 23,
+    ADR-028 amendment). Pass it whole: `gateway.complete(..., **limits)`."""
+    row = (
+        Conversation.objects.filter(pk=conversation.pk)
+        .values("personal_data", "local_only")
+        .first()
+    )
+    return row or {"personal_data": False, "local_only": False}
+
+
 def build_context(
     conversation,
     *,
@@ -526,11 +539,7 @@ def build_context(
     # D5: the owner's message is embedded for retrieval too, so in a
     # conversation holding personal-class data that embedding must also stay
     # on an allowed provider. Read fresh: a read earlier this turn sets it.
-    personal_data = bool(
-        Conversation.objects.filter(pk=conversation.pk)
-        .values_list("personal_data", flat=True)
-        .first()
-    )
+    limits = conversation_limits(conversation)
     # Phase 8B D8: `legacy` (default) is today's selector, byte for byte;
     # `hybrid` adds full text, RRF, decay, hops and the fact block.
     hybrid = settings.MEMORY_RETRIEVAL_MODE == "hybrid"
@@ -543,7 +552,7 @@ def build_context(
             actor=actor,
             workspace=conversation.workspace,
             query_text=new_user_content,
-            personal_data=personal_data,
+            **limits,
         )
         memories = retrieved.memories
         facts = retrieved.facts
@@ -553,7 +562,7 @@ def build_context(
             actor=actor,
             workspace=conversation.workspace,
             query_text=new_user_content,
-            personal_data=personal_data,
+            **limits,
         )
 
     overlay_entries = []
@@ -582,7 +591,7 @@ def build_context(
             query_text=new_user_content,
             max_chunks=KNOWLEDGE_QUERY_MAX_CHUNKS,
             char_budget=KNOWLEDGE_QUERY_CHAR_BUDGET,
-            personal_data=personal_data,
+            **limits,
             fused=hybrid,
         )
     else:
@@ -590,7 +599,7 @@ def build_context(
             actor=actor,
             workspace=conversation.workspace,
             query_text=new_user_content,
-            personal_data=personal_data,
+            **limits,
             fused=hybrid,
         )
     knowledge_block = render_knowledge_block(chunks)

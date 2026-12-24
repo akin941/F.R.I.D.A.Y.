@@ -30,7 +30,8 @@ Result = friday_start.Result
 DB_SECRET = "db-secret-4f1c9a7be2"
 VOICE_KEY = "voice-key-77aa31c0"
 BFF_SECRET = "bff-secret-90ab12cd34"
-SECRETS = (DB_SECRET, VOICE_KEY, BFF_SECRET)
+BRAIN_KEY_VALUE = "sk-or-v1-stored-5d2e8f"
+SECRETS = (DB_SECRET, VOICE_KEY, BFF_SECRET, BRAIN_KEY_VALUE)
 TEAM = "TEAMID9999"
 START = calendar.timegm((2026, 12, 20, 10, 0, 0))
 
@@ -336,7 +337,8 @@ class Setup:
         files = {
             "deploy/docker/compose.yml": "services: {}\n",
             "deploy/docker/Dockerfile.dev": "FROM scratch\n",
-            "deploy/docker/.env": f"POSTGRES_PASSWORD={DB_SECRET}\nVOICE_API_KEY={VOICE_KEY}\n",
+            "deploy/docker/.env": f"POSTGRES_PASSWORD={DB_SECRET}\nVOICE_API_KEY={VOICE_KEY}\n"
+            f"OPENROUTER_API_KEY={BRAIN_KEY_VALUE}\n",
             "backend/uv.lock": "lock 1\n",
             "backend/pyproject.toml": "[project]\n",
             "frontend/.env.local": f"FRIDAY_BFF_SHARED_SECRET={BFF_SECRET}\n",
@@ -1015,8 +1017,20 @@ def test_an_expired_signing_profile_is_one_line(friday):
     friday.mac.expiry = datetime(2026, 12, 3, 12, tzinfo=UTC)
     code, output = friday.run()
     assert code == 0
-    assert len([line for line in output.splitlines() if "süresi 03.12.2026" in line]) == 1
+    (line,) = [line for line in output.splitlines() if "süresi 03.12.2026" in line]
+    assert line.endswith("günü doldu; bir sonraki açılışta açılmayabilir.")
+    assert "FridayNode açılmadı" not in output
     assert "open FridayNode.app" in friday.mac.events
+
+
+def test_an_expired_app_that_did_not_open_is_said_to_be_closed(friday):
+    """The first live run said "may not open" about an app that had not."""
+    friday.mac.expiry = datetime(2026, 12, 3, 12, tzinfo=UTC)
+    friday.mac.fail = {"open -g": "error"}
+    code, output = friday.run()
+    assert code == 0
+    assert "  Not: FridayNode açılmadı: imzasının süresi 03.12.2026 günü doldu.\n" in output
+    assert "açılmayabilir" not in output
 
 
 def test_a_valid_or_unreadable_profile_is_said_plainly(friday):
@@ -1030,6 +1044,63 @@ def test_an_app_that_does_not_open_never_fails_the_command(friday):
     friday.mac.fail = {"FridayNode.app": "error"}
     code, output = friday.run()
     assert code == 0 and "Friday hazır" in output
+    assert "  Not: FridayNode açılmadı.\n" in output
+
+
+# --- the one next step
+
+
+def next_step(output):
+    (line,) = [line for line in output.splitlines() if line.startswith("Sıradaki adım: ")]
+    return line.removeprefix("Sıradaki adım: ")
+
+
+def without_a_brain(friday, value=""):
+    friday.put("deploy/docker/.env", f"POSTGRES_PASSWORD={DB_SECRET}\n{value}")
+
+
+def test_full_memory_is_a_note_and_never_the_next_step(friday, monkeypatch):
+    monkeypatch.setattr(friday.mac, "_sysctl", lambda args, cwd, env: "2", raising=False)
+    code, output = friday.run()
+    assert code == 0 and "Not: Bilgisayarın belleği dolmak üzere" in output
+    assert next_step(output) == "açılan sayfadan devam et."
+
+
+@pytest.mark.parametrize(
+    "line",
+    ["", "OPENROUTER_API_KEY=\n", 'OPENROUTER_API_KEY=""\n', "OPENROUTER_API_KEY=  # note\n"],
+)
+def test_no_brain_is_the_next_step_before_the_smaller_ones(friday, line):
+    without_a_brain(friday, line)
+    friday.mac.disk = 8 * friday_start.GB
+    friday.mac.fail = {"FridayNode.app": "error"}
+    code, output = friday.run()
+    assert code == 0
+    assert "Not: Diskte 8 GB" in output and "FridayNode açılmadı" in output
+    assert "Not: Beyin bağlı değil; Friday açılır ama sorularını yanıtlayamaz." in output
+    assert next_step(output) == "beyni bağlamak için `make friday-brain` yaz."
+
+
+def test_a_core_problem_comes_before_the_brain(friday):
+    friday.started()
+    without_a_brain(friday)
+    friday.put("frontend/src/page.tsx", "two")
+    friday.mac.fail = {"npm run build": "error"}
+    code, output = friday.run()
+    assert code != 0 and "Beyin bağlı değil" in output
+    assert next_step(output).startswith("Ayrıntı şu dosyanın sonunda")
+
+
+def test_the_brain_key_is_only_asked_whether_it_exists(friday):
+    _, output = friday.run()
+    assert "Beyin" not in output
+    assert BRAIN_KEY_VALUE not in output + friday.log()
+
+
+def test_a_dry_run_names_the_missing_brain(friday):
+    assert "make friday-brain" not in friday.run("start", "--dry-run")[1]
+    without_a_brain(friday)
+    assert "- Beyin bağlı değil: `make friday-brain` gerekli" in friday.run("start", "--dry-run")[1]
 
 
 def test_a_missing_app_is_skipped(friday):
@@ -1394,15 +1465,26 @@ def test_the_service_lists_match_compose():
         assert path.is_file(), name
 
 
-def test_the_script_runs_on_the_macos_python_with_the_standard_library_only():
-    tree = ast.parse(SCRIPT.read_text(encoding="utf-8"), feature_version=(3, 9))
+@pytest.mark.parametrize("name", ["friday_start.py", "friday_brain.py"])
+def test_the_scripts_run_on_the_macos_python_with_the_standard_library_only(name):
+    source = SCRIPT.with_name(name).read_text(encoding="utf-8")
+    tree = ast.parse(source, feature_version=(3, 9))
     imported = set()
     for node in ast.walk(tree):
         if isinstance(node, ast.Import):
             imported |= {alias.name.split(".")[0] for alias in node.names}
         elif isinstance(node, ast.ImportFrom):
             imported.add(node.module.split(".")[0])
-    assert imported <= set(sys.stdlib_module_names)
+    assert imported - {"friday_start"} <= set(sys.stdlib_module_names)
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="macOS's own Python")
+@pytest.mark.parametrize("name", ["friday_start.py", "friday_brain.py"])
+def test_the_scripts_load_on_the_macos_python(name):
+    load = "import runpy, sys; runpy.run_path(sys.argv[1], run_name='loaded')"
+    command = ["/usr/bin/python3", "-I", "-c", load, str(SCRIPT.with_name(name))]
+    loaded = subprocess.run(command, capture_output=True, text=True, timeout=60)
+    assert loaded.returncode == 0, loaded.stderr
 
 
 def test_make_only_calls_the_script():
@@ -1410,6 +1492,8 @@ def test_make_only_calls_the_script():
     recipe = r"^friday{}:\n\t@python3 -I deploy/host/friday_start\.py {}\n\n"
     assert re.search(recipe.format("", r"start \$\(FRIDAY_ARGS\)"), makefile, re.MULTILINE)
     assert re.search(recipe.format("-stop", "stop"), makefile, re.MULTILINE)
+    brain = r"^friday-brain:\n\t@python3 -I deploy/host/friday_brain\.py\n\n"
+    assert re.search(brain, makefile, re.MULTILINE)
 
 
 def test_the_set_aside_folders_are_ignored_by_git():

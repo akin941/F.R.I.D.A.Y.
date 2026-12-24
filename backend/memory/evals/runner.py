@@ -49,7 +49,7 @@ from memory.evals.results import month_spend, write_result
 from memory.evals.retrieval import BASELINE_MODE, retriever_for
 from memory.evals.schema import COMPRESSION_TAG
 from memory.evals.world import clear_case_rows, ensure_world, load_case
-from memory.ingestion.extraction import needs_personal_data
+from memory.ingestion.extraction import is_private, needs_personal_data
 
 ANSWER_PURPOSE = "memory.eval_answer"
 PROMPT_NAME = "friday_memory_eval_answer"
@@ -235,6 +235,7 @@ def run_cases(cases, config, *, results_dir, spend_dirs=()):
             workspace=workspace,
             query_text=case.question,
             personal_data=case.is_private,
+            local_only=case.is_private,
         )
         ranked = loaded.refs(retrieved.ranked_ids)
         outcome = metrics.CaseOutcome(
@@ -249,8 +250,9 @@ def run_cases(cases, config, *, results_dir, spend_dirs=()):
             continue
 
         personal_data = case.is_private or any(needs_personal_data(e) for e in retrieved.episodes)
+        local_only = case.is_private or any(is_private(e) for e in retrieved.episodes)
         if not gateway.has_eligible_provider(
-            purpose=config.answer_purpose, personal_data=personal_data
+            purpose=config.answer_purpose, personal_data=personal_data, local_only=local_only
         ):
             counts["no_provider"] += 1
             continue
@@ -263,6 +265,7 @@ def run_cases(cases, config, *, results_dir, spend_dirs=()):
                 prompt_version=prompt,
                 context_report=_context_report(config),
                 personal_data=personal_data,
+                local_only=local_only,
             )
         except BudgetExceeded:
             counts["budget_stopped"] = len(cases) - index

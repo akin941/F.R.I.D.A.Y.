@@ -47,10 +47,11 @@ and 3 core-block proposals a week; each quotes the owner's own words.
    metadata only), optionally `MEMORY_EPISODE_TTL_DAYS_PERSONAL` (30) /
    `_FIRM` (14), `MEMORY_INGESTION_DEFAULT_DAILY_TOKEN_BUDGET`,
    `MEMORY_LEARNING_DIGEST_DAYS` (2).
-5. Calendar and `private` (sensitive-repo) episodes are extracted only by a
-   `personal_data_allowed` (local) provider. Without one those jobs fail
-   closed and the episodes expire unlearned — keep a local chat provider
-   active if you enable the calendar source.
+5. Calendar and transcript episodes are extracted only by a
+   `personal_data_allowed` provider: the brain of `make friday-brain` (a cloud
+   model) or a local row. `private` (sensitive-repo, private note) episodes are
+   extracted only by a local one. Without such a provider those jobs fail closed
+   and the episodes expire unlearned.
 6. The git producer runs on the **harness runner's beat**
    (`make harness-runner`, `HARNESS_RUNNER_BEAT=true`) because it clones
    with the runner's credentials; everything else runs on the compose
@@ -97,7 +98,8 @@ Two more sources, `claude_code_transcripts` and `codex_transcripts`, read
 never assistant text, tool calls, tool results, file contents or
 harness-injected text (`<system-reminder>`, `<command-…>`,
 `<environment_context>`, …). They are **personal-class**: their episodes are
-extracted only by a `personal_data_allowed` (local) provider, like calendar.
+extracted only by a `personal_data_allowed` provider, like calendar. With the
+brain connected that is a cloud model.
 
 - **No rules of their own.** They route through the `claude_code_hooks`
   source's `path_prefix` rules (one path registry); a rule write on a

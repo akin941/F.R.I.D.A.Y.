@@ -205,7 +205,7 @@
         "text": "Accepted 2026-11-20 — owner approval of the Friday 3.0 roadmap"
       },
       "decision": {
-        "line": 34,
+        "line": 38,
         "text": "Source registry."
       }
     },
@@ -282,5 +282,5 @@
     "outcome": "Friday starts useful conversations and uses your automations",
     "status": "server side done (2026-11-20); go/no-go checkpoint in progress — branches 1–7 + closeout implemented (the `proactive` app: `core.probes` registry, the unattended deny guard in every effect's owning service, owner-only web schedules (\"cron…"
   },
-  "content_hash": "717579b20d379bed7a45ea8582236dde2bdd1c2676569376ade0b141661a358c"
+  "content_hash": "ffb3788be20c71fc51ccbc9bff5939d12a8f509997675a373fa67679cbe5f5f8"
 }

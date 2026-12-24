@@ -6,6 +6,7 @@ import type { CaptureSession } from "@/lib/voice/capture";
 import { CaptureError } from "@/lib/voice/capture";
 import { MUTE_STORAGE_KEY } from "@/lib/voice/mute";
 import { readVoicePresence } from "@/lib/voice/presence";
+import { tr } from "@/lib/i18n/tr";
 
 vi.mock("@/contexts/workspace-context", () => ({
   useWorkspace: () => ({ activeWorkspace: { id: "w1", name: "Alice", type: "personal", role: "owner" } }),
@@ -141,7 +142,7 @@ describe("VoiceView", () => {
     await userEvent.type(screen.getByPlaceholderText("Friday'ye yaz…"), "Merhaba Friday");
     await userEvent.click(screen.getByRole("button", { name: "Gönder" }));
     expect(await screen.findByRole("alert")).toHaveTextContent(
-      "Şu anda yapılandırılmış bir yapay zeka sağlayıcısı yok. Lütfen daha sonra tekrar deneyin.",
+      tr.chat.streamErrors.no_provider!,
     );
     expect(screen.getByRole("img", { name: "Friday: bir sorun var" })).toBeInTheDocument();
   });

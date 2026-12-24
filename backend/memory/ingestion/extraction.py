@@ -5,7 +5,9 @@ Nightly, per workspace: `plan_nightly_extraction` triages the workspace's
 un-extracted live episodes deterministically (no model call: empty or short
 `owner_text`, a duplicate fingerprint) and plans `EpisodeExtractionJob`s --
 personal-class (calendar) and `private` episodes in their own jobs, sent with
-`personal_data=True` and never batched with cloud-eligible ones.
+`personal_data=True` and never batched with cloud-eligible ones. A job with a
+`private` episode is also `local_only` (Phase 23): the owner may let a cloud row
+have personal data, never what he marked private.
 
 A job (lease-fenced, the `MemoryExtractionJob` pattern) checks each source's
 daily token budget before the call (episodes over it stay un-extracted for
@@ -155,8 +157,14 @@ def parse_episode_candidates(raw_text, *, max_candidates=MAX_CANDIDATES):
 
 
 def needs_personal_data(episode):
-    """Personal-class source or `private` episode -> local providers only."""
+    """Personal-class source or `private` episode -> only providers the owner
+    allowed personal data."""
     return episode.source.is_personal_class or episode.sensitivity == Episode.Sensitivity.PRIVATE
+
+
+def is_private(episode):
+    """`private` -> the owner's own machine only, whatever is allowed."""
+    return episode.sensitivity == Episode.Sensitivity.PRIVATE
 
 
 def _accepting_sources():
@@ -202,7 +210,9 @@ def _plan_workspace(workspace_id, now):
             .values_list("owner_text", flat=True)
         }
         skipped, drops = [], defaultdict(Counter)
-        groups = {False: [], True: []}
+        # (personal data, private): a private episode's job runs locally only,
+        # so it never holds back a calendar one.
+        groups = defaultdict(list)
         for episode in episodes:
             text = normalise(episode.owner_text)
             reason = None
@@ -219,13 +229,13 @@ def _plan_workspace(workspace_id, now):
                 skipped.append(episode.id)
                 drops[episode.source][reason] += 1
                 continue
-            groups[needs_personal_data(episode)].append(episode)
+            groups[(needs_personal_data(episode), is_private(episode))].append(episode)
         if skipped:
             Episode.all_objects.filter(pk__in=skipped).update(extracted_at=now)
         for source, reasons in drops.items():
             services.record_learning_drops(source, reasons)
         job_ids = []
-        for personal_data, members in groups.items():
+        for (personal_data, _), members in sorted(groups.items(), key=lambda item: item[0]):
             for start in range(0, len(members), MAX_EPISODES_PER_JOB):
                 chunk = members[start : start + MAX_EPISODES_PER_JOB]
                 job = EpisodeExtractionJob.objects.create(
@@ -659,6 +669,7 @@ def process_claimed_job(job_id, claim_token):
             prompt_version=version,
             context_report=report,
             personal_data=job.personal_data,
+            local_only=any(is_private(e) for e in within),
         )
     except BudgetExceeded:
         finalize_deferred(job_id, claim_token, error_type="budget_exceeded")

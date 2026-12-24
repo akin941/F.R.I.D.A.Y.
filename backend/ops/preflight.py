@@ -212,6 +212,12 @@ Branch 4a adds `attachment_pdf`: a built-in one-page PDF read through the
 contained child; FAIL on an error, WARN when PDF is off, pypdf is not the
 pinned or recently reviewed version, or a limit does not apply (macOS).
 
+Phase 23 D7 (ADR-023) adds `check_brain` (read-only, no network, no model
+call): one row `brain` -- whether the three rows `manage.py setup_brain`
+connects are active and may receive personal data, the key and the total
+monthly limit are there, and when OpenRouter's no-retention list was last
+read.
+
 Rules this module keeps:
 
 - Provider calls go through the single door (ADR-003): one minimal
@@ -6204,6 +6210,53 @@ def _check_ai_budget_overrun():
     )
 
 
+def check_brain():
+    """Phase 23 D7: the stored state of the OpenRouter brain, read-only and
+    without network. WARN: not connected, only partly connected, the fake
+    provider on, or the last look at the no-retention list found a gap. FAIL:
+    connected rows without the key or without a total monthly limit."""
+    return [_guarded("brain", _check_brain)]
+
+
+def _check_brain():
+    from ai_core import brain, pools
+    from ai_core.models import ModelProvider
+    from audit.models import AuditLog
+
+    rows = {row.name: row for row in ModelProvider.objects.filter(name__in=brain.NAMES)}
+    connected = [name for name in brain.NAMES if name in rows and brain.is_connected(rows[name])]
+    if not connected:
+        local = brain.state() == brain.LOCAL_ONLY
+        only = "; only a model on this Mac may answer" if local else ""
+        return CheckResult("brain", WARN, f"not connected{only} (`make friday-brain`)")
+    if not pools.slot_is_set(brain.KEY_ENV):
+        return CheckResult("brain", FAIL, f"connected, but {brain.KEY_ENV} is not set")
+    if brain.month() is None:
+        return CheckResult("brain", FAIL, "connected, but no active total monthly limit")
+    problems = []
+    missing = [name for name in brain.NAMES if name not in connected]
+    if missing:
+        problems.append(f"not connected: {', '.join(missing)}")
+    if getattr(settings, "AI_FAKE_PROVIDER", False):
+        problems.append("AI_FAKE_PROVIDER is on: the fake model may answer first")
+    last = (
+        AuditLog.objects.filter(action="ai_core.brain_checked", metadata__has_key="gaps")
+        .order_by("-created_at")
+        .first()
+    )
+    if last is None:
+        problems.append("the no-retention list was never read")
+    else:
+        gaps = sorted(name for name, gap in last.metadata["gaps"].items() if gap)
+        if gaps:
+            problems.append(f"not on the no-retention list: {', '.join(gaps)}")
+    if problems:
+        return CheckResult("brain", WARN, "; ".join(problems))
+    return CheckResult(
+        "brain", PASS, f"connected; no-retention list read on {last.created_at.date().isoformat()}"
+    )
+
+
 def check_ai_spend():
     """Phase 19 branch 1b (D3/D4/D10), read-only (no model call, nothing
     written): `provider_pricing`, `ai_budgets`, `ai_in_flight`,
@@ -6802,6 +6855,7 @@ CHECKS = (
     ("redis", check_redis),
     ("celery", check_celery),
     ("providers", check_providers),
+    ("brain", check_brain),
     ("ai_spend", check_ai_spend),
     ("routing", check_routing),
     ("pools", check_provider_pools),

@@ -7,6 +7,10 @@ Implemented by Phase 8A (`docs/prompts/phase-8a-learning-memory/brief.md`)
 and extended by Phase 8B. Extends ADR-005 (memory governance). Amends
 nothing else. ADR-008 decision 4 (`work_log`) and ADR-009 (reversible owner
 deletes, gated purge) apply unchanged.
+Amended 2026-12-24 by Phase 23 branch 2 (decision 11): `personal_data_allowed`
+may now include a cloud row the owner consented to (ADR-023, "As landed — Phase
+23 branch 2"). Calendar and transcripts follow it; `private` episodes and
+candidates do not: their calls are also `local_only`.
 
 Numbering note: the proposal called this "ADR-011". ADR-011 is reserved by
 the approved Phase 6 brief for "voice transport", so the proposal's ADRs are
@@ -88,8 +92,10 @@ Today memory comes only from chat (Phase 1 extraction, every candidate
     budgets are checked before the call and the gateway's purpose budget
     (ADR-003 amendment 2026-11-20) is the hard stop. Personal-class sources
     (calendar, mail, transcripts) and `private`/sensitive rows are sent with
-    `personal_data=True`, so only `personal_data_allowed` (local) providers
-    serve them.
+    `personal_data=True`, so only `personal_data_allowed` providers serve
+    them. *Amended (Phase 23):* that may be a cloud row the owner consented
+    to; `private` rows stay on local ones, and without one they expire
+    unlearned when the episode retention ends.
 12. **Obsidian stays a mirror (ADR-005).** `Inbox/` notes, when that
     opt-in source is enabled, are imported once as episodes and moved to
     `Inbox/_imported/`; the vault never changes Postgres.

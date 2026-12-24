@@ -31,10 +31,15 @@ Phase 10 branch 5 (D12) adds `GET /api/v1/hud/terminal/<execution_id>/
 stream`: the same principals and bounds, the scrubbed output of one of the
 actor's own node action executions from the Redis stream, then its final
 status.
+
+Phase 23 D9 adds `GET /api/v1/hud/brain`: this month's AI spend against the
+total limit and whether a brain is connected, for the HUD and the web chat.
+Same principals; plain JSON; no workspace, because the limit covers them all.
 """
 
 import json
 import time
+from decimal import ROUND_DOWN, Decimal
 
 from django.conf import settings
 from django.core.serializers.json import DjangoJSONEncoder
@@ -45,6 +50,7 @@ from rest_framework.renderers import JSONRenderer
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
+from ai_core import brain
 from core.permissions import IsOwner, IsWebChannel
 from core.throttling import ScopedRateThrottle
 from hud.services import build_sections, changed_sections, execution_summary
@@ -216,6 +222,37 @@ class HudTerminalStreamView(APIView):
         )
         response["Cache-Control"] = "no-cache, no-store"
         response["X-Accel-Buffering"] = "no"
+        return response
+
+
+def _money(amount):
+    """Rounded down: "10.00" of 10 is shown only once the limit is reached."""
+    return str(amount.quantize(Decimal("0.01"), rounding=ROUND_DOWN))
+
+
+class HudBrainView(APIView):
+    """`GET /api/v1/hud/brain` (Phase 23 D9). `month` is null when no total
+    limit is active; `brain` is one of the `ai_core.brain` states. Amounts are
+    USD strings. Reads rows only: no provider is asked."""
+
+    permission_classes = [IsAuthenticated, IsWebChannel, IsOwner]
+    throttle_classes = [ScopedRateThrottle]
+    throttle_scope = "hud_brain"
+
+    def get(self, request):
+        month = brain.month()
+        body = {"brain": brain.state(), "month": None}
+        if month is not None:
+            body["month"] = {
+                "spent_usd": _money(month.spent),
+                "limit_usd": _money(month.limit),
+                "percent": month.percent,
+                "warning": month.warning,
+                "exhausted": month.exhausted,
+                "resets_on": month.resets_on.isoformat(),
+            }
+        response = Response(body)
+        response["Cache-Control"] = "private, no-store"
         return response
 
 

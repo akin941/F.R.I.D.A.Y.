@@ -11,11 +11,11 @@ from datetime import date
 from django.core.exceptions import ImproperlyConfigured
 from django.db import transaction
 
-from ai_core.exceptions import GatewayError, NoProviderAvailable
+from ai_core.exceptions import BudgetExceeded, GatewayError, NoProviderAvailable
 from ai_core.gateway import InferenceGateway
 from ai_core.models import PromptTemplate
 from assistant import intent_draft
-from assistant.context import build_context, render_connector_block
+from assistant.context import build_context, conversation_limits, render_connector_block
 from assistant.intent import IntentParseError, parse_intent
 from assistant.models import Conversation, Message
 from assistant.task_draft import TaskDraftParseError, parse_task_draft
@@ -147,16 +147,16 @@ def _node_action_args_prompt_version():
     return template.active_version
 
 
+def _local_only_error(reason):
+    """Why no model answers in a `local_only` conversation (`reason`: the
+    gateway's `routing_reason`)."""
+    return LOCAL_MODEL_COOLING if reason == "all_cooling" else CONVERSATION_LOCAL_ONLY
+
+
 def conversation_has_personal_data(conversation):
-    """`Conversation.personal_data`, read fresh from the database (D5): the
-    flag can be set mid-turn by a personal read, so a cached instance is
-    never trusted. Every gateway call of a conversation passes this as
-    `personal_data=`."""
-    return bool(
-        Conversation.objects.filter(pk=conversation.pk)
-        .values_list("personal_data", flat=True)
-        .first()
-    )
+    """`Conversation.personal_data`, read fresh. A gateway call takes both
+    limits: `assistant.context.conversation_limits`."""
+    return conversation_limits(conversation)["personal_data"]
 
 
 def _parse_client_local_date(raw):
@@ -179,7 +179,7 @@ def _extract_task_draft(
     content,
     client_local_date,
     context_report=None,
-    personal_data=False,
+    limits=None,
 ):
     """Second, focused extraction call for a `task_draft`-classified message
     (MVP 6 §3) — decides *what* the task should contain (title, optional due
@@ -218,7 +218,7 @@ def _extract_task_draft(
             prompt_version=prompt_version,
             stream=False,
             context_report=context_report,
-            personal_data=personal_data,
+            **(limits or {}),
         )
     except GatewayError:
         return None
@@ -306,9 +306,10 @@ def classify_intent(
     `allowed_intents` -- the facade never allows it. The router sees only
     this message, never history, so connector text can never reach it.
 
-    Every call is made with `personal_data` read fresh off the conversation
-    (D5): a conversation that already carries personal-class data routes
-    even its router calls to allowed providers only. The router call that
+    Every call is made with the conversation's limits read fresh (D5,
+    `conversation_limits`): a conversation that already carries
+    personal-class data, or a file kept from the cloud, routes even its
+    router calls to allowed providers only. The router call that
     precedes a first personal read runs without it -- it carries only the
     owner's message and tool names, never connector content.
 
@@ -330,7 +331,7 @@ def classify_intent(
     read_specs = []
     if channel and (allowed is None or Message.Intent.CONNECTOR_READ in allowed):
         read_specs = list_read_tools(workspace=conversation.workspace, channel=channel)
-    personal_data = conversation_has_personal_data(conversation)
+    limits = conversation_limits(conversation)
     prompt_version = _router_intent_prompt_version()
     system_prompt = prompt_version.content
     if allowed is None or Message.Intent.TOOL_REQUEST in allowed:
@@ -359,7 +360,7 @@ def classify_intent(
             prompt_version=prompt_version,
             stream=False,
             context_report=context_report,
-            personal_data=personal_data,
+            **limits,
         )
     except GatewayError:
         return {"intent": Message.Intent.CHAT, "intent_payload": {}}
@@ -390,7 +391,7 @@ def classify_intent(
                 content=content,
                 channel=channel,
                 context_report=context_report,
-                personal_data=personal_data,
+                limits=limits,
                 call_context=call_context,
             )
             if proposal is None:
@@ -454,7 +455,7 @@ def classify_intent(
             content=content,
             channel=channel,
             context_report=context_report,
-            personal_data=personal_data,
+            limits=limits,
         )
         if "intent_payload" not in drafted:
             return {
@@ -474,7 +475,7 @@ def classify_intent(
             content=content,
             client_local_date=client_local_date,
             context_report=context_report,
-            personal_data=personal_data,
+            limits=limits,
         )
         if draft is None:
             return {"intent": Message.Intent.CHAT, "intent_payload": {}}
@@ -526,7 +527,7 @@ def propose_node_action(
     content,
     channel,
     context_report=None,
-    personal_data=False,
+    limits=None,
     call_context=None,
 ):
     """The D13 argument step of a `node_action` tool request: one cheap
@@ -578,7 +579,7 @@ def propose_node_action(
             prompt_version=prompt_version,
             stream=False,
             context_report={**(context_report or {}), "node_action_targets": len(targets)},
-            personal_data=personal_data,
+            **(limits or {}),
         )
     except GatewayError:
         return None
@@ -614,6 +615,17 @@ def propose_node_action(
 # SSE `error` event types a connector turn can end with instead of a reply
 # (no chat completion runs): the frontend catalog has a Turkish message for
 # each.
+# Phase 23 (ADR-028 amendment): the conversation holds a file the owner kept
+# from the cloud and no local model may answer. Also a chat turn's error, and a
+# refused message with new attachments.
+CONVERSATION_LOCAL_ONLY = "conversation_local_only"
+# There is a local model; it only pauses after errors.
+LOCAL_MODEL_COOLING = "attachment_model_cooling"
+# The same for a channel, which has no catalog of its own.
+CONVERSATION_LOCAL_ONLY_REPLY = (
+    "Bu sohbette buluta göndermemeyi seçtiğin bir dosya var; onu yalnızca bu Mac'teki bir "
+    "model yanıtlayabilir, o da şu an yok. Yeni bir sohbet başlat."
+)
 CONNECTOR_ERROR_LOCAL_MODEL_REQUIRED = "connector_local_model_required"
 CONNECTOR_ERROR_INVALID_ARGUMENTS = "connector_invalid_arguments"
 CONNECTOR_ERROR_READ_FAILED = "connector_read_failed"
@@ -687,6 +699,7 @@ def _extract_connector_args(
         stream=False,
         context_report={**(context_report or {}), "connector_tool": spec.name},
         personal_data=personal_data,
+        local_only=conversation_limits(conversation)["local_only"],
     )
     return parse_connector_args(result.text)
 
@@ -867,19 +880,24 @@ def prepare_connector_read(
             tool_name=tool_name, outcome="not_available", error_type=CONNECTOR_ERROR_READ_FAILED
         )
     personal = spec.data_class == DATA_CLASS_PERSONAL
-    personal_context = personal or conversation_has_personal_data(conversation)
+    limits = conversation_limits(conversation)
+    local_only = limits["local_only"]
+    personal_context = personal or limits["personal_data"]
+
+    def local_model_error(gap):
+        return _local_only_error(gap) if local_only else CONNECTOR_ERROR_LOCAL_MODEL_REQUIRED
+
     is_async = spec.mode == READ_MODE_ASYNC
     # The completion that will consume the result: this turn's chat reply,
     # or (D11) the follow-up's one `chat.followup` call.
     consumer_purpose = "chat.followup" if is_async else "chat"
     gateway = InferenceGateway()
-    if personal_context and not gateway.has_eligible_provider(
-        purpose=consumer_purpose, personal_data=True
-    ):
+    needed = {"purpose": consumer_purpose, "personal_data": True, "local_only": local_only}
+    if personal_context and not gateway.has_eligible_provider(**needed):
         return ConnectorTurn(
             tool_name=tool_name,
             outcome="local_model_required",
-            error_type=CONNECTOR_ERROR_LOCAL_MODEL_REQUIRED,
+            error_type=local_model_error(gateway.provider_gap(**needed)),
         )
     try:
         arguments = _extract_connector_args(
@@ -895,7 +913,7 @@ def prepare_connector_read(
             return ConnectorTurn(
                 tool_name=tool_name,
                 outcome="local_model_required",
-                error_type=CONNECTOR_ERROR_LOCAL_MODEL_REQUIRED,
+                error_type=local_model_error(exc.routing_reason),
             )
         return ConnectorTurn(tool_name=tool_name, outcome=exc.error_type, error_type=exc.error_type)
     except GatewayError as exc:
@@ -979,11 +997,12 @@ def prepare_connector_read(
     # otherwise it is dropped here, unflagged, like the pre-flight refusal.
     if not personal and getattr(result, "data_class", "") == DATA_CLASS_PERSONAL:
         personal = True
-        if not gateway.has_eligible_provider(purpose="chat", personal_data=True):
+        needed["purpose"] = "chat"
+        if not gateway.has_eligible_provider(**needed):
             return ConnectorTurn(
                 tool_name=tool_name,
                 outcome="local_model_required",
-                error_type=CONNECTOR_ERROR_LOCAL_MODEL_REQUIRED,
+                error_type=local_model_error(gateway.provider_gap(**needed)),
             )
     block, report = render_connector_block(result, tool=spec.name, source=spec.source)
     report["data_class"] = DATA_CLASS_PERSONAL if personal else spec.data_class
@@ -1367,7 +1386,8 @@ def fork_conversation(*, source, actor, cut_before_id=None, last_common_id=None,
     turn's request died, or is still running, before its message was written;
     what the source holds after the shared turns was then added elsewhere
     (the web chat, a pin) and is not part of the client's chat. `private` and
-    `personal_data` carry over in every case, also to an empty copy.
+    `personal_data` carry over in every case, also to an empty copy; so does
+    `local_only`, since the copies may repeat a file kept from the cloud.
 
     Copies are trusted rows of the same workspace (never client-supplied
     text): role, content, status, author, channel, the injected memory /
@@ -1429,11 +1449,13 @@ def fork_conversation(*, source, actor, cut_before_id=None, last_common_id=None,
     if copies:
         conversation.last_extracted_message = copies[-1]
         conversation.save(update_fields=["last_extracted_message", "updated_at"])
-    if source.personal_data:
+    limits = conversation_limits(source)
+    if any(limits.values()):
         # D5: the copies may carry personal-class content (replies built on
         # a personal read); the fork inherits the restriction with them.
-        conversation.personal_data = True
-        conversation.save(update_fields=["personal_data", "updated_at"])
+        conversation.personal_data = limits["personal_data"]
+        conversation.local_only = limits["local_only"]
+        conversation.save(update_fields=["personal_data", "local_only", "updated_at"])
     record_audit(
         action="assistant.conversation.forked",
         actor=actor,
@@ -1532,6 +1554,26 @@ def mark_conversation_personal_data(*, conversation, actor):
     return locked
 
 
+@transaction.atomic
+def mark_conversation_local_only(*, conversation, actor):
+    """One-way, like `mark_conversation_personal_data`, which it runs first: a
+    file the owner did not allow to reach the cloud entered this conversation
+    (ADR-028 amendment). Idempotent: no second audit row."""
+    mark_conversation_personal_data(conversation=conversation, actor=actor)
+    locked = Conversation.objects.select_for_update().get(pk=conversation.pk)
+    if locked.local_only:
+        return locked
+    locked.local_only = True
+    locked.save(update_fields=["local_only"])
+    record_audit(
+        action="assistant.conversation.marked_local_only",
+        actor=actor,
+        workspace=locked.workspace,
+        resource=locked,
+    )
+    return locked
+
+
 # --- Instruction skills in a turn (Phase 12 D15, branch 5) ---
 
 # The intents whose turn is answered by a chat completion the skill can
@@ -1614,8 +1656,8 @@ def select_turn_skill(
             workspace=workspace,
             content=content,
             voice=input_mode == Message.InputMode.VOICE,
-            personal_data=conversation_has_personal_data(conversation),
             context_report=context_report,
+            **conversation_limits(conversation),
         )
     if forced_name and selection.outcome == skill_match.OUTCOME_SCAN_BLOCKED:
         return TurnSkill(
@@ -1677,10 +1719,11 @@ def build_gateway_stream(
     `connector_turn` (optional, Phase 5 branch 4) is this turn's
     `prepare_connector_read` outcome: an error ends the turn with that SSE
     error and no gateway call at all; otherwise its fenced block joins the
-    context. The chat call passes `personal_data` read fresh off the
-    conversation (D5) -- a personal read of this very turn has already set
-    it, so the completion that first sees personal content is already
-    restricted to allowed providers.
+    context. The chat call passes the conversation's limits read fresh (D5)
+    -- a personal read of this very turn has already set the flag, so the
+    completion that first sees personal content is already restricted to
+    allowed providers. A conversation that must stay local and finds no local
+    model ends with `CONVERSATION_LOCAL_ONLY`.
 
     `skill_turn` (optional, Phase 12 D15) is `select_turn_skill`'s result:
     its `<skill>` block joins the system context and its outcome the
@@ -1715,6 +1758,7 @@ def build_gateway_stream(
     if report_extra:
         context_report = {**context_report, **report_extra}
     usage_holder = {}
+    limits = conversation_limits(conversation)
     try:
         gateway_stream = gateway.complete(
             purpose="chat",
@@ -1725,8 +1769,12 @@ def build_gateway_stream(
             stream=True,
             context_report=context_report,
             on_usage=lambda usage: usage_holder.__setitem__("usage", usage),
-            personal_data=conversation_has_personal_data(conversation),
+            **limits,
         )
+    except NoProviderAvailable as exc:
+        if limits["local_only"]:
+            exc = GatewayError(_local_only_error(exc.routing_reason), retryable=exc.retryable)
+        gateway_stream = _eager_error_stream(exc)
     except GatewayError as exc:
         gateway_stream = _eager_error_stream(exc)
     return gateway_stream, usage_holder, memory_ids, chunk_ids, overlay_source_workspaces
@@ -1758,7 +1806,9 @@ def iter_assistant_reply_events(
     more `{"type": "chunk", "text"}`, then -- only on success -- the
     optional `draft_event`, then exactly one terminal event, `{"type":
     "done", "message_id", "usage", "memories_used", "chunks_used",
-    "overlay_source_workspaces"}` or `{"type": "error", "error_type"}`. The
+    "overlay_source_workspaces"}` or `{"type": "error", "error_type"}` (plus
+    `"budget"`, its name, when a spending limit refused the call, and
+    `"reason"`, one of `ai_core.exceptions.REASONS`, when there is one). The
     assistant Message row is persisted (single write site) before the
     terminal event is yielded. Every consumer reads these dicts: the web
     chat through the SSE encoder (`stream_assistant_reply`), the Telegram
@@ -1876,6 +1926,11 @@ def _assistant_reply_events(
     except GatewayError as exc:
         status = Message.Status.PARTIAL if accumulated else Message.Status.FAILED
         terminal_event = {"type": "error", "error_type": exc.error_type}
+        if isinstance(exc, BudgetExceeded):
+            # Which limit: the web chat explains the monthly total (Phase 23 D9).
+            terminal_event["budget"] = exc.budget
+        if exc.reason:
+            terminal_event["reason"] = exc.reason
     except GeneratorExit:
         status = Message.Status.PARTIAL if accumulated else Message.Status.FAILED
         gateway_stream.close()  # close the inner gateway generator explicitly

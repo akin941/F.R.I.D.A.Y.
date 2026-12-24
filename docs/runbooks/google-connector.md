@@ -77,8 +77,9 @@ compares the granted scopes with the manifest. Tool statuses on the binding:
 manifest — every tool off, audited), `reconnect_required`, `unchecked`.
 
 Chat reads (`mail_search`, `mail_read`, `calendar_agenda`) are web-only and
-need a local model allowed to see personal data
-(`manage.py set_provider_personal_data`, e.g. `ollama-local`); with none,
+need a model allowed to see personal data: the brain (`make friday-brain`; what
+is read then goes to a cloud model) or a local row
+(`manage.py set_provider_personal_data`, e.g. `ollama-local`). With none,
 nothing is read. A reading conversation becomes private.
 
 ## 4. Reconnect

@@ -1,6 +1,8 @@
 # Environment / secrets
 .env
 .env.local
+# `make friday-brain` replaces deploy/docker/.env through this file (mode 0600).
+.env.friday-new
 
 # Python
 .venv/

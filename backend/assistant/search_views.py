@@ -111,7 +111,13 @@ class SessionSearchView(APIView):
         if workspace is None:
             return Response(status=status.HTTP_404_NOT_FOUND)
         try:
-            hits = search_messages(actor=request.user, workspace=workspace, q=q, limit=limit)
+            hits = search_messages(
+                actor=request.user,
+                workspace=workspace,
+                q=q,
+                limit=limit,
+                include_local_only=True,  # the owner's own screen, no model
+            )
         except SearchError:
             return _bad_request("q is required (1-200 characters of text).")
         return Response(

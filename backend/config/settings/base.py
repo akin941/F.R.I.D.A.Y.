@@ -363,6 +363,8 @@ REST_FRAMEWORK = {
         # Phase 10 branch 5: terminal-panel output streams (one per
         # execution opened in the panel, reconnecting at most once a minute).
         "hud_terminal": env("HUD_TERMINAL_RATE", default="30/min"),
+        # Phase 23 D9: the HUD and every open chat read it once a minute.
+        "hud_brain": env("HUD_BRAIN_RATE", default="60/min"),
         # Phase 8A branch 3: Claude Code hook-event batches from
         # `friday-hook`, per hook token (one POST per hook invocation).
         "hook_ingest": env("HOOK_INGEST_RATE", default="240/min"),

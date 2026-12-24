@@ -56,7 +56,12 @@ function parseFrame(frame: string): ChatStreamEvent | { type: "protocol_error" }
         return { type: "status", state: "waiting_model" };
       }
       if (payload.type === "error" && typeof payload.error_type === "string") {
-        return { type: "error", error_type: payload.error_type };
+        return {
+          type: "error",
+          error_type: payload.error_type,
+          ...(typeof payload.budget === "string" ? { budget: payload.budget } : {}),
+          ...(typeof payload.reason === "string" ? { reason: payload.reason } : {}),
+        };
       }
       if (
         payload.type === "draft" &&

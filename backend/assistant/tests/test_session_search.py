@@ -373,7 +373,7 @@ def test_the_tool_audits_ids_and_counts_never_the_query(owner, personal):
 
 def test_the_tool_answers_not_found(owner, personal):
     result = _read(personal, owner, {"query": "yokböyleşey"})
-    assert result.text == search_tool.NOT_FOUND_TEXT
+    assert result.text == f"{search_tool.NOT_FOUND_TEXT} {search_tool.LEFT_OUT_TEXT}"
     assert AuditLog.objects.get(action=AUDIT_ACTION).metadata["outcome"] == "not_found"
 
 
@@ -422,7 +422,7 @@ def test_the_tool_refuses_a_non_member(personal, outsider):
 def test_the_tool_never_returns_another_members_turns(owner, firm, member):
     _message(_conversation(firm, owner), "zeppelin sahibin")
     result = _read(firm, member, {"query": "zeppelin"})
-    assert result.text == search_tool.NOT_FOUND_TEXT
+    assert result.text == f"{search_tool.NOT_FOUND_TEXT} {search_tool.LEFT_OUT_TEXT}"
 
 
 def test_the_fence_neutralises_a_hostile_past_reply(owner, personal):

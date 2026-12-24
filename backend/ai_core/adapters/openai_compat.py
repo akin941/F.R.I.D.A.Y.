@@ -2,7 +2,9 @@
 local speech server -- speaches or the `deploy/voice/` sidecar, Phase 6 D4).
 
 Every chat and embedding request to OpenRouter carries the no-retention
-`provider` object (Phase 23 D1, `ai_core.upstreams`).
+`provider` object (Phase 23 D1, `ai_core.upstreams`); a chat request also what
+its model needs (`ai_core.profiles`). Requests to every other host are as they
+were.
 """
 
 import base64
@@ -16,7 +18,7 @@ from django.conf import settings
 from openai import OpenAI
 
 from ai_core import images as image_checks
-from ai_core import upstreams
+from ai_core import profiles, upstreams
 from ai_core.adapters.base import (
     AdapterError,
     AdapterResult,
@@ -35,6 +37,13 @@ from ai_core.audio import (
     parse_pcm_content_type,
     parse_stt_input,
     pcm_to_wav,
+)
+from ai_core.exceptions import (
+    EMPTY_ANSWER,
+    KEY_LIMIT,
+    NO_CREDIT,
+    NO_ROUTE,
+    UPSTREAM_TROUBLE,
 )
 
 # TTS response formats this adapter accepts from a provider. `wav` is the
@@ -70,6 +79,54 @@ def _wrap_error(exc):
             safe_message=f"provider returned status {exc.status_code}",
         )
     return AdapterError("unknown", retryable=False, safe_message=type(exc).__name__)
+
+
+def _dict(value):
+    return value if isinstance(value, dict) else {}
+
+
+def _status_of(error):
+    """The HTTP status an `error` object names in its `code`, or None."""
+    code = _dict(error).get("code")
+    if isinstance(code, str) and code.isdigit():
+        code = int(code)
+    return code if isinstance(code, int) and 400 <= code <= 599 else None
+
+
+def _openrouter_reason(status, error):
+    """Which of OpenRouter's documented refusals this is, or "". Reads the
+    body, never returns any of it."""
+    error = _dict(error)
+    if status == 402:
+        return NO_CREDIT
+    if status == 403:
+        source = _dict(error.get("metadata")).get("limit_source")
+        return KEY_LIMIT if source == "openrouter_key_limit" else ""
+    if status == 404:
+        return NO_ROUTE
+    if status == 503 and "routing requirements" in str(error.get("message") or "").lower():
+        return NO_ROUTE
+    if status in (502, 503, 529):
+        return UPSTREAM_TROUBLE
+    return ""
+
+
+def _error_in_answer(error):
+    """An `error` object that came with HTTP 200 (or inside a stream) as the
+    error its own status would have been."""
+    status = _status_of(error)
+    if status == 401:
+        return AdapterError("auth_error", retryable=False, safe_message="authentication failed")
+    if status == 429:
+        return AdapterError("rate_limit", retryable=True, safe_message="rate limited")
+    if status == 408:
+        return AdapterError("timeout", retryable=True, safe_message="provider timed out")
+    return AdapterError(
+        "provider_error",
+        # Without a readable status the server failed while it answered.
+        retryable=status is None or status >= 500,
+        safe_message=f"provider answered with an error ({status or 'no status'})",
+    )
 
 
 def _decimal_or_none(value):
@@ -202,10 +259,13 @@ class OpenAICompatibleAdapter(BaseAdapter):
         """Phase 19 D4: the caller's `max_tokens`, else the row's
         `max_output_tokens` (sent in its place, `_request_kwargs`), else None
         -- the request carries no cap and the worst case is unknown."""
-        if params.get("max_tokens") is not None:
-            return int(params["max_tokens"])
-        cap = getattr(self.provider, "max_output_tokens", None)
-        return int(cap) if cap else None
+        cap = params.get("max_tokens")
+        if cap is None:
+            cap = getattr(self.provider, "max_output_tokens", None) or None
+        if cap is None:
+            return None
+        profile = profiles.profile_of(self.provider)
+        return profile.output_cap(cap) if profile else int(cap)
 
     @staticmethod
     def _image_parts(images):
@@ -228,6 +288,14 @@ class OpenAICompatibleAdapter(BaseAdapter):
         if "max_tokens" not in kwargs and row_cap:
             kwargs["max_tokens"] = int(row_cap)
         kwargs.update(self._routing_kwargs())
+        profile = profiles.profile_of(self.provider)
+        if profile is not None:
+            kwargs.pop("temperature", None)
+            cap = self.effective_max_output_tokens(params)
+            if cap is not None:
+                kwargs["max_tokens"] = cap
+            # Next to `provider`, never instead of it.
+            kwargs["extra_body"] = {**kwargs["extra_body"], "reasoning": dict(profile.reasoning)}
         return kwargs
 
     def _routing_kwargs(self):
@@ -241,6 +309,44 @@ class OpenAICompatibleAdapter(BaseAdapter):
             raise AdapterError("invalid_request", retryable=False, safe_message=str(exc)) from exc
         return {} if preferences is None else {"extra_body": {"provider": preferences}}
 
+    def _error(self, exc):
+        """`_wrap_error`, plus OpenRouter's reason; an error object inside a
+        stream arrives as a bare `APIError`."""
+        error = getattr(exc, "body", None)
+        status = getattr(exc, "status_code", None)
+        if type(exc) is openai.APIError:
+            wrapped, status = _error_in_answer(error), _status_of(error)
+        else:
+            wrapped = _wrap_error(exc)
+        return self._with_reason(wrapped, status, error)
+
+    def _with_reason(self, wrapped, status, error):
+        if upstreams.is_openrouter(self.provider):
+            wrapped.reason = _openrouter_reason(status, error)
+        return wrapped
+
+    def _refuse_error_answer(self, answer):
+        """OpenRouter may answer 200 with an `error` instead of an answer."""
+        error = _dict(getattr(answer, "model_extra", None)).get("error")
+        if error:
+            raise self._with_reason(_error_in_answer(error), _status_of(error), error)
+
+    def _refuse_empty_answer(self, result):
+        """The limit was spent before the first word (thinking counts towards
+        it): an error, not an empty answer. It was billed."""
+        if (
+            result.finish_reason == "length"
+            and not result.text.strip()
+            and upstreams.is_openrouter(self.provider)
+        ):
+            raise AdapterError(
+                EMPTY_ANSWER,
+                retryable=False,
+                safe_message="output limit reached before any text",
+                billed=result,
+            )
+        return result
+
     def _upstream(self, response):
         """The upstream an OpenRouter answer names; "" for other hosts."""
         if not upstreams.is_openrouter(self.provider):
@@ -252,11 +358,20 @@ class OpenAICompatibleAdapter(BaseAdapter):
         try:
             response = self._client().chat.completions.create(**kwargs)
         except Exception as exc:  # noqa: BLE001 — mapped to safe errors
-            raise _wrap_error(exc) from exc
+            raise self._error(exc) from exc
+        self._refuse_error_answer(response)
+        if not response.choices:
+            raise AdapterError(
+                "provider_error", retryable=True, safe_message="the answer has no choices"
+            )
         choice = response.choices[0]
+        self._refuse_error_answer(choice)
+        if choice.finish_reason == "error":
+            raise self._with_reason(_error_in_answer(None), None, None)
         usage = response.usage
         reported_cost, generation_id = _reported_chat_cost(response, usage)
-        return AdapterResult(
+        result = AdapterResult(
+            # Only the answer: a model's thinking (`reasoning`) is never read.
             text=choice.message.content or "",
             input_tokens=getattr(usage, "prompt_tokens", 0) or 0,
             output_tokens=getattr(usage, "completion_tokens", 0) or 0,
@@ -269,6 +384,7 @@ class OpenAICompatibleAdapter(BaseAdapter):
             generation_id=generation_id,
             upstream=self._upstream(response),
         )
+        return self._refuse_empty_answer(result)
 
     def stream(self, messages, params, *, purpose=""):
         text_parts = []
@@ -290,18 +406,22 @@ class OpenAICompatibleAdapter(BaseAdapter):
                 if chunk.choices:
                     if chunk.choices[0].finish_reason:
                         finish_reason = chunk.choices[0].finish_reason
-                    delta = chunk.choices[0].delta.content
+                    if finish_reason == "error":
+                        raise self._with_reason(_error_in_answer(None), None, None)
+                    # Only the answer: a chunk with nothing but the model's
+                    # thinking (`reasoning`) has no `content` and is skipped.
+                    delta = getattr(chunk.choices[0].delta, "content", None)
                     if delta:
                         text_parts.append(delta)
                         yield delta
         except AdapterError:
             raise
         except Exception as exc:  # noqa: BLE001
-            raise _wrap_error(exc) from exc
+            raise self._error(exc) from exc
         text = "".join(text_parts)
         if usage is not None:
             reported_cost, generation_id = _reported_chat_cost(usage_chunk, usage)
-            return AdapterResult(
+            result = AdapterResult(
                 text=text,
                 input_tokens=getattr(usage, "prompt_tokens", 0) or 0,
                 output_tokens=getattr(usage, "completion_tokens", 0) or 0,
@@ -311,8 +431,9 @@ class OpenAICompatibleAdapter(BaseAdapter):
                 generation_id=generation_id,
                 upstream=upstream,
             )
+            return self._refuse_empty_answer(result)
         # Endpoint did not report usage — estimate, but never skip accounting.
-        return AdapterResult(
+        result = AdapterResult(
             text=text,
             input_tokens=sum(self.estimate_tokens(str(m.get("content", ""))) for m in messages),
             output_tokens=self.estimate_tokens(text),
@@ -320,13 +441,23 @@ class OpenAICompatibleAdapter(BaseAdapter):
             usage_estimated=True,
             upstream=upstream,
         )
+        return self._refuse_empty_answer(result)
 
     def embed(self, texts, *, purpose=""):
         kwargs = {"model": self.provider.model_id, "input": texts, **self._routing_kwargs()}
+        if upstreams.is_openrouter(self.provider):
+            # The SDK would ask for base64, which not every model behind
+            # OpenRouter is documented to know.
+            kwargs["encoding_format"] = "float"
         try:
             response = self._client().embeddings.create(**kwargs)
         except Exception as exc:  # noqa: BLE001 — mapped to safe errors
-            raise _wrap_error(exc) from exc
+            raise self._error(exc) from exc
+        self._refuse_error_answer(response)
+        if not isinstance(response.data, list):
+            raise AdapterError(
+                "provider_error", retryable=True, safe_message="the answer has no vectors"
+            )
         vectors = [item.embedding for item in response.data]
         usage = response.usage
         input_tokens = getattr(usage, "prompt_tokens", 0) or 0

@@ -9,7 +9,8 @@ Phase 22 closeout. Revised the same day after the brief's independent review
 (picture-call timeout, full disclosure before marking, dependency governance,
 error reports). Builds on ADR-001, ADR-002, ADR-003, ADR-005, ADR-009,
 ADR-010 decision 5 (`personal_data`), ADR-012, ADR-015, ADR-016, ADR-021
-decision 1 and ADR-027 decisions 3–5. Amends none of them; decision 9 is not
+decision 1 and ADR-027 decisions 3–5. Decision 6 was amended on 2026-12-24
+(Phase 23: a conversation with a file kept from the cloud stays local). Amends none of them; decision 9 is not
 limited to attachments: it applies to the whole install.
 
 ## Context
@@ -127,6 +128,45 @@ Five facts shape the decisions:
    `Message.attachment_counts` (kinds and numbers only). A forked conversation
    copies it, but neither the files nor their links.
 
+   *Amended 2026-12-24 (Phase 23 branch 2):* "limits later turns to rows allowed
+   for personal data" stopped being enough once a cloud brain may have that
+   permission: Friday's answer about the file is part of the history, so the next
+   turn would have sent it out. A message with a file without consent now also
+   sets `Conversation.local_only`, in the transaction that stores the message.
+   It is one-way, comes from the stored consent and never from a request, and a
+   fork inherits it. From then on every gateway call of that conversation is
+   `local_only`: chat, router, drafts, connector arguments, retrieval embeddings,
+   skill match, trust check, follow-ups, delegated agents and speech output. A
+   later file is answered locally too, whatever its consent. Titles are no model
+   call, and a private conversation gets no extraction. The owner is asked before
+   this also in a conversation that was already personal.
+   With no local model the turn ends with `conversation_local_only`: the
+   conversation holds a file kept from the cloud, start a new one. Migration
+   `assistant` 0023 marks existing conversations from the stored consent; a
+   forked copy, whose consent is not stored, is marked as well.
+   *Readers from outside the conversation:* past-chat search returned its text to
+   any other conversation, and so to the cloud. `assistant.search` now leaves
+   `local_only` conversations out unless the caller asks for them; only the
+   owner's own search page and a chat that is itself `local_only` do. The MCP
+   server's `session_search` never does, because its client has its own model. A
+   chat that searched is told that conversations kept on this Mac were left out.
+   The other readers were walked. The memory extraction and the experience
+   collector skip a private conversation, which a `local_only` one always is; a
+   fork inherits the mark; the trust check, follow-ups, delegated agents, voice and
+   channels run inside the conversation with its limits. Digests, probes, flows,
+   the harness, knowledge, the Workshop, exports and the vault mirror read no
+   messages. The owner's own clients still show the conversation
+   (web, and a CLI token of theirs). `test_every_reader_of_messages_is_known` lists
+   each place that touches message rows and fails when a new one appears.
+   A local model that only pauses after errors is not called missing: the turn ends
+   with `attachment_model_cooling`. The composer knows `local_only` and says before
+   sending that consent changes nothing or that a new conversation is needed.
+   *Not covered:* the owner's own new words are transcribed as before (they are
+   not history). Task, card and reminder drafts and the arguments of a read (such as
+   a web search) are written from the new message alone, never from the history, but
+   once made they are ordinary records or requests. And a client that sends an old conversation's text to the
+   stateless `friday-lite` model decides that itself.
+
 7. **PDF through a contained child process.** `pypdf`, pinned exactly, runs
    only in a separate process with an empty environment and limits on CPU
    time, memory, files, wall clock, pages and output, one at a time.
@@ -231,8 +271,9 @@ owner run on their defaults; no decision has been recorded.
   some memory learning; the notice offers a new conversation instead.
 - Follow-up questions about a picture need a re-attach. That is less
   convenient and keeps cost and exposure predictable.
-- Friday's answer about a local picture stays in the history and can reach a
-  cloud row the owner has allowed for personal data. The picture cannot.
+- Friday's answer about a local picture stays in the history, so that
+  conversation never uses a cloud row again (amended in Phase 23). Without a
+  local model it cannot go on.
 - A hostile document can still make an answer wrong or place a link in it.
   The owner must judge it, as with web results.
 - Error reports lose local variables everywhere, which makes some bugs

@@ -49,7 +49,7 @@ FAILED_TEMPLATES = {
     "timed_out": "{label}: zaman aşımına uğradı, sonuç gelmedi.",
     "budget_refused": "{label}: sonuç geldi ama bütçe sınırı yüzünden özetleyemedim.",
     "local_model_required": (
-        "{label}: sonuç geldi ama kişisel veriyi okuyabilecek yerel bir model yok."
+        "{label}: sonuç geldi ama kişisel veriyi okumasına izin verdiğin bir model yok."
     ),
     # Phase 17 D7: the owner cancelled a delegate child (`agents.execution.
     # cancel_agent` wakes its follow-up with this code).
@@ -261,7 +261,8 @@ def _prompt_version():
 def compose_followup(followup_id):
     """See the module docstring. Returns the follow-up's final status, or
     `None` when nothing was done (not claimable, or the read still runs)."""
-    from assistant.services import conversation_has_personal_data, mark_conversation_personal_data
+    from assistant.context import conversation_limits
+    from assistant.services import mark_conversation_personal_data
     from tools.registry import ASYNC_OK, DATA_CLASS_PERSONAL, fetch_async_read
 
     followup = _claim(followup_id)
@@ -282,10 +283,12 @@ def compose_followup(followup_id):
         _finish(followup, status=Status.FAILED, outcome=code, message=message)
         return Status.FAILED
 
+    limits = conversation_limits(conversation)
+    local_only = limits["local_only"]
     personal = (
         followup.data_class == DATA_CLASS_PERSONAL
         or outcome.data_class == DATA_CLASS_PERSONAL
-        or conversation_has_personal_data(conversation)
+        or limits["personal_data"]
     )
     # Phase 17 D4: a stored screenshot the chat shows the owner beside the
     # follow-up -- kept on every path once the read itself succeeded, the
@@ -299,7 +302,9 @@ def compose_followup(followup_id):
     refused = ""
     if prompt_version is None:
         refused = "no_prompt"
-    elif personal and not gateway.has_eligible_provider(purpose=PURPOSE, personal_data=True):
+    elif personal and not gateway.has_eligible_provider(
+        purpose=PURPOSE, personal_data=True, local_only=local_only
+    ):
         refused = "local_model_required"
     if refused:
         message = _append(
@@ -344,6 +349,7 @@ def compose_followup(followup_id):
                 "connector_tool": followup.tool_name,
             },
             personal_data=personal,
+            local_only=local_only,
         )
     except BudgetExceeded:
         code = "budget_refused"

@@ -184,6 +184,8 @@ DOMAIN_ERROR_CODES = frozenset(
         "attachment_local_model_required",
         "attachment_personal_model_required",
         "attachment_model_cooling",
+        # Phase 23: the conversation holds a file kept from the cloud.
+        "conversation_local_only",
         "no_provider",
         # Branch 4a: one PDF is read at a time.
         "attachment_busy",

@@ -466,6 +466,7 @@ def _state(agent_id):
             "tokens_used",
             "parent_conversation_id",
             "parent_conversation__personal_data",
+            "parent_conversation__local_only",
         )
         .first()
     )
@@ -489,7 +490,14 @@ def _count_call(agent_id, usage):
     )
 
 
-def _call(agent, *, summary, prompt_version, system, task, personal, step):
+def _limits(state):
+    return {
+        "personal_data": bool(state["parent_conversation__personal_data"]),
+        "local_only": bool(state["parent_conversation__local_only"]),
+    }
+
+
+def _call(agent, *, summary, prompt_version, system, task, limits, step):
     """One gateway call of the child -- the planner (`agent.delegate`) or
     the summary (`agent.delegate_summary`); always counted (the
     `ModelUsage` row exists whatever the outcome). Raises `GatewayError`
@@ -506,7 +514,7 @@ def _call(agent, *, summary, prompt_version, system, task, personal, step):
         "prompt_version": prompt_version,
         "stream": False,
         "context_report": {"delegate_agent": str(agent.pk), "delegate_step": step},
-        "personal_data": personal,
+        **limits,
     }
     try:
         if summary:
@@ -672,7 +680,7 @@ def run_delegate(agent_id):
             specs = child_specs(agent.workspace, _child_context(agent.parent_conversation_id))
             if not specs:
                 break
-            personal = bool(state["parent_conversation__personal_data"])
+            limits = _limits(state)
             try:
                 planned = _call(
                     agent,
@@ -680,11 +688,11 @@ def run_delegate(agent_id):
                     prompt_version=planner_version,
                     system=planner_version.content + render_tools_block(specs) + "".join(blocks),
                     task=task,
-                    personal=personal,
+                    limits=limits,
                     step=reads + 1,
                 )
             except NoProviderAvailable as exc:
-                if personal:
+                if any(limits.values()):
                     raise _Stop(Agent.FailureReason.LOCAL_MODEL_REQUIRED) from exc
                 break
             except GatewayError:
@@ -713,7 +721,7 @@ def run_delegate(agent_id):
                 )
 
         state = _state(agent_id)
-        personal = bool(state["parent_conversation__personal_data"])
+        limits = _limits(state)
         try:
             summary = _call(
                 agent,
@@ -721,11 +729,11 @@ def run_delegate(agent_id):
                 prompt_version=summary_version,
                 system=summary_version.content + "".join(blocks),
                 task=task,
-                personal=personal,
+                limits=limits,
                 step=reads + 1,
             )
         except NoProviderAvailable as exc:
-            if personal:
+            if any(limits.values()):
                 raise _Stop(Agent.FailureReason.LOCAL_MODEL_REQUIRED) from exc
             fail_delegate(agent_id, Agent.FailureReason.SUMMARY_ERROR)
             return Agent.Status.FAILED

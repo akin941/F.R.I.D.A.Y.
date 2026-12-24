@@ -426,6 +426,28 @@ def test_an_ineligible_preference_falls_back_to_the_route(
     assert usage.context_report["tts_preference"] == "cloud-tts"
 
 
+def test_a_conversation_kept_local_is_never_spoken_by_a_cloud_voice(
+    owner, workspace, conversation, rows, web_client, monkeypatch
+):
+    """ADR-028 amendment: a spoken sentence may repeat a file kept from the
+    cloud, also when the owner prefers a cloud voice for everything else."""
+    ModelProvider.objects.filter(name="cloud-tts").update(
+        personal_data_allowed=True, price_per_mchar=1
+    )
+    for module in ("gateway", "routing"):  # a fake row is local otherwise
+        monkeypatch.setattr(
+            f"ai_core.{module}.effective_locality",
+            lambda provider: "cloud" if provider.name == "cloud-tts" else "local",
+        )
+    VoicePreference.objects.create(workspace=workspace, language="tr", provider="cloud-tts")
+    client = web_client(owner)
+    assert _speak(client, conversation).status_code == 200
+    assert ModelUsage.objects.get().provider.name == "cloud-tts"
+    Conversation.objects.filter(pk=conversation.pk).update(personal_data=True, local_only=True)
+    assert _speak(client, conversation).status_code == 200
+    assert ModelUsage.objects.latest("created_at").provider.name == "fake-tts-local"
+
+
 def test_live_node_voice_uses_the_same_preference(owner, workspace, rows):
     VoicePreference.objects.create(workspace=workspace, language="tr", provider="voice-tts-tr-alt")
     _, secret = pair_node(owner)

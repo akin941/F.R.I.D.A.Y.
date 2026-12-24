@@ -24,6 +24,7 @@ from ai_core.models import ModelProvider, ModelUsage, PromptTemplate
 from approvals.models import ApprovalRequest
 from audit.models import AuditLog
 from core.channels import CHANNEL_CLI, CHANNEL_FLOW, CHANNEL_NODE_VOICE, CHANNEL_WEB
+from memory.tests.learning_helpers import as_cloud
 from tools import registry
 from tools.registry import (
     ASYNC_FAILED,
@@ -761,6 +762,20 @@ def test_a_personal_conversation_needs_a_personal_data_provider(
     assert status == Agent.Status.FAILED
     assert agent.failure_reason == Agent.FailureReason.LOCAL_MODEL_REQUIRED
     assert not tools.calls
+
+
+def test_a_conversation_kept_local_never_uses_a_cloud_child(
+    workspace, owner, conversation, tools, script, provider, monkeypatch
+):
+    ModelProvider.objects.filter(pk=provider.pk).update(personal_data_allowed=True)
+    as_cloud(monkeypatch, provider.name)
+    _conversation_model().objects.filter(pk=conversation.pk).update(
+        personal_data=True, local_only=True
+    )
+    agent, status = _run(workspace, owner, conversation)
+    assert status == Agent.Status.FAILED
+    assert agent.failure_reason == Agent.FailureReason.LOCAL_MODEL_REQUIRED
+    assert not tools.calls and not script["messages"]
 
 
 def test_a_personal_conversation_routes_every_child_call_as_personal(

@@ -35,6 +35,7 @@ from ai_core.gateway import InferenceGateway
 from ai_core.models import ModelUsage
 from ai_core.routing import CLOUD, LOCAL, effective_locality
 from ai_core.voices import voice_ids_for
+from assistant.context import conversation_limits
 from assistant.models import Message
 from core.tracing import TRACE_REPORT_KEY, trace_report
 from voice.models import (
@@ -213,6 +214,8 @@ def synthesize_sentence(
             context_report=_report(trace_id),
             budget_session=budget_session_for(conversation),
             preference=preference_for(conversation.workspace, language),
+            # The sentence may repeat a file kept from the cloud (ADR-028).
+            local_only=conversation_limits(conversation)["local_only"],
         )
     except GatewayError as exc:
         raise map_gateway_error(exc, TextToSpeechFailed) from exc

@@ -456,6 +456,9 @@ export interface ApiConversation {
   // One-way (Phase 5 branch 4): personal-class connector data entered this
   // conversation, so it only ever runs on providers allowed personal data.
   personal_data?: boolean;
+  // One-way (Phase 23): it holds a file kept from the cloud, so only models on
+  // this Mac answer here. Optional for older backends.
+  local_only?: boolean;
   // The first message's channel (Phase 4 branch 4 channel badge); null
   // until the conversation has a message.
   origin_channel: MessageChannel | null;
@@ -554,7 +557,8 @@ export type ChatStreamEvent =
       /** Phase 22 D4: the model did not get the whole of an attached document. */
       attachments_truncated?: boolean;
     }
-  | { type: "error"; error_type: string }
+  // `budget`: the spending limit that refused the call (Phase 23 D9).
+  | { type: "error"; error_type: string; budget?: string; reason?: string }
   // Phase 22 D5: an attachment turn waits for its model (at once, then after
   // every 15 s of silence). Never text.
   | { type: "status"; state: "waiting_model" }
@@ -1292,6 +1296,30 @@ export interface ApiActivityWorkspace {
 export interface ApiActivitySummary {
   workspaces: ApiActivityWorkspace[];
   totals: Omit<ApiActivityWorkspace, "workspace">;
+}
+
+// --- The brain (Phase 23 D9, `GET /api/v1/hud/brain`) ---
+
+/**
+ * `connected`; `restricted` (answers, but not with personal data); `other`
+ * (no brain row, another cloud model or the test model answers); `local` (only
+ * models on this Mac); `none`.
+ */
+export type BrainState = "connected" | "restricted" | "other" | "local" | "none";
+
+export interface ApiBrainMonth {
+  spent_usd: string;
+  limit_usd: string;
+  percent: number;
+  warning: boolean;
+  exhausted: boolean;
+  resets_on: string;
+}
+
+export interface ApiBrainStatus {
+  brain: BrainState;
+  /** Null while no total monthly limit is active. */
+  month: ApiBrainMonth | null;
 }
 
 // --- Connectors (Phase 5 branches 4-9) ---

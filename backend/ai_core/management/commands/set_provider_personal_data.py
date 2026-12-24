@@ -49,6 +49,7 @@ class Command(BaseCommand):
             "--activate", action="store_true", help="Also set is_active=True (d2 toggle)."
         )
         active.add_argument("--deactivate", action="store_true", help="Also set is_active=False.")
+        parser.add_argument("--reason", default="", help="Why, for the audit entry.")
 
     def handle(self, *args, **options):
         allowed = bool(options["allow"])
@@ -95,6 +96,8 @@ class Command(BaseCommand):
                 )
             if refused:
                 metadata["refused"] = refused
+            if options["reason"]:
+                metadata["reason"] = options["reason"][:200]
             record_audit(
                 action="ai_core.provider_personal_data_set",
                 resource=provider,

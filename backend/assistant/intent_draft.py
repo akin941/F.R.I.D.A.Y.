@@ -199,7 +199,7 @@ def owner_may_draft(conversation, actor):
 
 
 def draft_standing_intent(
-    conversation, *, actor, content, channel, context_report=None, personal_data=False
+    conversation, *, actor, content, channel, context_report=None, limits=None
 ):
     """`{"intent_payload": {...}}` for a usable draft, or
     `{"reply_text": ...}` (Friday's template, no draft). One gateway call
@@ -225,7 +225,7 @@ def draft_standing_intent(
             prompt_version=prompt_version,
             stream=False,
             context_report=context_report,
-            personal_data=personal_data,
+            **(limits or {}),
         )
     except GatewayError:
         return {"reply_text": REPLY_UNAVAILABLE}

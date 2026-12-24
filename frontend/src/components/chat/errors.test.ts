@@ -5,6 +5,7 @@ import {
   mapAttachmentErrorType,
   mapErrorType,
   privateAckEffects,
+  turnErrorText,
 } from "@/components/chat/errors";
 import { tr } from "@/lib/i18n/tr";
 import type { ApiMessageAttachment } from "@/types/api";
@@ -110,5 +111,81 @@ describe("privateAckEffects", () => {
       suggestions_to_reject: 0,
       personal_data_effect: "limited",
     });
+  });
+});
+
+describe("turnErrorText (Phase 23 D9)", () => {
+  const month = {
+    spent_usd: "10.02",
+    limit_usd: "10.00",
+    percent: 100,
+    warning: true,
+    exhausted: true,
+    resets_on: "2027-01-01",
+  };
+  const total = { error_type: "budget_exceeded", budget: "total_monthly" };
+
+  it("names the limit, the reset day and the command when the month is spent", () => {
+    const status = { brain: "connected" as const, month };
+    for (const attachments of [false, true]) {
+      const text = turnErrorText(total, { attachments, status });
+      expect(text).toContain("(10 $)");
+      expect(text).toContain("1 Ocak");
+      expect(text).toContain("make friday-brain");
+    }
+    expect(turnErrorText(total, { attachments: false })).toBe(tr.brain.exhaustedPlain);
+  });
+
+  it("does not call another budget the monthly limit", () => {
+    const other = { error_type: "budget_exceeded", budget: "attachments" };
+    expect(turnErrorText(other, { attachments: true })).toBe(copy.budget);
+    expect(turnErrorText(other, { attachments: false })).toBe(tr.chat.streamErrors.budget_exceeded);
+  });
+
+  it("explains a missing brain", () => {
+    const error_type = "no_provider";
+    const none = { brain: "none" as const, month: null };
+    expect(turnErrorText({ error_type }, { attachments: false, status: none })).toBe(
+      tr.brain.notConnected,
+    );
+    const connected = { brain: "connected" as const, month: null };
+    expect(turnErrorText({ error_type }, { attachments: false, status: connected })).toBe(
+      mapErrorType(error_type),
+    );
+    expect(turnErrorText({ error_type }, { attachments: true, status: none })).toBe(
+      mapAttachmentErrorType(error_type),
+    );
+  });
+
+  it("never blames a missing brain for a local model's silence", () => {
+    const at = (brain: "local" | "none" | "connected") =>
+      turnErrorText({ error_type: "timeout" }, { attachments: false, status: { brain, month: null } });
+    expect(at("local")).toBe(tr.brain.localSilent);
+    expect(at("none")).toBe(tr.chat.streamFailed);
+    expect(at("connected")).toBe(tr.chat.streamFailed);
+  });
+
+  it.each(["no_credit", "key_limit", "no_route", "upstream_trouble"])(
+    "says what to do about %s",
+    (reason) => {
+      const event = { error_type: "provider_error", reason };
+      for (const attachments of [false, true]) {
+        expect(turnErrorText(event, { attachments })).toBe(tr.chat.streamReasons[reason]);
+      }
+    },
+  );
+
+  it("names the command for a refused key and an unknown refusal", () => {
+    for (const error_type of ["auth_error", "provider_error"]) {
+      const text = turnErrorText({ error_type, reason: "new_one" }, { attachments: false });
+      expect(text).toContain("make friday-brain");
+    }
+  });
+
+  it("says why a conversation with a file kept from the cloud stops", () => {
+    for (const attachments of [false, true]) {
+      const text = turnErrorText({ error_type: "conversation_local_only" }, { attachments });
+      expect(text).toMatch(/buluta göndermemeyi seçtiğin bir dosya var.*Yeni bir sohbet başlat/);
+    }
   });
 });

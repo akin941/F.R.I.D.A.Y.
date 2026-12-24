@@ -165,7 +165,9 @@ def forced_selection(*, actor, workspace, name):
     return _selected(skill, OUTCOME_FORCED, called=False)
 
 
-def match_skill(*, actor, workspace, content, voice, personal_data, context_report=None):
+def match_skill(
+    *, actor, workspace, content, voice, personal_data, context_report=None, local_only=False
+):
     """One `skills.match` call over the workspace's usable skills, or none
     when there are none. Never raises for a model or gateway failure.
     Skills whose current version's latest stored scan is `dangerous` are
@@ -211,6 +213,7 @@ def match_skill(*, actor, workspace, content, voice, personal_data, context_repo
             stream=False,
             context_report=report,
             personal_data=personal_data,
+            local_only=local_only,
         )
     except GatewayError as exc:
         error_type = getattr(exc, "error_type", "") or ""

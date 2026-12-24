@@ -28,6 +28,7 @@ from memory.models import (
     ScrubTerm,
 )
 from memory.tests.learning_helpers import (
+    as_cloud,
     candidates_reply,
     capture_llm,
     enable,
@@ -224,15 +225,18 @@ def test_calendar_and_private_episodes_go_with_personal_data_only(
 
     def spy(self, purpose, messages, **kwargs):
         if purpose == "memory.episode_extraction":
-            seen.append((kwargs.get("personal_data"), payload_text(messages)))
+            flags = (kwargs.get("personal_data"), kwargs.get("local_only"))
+            seen.append((flags, payload_text(messages)))
         return original(self, purpose, messages, **kwargs)
 
     monkeypatch.setattr(InferenceGateway, "complete", spy)
     run_all(plan())
-    assert len(seen) == 2
-    personal_call = next(text for flag, text in seen if flag)
-    cloud_call = next(text for flag, text in seen if not flag)
-    assert "quarterly review" in personal_call and "backup schedule" in personal_call
+    assert len(seen) == 3
+    calls = dict(seen)
+    personal_call, private_call = calls[(True, False)], calls[(True, True)]
+    cloud_call = calls[(False, False)]
+    assert "quarterly review" in personal_call and "backup schedule" not in personal_call
+    assert "backup schedule" in private_call
     assert OWNER_LINE in cloud_call
     assert "quarterly review" not in cloud_call and "backup schedule" not in cloud_call
 
@@ -325,6 +329,48 @@ def test_self_target_is_dropped_and_counted_firm_cannot_target_personal_blocks(
     assert [c["target"] for c in by_ws[firm.id]] == ["current_focus"]
     drops = IngestionCounter.objects.get(source=git).learning_drops
     assert drops["self_target"] == 1 and drops["invalid_target"] == 1
+
+
+@pytest.mark.parametrize("local_row", [True, False])
+def test_a_private_episode_never_reaches_a_cloud_row_allowed_personal_data(
+    sources, git, personal, llm, monkeypatch, local_row
+):
+    """Phase 23: the owner may allow a cloud row personal data (calendar), but
+    what he marked private stays on his machine, or waits."""
+    from ai_core.gateway import InferenceGateway
+    from memory.tests.ingestion_helpers import add_rule
+
+    fake_provider(personal_data_allowed=True, name="cloud-brain")
+    as_cloud(monkeypatch, "cloud-brain")
+    if local_row:
+        local = fake_provider(personal_data_allowed=True, name="own-machine")
+        local.priority = 5
+        local.save()
+    calendar = sources[Kind.CALENDAR]
+    add_rule(calendar, "calendar_binding", "b1", personal)
+    cal = episode(
+        calendar,
+        owner_text="Plan the quarterly review with the design team",
+        kind="calendar.event",
+        mapping_key="calendar:b1",
+    )
+    private = episode(git, owner_text="Private repo: rotate the backup", sensitivity="private")
+    served = []
+    original = InferenceGateway.complete
+
+    def spy(self, purpose, messages, **kwargs):
+        result = original(self, purpose, messages, **kwargs)
+        served.append((result.usage.provider.name, payload_text(messages)))
+        return result
+
+    monkeypatch.setattr(InferenceGateway, "complete", spy)
+    run_all(plan())
+    by_row = {name: text for name, text in served}
+    assert "quarterly review" in by_row["cloud-brain"]
+    assert all("rotate the backup" not in text for name, text in served if name == "cloud-brain")
+    assert ("rotate the backup" in by_row.get("own-machine", "")) is local_row
+    assert Episode.objects.get(pk=cal).extracted_at is not None
+    assert (Episode.objects.get(pk=private).extracted_at is not None) is local_row
 
 
 def test_private_and_calendar_episodes_cannot_target_a_core_block(sources, git, personal, llm):

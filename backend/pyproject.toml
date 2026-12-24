@@ -279,6 +279,10 @@ ignore_imports = [
     "ai_core.management.commands.set_total_budget -> audit.services",
     "ai_core.tests.test_upstreams -> audit.models",
     "ai_core.tests.test_total_budget -> audit.models",
+    # Phase 23 D7 (ADR-023): `setup_brain` audits the rows, the list check,
+    # the owner's consent and every trial; its tests read the rows back.
+    "ai_core.management.commands.setup_brain -> audit.services",
+    "ai_core.tests.test_setup_brain -> audit.models",
 ]
 
 [[tool.importlinter.contracts]]
