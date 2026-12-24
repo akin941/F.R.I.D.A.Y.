@@ -12,8 +12,10 @@ No model call and no write here; the command does both.
 import json
 import math
 import os
+import socket
 import ssl
-import time
+import threading
+from contextlib import suppress
 from dataclasses import dataclass
 from datetime import date
 from decimal import Decimal
@@ -231,14 +233,54 @@ REFUSED = "refused"  # 401 or 403
 UNCLEAR = "unclear"  # any other answer
 
 
+class _TotalTime:
+    """Shuts a request's connection `seconds` after the start. httpx's read
+    timeout starts anew with every piece, so a server that sends its headers a
+    byte at a time would hold the request far longer; httpx has no limit for
+    the whole. `trace` (a documented request extension) gives the socket away."""
+
+    def __init__(self, seconds):
+        self.over = False
+        self._sockets = []
+        self._timer = threading.Timer(seconds, self._end)
+        self._timer.daemon = True
+
+    def __enter__(self):
+        self._timer.start()
+        return self
+
+    def __exit__(self, *error):
+        self._timer.cancel()
+
+    def trace(self, event, info):
+        if event in ("connection.connect_tcp.complete", "connection.start_tls.complete"):
+            self._sockets.append(info["return_value"].get_extra_info("socket"))
+            if self.over:  # the time ran out while connecting
+                self._end()
+
+    def _end(self):
+        self.over = True
+        for connection in self._sockets:
+            with suppress(OSError):  # already closed, or now inside a TLS one
+                connection.shutdown(socket.SHUT_RDWR)
+
+
 def _model_list_answer(provider, *, read_seconds, key="", total_seconds=None):
     """Ask the row's server for its `/models` (no model call) and look the
-    row's model up in it. `total_seconds` also ends a body that only trickles."""
+    row's model up in it. `total_seconds` also ends an answer that only
+    trickles, its headers or its body: that is `SILENT`."""
+    if total_seconds is None:
+        return _read_model_list(provider, read_seconds, key)
+    with _TotalTime(total_seconds) as limit:
+        answer = _read_model_list(provider, read_seconds, key, limit)
+        return SILENT if limit.over else answer
+
+
+def _read_model_list(provider, read_seconds, key, limit=None):
     timeout = httpx.Timeout(read_seconds, connect=PROBE_CONNECT_SECONDS)
     # As bytes: a key that is no valid header value is an httpx error below,
     # whose text is not used.
     headers = {"Authorization": b"Bearer " + os.fsencode(key)} if key else {}
-    started = time.monotonic()
     body = b""
     try:
         with (
@@ -246,7 +288,10 @@ def _model_list_answer(provider, *, read_seconds, key="", total_seconds=None):
                 transport=probe_transport, timeout=timeout, follow_redirects=False, trust_env=False
             ) as client,
             client.stream(
-                "GET", f"{provider.base_url.rstrip('/')}/models", headers=headers
+                "GET",
+                f"{provider.base_url.rstrip('/')}/models",
+                headers=headers,
+                extensions={"trace": limit.trace} if limit else None,
             ) as response,
         ):
             if response.status_code in (401, 403):
@@ -257,7 +302,7 @@ def _model_list_answer(provider, *, read_seconds, key="", total_seconds=None):
                 body += piece
                 if len(body) > PROBE_MAX_BYTES:
                     return UNCLEAR
-                if total_seconds is not None and time.monotonic() - started > total_seconds:
+                if limit is not None and limit.over:
                     return SILENT
     except (httpx.ConnectError, httpx.ConnectTimeout) as error:
         return UNCLEAR if _is_tls(error) else NO_CONNECTION
