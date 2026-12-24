@@ -62,6 +62,16 @@ def test_unknown_rows_and_wrong_capabilities_fail(settings):
     assert "ghost: no such provider row" in result.detail
 
 
+def test_a_row_that_may_not_serve_the_purpose_fails(settings):
+    make("a")
+    ModelProvider.objects.filter(pk=make("b").pk).update(allowed_purposes=["memory.extraction"])
+    settings.AI_ROUTING_CHAINS = {"chat": ["a", "b"], "memory.extraction": ["b", "a"]}
+    results = rows(preflight.check_routing())
+    assert results["routing_chains:chat"].status == FAIL
+    assert "b: may not serve this purpose" in results["routing_chains:chat"].detail
+    assert results["routing_chains:memory.extraction"].status == PASS
+
+
 def test_malformed_config_fails(settings):
     settings.AI_ROUTING_CHAINS = {"chat": ["a", "a"]}
     settings.AI_ROUTING_HINTS = {"chat": "speed"}

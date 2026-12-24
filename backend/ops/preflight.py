@@ -6303,7 +6303,8 @@ def check_ai_spend():
 def _check_routing_chains():
     """`routing_chains` (D5/D6/D10), read-only (no model call, nothing
     written). FAIL: a chain/hint that does not validate (structure, an
-    unknown row, a row of another capability) and a row declared `local`
+    unknown row, a row of another capability or one whose `allowed_purposes`
+    leaves the purpose out) and a row declared `local`
     whose `base_url` host fails the loopback rule (it is treated as cloud
     at every call). WARN: a later chain entry with a smaller known context
     window than the first (`AI_MODEL_CONTEXT_WINDOWS`; compression is sized
@@ -6312,7 +6313,7 @@ def _check_routing_chains():
     right now. The LocMem WARN appears only when a chain or hint is
     configured (cooldowns steer nothing else). Details carry purposes and
     row names only."""
-    from ai_core import metering, routing
+    from ai_core import metering, purposes, routing
     from ai_core.models import ModelProvider
 
     chains = getattr(settings, "AI_ROUTING_CHAINS", {}) or {}
@@ -6333,6 +6334,8 @@ def _check_routing_chains():
                 problems.append(f"{entry}: no such provider row")
             elif capability is None or provider.capability != capability:
                 problems.append(f"{entry}: capability {provider.capability}, not {capability}")
+            elif not purposes.serves(provider, purpose):
+                problems.append(f"{entry}: may not serve this purpose (allowed_purposes)")
         if problems:
             results.append(CheckResult(name, FAIL, "; ".join(problems)))
             continue

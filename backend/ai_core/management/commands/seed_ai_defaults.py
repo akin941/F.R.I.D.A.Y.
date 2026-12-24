@@ -21,6 +21,7 @@ from django.db import transaction
 
 from ai_core import budgets, metering, pricing_report, voices
 from ai_core.models import AIBudget, ModelProvider, ModelTier, PromptTemplate, PromptVersion
+from ai_core.purposes import APPLE_LOCAL_KEY_ENV, APPLE_LOCAL_NAME, APPLE_LOCAL_PURPOSES
 from ai_core.routing import CLOUD, LOCAL, effective_locality
 
 # ADR-003 keeps ai_core free of business-app imports; `--fill-ceilings`
@@ -1343,6 +1344,7 @@ class Command(BaseCommand):
             )
             self._log("ollama-embedding provider", created)
 
+        self._seed_apple_local()
         self._seed_default_tiers()
         self._set_new_provider_locality(existing_provider_ids)
         self._set_new_provider_placeholders(existing_provider_ids)
@@ -1904,6 +1906,31 @@ class Command(BaseCommand):
             for tier in tiers:
                 ModelTier.objects.get_or_create(tier=tier, provider=provider)
             self._log(f"{name} tiers ({', '.join(tiers)})", True)
+
+    def _seed_apple_local(self):
+        """The Mac's own model (Phase 23 D13): created only once `make friday`
+        has made a token for its helper, INACTIVE, without personal data and
+        without a tier. It may serve only what `ai_core.purposes` lists for it."""
+        if not os.environ.get(APPLE_LOCAL_KEY_ENV):
+            return
+        _, created = ModelProvider.objects.get_or_create(
+            name=APPLE_LOCAL_NAME,
+            defaults={
+                "provider_type": ModelProvider.ProviderType.OPENAI_COMPATIBLE,
+                "model_id": "apple-on-device",
+                "base_url": os.environ.get("APPLE_LOCAL_BASE_URL")
+                or "http://host.docker.internal:8007/v1",
+                "api_key_env_var": APPLE_LOCAL_KEY_ENV,
+                "is_active": False,
+                "personal_data_allowed": False,
+                "allowed_purposes": sorted(APPLE_LOCAL_PURPOSES),
+                # Behind every other row, should it ever share a purpose.
+                "priority": 90,
+                # Prompt and answer share 8,192 tokens.
+                "max_output_tokens": 1024,
+            },
+        )
+        self._log(f"{APPLE_LOCAL_NAME} provider", created)
 
     def _seed_openrouter(self):
         """OpenRouter (Phase 5 closeout): one OpenAI-compatible endpoint in

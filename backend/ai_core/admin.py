@@ -86,6 +86,8 @@ class ModelProviderAdmin(admin.ModelAdmin):
         "supports_image_reference",
         # Phase 23 D1: the upstream hosts of an OpenRouter row (read-only).
         "upstream_providers",
+        # Phase 23 D13: the only purposes the row may serve (read-only).
+        "allowed_purposes",
     ]
     list_filter = [
         "provider_type",
@@ -106,6 +108,8 @@ class ModelProviderAdmin(admin.ModelAdmin):
     # `manage.py set_provider_image_inputs`.
     # Phase 23 D1: `upstream_providers` only by the audited
     # `manage.py set_provider_upstreams`.
+    # Phase 23 D13: `allowed_purposes` only by the audited
+    # `manage.py set_provider_purposes`.
     readonly_fields = [
         "personal_data_allowed",
         "locality",
@@ -113,6 +117,7 @@ class ModelProviderAdmin(admin.ModelAdmin):
         "supports_vision",
         "supports_image_reference",
         "upstream_providers",
+        "allowed_purposes",
     ]
 
 

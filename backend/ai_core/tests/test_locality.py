@@ -136,6 +136,7 @@ EXPECTED_SEEDED = {
     "fake-image-local": LOCAL,
     "image-local": LOCAL,  # host.docker.internal
     "openrouter-image": CLOUD,
+    "apple-local": LOCAL,  # host.docker.internal
 }
 
 

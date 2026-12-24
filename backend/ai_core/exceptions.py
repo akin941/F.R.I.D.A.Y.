@@ -10,12 +10,14 @@ REASONS = frozenset({NO_CREDIT, KEY_LIMIT, NO_ROUTE, UPSTREAM_TROUBLE})
 
 # The answer's limit was spent before the first word (Phase 23).
 EMPTY_ANSWER = "empty_answer"
+# The Mac's own model declined, or its guardrails stopped it (Phase 23 D13).
+REFUSED = "refused"
 
 
 class GatewayError(FridayError):
     """Raised when a gateway call ultimately fails. `error_type` is a short,
     secret-safe string (provider_error, timeout, rate_limit, auth_error,
-    client_disconnect, no_provider, empty_answer, unknown). `reason` is one of
+    client_disconnect, no_provider, empty_answer, refused, unknown). `reason` is one of
     `REASONS` or "".
 
     `retryable` classifies whether the *caller* (e.g. a background job) may

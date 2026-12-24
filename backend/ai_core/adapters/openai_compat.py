@@ -18,7 +18,7 @@ from django.conf import settings
 from openai import OpenAI
 
 from ai_core import images as image_checks
-from ai_core import profiles, upstreams
+from ai_core import profiles, purposes, upstreams
 from ai_core.adapters.base import (
     AdapterError,
     AdapterResult,
@@ -43,6 +43,7 @@ from ai_core.exceptions import (
     KEY_LIMIT,
     NO_CREDIT,
     NO_ROUTE,
+    REFUSED,
     UPSTREAM_TROUBLE,
 )
 
@@ -314,6 +315,8 @@ class OpenAICompatibleAdapter(BaseAdapter):
         stream arrives as a bare `APIError`."""
         error = getattr(exc, "body", None)
         status = getattr(exc, "status_code", None)
+        if self._is_refusal(_dict(error).get("code")):
+            return self._refused()
         if type(exc) is openai.APIError:
             wrapped, status = _error_in_answer(error), _status_of(error)
         else:
@@ -324,6 +327,24 @@ class OpenAICompatibleAdapter(BaseAdapter):
         if upstreams.is_openrouter(self.provider):
             wrapped.reason = _openrouter_reason(status, error)
         return wrapped
+
+    def _is_refusal(self, code):
+        """Did the Mac's own model decline (Phase 23 D13)? Its helper answers
+        422 with one of these codes (`node/friday-model`)."""
+        return purposes.is_apple_local(self.provider) and code in ("refusal", "guardrail")
+
+    @staticmethod
+    def _refused():
+        # Final for this row: the next eligible row is asked at once.
+        return AdapterError(REFUSED, retryable=False, safe_message="the model declined")
+
+    def _refuse_declined(self, choice):
+        """The helper never sends a refusal as an answer; if one arrives in
+        OpenAI's own fields all the same, it is still an error."""
+        if purposes.is_apple_local(self.provider) and (
+            choice.finish_reason == "content_filter" or getattr(choice.message, "refusal", None)
+        ):
+            raise self._refused()
 
     def _refuse_error_answer(self, answer):
         """OpenRouter may answer 200 with an `error` instead of an answer."""
@@ -366,6 +387,7 @@ class OpenAICompatibleAdapter(BaseAdapter):
             )
         choice = response.choices[0]
         self._refuse_error_answer(choice)
+        self._refuse_declined(choice)
         if choice.finish_reason == "error":
             raise self._with_reason(_error_in_answer(None), None, None)
         usage = response.usage

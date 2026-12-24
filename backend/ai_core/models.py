@@ -31,6 +31,11 @@ UPSTREAMS_HELP = (
     "(slugs such as amazon-bedrock); empty = any no-retention upstream, and no "
     "personal data. Changed only by manage.py set_provider_upstreams."
 )
+PURPOSES_HELP = (
+    "The only purposes this row may serve, as primary or fallback (e.g. "
+    "memory.extraction); empty = every purpose. Changed only by manage.py "
+    "set_provider_purposes."
+)
 
 
 class ModelProvider(TimestampedModel):
@@ -99,6 +104,11 @@ class ModelProvider(TimestampedModel):
     # says. Read-only in the admin; changed only by the audited `manage.py
     # set_provider_upstreams`; the adapter re-checks the stored value.
     upstream_providers = models.JSONField(default=list, blank=True, help_text=UPSTREAMS_HELP)
+    # Phase 23 D13 (ADR-023): the purposes this row may serve; empty = all.
+    # `ai_core.purposes.serves` is the rule, applied by the gateway before any
+    # ordering. Read-only in the admin; changed only by the audited `manage.py
+    # set_provider_purposes`.
+    allowed_purposes = models.JSONField(default=list, blank=True, help_text=PURPOSES_HELP)
     # Phase 6 A3 (ADR-003 amendment 2026-11-20): audio is metered like text.
     # STT is priced per second of input audio, TTS per million input
     # characters; both 0 for local providers (which therefore never trip a

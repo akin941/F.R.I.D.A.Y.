@@ -26,6 +26,8 @@ SLOT0_KEY_ENV_VARS = (
     # Phase 19 branch 4 (`image-local`, D7) seeds this one; listed from the
     # start so the guard never lags the seed.
     "IMAGE_LOCAL_API_KEY",
+    # Phase 23 D13: the token of the Mac's own model (`apple-local`).
+    "APPLE_LOCAL_API_KEY",
 )
 # Pool slots 1..7 (at most 8 slots with slot 0); `_1`..`_8` covers both
 # "the second key is _2" and "slot 1 is _1" numbering.

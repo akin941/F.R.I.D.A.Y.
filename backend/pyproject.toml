@@ -283,6 +283,10 @@ ignore_imports = [
     # the owner's consent and every trial; its tests read the rows back.
     "ai_core.management.commands.setup_brain -> audit.services",
     "ai_core.tests.test_setup_brain -> audit.models",
+    # Phase 23 D13 (ADR-023): `set_provider_purposes` (the only purposes a row
+    # may serve) is audited the same way; its tests read the audit rows back.
+    "ai_core.management.commands.set_provider_purposes -> audit.services",
+    "ai_core.tests.test_purposes -> audit.models",
 ]
 
 [[tool.importlinter.contracts]]

@@ -70,7 +70,7 @@ from decimal import Decimal
 from django.conf import settings
 from django.db import DatabaseError, transaction
 
-from ai_core import budgets, compression, metering, pools, reservations, routing
+from ai_core import budgets, compression, metering, pools, purposes, reservations, routing
 from ai_core import vision as image_inputs
 from ai_core.adapters import AdapterError, effective_max_output_tokens, get_adapter
 from ai_core.audio import wav_seconds_or_zero
@@ -1183,6 +1183,7 @@ class InferenceGateway:
         self._prepare_metering(probe, capability=capability, params={}, session="")
         rows = self._eligible_providers(
             capability=capability,
+            purpose=purpose,
             personal_data=personal_data or capability in _AUDIO_CAPABILITIES,
         )
         if local_only or routing.local_only_purpose(purpose):
@@ -1386,7 +1387,7 @@ class InferenceGateway:
     # --- provider selection ---
 
     @staticmethod
-    def _eligible_providers(*, capability, personal_data, vision=False, reference=False):
+    def _eligible_providers(*, capability, purpose, personal_data, vision=False, reference=False):
         """Active providers of `capability` that could serve a call right
         now, by priority: fake only behind `AI_FAKE_PROVIDER`, real ones
         only when their key env var is set, and -- with `personal_data` --
@@ -1395,6 +1396,12 @@ class InferenceGateway:
         no-retention rule). Inactive (`is_active=False`)
         rows, e.g. the seeded-disabled OpenRouter audio rows, never
         appear.
+
+        Phase 23 D13: a row limited to some purposes (`allowed_purposes`,
+        `ai_core.purposes.serves`) appears for those only. Every selection,
+        pin and probe starts from this list, before any ordering, so the row
+        is neither primary nor fallback for another purpose -- nor the local
+        primary whose presence would drop the cloud rows (L2).
 
         Phase 19 D3: each row is annotated with its `effective_locality()`
         for THIS call (`_effective_locality`) -- the host re-check runs on
@@ -1405,6 +1412,8 @@ class InferenceGateway:
         for provider in ModelProvider.objects.filter(
             is_active=True, capability=capability
         ).order_by("priority", "name"):
+            if not purposes.serves(provider, purpose):
+                continue
             if provider.provider_type == ModelProvider.ProviderType.FAKE:
                 if getattr(settings, "AI_FAKE_PROVIDER", False):
                     eligible.append(provider)
@@ -1451,7 +1460,7 @@ class InferenceGateway:
             candidates = self._select_providers(**probe, skipped=None)
         else:
             candidates = self._eligible_providers(
-                capability=capability, personal_data=personal_data
+                capability=capability, purpose=call.purpose, personal_data=personal_data
             )
         # Phase 23 D3: is the row that will be tried first free (local or fake)?
         free_first = bool(candidates) and not metering.is_metered(candidates[0])
@@ -1580,11 +1589,18 @@ class InferenceGateway:
         ordering and the cut, pins included -- and listed in `skipped` as
         `{"provider": name, "skipped": reason}` (the attempts summary).
 
+        A row limited to other purposes (`allowed_purposes`, Phase 23 D13)
+        is removed first of all, pins included.
+
         `vision` / `reference` (Phase 7b D5/D6): only `supports_vision` /
         `supports_image_reference` rows, removed with L1 before everything
         else -- so neither a primary nor any fallback lacks the flag."""
         eligible = self._eligible_providers(
-            capability=capability, personal_data=personal_data, vision=vision, reference=reference
+            capability=capability,
+            purpose=purpose,
+            personal_data=personal_data,
+            vision=vision,
+            reference=reference,
         )
         if local_only:
             eligible = [p for p in eligible if p._effective_locality == LOCAL]
