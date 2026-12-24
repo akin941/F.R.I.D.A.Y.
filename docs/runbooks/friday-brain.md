@@ -55,7 +55,7 @@ In step 4:
 A model is switched on, and allowed to see personal data, only after its trial
 passed. One that failed stays off and the others work. A model that already
 worked stays on when only a passing trouble (too busy, no answer, a server fault)
-stopped its new trial.
+or this month's spent limit stopped its new trial.
 
 ## Everyday use
 

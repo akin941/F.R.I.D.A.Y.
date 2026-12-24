@@ -296,6 +296,19 @@ def test_a_passing_trouble_keeps_a_row_that_worked(vendor, owner, trouble):
     assert "deneme olmadı ama satır bağlı kaldı" in text
 
 
+def test_a_spent_limit_keeps_the_rows_that_worked(vendor, owner):
+    run()
+    ModelUsage.objects.create(purpose="chat", estimated_cost=Decimal("10"))
+    ModelProvider.objects.filter(name="brain-strong").update(is_active=False)
+    vendor.calls.clear()
+    code, text = run("--new-key")
+    assert code == setup_brain.TRIED
+    assert vendor.calls == []  # refused here, before anything was sent
+    assert flags() == {**ON, "brain-strong": (False, False)}  # it was not connected
+    assert text.count("deneme olmadı ama satır bağlı kaldı") == 2
+    assert "aylık sınır bu denemeye yetmiyor" in text
+
+
 @pytest.mark.parametrize("status", [401, 402, 403])
 def test_a_lasting_refusal_switches_a_row_off_that_worked(vendor, owner, status):
     run()
