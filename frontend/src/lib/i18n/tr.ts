@@ -721,6 +721,35 @@ export const tr = {
       "Bu ayın harcama sınırına gelindi. Artırmak için Mac'te, Friday klasöründe `make friday-brain` yaz.",
     setup: "Kurulum sayfası",
   },
+  // Phase 23: `/enroll`, the first page a new browser sees. On the Mac Friday
+  // runs on, the code comes from `make friday-pair`.
+  enroll: {
+    title: "Bu cihazı eşleştir",
+    intro: "Friday yalnızca eşleştirdiğin tarayıcılarda açılır. Bunun için tek kullanımlık bir kod gerekir.",
+    onThisMac: "Mac'te Terminal'i aç, Friday klasöründe bu komutu yaz, çıkan kodu aşağıya gir:",
+    command: "make friday-pair",
+    code: "Eşleştirme kodu",
+    deviceName: "Cihaz adı",
+    submit: "Cihazı eşleştir",
+    submitting: "Eşleştiriliyor…",
+    signedOut: "Oturumu kapattın.",
+    resume: "Bu cihazla devam et",
+    otherDevice: "Başka bir cihazdan mı bağlanıyorsun?",
+    otherDeviceHint:
+      "Kodu, daha önce eşleştirdiğin bir tarayıcıdan da alabilirsin: Cihazlar sayfasında “Yeni cihaz eşleştir”. Ev ağının dışındaysan güçlü bir kod ya da jrk_ ile başlayan uzaktan erişim anahtarı gerekir.",
+    // The server gives one answer for a wrong, an expired and a used code on
+    // purpose (no oracle), so the page names all three.
+    invalidCode:
+      "Bu kod yanlış, süresi dolmuş ya da daha önce kullanılmış. Rakamları kontrol et; olmazsa yeni bir kod al (Mac'te make friday-pair).",
+    pinRefused:
+      "PIN kodları yalnızca yerel ağdan kabul edilir. Güçlü bir kod ya da uzaktan erişim anahtarı kullan.",
+    tooMany: "Çok fazla deneme yapıldı. Biraz bekle, sonra yeni bir kodla tekrar dene.",
+    serverDown:
+      "Friday şu an yanıt vermiyor. Mac'te, Friday klasöründe make friday yaz; o bitince tekrar dene.",
+    failed: "Cihaz eşleştirilemedi. Lütfen tekrar dene.",
+    notTrusted: "Bu tarayıcı artık güvenilir bir cihaz değil. Yeni bir kodla eşleştir.",
+    wentWrong: "Bir şeyler ters gitti. Lütfen tekrar dene.",
+  },
   // Phase 23 D10: `/kurulum`. One sentence per reason the backend can give
   // (backend/config/setup_page.py) and, where the owner can act, one step: a
   // command to copy or a page to open.

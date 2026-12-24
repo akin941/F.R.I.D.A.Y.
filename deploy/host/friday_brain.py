@@ -38,14 +38,19 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 sys.dont_write_bytecode = True
 
 import friday_start  # noqa: E402
-from friday_start import BACKGROUND, BRAIN_KEY, WEB, Stop  # noqa: E402
+from friday_start import (  # noqa: E402
+    BACKGROUND,
+    BRAIN_KEY,
+    NEEDS_START,
+    NO_TERMINAL,
+    WEB,
+    Stop,
+)
 
 # Exit codes next to friday_start.py's.
-NO_TERMINAL = 20
 NO_KEY = 21
 ENV_FILE_FAILED = 22
 NOT_CONNECTED = 23
-NEEDS_START = 24
 # setup_brain's: every model was tried, something is still missing.
 TRIED = 3
 
@@ -64,9 +69,6 @@ PLAIN_VALUE = re.compile(r"[A-Za-z0-9_.-]+")
 
 class Host(friday_start.Host):
     """The machine, plus the terminal the owner sits at."""
-
-    def is_terminal(self):
-        return sys.stdin.isatty() and sys.stdout.isatty()
 
     def read_hidden(self, prompt):
         """One line typed without echo, or None if the echo cannot be hidden
@@ -194,21 +196,6 @@ class Brain(friday_start.Friday):
         self.say("")
         return self.setup_step(changed)
 
-    def use_files_of(self, containers):
-        """Keep the mode Friday runs in: the compose files `web` was made with."""
-        web = next((row for row in containers if row.service == WEB), None)
-        names = [Path(name) for name in web.files.split(",") if name] if web else []
-        if not names:
-            return
-        for path in names:
-            if not path.is_file() or not friday_start.same_folder(path.parent, self.docker_dir):
-                raise Stop(
-                    friday_start.OTHER_INSTALL,
-                    "Friday'in çalışan düzeni bu klasördeki dosyalarla kurulmamış; dokunmadım.",
-                    "`make friday-stop`, sonra `make friday` yaz; ardından bu komutu yinele.",
-                )
-        self.compose_files = names
-
     # --- the key
 
     def key_step(self):
@@ -288,8 +275,7 @@ class Brain(friday_start.Friday):
     def migrations_step(self):
         """`web` migrates when it starts. With a kept key it was not restarted, so
         a new version may still wait for that; `make friday` does it in order."""
-        check = ("uv", "run", "python", "manage.py", "migrate", "--plan", "--check")
-        result = self.do(*self.compose_command("exec", "-T", WEB, *check), timeout=120)
+        result = self.do(*self.manage("migrate", "--plan", "--check"), timeout=120)
         # Only the plan itself says that migrations wait; a database or container
         # that does not answer ends with 1 as well.
         if result.code and b"Planned operations" not in result.out:
@@ -318,8 +304,18 @@ class Brain(friday_start.Friday):
             self.say(f"Sıradaki adım: onu düzelt, sonra yine `{self.command}` yaz.")
             return NOT_CONNECTED
         self.say("Beyin bağlı.")
-        self.say("Sıradaki adım: `make friday` yaz ve Friday'e bir soru sor.")
+        self.say(f"Sıradaki adım: {self.after_success()}")
         return friday_start.OK
+
+    def after_success(self):
+        """The same order as `make friday`: without a paired browser there is
+        nowhere to ask a question."""
+        status = self.pairing_status()
+        if status is None or status["browsers"]:
+            return "`make friday` yaz ve Friday'e bir soru sor."
+        if self.ui_answers():
+            return "tarayıcını eşleştirmek için `make friday-pair` yaz."
+        return "önce `make friday`, o bitince tarayıcını eşleştirmek için `make friday-pair` yaz."
 
 
 def main(host=None, repo=None, home=None, applications=None, write=None):

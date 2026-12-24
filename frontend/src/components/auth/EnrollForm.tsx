@@ -7,7 +7,11 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Alert, AlertDescription } from "@/components/ui/alert";
+import { CommandToCopy } from "@/components/ui/command-to-copy";
 import { Skeleton } from "@/components/ui/skeleton";
+import { tr } from "@/lib/i18n/tr";
+
+const copy = tr.enroll;
 
 // Plain fetch, not apiFetch: this page is where apiFetch sends a dead
 // session, so it must never trigger apiFetch's refresh-then-redirect loop.
@@ -47,12 +51,11 @@ export function guessDeviceName(userAgent: string): string {
 }
 
 function errorMessage(status: number, code: string | undefined): string {
-  if (status === 429) return "Çok fazla deneme. Biraz bekleyip tekrar dene.";
-  if (code === "pin_network_refused") {
-    return "PIN kodları yalnızca yerel ağdan kabul edilir. Güçlü bir kod ya da uzaktan erişim anahtarı kullan.";
-  }
-  if (code === "invalid_code") return "Kod geçersiz, kullanılmış ya da süresi dolmuş.";
-  return "Cihaz eşleştirilemedi. Lütfen tekrar dene.";
+  if (status === 429) return copy.tooMany;
+  if (code === "pin_network_refused") return copy.pinRefused;
+  if (code === "invalid_code") return copy.invalidCode;
+  if (status >= 500) return copy.serverDown;
+  return copy.failed;
 }
 
 /**
@@ -84,9 +87,9 @@ export function EnrollForm() {
         return;
       }
       setOfferResume(false);
-      setFormError("Bu tarayıcı artık güvenilir bir cihaz değil. Yeni bir kodla eşleştir.");
+      setFormError(copy.notTrusted);
     } catch {
-      setFormError("Bir şeyler ters gitti. Lütfen tekrar dene.");
+      setFormError(copy.wentWrong);
     } finally {
       setSubmitting(false);
     }
@@ -136,7 +139,7 @@ export function EnrollForm() {
       const body = (await response.json().catch(() => ({}))) as { code?: string };
       setFormError(errorMessage(response.status, body.code));
     } catch {
-      setFormError("Bir şeyler ters gitti. Lütfen tekrar dene.");
+      setFormError(copy.serverDown); // the web page's own server is gone
     } finally {
       setSubmitting(false);
     }
@@ -157,17 +160,22 @@ export function EnrollForm() {
   return (
     <Card className="w-full max-w-sm">
       <CardHeader>
-        <CardTitle>Bu cihazı eşleştir</CardTitle>
+        <CardTitle>{copy.title}</CardTitle>
       </CardHeader>
       <CardContent>
         {offerResume ? (
           <div className="mb-4 flex flex-col gap-2">
-            <p className="text-sm text-muted-foreground">Oturumu kapattın.</p>
+            <p className="text-sm text-muted-foreground">{copy.signedOut}</p>
             <Button type="button" onClick={() => void resume()} disabled={submitting}>
-              Bu cihazla devam et
+              {copy.resume}
             </Button>
           </div>
         ) : null}
+        <div className="mb-4 flex flex-col gap-2 text-sm">
+          <p className="text-muted-foreground">{copy.intro}</p>
+          <p>{copy.onThisMac}</p>
+          <CommandToCopy command={copy.command} />
+        </div>
         <form className="flex flex-col gap-4" onSubmit={handleSubmit}>
           {formError ? (
             <Alert variant="destructive" role="alert">
@@ -175,7 +183,7 @@ export function EnrollForm() {
             </Alert>
           ) : null}
           <div className="flex flex-col gap-2">
-            <Label htmlFor="pairing-code">Eşleştirme kodu</Label>
+            <Label htmlFor="pairing-code">{copy.code}</Label>
             <Input
               id="pairing-code"
               autoComplete="one-time-code"
@@ -187,7 +195,7 @@ export function EnrollForm() {
             />
           </div>
           <div className="flex flex-col gap-2">
-            <Label htmlFor="device-name">Cihaz adı</Label>
+            <Label htmlFor="device-name">{copy.deviceName}</Label>
             <Input
               id="device-name"
               maxLength={100}
@@ -197,14 +205,13 @@ export function EnrollForm() {
             />
           </div>
           <Button type="submit" disabled={submitting}>
-            {submitting ? "Eşleştiriliyor…" : "Cihazı eşleştir"}
+            {submitting ? copy.submitting : copy.submit}
           </Button>
-          <p className="text-sm text-muted-foreground">
-            İlk cihaz için sunucuda <code>manage.py issue_pairing_code</code> çalıştır. Başka
-            cihazlar için güvenilir bir cihazda Entegrasyonlar → Cihazlar → &quot;Yeni cihaz
-            eşleştir&quot;. Ağ dışından: güçlü kod ya da uzaktan erişim anahtarı (<code>jrk_…</code>).
-          </p>
         </form>
+        <div className="mt-4 flex flex-col gap-1 border-t pt-3 text-xs text-muted-foreground">
+          <p className="font-medium">{copy.otherDevice}</p>
+          <p>{copy.otherDeviceHint}</p>
+        </div>
       </CardContent>
     </Card>
   );

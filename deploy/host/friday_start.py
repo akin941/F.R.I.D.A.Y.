@@ -54,6 +54,9 @@ UI_FAILED = 14
 PORT_TAKEN = 15
 OTHER_INSTALL = 16
 ALREADY_RUNNING = 17
+# Shared by the commands that talk to the owner (friday_brain.py, friday_pair.py).
+NO_TERMINAL = 20
+NEEDS_START = 24
 INTERRUPTED = 130
 
 PROJECT = "friday"
@@ -128,7 +131,7 @@ SHORTEST_REDACTED = 6
 # Phase 23 D4: the three brain rows read this one key; `make friday-brain` sets it.
 BRAIN_KEY = "OPENROUTER_API_KEY"
 # What the summary's one next step is chosen by, the most important first.
-CORE, BRAIN, REST = range(3)
+CORE, BROWSER, BRAIN, REST = range(4)
 
 Result = namedtuple("Result", "code out err")
 Process = namedtuple("Process", "pid ppid started args")
@@ -255,6 +258,9 @@ class Host:
             return True
         except OSError:
             return False
+
+    def is_terminal(self):
+        return sys.stdin.isatty() and sys.stdout.isatty()
 
     def sleep(self, seconds):
         time.sleep(seconds)
@@ -736,6 +742,21 @@ class Friday:
             "Docker yanıt vermiyor.",
             "Docker'ı kapatıp aç, sonra komutu yine yaz.",
         )
+
+    def use_files_of(self, containers):
+        """Keep the mode Friday runs in: the compose files `web` was made with."""
+        web = next((row for row in containers if row.service == WEB), None)
+        names = [Path(name) for name in web.files.split(",") if name] if web else []
+        if not names:
+            return
+        for path in names:
+            if not path.is_file() or not same_folder(path.parent, self.docker_dir):
+                raise Stop(
+                    OTHER_INSTALL,
+                    "Friday'in çalışan düzeni bu klasördeki dosyalarla kurulmamış; dokunmadım.",
+                    "`make friday-stop`, sonra `make friday` yaz; ardından bu komutu yinele.",
+                )
+        self.compose_files = names
 
     def running(self):
         """service -> its running container."""
@@ -1232,6 +1253,56 @@ class Friday:
         if failed:
             self.notice("FridayNode açılmadı.", "FridayNode'u Uygulamalar klasöründen aç.")
 
+    # --- the first browser
+
+    def manage(self, *args):
+        """The command line of a `manage.py` command inside `web`."""
+        return self.compose_command("exec", "-T", WEB, "uv", "run", "python", "manage.py", *args)
+
+    def pairing_status(self):
+        """What `manage.py pairing_status` says (a count and yes/no, no names),
+        or None when it gives no usable answer."""
+        result = self.ask(*self.manage("pairing_status"), timeout=60)
+        try:
+            status = json.loads(result.out.decode("utf-8", "replace").splitlines()[-1])
+        except (ValueError, IndexError):
+            status = None
+        if (
+            result.code == 0
+            and isinstance(status, dict)
+            and type(status.get("browsers")) is int
+            and type(status.get("owner")) is bool
+            and type(status.get("local_pin")) is bool
+        ):
+            return status
+        self.log(f"pairing_status: no answer, exit {result.code}")
+        return None
+
+    def ui_answers(self):
+        """Does Friday's own web UI answer on its port?"""
+        # The daily and home stacks serve it from a container instead.
+        host_process = {path.name for path in self.compose_files} <= set(COMPOSE_FILES)
+        if host_process and self.on_port("web", UI_PORT)[0] is None:
+            return False
+        status = self.host.http_status(UI_PORT, "/")
+        return status is not None and status < 500
+
+    def browser_step(self):
+        """Say it when nobody can get past /enroll yet. No code is made here:
+        one that nobody asked for would only run out, or be seen by others."""
+        status = self.pairing_status()
+        if status is None:
+            self.notice(
+                "Eşleşmiş bir tarayıcı olup olmadığına bakamadım. "
+                "Sayfa kod isterse `make friday-pair` yaz."
+            )
+        elif status["browsers"] == 0:
+            self.notice(
+                "Eşleşmiş bir tarayıcı yok; açılan sayfa senden bir kod isteyecek.",
+                "tarayıcını eşleştirmek için `make friday-pair` yaz.",
+                importance=BROWSER,
+            )
+
     # --- the brain
 
     def has_brain_key(self):
@@ -1246,6 +1317,7 @@ class Friday:
         self.ui_step()
         self.voice_step()
         self.app_step()
+        self.browser_step()
         if not self.has_brain_key():
             self.notice(
                 "Beyin bağlı değil; Friday açılır ama sorularını yanıtlayamaz.",

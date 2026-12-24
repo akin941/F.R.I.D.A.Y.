@@ -19,7 +19,7 @@ FRONTEND := cd frontend &&
 	frontend-install frontend-dev frontend-build e2e-install voice-models \
 	friday-voice-test friday-voice-e2e friday-voice-install friday-voice-ca voice-models-node \
 	linux-node-test linux-node-conformance linux-node-install \
-	friday friday-stop friday-brain
+	friday friday-stop friday-brain friday-pair
 
 # Generates any missing secret into the gitignored deploy/docker/.env
 # (never overwrites an existing key). `make up` runs it first, so a fresh
@@ -73,6 +73,11 @@ friday-stop:
 # and for a typed consent; it refuses to run without a terminal.
 friday-brain:
 	@python3 -I deploy/host/friday_brain.py
+
+# Pair a browser on this Mac (docs/runbooks/friday-start.md): shows a one-time
+# code for /enroll in this terminal only; it refuses to run without a terminal.
+friday-pair:
+	@python3 -I deploy/host/friday_pair.py
 
 down:
 	$(COMPOSE) down
