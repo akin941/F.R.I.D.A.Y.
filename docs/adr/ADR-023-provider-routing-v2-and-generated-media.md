@@ -1071,7 +1071,7 @@ it was right.
 
 | Purpose | Usable | Median | What went wrong |
 |---|---|---|---|
-| `router.intent` | 28 of 48 | 0.5 s | general questions became `knowledge_query` (8), statements became tasks (4), `tool_name` left out (6), an export became a task (2) |
+| `router.intent` | 28 of 48 | 0.5 s | questions became `knowledge_query` (8: 6 general, 2 about memory) or a task (2, about memory), statements became tasks (2), `tool_name` left out (6), an export became a task (2) |
 | `router.task_draft` | 1 of 24 | 0.75 s | 22 answers were JSON in a code fence, which the parser refuses. Without the fence 14 of 24 are right; the rest have a wrong or missing date |
 | `memory.extraction` | 11 of 20 | 1.3 s | never "nothing to keep" (0 of 6): each time a memory of an invalid type |
 | `proactive.digest` | 12 of 16 pass the number check | 1.2 s | read by hand, 9 of those 12 state something false: approvals that do not exist, due tasks called done |
