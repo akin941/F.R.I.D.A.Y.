@@ -39,6 +39,7 @@ Same principals; plain JSON; no workspace, because the limit covers them all.
 
 import json
 import time
+from decimal import ROUND_DOWN, Decimal
 
 from django.conf import settings
 from django.core.serializers.json import DjangoJSONEncoder
@@ -225,7 +226,8 @@ class HudTerminalStreamView(APIView):
 
 
 def _money(amount):
-    return f"{amount:.2f}"
+    """Rounded down: "10.00" of 10 is shown only once the limit is reached."""
+    return str(amount.quantize(Decimal("0.01"), rounding=ROUND_DOWN))
 
 
 class HudBrainView(APIView):

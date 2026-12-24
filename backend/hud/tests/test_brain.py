@@ -49,7 +49,7 @@ def test_the_month_and_the_limit(web_client, owner, workspace):
     resets_on = body["month"].pop("resets_on")
     assert resets_on == brain.month().resets_on.isoformat()
     assert body["month"] == {
-        "spent_usd": "1.24",
+        "spent_usd": "1.23",
         "limit_usd": "10.00",
         "percent": 12,
         "warning": False,
@@ -65,6 +65,16 @@ def test_the_warning_and_the_end(web_client, owner, spent, warning, exhausted):
     ModelUsage.objects.create(purpose="chat", estimated_cost=Decimal(spent))
     month = web_client(owner).get(BRAIN).json()["month"]
     assert (month["warning"], month["exhausted"]) == (warning, exhausted)
+
+
+@pytest.mark.parametrize(
+    ("spent", "shown", "exhausted"),
+    [("9.999999", "9.99", False), ("10", "10.00", True), ("10.009", "10.00", True)],
+)
+def test_the_full_amount_is_shown_only_at_the_limit(web_client, owner, spent, shown, exhausted):
+    ModelUsage.objects.create(purpose="chat", estimated_cost=Decimal(spent))
+    month = web_client(owner).get(BRAIN).json()["month"]
+    assert (month["spent_usd"], month["exhausted"]) == (shown, exhausted)
 
 
 def test_without_an_active_limit_there_is_no_month(web_client, owner, total):

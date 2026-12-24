@@ -56,6 +56,22 @@ def test_not_connected_names_the_command():
     assert result() == (WARN, "not connected (`make friday-brain`)")
 
 
+def test_not_connected_says_when_only_this_mac_may_answer(monkeypatch):
+    monkeypatch.setenv("OLLAMA_API_KEY", "placeholder-value")
+    ModelProvider.objects.all().delete()
+    ModelProvider.objects.create(
+        name="ollama",
+        provider_type=ModelProvider.ProviderType.OPENAI_COMPATIBLE,
+        base_url="http://host.docker.internal:11434/v1",
+        api_key_env_var="OLLAMA_API_KEY",
+        model_id="deleted-model",
+        locality=ModelProvider.Locality.LOCAL,
+    )
+    status, detail = result()
+    assert status == WARN
+    assert detail == ("not connected; only a model on this Mac may answer (`make friday-brain`)")
+
+
 @pytest.mark.parametrize("field", ["is_active", "personal_data_allowed"])
 def test_a_row_that_is_off_is_named(field):
     ModelProvider.objects.filter(name="brain-strong").update(**{field: False})

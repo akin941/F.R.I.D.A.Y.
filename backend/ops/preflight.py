@@ -6226,7 +6226,9 @@ def _check_brain():
     rows = {row.name: row for row in ModelProvider.objects.filter(name__in=brain.NAMES)}
     connected = [name for name in brain.NAMES if name in rows and brain.is_connected(rows[name])]
     if not connected:
-        return CheckResult("brain", WARN, "not connected (`make friday-brain`)")
+        local = brain.state() == brain.LOCAL_ONLY
+        only = "; only a model on this Mac may answer" if local else ""
+        return CheckResult("brain", WARN, f"not connected{only} (`make friday-brain`)")
     if not pools.slot_is_set(brain.KEY_ENV):
         return CheckResult("brain", FAIL, f"connected, but {brain.KEY_ENV} is not set")
     if brain.month() is None:
