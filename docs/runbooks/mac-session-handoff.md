@@ -417,6 +417,9 @@ spike's grants and Keychain items do not leak into `friday-node`.
       failed and why in the same note and in MASTER_PLAN §O d9, and switch
       to the **fallback**, the original paid path (A1-F below). B1 waits
       for A1-F.
+      **2026-12-24: this is the result** (the installed app stopped launching
+      when its profile expired). A1-F applies unless the owner chooses another
+      option in ADR-013 "Amendment 2026-12-24", which changes this decision.
 
 ### A1-F. Fallback / optional later: the paid Apple Developer Program
 

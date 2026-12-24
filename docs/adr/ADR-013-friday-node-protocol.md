@@ -12,9 +12,10 @@ ADR-014). Amends nothing.
 **Amended 2026-11-25 (d9 revised):** signing uses a free Apple ID Personal
 Team identity, not a notarized Developer ID build — see "Amendment
 2026-11-25 (d9 revised)" at the end.
-**Personal Team spike PASS 2026-11-26** (data protection keychain; the
-profile is valid 7 days) — see "Implementation notes — Personal Team
-spike" at the end.
+**Personal Team spike: FAIL on its expiry check, 2026-12-24** (it had passed
+conditionally on 2026-11-26): an app whose 7-day profile has expired does not
+launch. "Amendment 2026-12-24 (no provisioning profile)" at the end
+is **Proposed**, not accepted: it needs the owner's acknowledgement.
 
 Numbering note: the proposal called this "ADR-012". ADR-011 is reserved by
 the Phase 6 brief for "voice transport", so the proposal's ADRs are
@@ -718,7 +719,13 @@ conformance locks are untouched. What changed is server-side only:
 
 ## Implementation notes — Personal Team spike (runbook A1, `feat/mac-a1-spike`, 2026-11-26)
 
-**Result: PASS, conditional on the 2026-12-04 expiry check** — (a) to (d)
+**Result: FAIL (2026-12-24).** The expiry check below was done late and
+failed: the installed app stops launching when its 7-day profile expires. The
+agreed consequence is the paid account (runbook A1.5 "Fail", A1-F). Only the
+owner can change that, by choosing another option in "Amendment 2026-12-24".
+
+The measurements below still hold. As recorded on 2026-11-26, before that
+check (superseded): a pass conditional on the 2026-12-04 expiry check; (a) to (d)
 of "Amendment 2026-11-25 (d9 revised)" hold on the owner's Mac, with the
 node credential in the **data protection keychain**. The runbook's Fail
 criterion "a profile's expiry would break the installed app" cannot be
@@ -811,3 +818,243 @@ outside the repo. No identity name, Team ID or certificate is committed.
   the items (the app's "Delete spike Keychain items" button), run
   `tccutil reset All <spike bundle id>`, remove `/Applications/PTSpike.app`,
   and keep `~/FridaySpike/` only until the result is recorded here.
+
+## Implementation notes — no-profile signing spike (`spike/p23-node-signing`, 2026-12-24)
+
+**Result: PASS with conditions** (Phase 23 D12). The app can run with a
+stable identity and no provisioning profile. The price is the data
+protection keychain: the credential moves to the file-based login keychain,
+which is weaker. macOS 27.3, Xcode 27.2, code in `node/spikes/noprofile/`
+(test bundle id only). `run.sh` reproduces the entitlement, storage,
+requirement and TCC results; the expired-profile and `xcodebuild` results were
+made by hand and it does **not** reproduce them. Every Keychain call ran with
+user interaction off, so where the table says "refused" an ordinary call may
+show the owner a Keychain dialog instead.
+
+**The A1 expiry check, answered.** (1) An installed build with an expired
+profile does **not** launch: for `/Applications/FridayNode.app` the system log
+has `Provisioning profile has expired` (taskgated-helper) and `No matching
+profile found` (amfid, -413). A probe signed with PTSpike's entitlements and
+its expired profile was also killed (SIGKILL); the same app re-signed without
+the restricted entitlements launched, with the expired file still inside.
+(2) Whether a rebuild gets a new profile and keeps the item is still untested
+(it needs the owner's Xcode account).
+
+**1. Entitlements** (Apple Development certificate, hardened runtime, no
+profile):
+
+| Added to microphone + Apple Events | Launch | Data protection `SecItemAdd` |
+|---|---|---|
+| nothing | yes | -34018 |
+| `keychain-access-groups` | **killed** | n/a |
+| `com.apple.developer.team-identifier` | **killed** | n/a |
+| `com.apple.application-identifier` | yes | -34018 |
+| `com.apple.security.application-groups` | yes | -34018 |
+
+So `keychain-access-groups` and `team-identifier` force the profile, and
+nothing that runs without one reaches the data protection keychain. Apple's
+TN3125 says the same: an app with no restricted entitlement needs no profile.
+`xcodebuild` with manual signing, no profile and no `-allowProvisioningUpdates`
+built, embedded no profile and kept exactly the two hardened-runtime keys (run
+on a copy of ptspike).
+
+**2. Key storage.** File-based login keychain, item made by the app:
+
+| Actor (same user) | Read | Overwrite | Delete |
+|---|---|---|---|
+| the app, or a rebuild with the same requirement | yes | yes | yes, from the same path |
+| ad-hoc signed program, even with the app's bundle id | refused (-25293) | **yes**; the app then cannot read it (fails closed) | refused, but see below |
+| program signed with the owner's certificate, other bundle id | refused (-25293) | **yes, and the app reads the forged value** | refused, but see below |
+| program signed with the owner's certificate **and** the app's bundle id | **yes** (it is what a rebuild is) | yes | not tested apart from rebuilds |
+| `/usr/bin/security` | not tried (would prompt) | not tried | **yes, no question** |
+
+- **Forgery with the owner's certificate cannot be detected.** A program
+  signed with it (other bundle id) overwrote an item whose access list allowed
+  only the app, and planted a new item whose list names only the app. The app
+  read both, and both access lists, partition included, were **identical** to a
+  genuine one. Checking the list is therefore not a control.
+- Restricting the `encrypt` ACL to the app did not stop overwriting. The
+  partition list, which follows the last writer, does stop programs without the
+  owner's team: items planted by an ad-hoc program or by `security
+  add-generic-password -A` were unreadable to the app.
+- `SecItemUpdate` keeps the existing ACL. When the app updated an item a
+  same-certificate program had planted, that program could read the real value.
+- These ACL and interaction APIs are deprecated since macOS 10.10, and TN3137
+  calls the file-based keychain "on the road to deprecation". They work on
+  27.3; a later macOS may drop them.
+- **Secure Enclave.** A permanent key in the Keychain needs the entitlement
+  (-34018). A CryptoKit key kept as an encrypted blob works without it and
+  across rebuilds, but any program with the blob can use it on this Mac: it
+  binds data to the **device**, not to the app. A `.userPresence` key was
+  created and refused use without interaction (LocalAuthentication -1004), so
+  Touch ID gating is possible, but not for a credential used unattended.
+- LocalAuthentication, which guards policy edits, is available as before
+  (`canEvaluatePolicy` true; the sheet was not shown).
+
+**3. Stability.** The default requirement has no `cdhash`, was equal for two
+different binaries, and names the certificate's CN. A requirement naming the
+team instead (`anchor apple generic and certificate leaf[subject.OU] =
+"<team id>"`) also signs and verifies. Keychain items survived a rebuild and
+the change of requirement; an ad-hoc rebuild lost its item. PTSpike's grants
+were read by new no-profile builds with its bundle id: Microphone,
+Accessibility and Screen Recording stayed granted with either requirement,
+while an ad-hoc copy and a never-granted id got none. Automation stayed
+granted too, but also for the ad-hoc copy, so that check proves little. Full
+Disk Access was not checked.
+
+Two consequences, both measured:
+- **A program signed with the owner's certificate and the app's bundle id gets
+  the app's TCC grants.** The no-profile builds above are exactly that. This is
+  true of today's app too; no amendment here creates or removes it.
+- **A child process gets them as well.** A program with no grant of its own,
+  started by the granted app, had Microphone, Accessibility and Screen
+  Recording; started by an ungranted app it had none.
+
+A build with `get-task-allow` (a debugger may attach) reads items made under
+the default requirement. With `and ! entitlement["com.apple.security.get-task-allow"]
+exists` added to the requirement, it was refused and a normal rebuild still
+read the item. This stops only the reuse of existing debug builds: whoever can
+sign can leave the entitlement out.
+
+Certificate: 2026-11-26 to **2027-11-26**. After that no new build can be
+signed until it is renewed. The installed app should keep launching: Security's
+`CSCommon.h` says expired certificates are not rejected by default. **Not
+tested**, nor is what a *revoked* certificate does, nor whether renewal keeps
+the CN and team id.
+
+**4. Alternatives:** see the table in the amendment. A *self-signed identity*
+was rejected without a test: it has no team id, and the partition list of code
+without one is its `cdhash` (seen with ad-hoc), so items would probably be lost
+at each rebuild. No trust store was touched.
+
+## Amendment 2026-12-24 (no provisioning profile) — Proposed
+
+*Not in force. It weakens decision 2's storage, so it needs the owner's dated
+acknowledgement before `feat/p23-node-signing` starts. Replaces the "Keychain
+variant" bullet of the 2026-11-25 amendment.*
+
+### The owner's choice
+
+The fallback agreed earlier for a failed expiry check is the paid account
+(runbook `mac-session-handoff.md`, A1.5 "Fail" and A1-F), option C. **Choosing
+A, B or D changes that decision**, and is recorded here with its date.
+
+| Option | What the owner does | Cost | What stays at risk |
+|---|---|---|---|
+| **A. This amendment** (no profile) | Once: set the signing key to ask, pair and set up again. Renew the certificate by November 2027 | Free | Any program running as the owner can delete the node's settings. One that signs with the owner's key can read the node's secret and forge its settings, undetected. **With voice on, any program can swap the voice code and use the app's microphone, screen and control permissions\*** |
+| **B. Weekly rebuild** (today's design) | Rebuild every week, Apple account signed in to Xcode. A rebuild before expiry reused the same profile (A1), so it may help only once the app has already stopped. Whether renewal works, or could run unattended, is untested | Free, plus time each week | The settings are better protected. The signing-key risk stays, and the app stops whenever a week is missed. **With voice on, any program can swap the voice code and use the app's microphone, screen and control permissions\*** |
+| **C. Paid Apple account** | Enrol, sign with the new identity. If the team or bundle id changes: pair, set up and grant permissions again | 99 USD a year | The settings are better protected, with no weekly stop. The signing-key risk stays. Untested here. **With voice on, any program can swap the voice code and use the app's microphone, screen and control permissions\*** |
+| **D. Leave the Mac app off** | Best: revoke the old node in Friday and remove the app's macOS permissions, so nothing can borrow them. The app has been off since 2026-12-03 | Free | Nothing from the app once both are done; the features below do not work |
+
+**\* Voice code (A, B and C).** With voice on, the app starts a program from
+`~/Library/Application Support/Friday/voice/.venv` and checks only that
+folder's `uv.lock`, not the program itself. So **any program running as the
+owner can swap that code, with no certificate at all**, and should then get the
+app's permissions: microphone, control of other apps, screen. That a child gets
+them was measured; this exact path was read in the code, not run. It exists
+today and no option fixes it. Follow-up task: `fix/node-voice-integrity`,
+separate from this amendment. Until then, keeping voice off ("Kapalı") means
+the app does not start that program.
+
+**Making the signing key ask** (A, item 6) would help B and C in the same way.
+It is untested, so no option counts on it.
+
+**Without the Mac app (D)** these do not work: reading Claude Code and Codex
+sessions, learning from their transcripts, git status, open windows and front
+app; every action on the Mac (repo commands, AppleScript
+recipes, opening or focusing apps, pressing buttons, typing); live voice with
+the global hotkey, the nightly voice self-test, and always-on "Hey Friday"
+(not enabled yet in any case).
+Claude Code hooks that call `friday-node hook` stop too; the owner must switch
+them by hand to the HTTP relay, `friday-hook`
+(`docs/runbooks/claude-code-hooks.md`). `ccusage` usage is not lost: the app
+never provided it (it reports it as unsupported). **Still working:** chat,
+memory, approvals and the rest of the web app, including push-to-talk on the
+`/voice` page.
+
+### If the owner chooses A
+
+1. **Signing.** Apple Development certificate, hardened runtime, microphone and
+   Apple Events only; no `keychain-access-groups`, no embedded profile.
+   `build-sign-local.sh` changes to match: manual signing, no
+   `-allowProvisioning*` flags, a new exact entitlement allowlist, and a refusal
+   of any embedded profile.
+2. **Requirement.** Explicit: bundle id, team id, and no `get-task-allow`. Any
+   build that meets it is trusted for good, so signed builds left on disk are
+   deleted, and Debug builds are never signed with this bundle id.
+3. **Storage.** One small file-based store for the four items (`credential`,
+   `local-policy`, `command-mappings`, `voice-settings`). Keychain interaction
+   is off. Saving deletes the item and adds it again, never `SecItemUpdate`; a
+   crash in between loses the item and means setting it up again.
+4. **Nothing read from a stored item is executed at load.** Today, on connect
+   (and at a later 15 s refresh if the binary changed), the availability check
+   runs `<node binary> --version` with the path and expected hashes both taken from `command-mappings`
+   (`SrtLocation.problem()`), with no click. The version check moves to the
+   moment the owner confirms the location with Touch ID.
+5. **Missing means off; unreadable is shown.** A deleted item silently gives
+   the defaults (unpaired, everything off). An unreadable one must be shown in
+   the menu. Today an unreadable policy is only logged and unreadable command
+   mappings are dropped by `try?` (`Session.swift`, `start()`).
+6. **Signing key (owner step, untested).** In Keychain Access, set the
+   development private key to ask before every use. During a build the owner
+   started, click "Allow", never "Always Allow". Refuse any such dialog at
+   another time.
+
+**Not included: Secure Enclave encryption.** It would only stop a copied
+keychain file being used on another Mac, which the login password already
+guards; any program on this Mac could still use the key.
+
+### What is lost
+
+- Any program of the same user can delete or corrupt the items.
+- **A program can sign with the owner's development certificate.** `codesign`
+  used that key here without asking, so any program of the same user can do the
+  same. Item 6 is meant to stop that, but is untested. It can then, undetected and without Touch ID:
+  - read the node's secret;
+  - **forge the `credential`**, which holds the server address, the TLS pin and
+    the pinned server signing keys. The node then obeys an attacker's server,
+    which can use every read the local policy allows, and the policy can be
+    forged too. Gated actions still open the local window, but the attacker
+    writes the request;
+  - **forge the `command-mappings`** so that the app starts the attacker's
+    program with the app's TCC grants. Item 4 closes only the **no-click**
+    path: a later repo command that the owner approves still starts the forged
+    `node` path (`SrtExecutor.start`), and the window shows the command, not
+    that path.
+- macOS may ask "allow access?" on another program's behalf. The owner must
+  never allow it.
+- The system no longer enforces "this device only".
+
+The signing-key risk is not new. Such a program can already take the app's TCC
+grants today, and could probably reach today's items while a profile is valid
+(reasoned, not tested). The voice code (\* above) needs no certificate.
+
+### What is kept
+
+Programs without the owner's certificate cannot themselves read the items
+without a dialog or make the app accept forged ones (the voice code, \* above,
+is a way around this). The items are not synced to iCloud. Touch ID
+still guards edits made in the app, but not the stored items. Server-side
+revocation, rotation and the kill switch are unchanged.
+
+### Migration
+
+Pairing again is required: the old items are readable only with the
+entitlement, and the old app does not launch. The owner:
+1. revokes the old node in Friday (this makes its secret worthless);
+2. builds and installs with `--accept-requirement-change`, since the
+   requirement changes;
+3. pairs with a new code: server address, node name, and a new TLS pin (check
+   that the server is the right one);
+4. sets the node's room, role and aliases in Friday;
+5. sets again, with Touch ID: Claude and Codex transcript access, window
+   titles, git repos, command mappings, recipes, allowed apps and the voice
+   settings; and confirms the `srt` location again;
+6. removes each TCC grant and gives it again once, meant to tie it to the new
+   requirement (untested). The old grants should carry over (seen with PTSpike's), but
+   stay tied to the certificate's name.
+
+**Renewal in 2027 is untested.** Every test used one certificate. Items made
+under the team-based requirement were read by a rebuild with the same one, and
+that requirement does not name the certificate, so items and re-granted
+permissions *should* survive if the team id stays the same.
