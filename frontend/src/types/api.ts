@@ -456,6 +456,9 @@ export interface ApiConversation {
   // One-way (Phase 5 branch 4): personal-class connector data entered this
   // conversation, so it only ever runs on providers allowed personal data.
   personal_data?: boolean;
+  // One-way (Phase 23): it holds a file kept from the cloud, so only models on
+  // this Mac answer here. Optional for older backends.
+  local_only?: boolean;
   // The first message's channel (Phase 4 branch 4 channel badge); null
   // until the conversation has a message.
   origin_channel: MessageChannel | null;

@@ -998,6 +998,7 @@ function ChatWorkspace({
                     status: attachmentStatus.data ?? null,
                     canAdd: canAttach,
                     personal: personalData,
+                    localOnly: selectedConversation?.local_only === true,
                   }
                 : undefined
             }

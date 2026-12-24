@@ -695,6 +695,36 @@ describe("consent and notices", () => {
     expect(attachmentNotices(items, available, false).model).toBe(expected);
   });
 
+  it.each([
+    ["no local model", models(false, true), tr.chat.streamErrors.conversation_local_only],
+    ["a local model", models(true, true), null],
+    ["unknown models", null, null],
+  ])("a local-only conversation never suggests consent: %s", (_name, available, model) => {
+    for (const allowed of [false, true]) {
+      expect(attachmentNotices([item("document", allowed), item("image")], available, true, true)).toEqual({
+        privacy: null,
+        mixed: null,
+        model,
+        cloudUsable: false,
+        cloudReason: copy.cloudLocalOnly,
+      });
+    }
+  });
+
+  it("tells before sending that a local-only conversation needs a new one", async () => {
+    bff({
+      conversations: [conversation({ personal_data: true, local_only: true })],
+      status: () => json(status({ chat_local: false })),
+    });
+    await open();
+    await pick(text());
+    await ready(1);
+    await waitFor(() => expect(notices()).toHaveTextContent("Yeni bir sohbet başlat."));
+    expect(notices()).not.toHaveTextContent(copy.models.documentNeedsConsent);
+    expect(cloudSwitch("not.txt")).toBeDisabled();
+    expect(cloudSwitch("not.txt")).toHaveAccessibleDescription(copy.cloudLocalOnly);
+  });
+
   it("a document next to a picture needs a model that sees", () => {
     const split = { vision: { local: false, cloud: false }, chat_local: true, chat_cloud: true };
     expect(attachmentNotices([item("document")], split, false)).toMatchObject({ model: null, cloudUsable: true });

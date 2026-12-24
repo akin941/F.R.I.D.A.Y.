@@ -19,13 +19,30 @@ export function attachmentNotices(
   items: ComposerAttachment[],
   models: ApiAttachmentModels | null,
   personal: boolean,
-): { privacy: string | null; mixed: string | null; model: string | null; cloudUsable: boolean } {
+  localOnly = false,
+): {
+  privacy: string | null;
+  mixed: string | null;
+  model: string | null;
+  cloudUsable: boolean;
+  cloudReason: string;
+} {
   const files = items.filter((item) => item.state !== "failed" && item.state !== "gone");
   const image = files.some((item) => item.kind === "image");
   // The whole message is one call: one picture makes it a vision call.
   const cloud = !models || (image ? models.vision.cloud : models.chat_cloud);
   const local = !models || (image ? models.vision.local : models.chat_local);
   const staysLocal = files.some((item) => !item.cloudAllowed);
+  if (localOnly) {
+    // Consent changes nothing here: no file of this conversation goes out.
+    return {
+      privacy: null,
+      mixed: null,
+      model: files.length > 0 && !local ? tr.chat.streamErrors.conversation_local_only! : null,
+      cloudUsable: false,
+      cloudReason: copy.cloudLocalOnly,
+    };
+  }
   let model: string | null = null;
   if (files.length > 0 && !local && (staysLocal || !cloud)) {
     if (cloud) model = image ? copy.models.imageNeedsConsent : copy.models.documentNeedsConsent;
@@ -36,6 +53,7 @@ export function attachmentNotices(
     mixed: staysLocal && files.some((item) => item.cloudAllowed) ? copy.mixedConsent : null,
     model,
     cloudUsable: cloud,
+    cloudReason: copy.cloudUnavailable,
   };
 }
 
@@ -58,6 +76,7 @@ export function AttachmentTray({
   models,
   limits,
   personal,
+  localOnly,
   onEmptied,
 }: {
   workspaceId: string;
@@ -66,13 +85,15 @@ export function AttachmentTray({
   limits: ApiAttachmentLimits | null;
   /** The conversation already holds personal data: nothing left to warn about. */
   personal: boolean;
+  /** Only models on this Mac answer here, whatever a file's consent. */
+  localOnly: boolean;
   /** The last chip was removed: where focus goes then. */
   onEmptied: () => void;
 }) {
   const { items, problems, live } = attachments;
   const removeButtons = useRef(new Map<string, HTMLButtonElement>());
   const cloudReasonId = useId();
-  const notices = attachmentNotices(items, models, personal);
+  const notices = attachmentNotices(items, models, personal, localOnly);
   const block = attachmentsBlock(items);
 
   function remove(index: number) {
@@ -134,7 +155,7 @@ export function AttachmentTray({
       {items.length > 0 ? (
         <div className="mb-2 flex flex-col gap-1 text-xs text-muted-foreground">
           {block ? <p>{block}</p> : null}
-          {notices.cloudUsable ? null : <p id={cloudReasonId}>{copy.cloudUnavailable}</p>}
+          {notices.cloudUsable ? null : <p id={cloudReasonId}>{notices.cloudReason}</p>}
           {limits ? <p>{copy.retention(limits.unattached_hours, limits.retention_days)}</p> : null}
         </div>
       ) : null}

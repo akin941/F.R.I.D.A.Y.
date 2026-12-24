@@ -58,10 +58,12 @@ describe("ChatBrainLine", () => {
     expect(await screen.findByRole("status")).toHaveTextContent(words);
   });
 
-  it("does not call a local setup a missing brain", async () => {
-    answer({ brain: "local", month: MONTH });
-    renderWithClient(<ChatBrainLine />);
-    expect(await screen.findByText("Bu ay 1,24 $ / 10 $")).toBeInTheDocument();
+  it.each([ChatBrainLine, HudBrainPanel])("says quietly that only this Mac answers", async (Line) => {
+    answer({ brain: "local", month: null });
+    renderWithClient(<Line />);
+    const note = await screen.findByText(/yalnızca bu Mac'teki bir model yanıtlayabilir/);
+    expect(note).toHaveTextContent("make friday-brain");
+    expect(note).toHaveTextContent("Bulut beyni bağlı değil");
     expect(screen.queryByRole("status")).not.toBeInTheDocument();
   });
 

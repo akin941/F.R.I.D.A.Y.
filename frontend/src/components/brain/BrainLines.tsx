@@ -24,6 +24,11 @@ export function brainWarning({ brain, month }: ApiBrainStatus): string | null {
   return null;
 }
 
+/** Said quietly: a Mac with only its own model is a choice, not a fault. */
+function brainNote({ brain }: ApiBrainStatus): string | null {
+  return brain === "local" ? tr.brain.localOnly : null;
+}
+
 function spend(month: ApiBrainMonth) {
   return tr.brain.month(formatUsd(month.spent_usd), formatUsd(month.limit_usd));
 }
@@ -33,7 +38,8 @@ export function ChatBrainLine() {
   const { data } = useBrainStatus();
   if (!data) return null;
   const warning = brainWarning(data);
-  if (!data.month && !warning) return null;
+  const note = brainNote(data);
+  if (!data.month && !warning && !note) return null;
   return (
     <div
       data-testid="chat-brain"
@@ -47,6 +53,7 @@ export function ChatBrainLine() {
       {data.month ? <p className="tabular-nums">{spend(data.month)}</p> : null}
       {/* Announced when it appears; the amount alone changes too often. */}
       {warning ? <p role="status">{warning}</p> : null}
+      {note ? <p>{note}</p> : null}
     </div>
   );
 }
@@ -55,6 +62,7 @@ export function HudBrainPanel() {
   const { data } = useBrainStatus();
   if (!data) return null;
   const warning = brainWarning(data);
+  const note = brainNote(data);
   return (
     <section className={HUD_PANEL} aria-labelledby="hud-brain" data-testid="hud-brain">
       <h2 id="hud-brain" className={HUD_HEADING}>
@@ -69,6 +77,7 @@ export function HudBrainPanel() {
           <span>{warning}</span>
         </p>
       ) : null}
+      {note ? <p className="text-xs text-hud-caption">{note}</p> : null}
       <p className="text-xs text-hud-caption-muted">{tr.brain.harnessApart}</p>
     </section>
   );

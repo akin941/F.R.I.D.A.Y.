@@ -688,6 +688,8 @@ export const tr = {
     harnessApart: "Kod işleri (harness) ayrı sayılır.",
     notConnected:
       "Beyin bağlı değil; Friday sorularını yanıtlayamaz. Bağlamak için Mac'te, Friday klasöründe `make friday-brain` yaz.",
+    localOnly:
+      "Bulut beyni bağlı değil; yalnızca bu Mac'teki bir model yanıtlayabilir. Bağlamak için Mac'te, Friday klasöründe `make friday-brain` yaz.",
     localSilent:
       "Bu Mac'teki model yanıt vermedi. Kapalıysa aç ve tekrar dene; internetteki bir beyni bağlamak istersen Mac'te, Friday klasöründe `make friday-brain` yaz.",
     restricted:
@@ -1066,6 +1068,9 @@ export const tr = {
       client_disconnect: "Bağlantı kesildi.",
       conversation_local_only:
         "Bu sohbette buluta göndermemeyi seçtiğin bir dosya var; onu yalnızca bu Mac'teki bir model yanıtlayabilir, o da şu an yok. Yeni bir sohbet başlat.",
+      // The same conversation, but its local model only pauses after errors.
+      attachment_model_cooling:
+        "Bu Mac'teki model art arda hata verdi; bir dakika sonra tekrar dene.",
       auth_error:
         "Modelin sunucusu Friday'in anahtarını kabul etmedi. Mac'te, Friday klasöründe `make friday-brain` yazıp yeni bir anahtar gir.",
       provider_error:
@@ -1154,6 +1159,8 @@ export const tr = {
       cloud: "Bulut modeli görebilir",
       cloudFor: (name: string) => `Bulut modeli görebilir: ${name}`,
       cloudUnavailable: "Bu dosyayı okuyabilecek bir bulut modeli yok.",
+      cloudLocalOnly:
+        "Bu sohbeti yalnızca bu Mac'teki modeller yanıtlar; bulut izni burada bir şey değiştirmez.",
       waitForUploads: "Yükleme bitince gönderebilirsin.",
       fixFailed: "Yüklenemeyen dosyayı kaldır ya da yeniden yükle.",
       fixGone: "Artık bulunmayan eki kaldır; gerekiyorsa dosyayı yeniden ekle.",

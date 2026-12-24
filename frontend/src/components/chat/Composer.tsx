@@ -35,6 +35,8 @@ export interface ComposerFiles {
   /** May files be added? Those already here stay visible either way. */
   canAdd: boolean;
   personal: boolean;
+  /** Only models on this Mac answer in this conversation. */
+  localOnly: boolean;
 }
 
 /**
@@ -124,6 +126,7 @@ export function Composer({
           models={files.status}
           limits={files.status?.limits ?? null}
           personal={files.personal}
+          localOnly={files.localOnly}
           onEmptied={() => (addButtonRef.current ?? textareaRef.current)?.focus()}
         />
       ) : null}
