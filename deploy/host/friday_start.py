@@ -60,6 +60,10 @@ NEEDS_START = 24
 INTERRUPTED = 130
 
 PROJECT = "friday"
+# Asks for a password, so the owner types it; runbook friday-start.md has it too.
+OWNER_COMMAND = (
+    f"docker exec -it {PROJECT}-web-1 uv run python manage.py bootstrap_owner --email E-POSTAN"
+)
 COMPOSE_FILES = ("compose.yml", "compose.local-tls.yml")
 # Every service that runs the backend image, `web` first.
 WEB = "web"
@@ -1295,6 +1299,15 @@ class Friday:
             self.notice(
                 "Eşleşmiş bir tarayıcı olup olmadığına bakamadım. "
                 "Sayfa kod isterse `make friday-pair` yaz."
+            )
+        elif not status["owner"]:
+            # `make friday-pair` could make no code without an owner.
+            self.notice(
+                "Friday'in sahibi henüz tanımlı değil; o olmadan hiçbir tarayıcı eşleşemez. "
+                'Bir kullanıcı zaten varsa docs/runbooks/friday-start.md içindeki "No owner yet" '
+                "bölümüne bak (`set_owner`).",
+                f"sahip hesabını kendi e-posta adresinle oluştur: `{OWNER_COMMAND}`",
+                importance=BROWSER,
             )
         elif status["browsers"] == 0:
             self.notice(

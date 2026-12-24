@@ -62,9 +62,11 @@ describe("EnrollForm", () => {
     [400, "invalid_code", "yanlış, süresi dolmuş ya da daha önce kullanılmış"],
     [400, "invalid_code", "make friday-pair"],
     [403, "pin_network_refused", "yalnızca yerel ağdan"],
-    [429, undefined, "Çok fazla deneme"],
+    [429, undefined, "bir saati bulabilir"],
     [500, undefined, "make friday yaz"],
-    [403, undefined, "Cihaz eşleştirilemedi"],
+    [403, undefined, "http://localhost:3001 adresini aç"],
+    [403, "permission_denied", "Cihaz eşleştirilemedi"],
+    [400, undefined, "Cihaz eşleştirilemedi"],
   ])("explains a %s (%s) refusal", async (status, code, message) => {
     vi.stubGlobal(
       "fetch",
@@ -77,6 +79,18 @@ describe("EnrollForm", () => {
     await userEvent.click(screen.getByRole("button", { name: "Cihazı eşleştir" }));
     expect(await screen.findByRole("alert")).toHaveTextContent(message);
     expect(push).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    [403, tr.enroll.wrongAddress],
+    [401, tr.enroll.notTrusted],
+  ])("explains a %s when resuming after a sign-out", async (status, message) => {
+    window.history.pushState({}, "", "/enroll?signed_out=1");
+    vi.stubGlobal("fetch", vi.fn(async () => jsonResponse(status, { detail: "x" })));
+    render(<EnrollForm />);
+    await userEvent.click(await screen.findByRole("button", { name: "Bu cihazla devam et" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent(message);
+    window.history.pushState({}, "", "/enroll");
   });
 
   it("says how to start Friday when nothing answers", async () => {

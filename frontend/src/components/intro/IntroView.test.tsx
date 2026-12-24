@@ -132,7 +132,7 @@ describe("IntroView", () => {
     expect(screen.getByText("Soru 1 / 10")).toBeInTheDocument();
     expect(screen.getByText(/sen onaylamadan Friday onu kullanmaz/)).toBeInTheDocument();
     expect(screen.getByText(copy.privacy)).toBeInTheDocument();
-    expect(button(copy.save)).toBeDisabled();
+    expect(button(copy.save)).toHaveAttribute("aria-disabled", "true");
     expect(screen.queryByRole("button", { name: copy.back })).not.toBeInTheDocument();
   });
 
@@ -288,7 +288,7 @@ describe("IntroView", () => {
     expect(input).toHaveValue("x".repeat(501));
     expect(input).toHaveAttribute("aria-invalid", "true");
     expect(screen.getByRole("alert")).toHaveTextContent(copy.tooLong(500));
-    expect(button(copy.save)).toBeDisabled();
+    expect(button(copy.save)).toHaveAttribute("aria-disabled", "true");
     fireEvent.change(input, { target: { value: `${"x".repeat(499)}👋 ` } });
     expect(screen.queryByRole("alert")).not.toBeInTheDocument();
     await user.click(button(copy.save));
@@ -333,6 +333,37 @@ describe("the quiet hours", () => {
     expect(puts).toEqual([]);
   });
 
+  it("keep the keyboard focus on the button while they are saved", async () => {
+    let answer = () => {};
+    const held = new Promise<void>((resolve) => (answer = resolve));
+    const { posts } = backend({ state: until("quiet") });
+    const respond = globalThis.fetch;
+    vi.stubGlobal("fetch", async (url: string, init?: RequestInit) => {
+      if (init?.method === "POST") await held;
+      return respond(url, init);
+    });
+    renderWithClient(<IntroView />);
+    await pick("23:00", "08:00");
+    const save = button(copy.saveOnly);
+    // A browser drops the focus as soon as a button is disabled; jsdom does not.
+    const disabled = vi.fn();
+    const observer = new MutationObserver(disabled);
+    observer.observe(save, { attributeFilter: ["disabled"] });
+    save.focus();
+    await userEvent.keyboard("{Enter}");
+    await waitFor(() => expect(save).toHaveTextContent(copy.saving));
+    expect(save).toHaveAttribute("aria-disabled", "true");
+    await userEvent.keyboard("{Enter}"); // ignored
+    answer();
+    await waitFor(() => expect(save).toHaveTextContent(copy.goOn));
+    expect(observer.takeRecords()).toEqual([]);
+    expect(disabled).not.toHaveBeenCalled();
+    observer.disconnect();
+    expect(save).toHaveFocus();
+    expect(save).toHaveAttribute("aria-disabled", "false");
+    expect(posts).toHaveLength(1);
+  });
+
   it("change the setting only on its own button, after showing the current value", async () => {
     const { posts, puts } = backend({ state: until("quiet") });
     renderWithClient(<IntroView />);
@@ -373,11 +404,14 @@ describe("the quiet hours", () => {
   });
 
   it("need two different times", async () => {
-    backend({ state: until("quiet") });
+    const { posts } = backend({ state: until("quiet") });
     renderWithClient(<IntroView />);
     await pick("23:00", "23:00");
     expect(screen.getByRole("alert")).toHaveTextContent(copy.sameHours);
-    expect(button(copy.saveOnly)).toBeDisabled();
+    expect(button(copy.saveOnly)).toHaveAttribute("aria-disabled", "true");
+    await userEvent.click(button(copy.saveOnly));
+    expect(button(copy.saveOnly)).toBeInTheDocument();
+    expect(posts).toEqual([]);
   });
 
   it("are filled in again from the earlier answer", async () => {
@@ -411,7 +445,7 @@ describe("the lines for every web conversation", () => {
     expect(section).toHaveTextContent("Telegram gibi kanallar bu bloğu kullanmaz");
     expect(patches).toEqual([]);
     await userEvent.click(add);
-    expect(await screen.findByText(words.added)).toBeInTheDocument();
+    expect(await screen.findByText("Her web sohbetine ekli:")).toBeInTheDocument();
     expect(patches).toEqual([{ content: `Çay severim.\n${LINE}`, base_version: 4 }]);
     expect(screen.queryByRole("button", { name: addName })).not.toBeInTheDocument();
   });

@@ -5,7 +5,9 @@ client: no network, no key, no model."""
 
 import io
 import json
+import socketserver
 import ssl
+import threading
 import time
 from datetime import UTC, date, datetime
 from decimal import Decimal
@@ -823,6 +825,84 @@ def test_the_strict_question_ends_with_a_body_that_only_trickles(monkeypatch):
         httpx.MockTransport(lambda r: httpx.Response(200, content=trickle())),
     )
     assert brain.local_row_answer(local_row(), seconds=0.1) == brain.SILENT
+
+
+@pytest.fixture
+def loopback():
+    """`loopback(answer)` starts a server on 127.0.0.1 that hands each request's
+    first line and its connection to `answer`, and returns the port. For what a
+    `MockTransport` stands in front of: headers on the wire, and the proxy."""
+    servers = []
+
+    def start(answer):
+        class Handler(socketserver.StreamRequestHandler):
+            def handle(self):
+                first = self.rfile.readline().decode()
+                while self.rfile.readline().strip():
+                    pass
+                try:
+                    answer(first, self.wfile)
+                except OSError:
+                    pass  # the client hung up
+
+        server = socketserver.ThreadingTCPServer(("127.0.0.1", 0), Handler)
+        server.daemon_threads = True
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        servers.append(server)
+        return server.server_address[1]
+
+    yield start
+    for server in servers:
+        server.shutdown()
+        server.server_close()
+
+
+def http_answer(model):
+    body = json.dumps({"data": [{"id": model}]}).encode()
+    return b"HTTP/1.1 200 OK\r\nContent-Length: %d\r\n\r\n%s" % (len(body), body)
+
+
+@pytest.mark.parametrize(
+    "start",
+    [
+        b"HTTP/1.1 200 OK\r\nX-Slow: ",  # the headers never end
+        b"HTTP/1.1 200 OK\r\nContent-Length: 1000\r\n\r\n",
+        b"HTTP/1.1 200 OK\r\n\r\n",  # the body ends with the connection
+    ],
+    ids=["headers", "body", "body without a length"],
+)
+def test_the_strict_question_ends_on_time_however_slowly_it_is_answered(loopback, start):
+    def trickle(first, out):
+        out.write(start)
+        for _ in range(150):  # 3 seconds, each pause far below the read timeout
+            out.write(b" ")
+            time.sleep(0.02)
+
+    row = local_row(base_url=f"http://127.0.0.1:{loopback(trickle)}/v1")
+    began = time.monotonic()
+    assert brain.local_row_answer(row, seconds=0.3) == brain.SILENT
+    assert time.monotonic() - began < 1.5
+
+
+def test_a_local_row_is_never_asked_through_a_proxy(monkeypatch, loopback):
+    """httpx would take the proxy from the environment (`trust_env`), and the
+    proxy would get the row's key."""
+    through_proxy = []
+
+    def proxy(first, out):
+        through_proxy.append(first)
+        out.write(http_answer("llama3.1:8b"))
+
+    address = f"http://127.0.0.1:{loopback(proxy)}"
+    for name in ("HTTP_PROXY", "http_proxy", "ALL_PROXY", "all_proxy"):
+        monkeypatch.setenv(name, address)
+    for name in ("NO_PROXY", "no_proxy"):
+        monkeypatch.delenv(name, raising=False)
+    server = loopback(lambda first, out: out.write(http_answer("llama3.1:8b")))
+    row = local_row(base_url=f"http://127.0.0.1:{server}/v1")
+    assert brain.local_row_answer(row, seconds=2) == brain.LISTED
+    assert brain.local_row_gap(row) == ""
+    assert through_proxy == []
 
 
 def test_ollamas_latest_tag_is_the_same_model(monkeypatch):

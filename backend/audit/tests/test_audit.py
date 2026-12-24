@@ -52,6 +52,7 @@ def test_request_id_recorded_during_request():
     APIClient().post(
         "/api/v1/auth/enroll",
         {"code": "not-a-code", "device_name": "R"},
+        format="json",
         headers={"X-Request-ID": "rid-fixed-123"},
     )
     entry = AuditLog.objects.get(action="accounts.device.enroll_failed")

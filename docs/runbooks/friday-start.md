@@ -37,6 +37,27 @@ backend image, restarts the containers, reinstalls the web UI's packages and
 builds it: this takes several minutes and needs the network. Later runs do only
 what changed.
 
+### No owner yet
+
+A new, empty database has no owner account, and without one no browser can be
+paired. The account is made once, inside the running `web` container, so on a new
+installation the first `make friday` ends with this as its next step ("Friday'in
+sahibi henüz tanımlı değil"). Use your own address. It asks for a new password,
+which only Django's admin page uses:
+
+```bash
+docker exec -it friday-web-1 uv run python manage.py bootstrap_owner --email you@example.com
+```
+
+Then run `make friday-pair` (below).
+
+If it answers "A user already exists", the database has users but none of them is
+marked as the owner. Name the one that is you:
+
+```bash
+docker exec -it friday-web-1 uv run python manage.py set_owner --email you@example.com
+```
+
 ## What `make friday` does
 
 1. **"Bilgisayar kontrol ediliyor".** Less than 3 GB of free disk stops the
@@ -77,8 +98,8 @@ what changed.
 
 Then it opens `http://localhost:3001` and prints the summary. A problem with the
 voice or the Mac app is a note ("Not: …"), never a failure. The one next step is
-the most important one: a problem of the core, then no paired browser
-(`make friday-pair`, below), then a missing brain (`make friday-brain`,
+the most important one: a problem of the core, then no owner account ("No owner
+yet", above) or no paired browser (`make friday-pair`, below), then a missing brain (`make friday-brain`,
 `docs/runbooks/friday-brain.md`), then the rest.
 
 ## The first browser (`make friday-pair`)
@@ -118,16 +139,7 @@ its cookies or leave it unused for a long time. Each browser is paired by itself
   another device or one whose cookies were cleared; if the page asks for a code
   although nothing was said, run `make friday-pair`.
 - All devices lost or cleared? The same command lets you in again.
-
-### No owner yet
-
-"Friday'in sahibi henüz tanımlı değil": a new, empty database has no owner
-account. Create it once, with your own address, then run `make friday-pair`
-again. It asks for a new password, which only Django's admin page uses:
-
-```bash
-docker exec -it friday-web-1 uv run python manage.py bootstrap_owner --email you@example.com
-```
+- "Friday'in sahibi henüz tanımlı değil": see "No owner yet" above.
 
 ## The setup page (`/kurulum`)
 
@@ -143,7 +155,8 @@ For the owner's web session only; it changes nothing and calls no model.
   validly signed: `make friday` says that.
 - What you left off in `deploy/docker/.env` (`FRIDAY_START_VOICE=false`,
   `FRIDAY_START_MAC_APP=false`) says "Kapalı" and is never the next step; if it
-  runs all the same, "Hazır". A switch given for one run only is not seen: then
+  runs all the same, "Hazır". An engaged emergency stop is still named there.
+  A switch given for one run only is not seen: then
   the voice says "Sorunlu".
 - "Ses" is "Hazır" only when the local speech server names the configured models
   in its own list. The page asks it with `VOICE_API_KEY`; a refused key, a
@@ -213,7 +226,9 @@ itself stays open; quit it from its own menu if you need the memory.
 | "Friday şu an çalışmıyor ya da henüz tam açılmadı." | From `make friday-pair`: run `make friday`, wait for its end, then again. |
 | "Friday yanıt vermedi; kod alamadım." | The same; the reason is at the end of `start.log` or in `make logs`. |
 | On `/enroll`: "Bu kod yanlış, süresi dolmuş ya da daha önce kullanılmış. …" | The page does not say which, on purpose. Check the digits, or take a new code. Five wrong tries end every open PIN. |
-| On `/enroll`: "Çok fazla deneme yapıldı. …" | Wait a few minutes, then a new code. |
+| On `/enroll`: "Çok fazla deneme yapıldı. …" | Wait, then take a new code. It can last up to an hour: all tries together are limited to 60 an hour, and that is the only limit when Friday runs without a proxy, as with `make friday`. Behind one there is also a limit per address, five in ten minutes. |
+| On `/enroll`: "Friday bu adresten eşleştirme kabul etmiyor. …" | The page was opened at another address, such as `http://127.0.0.1:3001`. Open `http://localhost:3001` (or your own `APP_ORIGIN`) and type the same code there; it was not used up. |
+| "Friday'in sahibi henüz tanımlı değil; …" | "No owner yet" above. |
 | "Beyin bağlı değil; Friday açılır ama sorularını yanıtlayamaz." | No OpenRouter key is stored: `make friday-brain`. |
 | "Friday'in bir komutu başka bir pencerede zaten çalışıyor." | `make friday`, `friday-stop`, `friday-brain` or `friday-pair` runs in another window. Wait for it. |
 

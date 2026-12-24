@@ -743,7 +743,14 @@ export const tr = {
       "Bu kod yanlış, süresi dolmuş ya da daha önce kullanılmış. Rakamları kontrol et; olmazsa yeni bir kod al (Mac'te make friday-pair).",
     pinRefused:
       "PIN kodları yalnızca yerel ağdan kabul edilir. Güçlü bir kod ya da uzaktan erişim anahtarı kullan.",
-    tooMany: "Çok fazla deneme yapıldı. Biraz bekle, sonra yeni bir kodla tekrar dene.",
+    // Two limits (backend ENROLL_RATE_*): ten minutes per address, an hour for
+    // all together. The page is not told which one it was.
+    tooMany:
+      "Çok fazla deneme yapıldı. Yeniden deneyebilmen bir saati bulabilir; o zaman yeni bir kod al.",
+    // The BFF's own refusal (lib/csrf.ts). It does not say which address it
+    // expects, so this names the one of `make friday`.
+    wrongAddress:
+      "Friday bu adresten eşleştirme kabul etmiyor. Mac'te http://localhost:3001 adresini aç ve kodu orada gir. Başka bir cihazdaysan Friday'i her zaman açtığın adresi kullan.",
     serverDown:
       "Friday şu an yanıt vermiyor. Mac'te, Friday klasöründe make friday yaz; o bitince tekrar dene.",
     failed: "Cihaz eşleştirilemedi. Lütfen tekrar dene.",
@@ -1037,7 +1044,7 @@ export const tr = {
         "Eklediğin satır hafıza onayını beklemez ve web sohbetlerinde yazdıklarınla birlikte buluta gider. Mac uygulamasındaki sesli konuşma ve Telegram gibi kanallar bu bloğu kullanmaz.",
       willAdd: "Eklenecek satır:",
       replaces: "Şu satırın yerine geçer:",
-      added: "Her web sohbetine ekleniyor:",
+      added: "Her web sohbetine ekli:",
       add: "Her web sohbetine ekle",
       saved: "Satır eklendi.",
       tooLong:
