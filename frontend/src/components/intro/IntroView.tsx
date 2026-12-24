@@ -212,9 +212,16 @@ function IntroFlow({ intro }: { intro: ApiIntro }) {
   const quietDone =
     isQuiet && saved?.text === draft?.text && saved?.isPrivate === draft?.isPrivate;
 
+  const ready =
+    question &&
+    draft &&
+    (isQuiet
+      ? quietDone || completeHours(draft.text)
+      : draft.text.trim() && countChars(draft.text.trim()) <= ANSWER_MAX_CHARS);
+
   async function submit(event: React.FormEvent) {
     event.preventDefault();
-    if (!question || !draft || save.isPending) return;
+    if (!ready || save.isPending) return;
     if (quietDone) return go(step + 1);
     const { id } = question;
     const sensitivity = draft.isPrivate ? "private" : "normal";
@@ -244,12 +251,6 @@ function IntroFlow({ intro }: { intro: ApiIntro }) {
     else go(step + 1, words);
   }
 
-  const ready =
-    question &&
-    draft &&
-    (isQuiet
-      ? quietDone || completeHours(draft.text)
-      : draft.text.trim() && countChars(draft.text.trim()) <= ANSWER_MAX_CHARS);
   const duplicate = save.error instanceof ApiError && save.error.code === "memory.duplicate";
 
   return (
@@ -309,7 +310,14 @@ function IntroFlow({ intro }: { intro: ApiIntro }) {
             </div>
           ) : null}
           <div className="flex flex-wrap gap-2">
-            <Button type="submit" disabled={!ready || save.isPending}>
+            {/* aria-disabled, never disabled: a disabled button loses the focus,
+                which should stay here while the quiet hours are saved.
+                `submit` ignores a press that comes too early. */}
+            <Button
+              type="submit"
+              aria-disabled={!ready || save.isPending}
+              className="aria-disabled:opacity-50"
+            >
               {save.isPending
                 ? copy.saving
                 : quietDone
