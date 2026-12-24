@@ -15,6 +15,9 @@ Team identity, not a notarized Developer ID build — see "Amendment
 **Personal Team spike PASS 2026-11-26** (data protection keychain; the
 profile is valid 7 days) — see "Implementation notes — Personal Team
 spike" at the end.
+**Expiry check failed 2026-12-24:** an app whose 7-day profile has expired
+does not launch. "Amendment 2026-12-24 (no provisioning profile)" at the end
+is **Proposed**, not accepted: it needs the owner's acknowledgement.
 
 Numbering note: the proposal called this "ADR-012". ADR-011 is reserved by
 the Phase 6 brief for "voice transport", so the proposal's ADRs are
@@ -811,3 +814,138 @@ outside the repo. No identity name, Team ID or certificate is committed.
   the items (the app's "Delete spike Keychain items" button), run
   `tccutil reset All <spike bundle id>`, remove `/Applications/PTSpike.app`,
   and keep `~/FridaySpike/` only until the result is recorded here.
+
+## Implementation notes — no-profile signing spike (`spike/p23-node-signing`, 2026-12-24)
+
+**Result: PASS with conditions** (Phase 23 D12). The app can run with a
+stable identity and no provisioning profile. The price is the data
+protection keychain: the credential moves to the file-based login keychain,
+which is weaker. macOS 27.3, Xcode 27.2, code in `node/spikes/noprofile/`
+(`run.sh` reproduces the tables; test bundle id only). Every Keychain call ran
+with user interaction off, so where the table says "refused" an ordinary call
+may show the owner a Keychain dialog instead.
+
+**The A1 expiry check, answered.** (1) An installed build with an expired
+profile does **not** launch: for `/Applications/FridayNode.app` the system log
+has `Provisioning profile has expired` (taskgated-helper) and `No matching
+profile found` (amfid, -413). A probe signed with PTSpike's entitlements and
+its expired profile was also killed (SIGKILL); the same app re-signed without
+the restricted entitlements launched, with the expired file still inside.
+(2) Whether a rebuild gets a new profile and keeps the item is still untested
+(it needs the owner's Xcode account).
+
+**1. Entitlements** (Apple Development certificate, hardened runtime, no
+profile):
+
+| Added to microphone + Apple Events | Launch | Data protection `SecItemAdd` |
+|---|---|---|
+| nothing | yes | -34018 |
+| `keychain-access-groups` | **killed** | n/a |
+| `com.apple.developer.team-identifier` | **killed** | n/a |
+| `com.apple.application-identifier` | yes | -34018 |
+| `com.apple.security.application-groups` | yes | -34018 |
+
+So `keychain-access-groups` and `team-identifier` force the profile, and
+nothing that runs without one reaches the data protection keychain. Apple's
+TN3125 says the same: an app with no restricted entitlement needs no profile.
+`xcodebuild` with manual signing, no profile and no `-allowProvisioningUpdates`
+built, embedded no profile and kept exactly the two hardened-runtime keys (run
+on a copy of ptspike).
+
+**2. Key storage.** File-based login keychain, item made by the app:
+
+| Actor (same user) | Read | Overwrite | Delete |
+|---|---|---|---|
+| the app, or a rebuild with the same requirement | yes | yes | yes, from the same path |
+| ad-hoc signed program, even with the app's bundle id | refused (-25293) | **yes**; the app then cannot read it (fails closed) | refused, but see below |
+| program signed with the owner's certificate, other bundle id | refused (-25293) | **yes, and the app reads the forged value** | refused, but see below |
+| program signed with the owner's certificate **and** the app's bundle id | **yes** (it is what a rebuild is) | yes | not tested apart from rebuilds |
+| `/usr/bin/security` | not tried (would prompt) | not tried | **yes, no question** |
+
+- Restricting the `encrypt` ACL to the app did not stop overwriting. What
+  protects the app from forged values is the item's *partition list*, which
+  follows the last writer: items planted by an ad-hoc program or by
+  `security add-generic-password -A` were unreadable to the app.
+- `SecItemUpdate` keeps the existing ACL. When the app updated an item a
+  same-certificate program had planted, that program could read the real value.
+- **Secure Enclave.** A permanent key in the Keychain needs the entitlement
+  (-34018). A CryptoKit key kept as an encrypted blob works without it and
+  across rebuilds, but any program with the blob can use it on this Mac: it
+  binds data to the **device**, not to the app. A `.userPresence` key was
+  created and refused use without interaction (LocalAuthentication -1004), so
+  Touch ID gating is possible, but not for a credential used unattended.
+- LocalAuthentication, which guards policy edits, is available as before
+  (`canEvaluatePolicy` true; the sheet was not shown).
+
+**3. Stability.** The default requirement has no `cdhash`, was equal for two
+different binaries, and names the certificate's CN. A requirement naming the
+team instead (`anchor apple generic and certificate leaf[subject.OU] =
+"<team id>"`) also signs and verifies. Keychain items survived a rebuild and
+the change of requirement; an ad-hoc rebuild lost its item. PTSpike's grants
+were read by new no-profile builds with its bundle id: Microphone,
+Accessibility and Screen Recording stayed granted with either requirement,
+while an ad-hoc copy and a never-granted id got none. Automation stayed
+granted too, but also for the ad-hoc copy, so that check proves little. Full
+Disk Access was not checked.
+
+Certificate: 2026-11-26 to **2027-11-26**. After that no new build can be
+signed until it is renewed. The installed app should keep launching: Security's
+`CSCommon.h` says expired certificates are not rejected by default. **Not
+tested**, nor is what a *revoked* certificate does, nor whether renewal keeps
+the CN and team id.
+
+**4. Alternatives.**
+- *Regular rebuilds:* keeps today's storage, but needs a rebuild every 7 days
+  with the owner's Apple account signed in to Xcode; a missed week stops the
+  node. Renewal itself is untested.
+- *Paid account (99 USD/year):* keeps the data protection keychain; TN3125 says
+  Developer ID profiles expire "far in the future". Strongest option. Untested.
+- *Self-signed identity:* rejected without a test. It has no team id, and the
+  partition list of code without one is its `cdhash` (seen with ad-hoc), so
+  items would probably be lost at each rebuild. No trust store was touched.
+
+## Amendment 2026-12-24 (no provisioning profile) — Proposed
+
+*Not in force. It weakens decision 2's storage, so it needs the owner's dated
+acknowledgement before `feat/p23-node-signing` starts. Replaces the "Keychain
+variant" bullet of the 2026-11-25 amendment.*
+
+1. **Signing.** Apple Development certificate, hardened runtime, microphone and
+   Apple Events only. No `keychain-access-groups`, no embedded profile. The
+   build refuses any other entitlement and any embedded profile.
+2. **Requirement.** Explicit, by bundle id and team id, not certificate CN, so
+   it should survive certificate renewal.
+3. **Storage.** The four items (`credential`, `local-policy`,
+   `command-mappings`, `voice-settings`) move to the file-based login keychain,
+   through one shared store:
+   - Keychain interaction is off for the process. An unreadable item is an
+     error shown to the owner, never a dialog, never a silent default.
+   - Before trusting or updating an item, check that its ACL trusts only this
+     app and its partition list is only this team. Otherwise refuse it; the
+     owner re-pairs, and the app deletes and re-creates it.
+   - The credential is also encrypted with a CryptoKit Secure Enclave key, so a
+     copied keychain file is useless on another Mac.
+4. **Lost, compared with the data protection keychain:**
+   - Any program of the same user can delete or corrupt the items. The node
+     then stops or falls back to "everything off" until it is set up again.
+   - A program that signs with the owner's development certificate can read the
+     credential and forge items, policy included, without Touch ID. `codesign`
+     used that key here with no question, so any program of the same user
+     probably can too. A profile-based build has a similar hole while its
+     profile is valid (reasoned, not tested).
+   - macOS may ask "allow access?" on another program's behalf; the owner must
+     never enter the password there.
+   - The system no longer enforces "this device only". Item 3's encryption
+     restores that for the credential only.
+5. **Kept.** Other programs cannot silently read the items; they are not synced
+   to iCloud; Touch ID still guards policy edits in the app. A gated action
+   still needs a signed grant and the local click (decision 4), so forged
+   policy alone runs no gated action. Server-side revocation, rotation and the
+   kill switch are unchanged.
+6. **Migration.** Re-pairing is required and acceptable: the old item is
+   readable only with the entitlement, and the old app no longer launches. The
+   owner revokes the old node, installs, pairs with a new code, and sets
+   grants, command mappings and voice settings again. The old items stay
+   unreadable in the data protection keychain; revoking the node makes the old
+   secret worthless. TCC grants should survive, as the bundle id and
+   certificate stay the same.
