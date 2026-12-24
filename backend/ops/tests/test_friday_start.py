@@ -1170,6 +1170,24 @@ def test_no_paired_browser_comes_before_the_brain_and_the_rest(friday):
     assert not friday.mac.ran("issue_pairing_code")  # only made when asked for
 
 
+def test_without_an_owner_the_next_step_is_the_owner_account(friday):
+    without_a_brain(friday)
+    friday.mac.pairing.update(owner=False, browsers=0)
+    code, output = friday.run()
+    assert code == 0 and "Friday'in sahibi henüz tanımlı değil" in output
+    step = next_step(output)
+    assert "manage.py bootstrap_owner --email" in step
+    assert "friday-pair" not in output
+    assert "set_owner" in output  # users exist, but none is the owner
+    assert not friday.mac.ran("bootstrap_owner")  # only named
+    guide = (SCRIPT.parents[2] / "docs/runbooks/friday-start.md").read_text(encoding="utf-8")
+    before_the_first_run = guide.split("\n## Before the first run\n")[1].split("\n## ")[0]
+    section = before_the_first_run.split("\n### No owner yet\n")[1]
+    command = friday_start.OWNER_COMMAND.removesuffix("E-POSTAN")
+    assert command in step and command in section
+    assert "manage.py set_owner --email" in section
+
+
 def test_a_core_problem_comes_before_the_browser(friday):
     friday.started()
     friday.mac.pairing["browsers"] = 0
