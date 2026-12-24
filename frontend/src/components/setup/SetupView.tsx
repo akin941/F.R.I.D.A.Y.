@@ -113,6 +113,12 @@ function SetupList({ setup }: { setup: ApiSetup }) {
           <SetupItem key={item.id} item={item} isNext={item.id === setup.next} />
         ))}
       </ol>
+      <p className="text-sm text-muted-foreground">
+        {copy.introLine}{" "}
+        <Link href="/tanisalim" className="underline underline-offset-2">
+          {tr.intro.link}
+        </Link>
+      </p>
     </>
   );
 }

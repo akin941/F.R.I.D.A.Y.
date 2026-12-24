@@ -103,6 +103,15 @@ describe("SetupView", () => {
     expect(screen.queryByRole("button", { name: "Komutu kopyala" })).not.toBeInTheDocument();
   });
 
+  it("links to Tanışalım in a line of its own, not as a seventh item", async () => {
+    answer([DONE]);
+    renderWithClient(<SetupView />);
+    const link = await screen.findByRole("link", { name: "Tanışalım" });
+    expect(link).toHaveAttribute("href", "/tanisalim");
+    expect(link.closest("li")).toBeNull();
+    expect(screen.getAllByRole("listitem")).toHaveLength(6);
+  });
+
   it("asks nothing of the owner when only later phases are left", async () => {
     answer([DONE]);
     renderWithClient(<SetupView />);

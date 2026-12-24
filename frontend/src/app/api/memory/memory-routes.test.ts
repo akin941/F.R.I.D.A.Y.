@@ -59,6 +59,7 @@ describe("GET routes", () => {
     ["@/app/api/memory/core-blocks/[label]/route", `/api/memory/core-blocks/developer?workspace=${WS}`, { label: "developer" }, `/memory/core-blocks/developer?workspace=${WS}`],
     ["@/app/api/memory/core-blocks/[label]/versions/route", `/api/memory/core-blocks/self/versions?workspace=${WS}`, { label: "self" }, `/memory/core-blocks/self/versions?workspace=${WS}`],
     ["@/app/api/memory/sessions/route", `/api/memory/sessions?workspace=${WS}&limit=5`, {}, `/memory/sessions?workspace=${WS}&limit=5`],
+    ["@/app/api/memory/intro/route", "/api/memory/intro", {}, "/memory/intro"],
     ["@/app/api/memory/self-sources/route", "/api/memory/self-sources", {}, "/ai/self-sources"],
   ];
 
@@ -96,6 +97,8 @@ describe("GET routes", () => {
     expect((await source.GET(get("/x"), p({ sourceId: "../ai" }))).status).toBe(404);
     const block = await import("@/app/api/memory/core-blocks/[label]/route");
     expect((await block.GET(get(`/x?workspace=${WS}`), p({ label: "../x" }))).status).toBe(404);
+    const intro = await import("@/app/api/memory/intro/[questionId]/route");
+    expect((await intro.POST(mutate("/x", "POST", {}), p({ questionId: "../x" }))).status).toBe(404);
     expect(fetchMock).not.toHaveBeenCalled();
   });
 });
@@ -108,6 +111,7 @@ describe("mutation routes", () => {
     ["@/app/api/memory/ingestion/sources/[sourceId]/rules/route", "POST", "/x", { rule_type: "repo", pattern: "1", target_workspace: WS }, { sourceId: ID }, `/memory/ingestion/sources/${ID}/rules`],
     ["@/app/api/memory/ingestion/rules/[ruleId]/route", "PATCH", "/x", { enabled: false }, { ruleId: ID }, `/memory/ingestion/rules/${ID}`],
     ["@/app/api/memory/ingestion/scrub-terms/route", "POST", "/x", { workspace: WS, term: "Acme" }, {}, "/memory/ingestion/scrub-terms"],
+    ["@/app/api/memory/intro/[questionId]/route", "POST", "/x", { answer: "a", sensitivity: "private" }, { questionId: "people" }, "/memory/intro/people"],
     ["@/app/api/memory/core-blocks/[label]/route", "PATCH", `/x?workspace=${WS}`, { content: "c" }, { label: "developer" }, `/memory/core-blocks/developer?workspace=${WS}`],
     ["@/app/api/memory/core-blocks/[label]/rollback/route", "POST", `/x?workspace=${WS}`, { version: 2 }, { label: "developer" }, `/memory/core-blocks/developer/rollback?workspace=${WS}`],
   ];

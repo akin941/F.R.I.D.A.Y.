@@ -36,6 +36,7 @@ import type {
   GraphFactPredicate,
   GraphFactStatus,
   GraphifyRunStatus,
+  IntroQuestionId,
   SetupItemId,
   SetupReason,
   SetupState,
@@ -857,6 +858,101 @@ export const tr = {
         text: "Sesli brifing sonraki aşamada gelecek; şimdi yapman gereken bir şey yok. Yazılı sabah brifingi Bugün sayfasında.",
       },
     } satisfies Record<SetupReason, SetupWords>,
+    introLine: "Friday seni henüz tanımıyorsa birkaç kısa soruyla başlayabilirsin:",
+  },
+  // Phase 23 D11: `/tanisalim`. The questions are backend/memory/intro.py's,
+  // in the same order; what is said about the cloud matches the consent text
+  // of `make friday-brain`.
+  intro: {
+    title: "Tanışalım",
+    link: "Tanışalım",
+    intro:
+      "Friday seni tanısın diye on kısa soru. İstediğini geç, istediğin an bırak; kaydettiğin yanıtlar durur ve sonra kaldığın yerden sürdürürsün. Her yanıt bir hafıza önerisi olur; sen onaylamadan Friday onu kullanmaz.",
+    loadFailed: "Sorular yüklenemedi.",
+    progress: (step: number, total: number) => `Soru ${step} / ${total}`,
+    questions: {
+      address: {
+        question: "Sana nasıl hitap edeyim?",
+        hint: "Adın ya da bir lakap; nasıl hoşuna giderse.",
+      },
+      work: { question: "Ne iş yapıyorsun?", hint: "Bir iki cümle yeter." },
+      place: { question: "Nerede yaşıyorsun?", hint: "Şehir yeter; açık adresini yazma." },
+      rhythm: {
+        question: "Günlerin genelde nasıl geçiyor?",
+        hint: "Kaçta kalkarsın, ne zaman çalışırsın, ne zaman dinlenirsin?",
+      },
+      quiet: {
+        question: "Hangi saatlerde rahatsız edilmek istemezsin?",
+        hint: "Örneğin uyuduğun saatler. Gece yarısını geçebilir.",
+      },
+      likes: {
+        question: "Neleri seversin?",
+        hint: "Müzik, yemek, spor, kitap… Aklına ne gelirse.",
+      },
+      dislikes: {
+        question: "Neleri sevmezsin?",
+        hint: "Hoşlanmadığın ya da uzak durduğun şeyler.",
+      },
+      style: {
+        question: "Sana nasıl yanıt vereyim?",
+        hint: "Örneğin kısa ve net, ya da ayrıntılı ve örnekli.",
+      },
+      goals: {
+        question: "Şu sıralar hedefin ne?",
+        hint: "Bitirmek istediğin bir iş, öğrenmek istediğin bir şey…",
+      },
+      people: {
+        question: "Hayatındaki önemli insanlar kimler?",
+        hint: "Adları ve yakınlıkları yeter; örneğin “Ece, kardeşim”. Burada başkalarından söz ettiğin için yanıtın özel işaretli başlar. Telefon, adres ya da sağlık bilgisi yazma.",
+      },
+    } satisfies Record<IntroQuestionId, { question: string; hint: string }>,
+    from: "Başlangıç",
+    to: "Bitiş",
+    sameHours: "Başlangıç ve bitiş aynı olamaz.",
+    length: (count: number, max: number) => `${count} / ${max} karakter`,
+    waitingBefore: "Bu yanıtın onayını bekliyor. Değiştirirsen bekleyen öneri de değişir.",
+    approvedBefore:
+      "Bu yanıtı onayladın. Değiştirirsen yeni bir öneri olur; eskisi, sen Hafıza sayfasında “Unut” diyene kadar kalır.",
+    keepPrivate: "Bu yanıtı özel tut",
+    privacy:
+      "Özel yanıtlar hiçbir zaman buluta gitmez; bu yüzden Friday sana yanıt yazarken onları kullanamaz. Özel olmayanlar, sen onayladıktan sonra, sorularını yanıtlamak için buluta gidebilir.",
+    save: "Kaydet ve devam et",
+    saving: "Kaydediliyor…",
+    skip: "Geç",
+    back: "Geri",
+    saved: "Kaydedildi; onayını bekliyor.",
+    alreadyKnown: "Bu yanıt zaten hafızanda; yeni bir öneri oluşmadı.",
+    keptAs: (sensitivity: string) =>
+      `Bu yanıtı daha önce onayladın; hafızanda “${sensitivity}” olarak duruyor ve buradan değişmez. Değiştirebileceğin yer:`,
+    saveFailed: "Yanıtın kaydedilemedi. Yazdıkların burada duruyor.",
+    turnedDown:
+      "Bu kaydı daha önce reddetmiş, unutturmuş ya da adını değiştirmiş olabilirsin. Burada başka türlü yaz ya da eski kaydı bul:",
+    memoryPage: "Hafıza sayfası",
+    quietSetting: {
+      title: "Bildirim ayarı",
+      explain:
+        "Yukarıdaki yanıt yalnızca bir hafıza önerisi; bildirimleri kendisi durdurmaz. İstersen aynı saatleri bildirim ayarına da yaz: Friday o saatlerde yeni bir şey var mı diye bakmaz. Sabah brifingi bu ayardan etkilenmez.",
+      current: (hours: string) => `Şu anki ayar: ${hours}`,
+      none: "Şu anki ayar: sessiz saat yok",
+      off: "Nabız (bildirimler) şu an kapalı. Saatler saklanır ve nabzı açtığında geçerli olur:",
+      today: "Bugün sayfası",
+      apply: (hours: string) => `Ayarı ${hours} yap`,
+      pickFirst: "Önce iki saati de seç",
+      saving: "Değiştiriliyor…",
+      saved: "Bildirim ayarı değişti.",
+      loadFailed: "Bildirim ayarı okunamadı.",
+      saveFailed: "Bildirim ayarı değiştirilemedi.",
+    },
+    finish: {
+      title: "Teşekkürler, şimdilik bu kadar.",
+      waiting: (count: number) =>
+        `${count} yanıtın onayını bekliyor. Onayladıklarını Friday hatırlar; onaylamadıklarını kullanmaz.`,
+      nothingWaits: "Onayını bekleyen bir yanıt yok.",
+      approve: "Hafıza sayfasında onayla",
+      open: (count: number) => `Boş bıraktığın ${count} soru var; istediğin zaman dönebilirsin.`,
+      toOpen: "Boş kalanlara dön",
+      restart: "Baştan bak",
+    },
   },
   hud: {
     title: "Friday HUD",

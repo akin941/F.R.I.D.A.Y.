@@ -46,6 +46,15 @@ describe("MemoryView", () => {
     vi.unstubAllGlobals();
   });
 
+  it("links to Tanışalım", async () => {
+    vi.stubGlobal("fetch", vi.fn(async () => jsonResponse([])));
+    render(<MemoryView />);
+    expect(await screen.findByRole("link", { name: "Tanışalım" })).toHaveAttribute(
+      "href",
+      "/tanisalim",
+    );
+  });
+
   it("loads and renders the pending inbox and the memory list", async () => {
     const pending = memory({ id: "p1", status: "pending_approval", source: "ai_suggested" });
     const approved = memory({ id: "a1", title: "Tea" });
