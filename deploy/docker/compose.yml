@@ -42,7 +42,7 @@ services:
     build:
       context: ../..
       dockerfile: deploy/docker/Dockerfile.dev
-    command: sh -c "uv run python manage.py migrate && uv run python manage.py seed_ai_defaults && uv run python manage.py runserver 0.0.0.0:8000"
+    command: sh -c "uv run python manage.py migrate && uv run python manage.py seed_ai_defaults && exec uv run python manage.py runserver 0.0.0.0:8000"
     volumes:
       - ../../backend:/app
     ports:
@@ -287,6 +287,10 @@ services:
     # `harness` queue (CELERY_TASK_ROUTES) and run on a host runner
     # (`make harness-runner`) -- this container has no Docker access.
     command: uv run celery -A config worker -l info -B -Q celery
+    # Celery finishes the running tasks after SIGTERM. A task is acknowledged
+    # when it starts, so one that is killed here is lost; Docker's own grace
+    # was 3 s on the owner's Mac.
+    stop_grace_period: 60s
     volumes:
       - ../../backend:/app
       # Vault export (MVP 5 §3) is the first worker task to touch the host
