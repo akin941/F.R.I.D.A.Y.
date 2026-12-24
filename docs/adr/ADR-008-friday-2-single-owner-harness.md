@@ -128,6 +128,11 @@ implementation facts and open items, not new decisions.
   `request_channel()` with `IsWebChannel`/`IsOwner`; signup and password
   login are gone (`/enroll`); the owner password survives only as the
   Django-admin break-glass, routed when `DJANGO_ADMIN_ENABLED`.
+  Since Phase 23 the anonymous endpoints (`/auth/enroll`, `/auth/refresh`,
+  `/auth/logout`, `/auth/devices/session`, `/nodes/pair`) take only a POST
+  with `application/json` (`core.json_only`), refused before a throttle or a
+  PIN guess is counted: otherwise any web page the owner visits could use up
+  a live PIN or the hourly limit with a form post to `127.0.0.1`.
 - **Decision 6 (facade: chat only, low trust) — landed in Phase 4 branch
   6.** `/v1/chat/completions` + `/v1/models` behind `openai`-kind PATs
   (`CHANNEL_OPENAI`), router restricted to chat/memory/knowledge intents,

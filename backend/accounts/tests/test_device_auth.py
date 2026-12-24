@@ -328,11 +328,15 @@ def test_request_updates_last_seen_with_the_validated_ip(owner, settings):
 def test_logout_ends_the_session_but_keeps_the_device(owner):
     device, secret = _device(owner)
     tokens = issue_session_tokens(device)
-    response = APIClient().post("/api/v1/auth/logout", {"refresh": tokens["refresh"]})
+    response = APIClient().post(
+        "/api/v1/auth/logout", {"refresh": tokens["refresh"]}, format="json"
+    )
     assert response.status_code == 204
     device.refresh_from_db()
     assert device.revoked_at is None
-    again = APIClient().post("/api/v1/auth/devices/session", {"device_secret": secret})
+    again = APIClient().post(
+        "/api/v1/auth/devices/session", {"device_secret": secret}, format="json"
+    )
     assert again.status_code == 200
 
 

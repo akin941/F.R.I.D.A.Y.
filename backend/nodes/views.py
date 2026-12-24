@@ -20,6 +20,7 @@ from audit.services import record_audit
 from core.api_errors import service_error_response
 from core.channels import request_channel
 from core.client_ip import trusted_client_ip
+from core.json_only import JsonPostOnly
 from core.permissions import IsOwner, IsWebChannel
 from core.throttling import ScopedRateThrottle
 from nodes import selectors, services
@@ -42,11 +43,12 @@ def _refusal(detail, code, http_status):
     return Response({"detail": detail, "code": code}, status=http_status)
 
 
-class NodePairView(APIView):
+class NodePairView(JsonPostOnly, APIView):
     """`POST /api/v1/nodes/pair` -- a Friday Node pairs with a node pairing
     code (`manage.py issue_pairing_code --node`, or "Mac düğümü eşle" on
     `/devices`). Anonymous by design (the code is the credential), with the
-    fail-closed `node_pair` throttle (a Redis outage is 503, never open).
+    fail-closed `node_pair` throttle (a Redis outage is 503, never open) and
+    JSON only (`JsonPostOnly`), so that a web page's form post spends nothing.
 
     Returns exactly once: `node_id`, `node_secret` (`jnd_...`), the server
     signing key(s) to pin, `protocol_version`, `gateway_path` and
