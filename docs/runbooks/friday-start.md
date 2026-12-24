@@ -67,7 +67,8 @@ what changed.
    you can leave it off: `FRIDAY_START_VOICE=false` in `deploy/docker/.env`, or
    for one run `FRIDAY_START_VOICE=false make friday`. This does not stop a
    server that already runs. Only the line in the file reaches the setup page.
-5. **"FridayNode".** Opens the app if it is installed, and says until when its
+5. **"Mac'in kendi modeli"** (off by default, see below).
+6. **"FridayNode".** Opens the app if it is installed, and says until when its
    signature is valid. If the app did not open, it says so ("FridayNode
    açılmadı"). To leave the app out, put `FRIDAY_START_MAC_APP=false` in
    `deploy/docker/.env` (or in front of the command, for one run): it is then
@@ -189,9 +190,38 @@ page. For the owner's web session only; no model is called.
   digest does not follow these hours.
 - The questions are in `backend/memory/intro.py`, their words in `tr.intro`.
 
+## The Mac's own model (off by default)
+
+macOS 27 has a language model of its own. Friday can reach it through a small
+program, `node/friday-model`. **Leave it off for now:** in the measurement of
+2026-12-24 it was not reliable enough in Turkish for any of Friday's tasks
+(ADR-023, "Phase 23 branch 7"), so nothing uses it. It also needs about 1.8 GB of
+memory while it answers.
+
+To try it:
+
+1. Apple Intelligence is on in System Settings and its model is downloaded. That
+   is your decision: Friday never switches it on and never downloads anything.
+2. `FRIDAY_START_APPLE_MODEL=true` in `deploy/docker/.env`, then `make friday`.
+   The first time, it makes a token (`APPLE_LOCAL_API_KEY` in the same file),
+   builds the program with Xcode's `swift` and restarts the containers once.
+3. The row `apple-local` appears in the admin, inactive. Once you activate it,
+   `manage.py preflight` can include it. It serves nothing else.
+
+The program listens on `127.0.0.1:8007` only and refuses every request without the
+token. It does not start at login. To switch it off, set the line to `false`: from
+then on `make friday` does not start it. `make friday-stop` ends one that runs.
+
+| Message | Meaning and what to do |
+|---|---|
+| "Mac'in kendi modeli kapalı, çünkü Apple Intelligence açık değil." | Your decision, in System Settings. Friday runs without it. |
+| "Mac'in kendi modeli henüz hazır değil…" | macOS may still be downloading it. Try `make friday` later. |
+| "Mac'in kendi modeli başlamadı: yardımcı program derlenemedi." | Xcode or its command line tools are missing or too old for macOS 27; details at the end of `start.log`. |
+| "8007 numaralı kapıyı başka bir program kullanıyor…" | `lsof -i :8007` names it. |
+
 ## What `make friday-stop` does
 
-Stops the web UI and speaches, quits FridayNode and stops the containers.
+Stops the web UI, speaches and the Mac's own model, quits FridayNode and stops the containers.
 Containers are only stopped: no container and no volume is removed. Docker
 itself stays open; quit it from its own menu if you need the memory.
 
@@ -249,9 +279,10 @@ every week, leave it off: `FRIDAY_START_MAC_APP=false` in `deploy/docker/.env`.
 
 | Path | Content |
 |---|---|
-| `~/Library/Application Support/Friday/start/state.json` | what was last built and started, and the pids of the web UI and speaches; deleting it means a full first run |
+| `~/Library/Application Support/Friday/start/state.json` | what was last built and started, and the pids of the web UI, speaches and the Mac's own model; deleting it means a full first run |
 | `~/Library/Logs/Friday/start.log` | the commands and their output |
 | `~/Library/Logs/Friday/frontend.log`, `speaches.log` | the two servers |
+| `~/Library/Application Support/Friday/apple-model/`, `~/Library/Logs/Friday/apple-model.log` | the program for the Mac's own model and its log (no text of any request) |
 
 Values from `deploy/docker/.env` and `frontend/.env*`, and environment variables
 whose name contains KEY, SECRET, TOKEN or PASSWORD, are never printed and are

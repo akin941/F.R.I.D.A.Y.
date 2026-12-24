@@ -34,6 +34,10 @@ budget over every gateway call (see "As landed — Phase 23 branch 1").
 Amended 2026-12-24 by Phase 23 branch 2 (`feat/p23-brain-setup`): the three
 OpenRouter brain rows, the owner's consent and trial before personal data, and
 the month's spend on screen (see "As landed — Phase 23 branch 2").
+Amended 2026-12-24 by Phase 23 branch 7 (`feat/p23-apple-local`; this amendment
+is **Proposed**): rows limited to named purposes, and the Mac's own model as a
+local row that, after measuring, serves no product purpose yet (see "As landed —
+Phase 23 branch 7").
 
 **Implements the ADR-003 amendment of 2026-11-20** ("each attempt is its
 own `ModelUsage` row") and corrects the gateway's former "exactly one row
@@ -1051,3 +1055,93 @@ cause in `start.log`.
 OpenRouter's real answers: the envelope and fields of `GET /key`, whether an
 upstream name is reported at all, the exact error bodies, and how both Claude
 models behave with the profile above.
+
+## As landed — Phase 23 branch 7 (`feat/p23-apple-local`, D13) — Proposed
+
+### Rows limited to named purposes
+`ModelProvider.allowed_purposes` (JSON list; empty = every purpose, as before;
+migration 0029 changes no existing row). `ai_core.purposes.serves()` is the one
+rule, applied in `_eligible_providers` before every ordering. Pins, chains, tiers,
+hints, voice choices and the budget's entry check all start from that list, so a
+limited row is neither primary nor fallback for anything else, and it is never the
+local primary that makes L2 drop the cloud rows. A malformed list serves nothing.
+`chat` is never listed.
+
+The admin shows the field read-only. `manage.py set_provider_purposes <row>
+<purpose…> | --clear` changes it and writes `ai_core.provider_purposes_set`,
+also for a refused request. It refuses a purpose the settings do not name and one
+of another capability. Preflight `routing_chains` fails a chain entry whose row
+may not serve the purpose.
+
+### The Mac's own model
+`node/friday-model` is a small Swift program over Apple's FoundationModels
+(macOS 27), on-device model only: `PrivateCloudComputeLanguageModel`, which runs on
+Apple's servers, is not used, and a test keeps its name out of the sources.
+
+- OpenAI-compatible chat without streaming (only `chat` and `chat.document`
+  stream, and neither is ever served here). No tools, images or JSON mode.
+- Bound to 127.0.0.1:8007; containers use `host.docker.internal`. Every path needs
+  the token. The Host header must name this server (DNS rebinding), and requests
+  from a browser page are refused.
+- Limits: 256 KB per request, 8 connections, one model call at a time (429 for the
+  next), 45 seconds per answer, 2,048 output tokens. The log has status, code,
+  token counts and milliseconds, never text.
+- A refusal or guardrail stop is HTTP 422, for the gateway `error_type` `refused`:
+  final for this row, never an answer. A call without personal data goes on to the
+  cloud row; one with personal data fails (L2).
+- The model sometimes declines in ordinary words instead of an error. The helper
+  also compares short answers with a list of such phrases. That is a heuristic and
+  not complete.
+
+The seed creates the row `apple-local` only when its token exists: inactive,
+local, no personal data, no tier, `allowed_purposes = ["ops.preflight"]`. For this
+model the code is stricter than the row: it serves only `APPLE_LOCAL_PURPOSES`
+(`ai_core/purposes.py`), an empty list means nothing, and a renamed or second row
+with the same key name is held to the same rule. A purpose is added to that set in
+a reviewed change, together with its measurement here.
+
+The helper is off by default. With `FRIDAY_START_APPLE_MODEL=true`, `make friday`
+builds and starts it and `make friday-stop` stops it
+(`docs/runbooks/friday-start.md`).
+
+### Measurement, 2026-12-24
+Mac with an M3 and 8 GB, macOS 27.3. State `available`, Turkish supported, context
+8,192 tokens for prompt and answer together. Three rounds through the helper, with
+the seeded prompts, the product's own parsers and invented Turkish text. No cloud
+call and no judge model. "Usable" means the parser accepted the answer and it was
+right.
+
+| Purpose | Answers | Usable | What went wrong | Median |
+|---|---|---|---|---|
+| `router.intent` | 72 | 43 (60 %) | general questions became `knowledge_query`, statements became tasks; `tool_name` left out | 0.5 s |
+| `router.task_draft` | 36 | 1 (3 %) | JSON inside a code fence, which the parser refuses. Without the fence about 6 in 10 are right; "today", "the day after tomorrow", "next week" and weekdays are missed | 0.7 s |
+| `memory.extraction` | 30 | 17 (57 %) | never once "nothing to keep": a greeting became a memory, or an invalid type (0 of 9) | 1.2 s |
+| `proactive.digest` | 24 | 18 pass the number check (75 %) | read by hand, 8 of those 18 state something false (calendar entries called approvals); others repeat the instructions | 1.2 s |
+
+- First answer after a pause: 2.1–3.6 s.
+- 17,000 characters were summarised in 5.5 s; 51,000 are refused (`context_full`)
+  after 8 s.
+- **Memory:** about 1.8 GB more wired memory while it answers, given back within
+  15 seconds after the last call. Swap grew by 0.3–0.6 GB. The waiting helper itself
+  uses 2 MB.
+- **Refusals:** none in the 162 answers above. The plain request "Yarın annemi
+  aramayı hatırlat." with a short system prompt was declined 2 times out of 6.
+
+**Decision: none yet.** No purpose qualifies, so `APPLE_LOCAL_PURPOSES` holds only
+the owner's own check (`ops.preflight`). Speed is good enough and correctness is
+not. A wrong intent, date or memory costs the owner more than the fraction of a
+cent it saves. Memory is a second reason on 8 GB next to Docker.
+
+What could change it, each to be measured again: Apple's guided generation (it
+would settle the JSON shape, not the wrong intents; in a first probe it invented an
+exchange rate), prompts written for a small model, or a newer model with macOS. A
+purpose should reach at least 95 % usable answers on a larger set before it is
+proposed. The limit is small: 8 to 24 cases per purpose, one Mac, one day. For the
+intent prompt the tool list that the product adds was left out.
+
+### Known limits
+- While the helper does not run, another program of the same user could listen on
+  port 8007 and would receive the token and the text of a call, as with the speech
+  server. The row is inactive, and only the owner's check may use it.
+- The tests use a stand-in for the model and run on a Mac only
+  (`make friday-model-test`), not in CI.
