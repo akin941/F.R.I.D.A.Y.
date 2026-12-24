@@ -46,6 +46,14 @@ def _learned(workspace, source, title, *, memory_type="semantic"):
     )
 
 
+def _seen(memory):
+    return {"seen_updated_at": memory.updated_at.isoformat()}
+
+
+def _bulk(*memories):
+    return {"items": [{"id": str(m.id), **_seen(m)} for m in memories]}
+
+
 def _proposal(workspace, source, label="current_focus", base_version=0):
     return CoreBlockProposal.objects.create(
         workspace=workspace,
@@ -109,19 +117,19 @@ ENDPOINTS = {
     "approve-memory": lambda i: (
         "post",
         f"{BASE}/proposals/memory/{i['memory'].id}/approve",
-        {},
+        _seen(i["memory"]),
         200,
     ),
     "edit-memory": lambda i: (
         "post",
         f"{BASE}/proposals/memory/{i['memory'].id}/edit",
-        {"title": "Edited"},
+        {"title": "Edited", **_seen(i["memory"])},
         200,
     ),
     "reject-memory": lambda i: (
         "post",
         f"{BASE}/proposals/memory/{i['memory'].id}/reject",
-        {},
+        _seen(i["memory"]),
         200,
     ),
     "approve-core-block": lambda i: (
@@ -139,7 +147,7 @@ ENDPOINTS = {
     "bulk-approve": lambda i: (
         "post",
         f"{BASE}/bulk-approve",
-        {"ids": [str(i["work_log"].id)]},
+        _bulk(i["work_log"]),
         200,
     ),
 }
@@ -219,7 +227,7 @@ def test_another_workspaces_item_is_404(owner, items, web_client, git):
 def test_approve_with_curation_and_acceptance_counter(owner, items, web_client, git):
     response = web_client(owner).post(
         f"{BASE}/proposals/memory/{items['memory'].id}/approve",
-        {"sensitivity": "private", "title": "Curated"},
+        {"sensitivity": "private", "title": "Curated", **_seen(items["memory"])},
         format="json",
     )
     assert response.status_code == 200
@@ -232,17 +240,15 @@ def test_bulk_approve_is_refused_for_non_work_log_items(owner, items, web_client
     client = web_client(owner)
     mixed = client.post(
         f"{BASE}/bulk-approve",
-        {"ids": [str(items["work_log"].id), str(items["memory"].id)]},
+        _bulk(items["work_log"], items["memory"]),
         format="json",
     )
     assert mixed.status_code == 403
     assert Memory.objects.get(pk=items["work_log"].pk).status == "pending_approval"  # nothing
     assert Memory.objects.get(pk=items["memory"].pk).status == "pending_approval"
-    proposal_id = client.post(
-        f"{BASE}/bulk-approve", {"ids": [str(items["proposal"].id)]}, format="json"
-    )
+    proposal_id = client.post(f"{BASE}/bulk-approve", _bulk(items["proposal"]), format="json")
     assert proposal_id.status_code == 400  # a core-block proposal is never bulk-approvable
-    ok = client.post(f"{BASE}/bulk-approve", {"ids": [str(items["work_log"].id)]}, format="json")
+    ok = client.post(f"{BASE}/bulk-approve", _bulk(items["work_log"]), format="json")
     assert ok.status_code == 200 and ok.json()["approved"] == [str(items["work_log"].id)]
 
 
@@ -250,10 +256,10 @@ def test_bulk_approve_is_refused_for_non_work_log_items(owner, items, web_client
 def test_core_block_proposals_are_decided_one_at_a_time(owner, personal, git, web_client, label):
     proposal = _proposal(personal, git, label=label)
     with pytest.raises(InvalidTransition):  # not a memory: never bulk-approvable
-        digest.bulk_approve(actor=owner, channel=CHANNEL_WEB, memory_ids=[proposal.id])
+        digest.bulk_approve(actor=owner, channel=CHANNEL_WEB, items=_bulk(proposal)["items"])
     preference = _learned(personal, git, f"{label} preference", memory_type="preference")
     with pytest.raises(MemoryPermissionDenied):
-        digest.bulk_approve(actor=owner, channel=CHANNEL_WEB, memory_ids=[preference.id])
+        digest.bulk_approve(actor=owner, channel=CHANNEL_WEB, items=_bulk(preference)["items"])
     response = web_client(owner).post(f"{BASE}/proposals/core-block/{proposal.id}/approve", {})
     assert response.status_code == 200
     block = CoreMemoryBlock.objects.get(workspace=personal, label=label)

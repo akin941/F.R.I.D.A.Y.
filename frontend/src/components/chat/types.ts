@@ -1,6 +1,7 @@
 import type {
   ApiConnectorRead,
   ApiMessage,
+  ApiMessageAttachment,
   MessageChannel,
   MessageInputMode,
   MessageIntent,
@@ -25,6 +26,8 @@ export interface ChatMessageView {
   intent?: MessageIntent;
   intentPayload?: Record<string, unknown>;
   confirmedTask?: string | null;
+  // Phase 18 D6: the standing intent confirmed from this draft, or null.
+  confirmedIntent?: string | null;
   // Memory context supplied to the model for this reply (ids only, no
   // content) — "memory context", not proof the model used it. Empty/absent
   // for user messages and for replies with nothing injected.
@@ -37,6 +40,12 @@ export interface ChatMessageView {
   overlaySourceWorkspaces?: Record<string, string>;
   // Connector reads supplied as context (Phase 5): bookkeeping only.
   connectorReads?: ApiConnectorRead[];
+  // Phase 22 D15: the files sent with a user message.
+  attachments?: ApiMessageAttachment[];
+  // This tab's running attachment turn: what Friday is doing meanwhile.
+  waitingNote?: string | null;
+  // The model did not get the whole document (known in this tab only).
+  contextTruncated?: boolean;
 }
 
 export function toView(message: ApiMessage): ChatMessageView {
@@ -50,10 +59,12 @@ export function toView(message: ApiMessage): ChatMessageView {
     intent: message.intent,
     intentPayload: message.intent_payload,
     confirmedTask: message.confirmed_task ?? null,
+    confirmedIntent: message.confirmed_intent ?? null,
     memoriesUsed: message.memories_used,
     chunksUsed: message.chunks_used,
     chunkDocuments: message.chunk_documents ?? {},
     overlaySourceWorkspaces: message.overlay_source_workspaces ?? {},
     connectorReads: message.connector_reads ?? [],
+    attachments: message.attachments ?? [],
   };
 }

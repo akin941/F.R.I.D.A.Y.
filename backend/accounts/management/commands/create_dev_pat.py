@@ -23,7 +23,10 @@ class Command(BaseCommand):
         parser.add_argument("workspace_name")
         parser.add_argument(
             "--kind",
-            choices=[str(kind) for kind in MINTABLE_PAT_KINDS],
+            # Phase 17 D9: an `mcp` token is minted on the web by the owner only.
+            choices=[
+                str(kind) for kind in MINTABLE_PAT_KINDS if kind != PersonalAccessToken.Kind.MCP
+            ],
             default=PersonalAccessToken.Kind.CLI,
             help=(
                 "Token kind: cli (default), openai (the OpenAI-compatible facade) or "

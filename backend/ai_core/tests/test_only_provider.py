@@ -10,7 +10,8 @@ from ai_core.exceptions import GatewayError, NoProviderAvailable
 from ai_core.gateway import InferenceGateway
 from ai_core.models import ModelProvider, ModelUsage
 
-pytestmark = pytest.mark.django_db
+# The cloud rows here carry no price: these tests are about calls no budget covers.
+pytestmark = [pytest.mark.django_db, pytest.mark.usefixtures("no_total_budget")]
 
 MESSAGES = [{"role": "user", "content": "ping"}]
 

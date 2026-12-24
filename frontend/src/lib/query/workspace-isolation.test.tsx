@@ -69,6 +69,14 @@ describe("query keys", () => {
       "selfSources",
       // Phase 8B branch 9: the eval runs live in the owner's personal workspace (one list).
       "evalRuns",
+      // Phase 7 D12: the Workshop pack is on or off for the whole installation.
+      "workshopProbe",
+      // Phase 23 D9: one limit and one brain for the whole installation.
+      "brainStatus",
+      // Phase 23 D10: one installation is set up once.
+      "setup",
+      // Phase 23 D11: the answers live in the owner's personal workspace.
+      "intro",
     ]);
     const scoped = Object.entries(queryKeys).filter(([name]) => !crossWorkspace.has(name));
     for (const [name, key] of scoped) {
@@ -83,6 +91,7 @@ describe("query keys", () => {
     expect(queryKeys.codingSessions()[0]).toBe(ALL_WORKSPACES);
     expect(queryKeys.selfSources()[0]).toBe(ALL_WORKSPACES);
     expect(queryKeys.evalRuns()[0]).toBe(ALL_WORKSPACES);
+    expect(queryKeys.workshopProbe()[0]).toBe(ALL_WORKSPACES);
   });
 });
 
@@ -122,7 +131,16 @@ describe("workspace switch never renders another workspace's cached rows", () =>
   });
 
   it("ApprovalInbox: a late response for the previous filter never lands under the new one", async () => {
-    let releaseAll: (() => void) | null = null;
+    // The inbox's two unfiltered lists (pending and decided) both answer late.
+    const held: (() => void)[] = [];
+    const page = (input: string, row: unknown) =>
+      new Response(
+        JSON.stringify(
+          input.includes("status=pending")
+            ? { results: [row], next_cursor: null, count: 1 }
+            : { results: [], next_cursor: null, count: 0 },
+        ),
+      );
     const request = (workspace: string, tool: string) => ({
       id: `${workspace}-r`,
       workspace,
@@ -142,23 +160,21 @@ describe("workspace switch never renders another workspace's cached rows", () =>
       "fetch",
       vi.fn(async (input: string) => {
         if (!input.includes("workspace=")) {
-          await new Promise<void>((resolve) => {
-            releaseAll = resolve;
-          });
-          return new Response(JSON.stringify([request("w1", "w1_tool")]));
+          await new Promise<void>((resolve) => held.push(resolve));
+          return page(input, request("w1", "w1_tool"));
         }
-        return new Response(JSON.stringify([request("w2", "w2_tool")]));
+        return page(input, request("w2", "w2_tool"));
       }),
     );
 
     renderWithClient(<ApprovalInbox />);
-    await waitFor(() => expect(releaseAll).not.toBeNull());
+    await waitFor(() => expect(held).toHaveLength(2));
 
     await userEvent.click(screen.getByRole("combobox", { name: "Çalışma alanı filtresi" }));
     await userEvent.click(await screen.findByRole("option", { name: "Acme" }));
     expect(await screen.findByText("w2_tool")).toBeInTheDocument();
 
-    releaseAll!();
+    held.forEach((release) => release());
     // Give the stale unfiltered response a chance to (wrongly) render.
     await new Promise((resolve) => setTimeout(resolve, 20));
     expect(screen.queryByText("w1_tool")).not.toBeInTheDocument();

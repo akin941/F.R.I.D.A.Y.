@@ -45,6 +45,22 @@ def fake_provider(*, personal_data_allowed=True, name="fake-local", priced=False
     )
 
 
+def as_cloud(monkeypatch, *names):
+    """Let these fake rows count as cloud ones (a fake row is always local),
+    with the prices a cloud row needs before it may serve."""
+    ModelProvider.objects.filter(name__in=names).update(
+        input_price_per_mtok=1,
+        output_price_per_mtok=1,
+        ceiling_input_price_per_mtok=1,
+        ceiling_output_price_per_mtok=1,
+        max_output_tokens=100,
+    )
+    monkeypatch.setattr(
+        "ai_core.gateway.effective_locality",
+        lambda provider: "cloud" if provider.name in names else "local",
+    )
+
+
 def capture_llm(monkeypatch):
     """Record every `(purpose, messages)` the FakeAdapter is asked for; an
     entry in `overrides[purpose]` (a string or `messages -> str`) replaces

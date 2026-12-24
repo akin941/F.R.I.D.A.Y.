@@ -13,6 +13,7 @@ import {
 } from "@/lib/hud/terminal";
 import { tr } from "@/lib/i18n/tr";
 import { cn } from "@/lib/utils";
+import { HUD_HEADING, HUD_PANEL } from "@/lib/hud/panel";
 
 /**
  * The HUD terminal panel (Phase 10 D12): the owner's last five Mac actions
@@ -33,8 +34,8 @@ export type TerminalStreamFactory = (
 
 const defaultFactory: TerminalStreamFactory = (url, callbacks) => new TerminalStream(url, callbacks);
 
-const PANEL = "flex min-w-0 flex-col gap-2 rounded-xl border border-border/60 p-3 sm:p-4";
-const HEADING = "text-xs font-semibold tracking-wide text-hud-caption-muted uppercase";
+const PANEL = HUD_PANEL;
+const HEADING = HUD_HEADING;
 // The stream is bounded server-side (1 MiB); the panel keeps the last part.
 const MAX_SHOWN_CHARS = 200_000;
 

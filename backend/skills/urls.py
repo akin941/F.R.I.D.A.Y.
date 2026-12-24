@@ -6,6 +6,7 @@ urlpatterns = [
     path("skills", views.SkillListView.as_view(), name="skills-list"),
     path("skills/upload", views.SkillUploadView.as_view(), name="skills-upload"),
     path("skills/curator", views.CuratorView.as_view(), name="skills-curator"),
+    path("skills/learn", views.SkillLearnView.as_view(), name="skills-learn"),
     path(
         "skills/curator/dismiss",
         views.CuratorDismissView.as_view(),

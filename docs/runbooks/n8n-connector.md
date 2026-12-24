@@ -6,6 +6,13 @@ asynchronously, with a follow-up in the same conversation), writes are
 gate-class drafts the owner approves on screen and that are sent exactly
 once. n8n never calls Friday, and no unattended run can reach n8n at all.
 
+> **Phase 19 (ADR-023):** `make preflight` / `manage.py preflight` now
+> calls only local and fake provider rows; every cloud provider row prints
+> `WARN  provider:<name>  owner step: cloud call skipped` (never a go/no-go
+> failure). A step below that needs a cloud row's PASS runs
+> `make preflight-owner` (owner only, on a terminal: `FRIDAY_OWNER_PROBE=1`
+> plus a typed `yes`).
+
 Sources: `docs/prompts/phase-12-reach/brief.md` (D9–D12, R3, R6, R7),
 ADR-010 and its "Amendment 2026-11 — HTTP relay and async reads",
 `docs/mcp/n8n.md` (the governance twin: tools, pins, ceilings,

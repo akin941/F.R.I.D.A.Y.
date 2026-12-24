@@ -82,6 +82,12 @@ class DuplicateMemory(MemoryServiceError):
     code = "memory.duplicate"
 
 
+class MemoryChanged(MemoryServiceError):
+    """The row is not the one the caller was shown → 409, nothing written."""
+
+    code = "memory.changed"
+
+
 class MemoryPermissionDenied(MemoryServiceError):
     """Actor's role does not allow the action → 403."""
 
@@ -131,6 +137,21 @@ def _locked(memory, actor):
     if locked is None:
         raise InvalidTransition("Memory no longer exists.")
     return locked
+
+
+def _require_seen(memory, seen_updated_at):
+    """A decision covers only the text the person was shown: `seen_updated_at`
+    is the `updated_at` of the row their page displayed, compared with the
+    locked row. Every write to the title, content, type or sensitivity moves
+    `updated_at`. Embedding and lease writes leave it alone on purpose
+    (`memory.jobs`), so they never cause a refusal. Forgetting or restoring a
+    source moves only the status, which each service checks itself.
+
+    None = no page is involved (`memory.intro` edits a row it holds the lock
+    of). The HTTP endpoints never pass None: their serializers require it.
+    """
+    if seen_updated_at is not None and seen_updated_at != memory.updated_at:
+        raise MemoryChanged("The memory changed since it was shown.")
 
 
 def _check_fingerprint_free(actor, workspace, fingerprint, exclude_pk=None):
@@ -309,6 +330,18 @@ def record_work_log(*, workspace, title, content, sensitivity=Memory.Sensitivity
     return memory
 
 
+def conversation_memory_counts(conversation):
+    """`(approved, pending)`: what `privatize_conversation_memories` would
+    archive and reject now (Phase 22 D6: the owner is told before it runs)."""
+    statuses = list(
+        Memory.objects.filter(source_conversation=conversation).values_list("status", flat=True)
+    )
+    return (
+        statuses.count(Memory.Status.APPROVED),
+        statuses.count(Memory.Status.PENDING_APPROVAL),
+    )
+
+
 @transaction.atomic
 def privatize_conversation_memories(*, conversation, actor):
     """Cascade half of marking a conversation private (Phase 1
@@ -388,7 +421,7 @@ def _save_curated(memory, update_fields):
 
 
 @transaction.atomic
-def edit_memory(*, memory, actor, **fields):
+def edit_memory(*, memory, actor, seen_updated_at=None, **fields):
     deny_if_unattended("memory_write")
     memory = _locked(memory, actor)
     role = get_role(actor, memory.workspace)
@@ -396,6 +429,7 @@ def edit_memory(*, memory, actor, **fields):
         role in _CURATOR_ROLES or (role in _WRITER_ROLES and _is_own_user_created(memory, actor)),
         "editing this memory",
     )
+    _require_seen(memory, seen_updated_at)
     if memory.status not in (Memory.Status.PENDING_APPROVAL, Memory.Status.APPROVED):
         raise InvalidTransition(f"A {memory.status} memory cannot be edited.")
     changed = _apply_curated_fields(memory, actor, fields)
@@ -408,15 +442,19 @@ def edit_memory(*, memory, actor, **fields):
 
 
 @transaction.atomic
-def approve_memory(*, memory, actor, **curated_fields):
+def approve_memory(*, memory, actor, seen_updated_at=None, **curated_fields):
     """Approve accepts curated fields (title/content/type — and critically
     `sensitivity`, since extraction defaults to normal) applied atomically
     with the transition, so a reviewer can approve a suggestion as private
     in one step.
+
+    A stale `seen_updated_at` is refused before the idempotent repeat: "already
+    approved" must not confirm a text the person never saw.
     """
     deny_if_unattended("memory_write")
     memory = _locked(memory, actor)
     _require(get_role(actor, memory.workspace) in _CURATOR_ROLES, "approving memories")
+    _require_seen(memory, seen_updated_at)
     if memory.status == Memory.Status.APPROVED:
         return memory  # idempotent repeat
     if memory.status != Memory.Status.PENDING_APPROVAL:
@@ -439,10 +477,13 @@ def approve_memory(*, memory, actor, **curated_fields):
 
 
 @transaction.atomic
-def reject_memory(*, memory, actor):
+def reject_memory(*, memory, actor, seen_updated_at=None):
+    """Final: no way back, and the same words stay blocked by the fingerprint.
+    So it takes `seen_updated_at` too."""
     deny_if_unattended("memory_write")
     memory = _locked(memory, actor)
     _require(get_role(actor, memory.workspace) in _CURATOR_ROLES, "rejecting memories")
+    _require_seen(memory, seen_updated_at)
     if memory.status == Memory.Status.REJECTED:
         return memory  # idempotent repeat
     if memory.status != Memory.Status.PENDING_APPROVAL:

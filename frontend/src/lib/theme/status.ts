@@ -11,6 +11,7 @@ import type {
   ImplStatus,
   KnowledgeStatus,
   MemoryStatus,
+  SetupState,
   TaskStatus,
 } from "@/types/api";
 
@@ -164,6 +165,29 @@ export const STATUS_TONES = {
     confirm_timeout: "neutral",
     stale_dispatch: "neutral",
   },
+  // Phase 14 (ADR-019): a flow run waiting on a card is a warning.
+  flowRun: {
+    queued: "neutral",
+    running: "info",
+    waiting: "warning",
+    succeeded: "success",
+    failed: "danger",
+    cancelled: "neutral",
+  },
+  flowVersion: {
+    draft: "warning",
+    approved: "success",
+    retired: "neutral",
+  },
+  // Phase 23 D10: something the owner has not done yet is a warning; what the
+  // owner switched off or a later phase brings is inert.
+  setup: {
+    ready: "success",
+    missing: "warning",
+    trouble: "danger",
+    off: "neutral",
+    later: "neutral",
+  },
 } as const satisfies {
   approval: Record<ApprovalStatus, StatusTone>;
   agent: Record<AgentStatus, StatusTone>;
@@ -181,6 +205,9 @@ export const STATUS_TONES = {
   codingSession: Record<CodingSessionStatus, StatusTone>;
   node: Record<ApiNodeStatus, StatusTone>;
   nodeInvocation: Record<string, StatusTone>;
+  flowRun: Record<"queued" | "running" | "waiting" | "succeeded" | "failed" | "cancelled", StatusTone>;
+  flowVersion: Record<"draft" | "approved" | "retired", StatusTone>;
+  setup: Record<SetupState, StatusTone>;
 };
 
 export type StatusDomain = keyof typeof STATUS_TONES;

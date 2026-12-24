@@ -3,9 +3,12 @@ import {
   Building2,
   Cable,
   CalendarCheck,
+  Cog,
   Gauge,
   Brain,
+  Image as ImageIcon,
   BookOpen,
+  ListChecks,
   ListTodo,
   MonitorSmartphone,
   MessageSquare,
@@ -13,12 +16,14 @@ import {
   Mic,
   Plug,
   Rocket,
+  Route,
   ScrollText,
   ShieldCheck,
   Sunrise,
   Terminal,
   TerminalSquare,
   Trash2,
+  Workflow,
   type LucideIcon,
 } from "lucide-react";
 import { tr } from "@/lib/i18n/tr";
@@ -30,7 +35,14 @@ export interface NavItem {
   label: string;
   icon: LucideIcon;
   badge?: NavBadge;
+  /**
+   * An optional module pack's item (ADR-002/026): rendered only when the
+   * pack answers its status probe (Phase 7 D12: a 404 means it is off).
+   */
+  requires?: NavRequirement;
 }
+
+export type NavRequirement = "workshop";
 
 export interface NavGroup {
   id: keyof typeof tr.nav.groups;
@@ -56,6 +68,8 @@ export const NAV_GROUPS: NavGroup[] = [
       { href: "/approvals", label: items.approvals, icon: ShieldCheck, badge: "approvals" },
       { href: "/harness", label: items.harness, icon: Terminal, badge: "harness" },
       { href: "/sessions", label: items.sessions, icon: TerminalSquare },
+      // Phase 7 D12: the Workshop pack, only while it is installed.
+      { href: "/workshop", label: items.workshop, icon: Cog, requires: "workshop" },
     ],
   },
   {
@@ -65,9 +79,13 @@ export const NAV_GROUPS: NavGroup[] = [
       { href: "/memory", label: items.memory, icon: Brain },
       { href: "/memory/learning", label: items.learning, icon: Sunrise },
       { href: "/memory/graph", label: items.graph, icon: Network },
+      // Phase 18 D7: everything learned on one timeline.
+      { href: "/journey", label: items.journey, icon: Route },
       { href: "/knowledge", label: items.knowledge, icon: BookOpen },
       { href: "/tasks", label: items.tasks, icon: ListTodo },
       { href: "/today", label: items.today, icon: CalendarCheck },
+      // Phase 19 D7: generated images.
+      { href: "/media", label: items.media, icon: ImageIcon },
       { href: "/trash", label: items.trash, icon: Trash2 },
     ],
   },
@@ -85,18 +103,32 @@ export const NAV_GROUPS: NavGroup[] = [
     items: [
       { href: "/agents", label: items.agents, icon: Bot, badge: "agents" },
       { href: "/skills", label: items.skills, icon: ScrollText },
+      { href: "/flows", label: items.flows, icon: Workflow },
     ],
   },
   {
     id: "settings",
     label: groups.settings,
     items: [
+      // Phase 23 D10: what is ready and the one next step.
+      { href: "/kurulum", label: items.setup, icon: ListChecks },
       { href: "/devices", label: items.devices, icon: MonitorSmartphone },
       { href: "/integrations", label: items.integrations, icon: Plug },
       { href: "/connectors", label: items.connectors, icon: Cable },
     ],
   },
 ];
+
+/** The groups with every pack-gated item whose pack is off removed. */
+export function visibleNavGroups(
+  available: Partial<Record<NavRequirement, boolean>>,
+  groups: NavGroup[] = NAV_GROUPS,
+): NavGroup[] {
+  return groups.map((group) => ({
+    ...group,
+    items: group.items.filter((item) => !item.requires || available[item.requires] === true),
+  }));
+}
 
 /** Whether `href` is the current section (a detail route counts too). */
 export function isActivePath(pathname: string, href: string): boolean {

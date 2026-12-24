@@ -21,3 +21,7 @@ class HarnessConfig(AppConfig):
         from harness.probes import register as register_probes
 
         register_probes()
+        # Phase 18 D5: the `harness.implementation_finished` event kind (core.events).
+        from harness.event_kinds import register as register_event_kinds
+
+        register_event_kinds()

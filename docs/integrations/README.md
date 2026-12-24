@@ -73,7 +73,12 @@ narrower-scoped API key.
   never supplied by the client on these endpoints — it's implied by the
   bound token (`core.channels.scoped_for_actor`); the web inbox's
   `scope=all` (every membership, Phase 4 branch 5) is ignored for a PAT,
-  which stays on its bound workspace. A minimal reference client
+  which stays on its bound workspace. The approvals list answers every row
+  as a bare array unless the client asks for pages: `limit` (1-100, 50 when
+  only `before` is sent) and `before` (the previous answer's `next_cursor`,
+  `null` on the last page) return `{"results", "next_cursor", "count"}`,
+  newest first, where `count` is every row matching the filters;
+  `status=decided` is every status but `pending`. A minimal reference client
   ships at `backend/integrations/cli/friday_cli.py`
   (`uv run python -m integrations.cli.friday_cli`), configured via
   `~/.config/friday/cli.toml` or `FRIDAY_CLI_TOKEN`/`FRIDAY_CLI_URL` env vars.
@@ -183,7 +188,10 @@ a prefix of the client's (turns answered by another model are tolerated);
 a regenerate or edit **forks**: a new conversation seeded with copies of the
 server-side messages before the divergence (audited
 `assistant.conversation.forked`, extraction cursor after the copies). A new
-chat with the same first message starts a new conversation.
+chat with the same first message starts a new conversation. When no message
+of the diverging turns was stored (the request died first), the copy ends
+with the last turn both sides share and its replies, and is empty when there
+is none.
 `X-Friday-Conversation-Id: <uuid>` pins a conversation of the bound
 workspace (404 otherwise); every `friday` response returns that header.
 

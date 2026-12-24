@@ -1,0 +1,60 @@
+# SearXNG settings for Friday's `searxng` sidecar (Phase 17 D2, ADR-021,
+# docs/mcp/web.md). Mounted read-only at /etc/searxng/settings.yml by
+# deploy/docker/compose.yml (profile `search`, off by default). Reviewed with
+# the `web` connector: any change here is a reviewed commit.
+#
+# What this instance is for: answering Friday's `web_search` read with JSON
+# over the internal `search` compose network. It has no published port, no
+# browser users, no image proxy, no rate limiter (only Friday calls it, and
+# Friday rate-limits per workspace) and a short engine list.
+
+use_default_settings:
+  engines:
+    # Only these engines are loaded; every other default engine is dropped.
+    keep_only:
+      - duckduckgo
+      - brave
+      - mojeek
+      - wikipedia
+
+general:
+  instance_name: "Friday search"
+  debug: false
+  # No statistics are collected or shown.
+  enable_metrics: false
+
+search:
+  safe_search: 1
+  autocomplete: ""
+  # No favicon lookups for result hosts (no extra outbound fetches).
+  favicon_resolver: ""
+  # JSON is the format Friday asks for; html stays for a manual check from
+  # inside the compose network only.
+  formats:
+    - html
+    - json
+
+server:
+  # Placeholder on purpose: SearXNG refuses to start with it. The real key
+  # comes from SEARXNG_SECRET (written by `make secrets` into
+  # deploy/docker/.env), which overrides this value.
+  secret_key: "ultrasecretkey"
+  # Only Friday calls this instance; Friday enforces WEB_SEARCH_PER_HOUR.
+  limiter: false
+  public_instance: false
+  # Never fetch result images through this instance.
+  image_proxy: false
+  method: "GET"
+
+outgoing:
+  # Engine timeouts stay well under Friday's WEB_SEARCH_TIMEOUT_SECONDS.
+  request_timeout: 3.0
+  max_request_timeout: 6.0
+  # Plain outbound connections from the sidecar's own egress network; no
+  # proxy, no Tor.
+  enable_http2: true
+
+# No plugin fetches result pages: the defaults (calculator, hashes, unit
+# conversion, tracker-parameter removal) only transform the query or the
+# result list locally. Plugins that would contact other hosts (e.g. the Tor
+# check) stay off, as they are by default.

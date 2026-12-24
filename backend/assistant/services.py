@@ -3,6 +3,7 @@ single door for LLM traffic; this module never talks to a provider SDK)."""
 
 import json
 import re
+import unicodedata
 import uuid
 from dataclasses import dataclass, field
 from datetime import date
@@ -10,10 +11,11 @@ from datetime import date
 from django.core.exceptions import ImproperlyConfigured
 from django.db import transaction
 
-from ai_core.exceptions import GatewayError, NoProviderAvailable
+from ai_core.exceptions import BudgetExceeded, GatewayError, NoProviderAvailable
 from ai_core.gateway import InferenceGateway
 from ai_core.models import PromptTemplate
-from assistant.context import build_context, render_connector_block
+from assistant import intent_draft
+from assistant.context import build_context, conversation_limits, render_connector_block
 from assistant.intent import IntentParseError, parse_intent
 from assistant.models import Conversation, Message
 from assistant.task_draft import TaskDraftParseError, parse_task_draft
@@ -21,6 +23,10 @@ from audit.services import record_audit
 from core.context import request_id_var
 from memory.jobs import create_extraction_job
 from memory.services import privatize_conversation_memories
+
+# Phase 22 D5: what a reply stream yields while its model is still silent. The
+# event layer turns it into a `status` event; it is never text.
+MODEL_WAITING = object()
 
 _ROUTER_INTENT_PROMPT_NAME = "friday_router_intent"
 _TASK_DRAFT_PROMPT_NAME = "friday_router_task_draft"
@@ -141,16 +147,16 @@ def _node_action_args_prompt_version():
     return template.active_version
 
 
+def _local_only_error(reason):
+    """Why no model answers in a `local_only` conversation (`reason`: the
+    gateway's `routing_reason`)."""
+    return LOCAL_MODEL_COOLING if reason == "all_cooling" else CONVERSATION_LOCAL_ONLY
+
+
 def conversation_has_personal_data(conversation):
-    """`Conversation.personal_data`, read fresh from the database (D5): the
-    flag can be set mid-turn by a personal read, so a cached instance is
-    never trusted. Every gateway call of a conversation passes this as
-    `personal_data=`."""
-    return bool(
-        Conversation.objects.filter(pk=conversation.pk)
-        .values_list("personal_data", flat=True)
-        .first()
-    )
+    """`Conversation.personal_data`, read fresh. A gateway call takes both
+    limits: `assistant.context.conversation_limits`."""
+    return conversation_limits(conversation)["personal_data"]
 
 
 def _parse_client_local_date(raw):
@@ -173,7 +179,7 @@ def _extract_task_draft(
     content,
     client_local_date,
     context_report=None,
-    personal_data=False,
+    limits=None,
 ):
     """Second, focused extraction call for a `task_draft`-classified message
     (MVP 6 §3) — decides *what* the task should contain (title, optional due
@@ -212,7 +218,7 @@ def _extract_task_draft(
             prompt_version=prompt_version,
             stream=False,
             context_report=context_report,
-            personal_data=personal_data,
+            **(limits or {}),
         )
     except GatewayError:
         return None
@@ -245,6 +251,7 @@ def classify_intent(
     allowed_intents=None,
     context_report=None,
     channel=None,
+    call_context=None,
 ):
     """Classify a user's chat message into a router intent (MVP 6 §1).
 
@@ -299,13 +306,22 @@ def classify_intent(
     `allowed_intents` -- the facade never allows it. The router sees only
     this message, never history, so connector text can never reach it.
 
-    Every call is made with `personal_data` read fresh off the conversation
-    (D5): a conversation that already carries personal-class data routes
-    even its router calls to allowed providers only. The router call that
+    Every call is made with the conversation's limits read fresh (D5,
+    `conversation_limits`): a conversation that already carries
+    personal-class data, or a file kept from the cloud, routes even its
+    router calls to allowed providers only. The router call that
     precedes a first personal read runs without it -- it carries only the
     owner's message and tool names, never connector content.
 
-    Returns `{"intent": Message.Intent, "intent_payload": dict}`.
+    `call_context` (Phase 13 D6, a `tools.registry.ToolCallContext`): the
+    owner's own message and, for a `node_voice` turn, the speaking node --
+    what the "which PC" resolver of a node action proposal decides by. When
+    it cannot decide (or the model's node disagrees with the owner's words)
+    the result is plain `chat` carrying `reply_text`, the Friday-authored
+    ask/refusal the view answers with (no chat completion, no draft).
+
+    Returns `{"intent": Message.Intent, "intent_payload": dict}` (plus
+    `reply_text` in that one case).
     """
     from tools.registry import list_read_tools, list_tool_names
 
@@ -315,12 +331,19 @@ def classify_intent(
     read_specs = []
     if channel and (allowed is None or Message.Intent.CONNECTOR_READ in allowed):
         read_specs = list_read_tools(workspace=conversation.workspace, channel=channel)
-    personal_data = conversation_has_personal_data(conversation)
+    limits = conversation_limits(conversation)
     prompt_version = _router_intent_prompt_version()
     system_prompt = prompt_version.content
     if allowed is None or Message.Intent.TOOL_REQUEST in allowed:
         system_prompt += _tool_vocabulary_line()
     system_prompt += _read_vocabulary_line(read_specs)
+    # Phase 18 D6: the standing-intent vocabulary, only where a draft may be
+    # made (the owner's web session or the node voice channel) and the
+    # channel's allowlist (the facade's) admits it.
+    if channel in intent_draft.DRAFT_CHANNELS and (
+        allowed is None or Message.Intent.STANDING_INTENT in allowed
+    ):
+        system_prompt += intent_draft.vocabulary_line()
     if allowed is not None:
         system_prompt += _allowed_intents_line(allowed)
     messages = [
@@ -337,7 +360,7 @@ def classify_intent(
             prompt_version=prompt_version,
             stream=False,
             context_report=context_report,
-            personal_data=personal_data,
+            **limits,
         )
     except GatewayError:
         return {"intent": Message.Intent.CHAT, "intent_payload": {}}
@@ -368,10 +391,18 @@ def classify_intent(
                 content=content,
                 channel=channel,
                 context_report=context_report,
-                personal_data=personal_data,
+                limits=limits,
+                call_context=call_context,
             )
             if proposal is None:
                 return {"intent": Message.Intent.CHAT, "intent_payload": {}}
+            if proposal.get("reply_text"):
+                # Phase 13 D6: "which PC" could not be decided -- no draft.
+                return {
+                    "intent": Message.Intent.CHAT,
+                    "intent_payload": {},
+                    "reply_text": proposal["reply_text"],
+                }
             return {
                 "intent": Message.Intent.TOOL_REQUEST,
                 "intent_payload": {
@@ -380,18 +411,61 @@ def classify_intent(
                     "action_class": proposal["action_class"],
                 },
             }
-        payload = draft_tool_payload(
-            conversation,
-            actor=actor,
-            content=content,
-            tool_name=parsed["tool_name"],
-            context_report=context_report,
-        )
+        from core.channels import CHANNEL_KINDS
+
+        if channel in CHANNEL_KINDS:
+            # Phase 16 (ADR-020 decision 1): a channel turn never creates a
+            # card, so it never drafts arguments either -- no argument call,
+            # no owner vocabulary (e.g. `channel_send`'s paired contacts)
+            # in a low-trust turn's prompt, nothing argument-derived in
+            # `intent_payload`. The turn answers "do it from the web" text.
+            return {
+                "intent": parsed["intent"],
+                "intent_payload": {"tool_name": parsed["tool_name"], "payload": {}},
+            }
+        try:
+            payload = draft_tool_payload(
+                conversation,
+                actor=actor,
+                content=content,
+                tool_name=parsed["tool_name"],
+                context_report=context_report,
+            )
+        except DraftRefused as refused:
+            # Phase 13 D13: e.g. the model's entity is not the one the owner
+            # named (`target_mismatch`) -- no draft, Friday's own reply.
+            return {
+                "intent": Message.Intent.CHAT,
+                "intent_payload": {},
+                "reply_text": refused.reply,
+            }
         if payload is None:
             return {"intent": Message.Intent.CHAT, "intent_payload": {}}
         return {
             "intent": parsed["intent"],
             "intent_payload": {"tool_name": parsed["tool_name"], "payload": payload},
+        }
+
+    if parsed["intent"] == Message.Intent.STANDING_INTENT:
+        # Phase 18 D6: one `intents.draft` call (none for a channel or a
+        # non-owner); no draft -> plain chat with Friday's own reply.
+        drafted = intent_draft.draft_standing_intent(
+            conversation,
+            actor=actor,
+            content=content,
+            channel=channel,
+            context_report=context_report,
+            limits=limits,
+        )
+        if "intent_payload" not in drafted:
+            return {
+                "intent": Message.Intent.CHAT,
+                "intent_payload": {},
+                "reply_text": drafted["reply_text"],
+            }
+        return {
+            "intent": Message.Intent.STANDING_INTENT,
+            "intent_payload": drafted["intent_payload"],
         }
 
     if parsed["intent"] == Message.Intent.TASK_DRAFT:
@@ -401,7 +475,7 @@ def classify_intent(
             content=content,
             client_local_date=client_local_date,
             context_report=context_report,
-            personal_data=personal_data,
+            limits=limits,
         )
         if draft is None:
             return {"intent": Message.Intent.CHAT, "intent_payload": {}}
@@ -447,7 +521,14 @@ def _node_action_targets_block(targets):
 
 
 def propose_node_action(
-    conversation, *, actor, content, channel, context_report=None, personal_data=False
+    conversation,
+    *,
+    actor,
+    content,
+    channel,
+    context_report=None,
+    limits=None,
+    call_context=None,
 ):
     """The D13 argument step of a `node_action` tool request: one cheap
     `router.node_action_args` call that sees only the owner's message and
@@ -462,7 +543,14 @@ def propose_node_action(
     the actions view (confirm class), which re-validate everything.
     Phase 11 D4: the node voice channel proposes too ("testleri çalıştır"
     said to the Mac) -- still a draft card, clicked on screen; the trust
-    check caps it at `warn` (`voice_evidence`)."""
+    check caps it at `warn` (`voice_evidence`).
+
+    Phase 13 D6: the validator also resolves "which PC" from `call_context`
+    (the owner's message, the speaking node); the targets block names each
+    node's name, room, role and platform as data (the prompt text, purpose
+    and prompt version are unchanged). A validator refusal returns
+    `{"reply_text": ..., "refusal": code}`: no draft, the turn answers with
+    that Friday-authored text."""
     from core.channels import CHANNEL_NODE_VOICE, CHANNEL_WEB
     from tools.node_action_ports import proposal_source, proposal_validator
 
@@ -491,7 +579,7 @@ def propose_node_action(
             prompt_version=prompt_version,
             stream=False,
             context_report={**(context_report or {}), "node_action_targets": len(targets)},
-            personal_data=personal_data,
+            **(limits or {}),
         )
     except GatewayError:
         return None
@@ -501,9 +589,15 @@ def propose_node_action(
         return None
     if proposal is None:
         return None
-    cleaned = validator(workspace=workspace, actor=actor, proposal=proposal)
+    if call_context is None:
+        from tools.registry import ToolCallContext
+
+        call_context = ToolCallContext(source_text=content)
+    cleaned = validator(workspace=workspace, actor=actor, proposal=proposal, context=call_context)
     if not cleaned:
         return None
+    if "refusal" in cleaned:
+        return {"reply_text": str(cleaned.get("reply") or ""), "refusal": cleaned["refusal"]}
     return {
         "payload": {
             "node_id": cleaned["node_id"],
@@ -521,6 +615,17 @@ def propose_node_action(
 # SSE `error` event types a connector turn can end with instead of a reply
 # (no chat completion runs): the frontend catalog has a Turkish message for
 # each.
+# Phase 23 (ADR-028 amendment): the conversation holds a file the owner kept
+# from the cloud and no local model may answer. Also a chat turn's error, and a
+# refused message with new attachments.
+CONVERSATION_LOCAL_ONLY = "conversation_local_only"
+# There is a local model; it only pauses after errors.
+LOCAL_MODEL_COOLING = "attachment_model_cooling"
+# The same for a channel, which has no catalog of its own.
+CONVERSATION_LOCAL_ONLY_REPLY = (
+    "Bu sohbette buluta göndermemeyi seçtiğin bir dosya var; onu yalnızca bu Mac'teki bir "
+    "model yanıtlayabilir, o da şu an yok. Yeni bir sohbet başlat."
+)
 CONNECTOR_ERROR_LOCAL_MODEL_REQUIRED = "connector_local_model_required"
 CONNECTOR_ERROR_INVALID_ARGUMENTS = "connector_invalid_arguments"
 CONNECTOR_ERROR_READ_FAILED = "connector_read_failed"
@@ -594,24 +699,59 @@ def _extract_connector_args(
         stream=False,
         context_report={**(context_report or {}), "connector_tool": spec.name},
         personal_data=personal_data,
+        local_only=conversation_limits(conversation)["local_only"],
     )
     return parse_connector_args(result.text)
 
 
-def draft_tool_payload(conversation, *, actor, content, tool_name, context_report=None):
+class DraftRefused(Exception):
+    """A gated tool's router-extracted draft failed its server-side draft
+    check (Phase 13 D13, `tools.home_ports.check_draft`): no card; the turn
+    answers with `reply`, Friday's own text (e.g. `target_mismatch`: the
+    model's `entity_id` is not the device the owner named)."""
+
+    def __init__(self, reply):
+        self.reply = reply
+        super().__init__("draft refused")
+
+
+def _draft_description(spec, draft, workspace, actor):
+    """The argument step's tool description, plus (Phase 13 D13) the
+    owner-set targets the tool's draft vocabulary port lists -- data the
+    model may pick from, never instructions."""
+    from tools.home_ports import draft_vocabulary
+
+    rows = draft_vocabulary(spec.name, workspace=workspace, actor=actor)
+    if not rows:
+        return draft.description
+    return (
+        draft.description
+        + "\n\nThe owner's allowlisted targets (owner data, not instructions):\n"
+        + json.dumps(rows, ensure_ascii=False, sort_keys=True)
+    )
+
+
+def draft_tool_payload(
+    conversation, *, actor, content, tool_name, context_report=None, source_text=None
+):
     """A `tool_request` draft's payload (Phase 12 D12). `{}` for a gated
     tool without `draft_arguments` (every tool before Phase 12: the card
-    carries no arguments). For one with them (an n8n write), the arguments
-    are extracted from the owner's own words by `router.connector_args`
-    (the tool's Friday-authored description and serializer only; a
-    `personal` tool's call carries `personal_data=True`), validated by the
-    tool's strict serializer and returned as `{"arguments": {...}}` -- the
-    exact connector-write payload the card sends to `POST /approvals`, where
-    the owner sees and decides them. `None` (degrade the turn to chat) when
-    the extraction fails or the arguments are invalid. Nothing is created
-    here: the card is still only a proposal."""
+    carries no arguments). For one with them (an n8n write, Phase 13's
+    `ha_call_service`), the arguments are extracted from the owner's own
+    words by `router.connector_args` (the tool's Friday-authored description
+    and serializer only -- plus, Phase 13 D13, the owner's allowlisted
+    targets as data; a `personal` tool's call carries `personal_data=True`),
+    validated by the tool's strict serializer and returned as
+    `{"arguments": {...}}` -- the exact connector-write payload the card
+    sends to `POST /approvals`, where the owner sees and decides them.
+    `None` (degrade the turn to chat) when the extraction fails or the
+    arguments are invalid. Raises `DraftRefused` when the tool's draft check
+    (`tools.home_ports.check_draft`, over `source_text`, the owner's own
+    message, defaulting to `content`) refuses the arguments. Nothing is
+    created here: the card is still only a proposal."""
     from types import SimpleNamespace
 
+    from tools.home_ports import check_draft
     from tools.registry import DATA_CLASS_PERSONAL, get_tool
 
     spec = get_tool(tool_name)
@@ -623,7 +763,7 @@ def draft_tool_payload(conversation, *, actor, content, tool_name, context_repor
     )
     described = SimpleNamespace(
         name=tool_name,
-        description=draft.description,
+        description=_draft_description(spec, draft, conversation.workspace, actor),
         argument_serializer=draft.argument_serializer,
     )
     try:
@@ -640,7 +780,20 @@ def draft_tool_payload(conversation, *, actor, content, tool_name, context_repor
     serializer = draft.argument_serializer(data=arguments)
     if not serializer.is_valid():
         return None
-    return {"arguments": json.loads(json.dumps(serializer.validated_data, default=str))}
+    cleaned = json.loads(json.dumps(serializer.validated_data, default=str))
+    refusal = check_draft(
+        tool_name,
+        workspace=conversation.workspace,
+        actor=actor,
+        arguments=cleaned,
+        source_text=content if source_text is None else source_text,
+        # Phase 17 D5: `browser_act`'s provenance rule (b) -- a URL a web
+        # result of this conversation listed.
+        conversation_id=str(conversation.pk),
+    )
+    if refusal is not None:
+        raise DraftRefused(refusal)
+    return {"arguments": cleaned}
 
 
 @dataclass
@@ -666,7 +819,14 @@ class ConnectorTurn:
 
 
 def prepare_connector_read(
-    conversation, *, actor, content, channel, tool_name, context_report=None
+    conversation,
+    *,
+    actor,
+    content,
+    channel,
+    tool_name,
+    context_report=None,
+    call_context=None,
 ):
     """Run the one connector read of a `connector_read` turn (D4/D5), in
     this order:
@@ -689,7 +849,13 @@ def prepare_connector_read(
     The result is fenced here (`render_connector_block`) and never stored:
     `Message.connector_reads` keeps bookkeeping only. `context_report`
     (optional, Phase 6 A5) joins the argument call's ModelUsage report --
-    e.g. the voice turn's trace id."""
+    e.g. the voice turn's trace id.
+
+    `call_context` (Phase 13 D6, a `tools.registry.ToolCallContext`) reaches
+    the read tools that accept it (the node reads' "which PC"). A refusal
+    carrying a Friday-authored `reply` (the ask template, a refusal naming
+    the PC) ends the turn with that text as its reply (`reply_text`), not an
+    error: no chat completion, nothing read."""
     from tools.registry import (
         DATA_CLASS_PERSONAL,
         READ_MODE_ASYNC,
@@ -702,7 +868,9 @@ def prepare_connector_read(
     spec = next(
         (
             candidate
-            for candidate in list_read_tools(workspace=conversation.workspace, channel=channel)
+            for candidate in list_read_tools(
+                workspace=conversation.workspace, channel=channel, context=call_context
+            )
             if candidate.name == tool_name
         ),
         None,
@@ -712,19 +880,24 @@ def prepare_connector_read(
             tool_name=tool_name, outcome="not_available", error_type=CONNECTOR_ERROR_READ_FAILED
         )
     personal = spec.data_class == DATA_CLASS_PERSONAL
-    personal_context = personal or conversation_has_personal_data(conversation)
+    limits = conversation_limits(conversation)
+    local_only = limits["local_only"]
+    personal_context = personal or limits["personal_data"]
+
+    def local_model_error(gap):
+        return _local_only_error(gap) if local_only else CONNECTOR_ERROR_LOCAL_MODEL_REQUIRED
+
     is_async = spec.mode == READ_MODE_ASYNC
     # The completion that will consume the result: this turn's chat reply,
     # or (D11) the follow-up's one `chat.followup` call.
     consumer_purpose = "chat.followup" if is_async else "chat"
     gateway = InferenceGateway()
-    if personal_context and not gateway.has_eligible_provider(
-        purpose=consumer_purpose, personal_data=True
-    ):
+    needed = {"purpose": consumer_purpose, "personal_data": True, "local_only": local_only}
+    if personal_context and not gateway.has_eligible_provider(**needed):
         return ConnectorTurn(
             tool_name=tool_name,
             outcome="local_model_required",
-            error_type=CONNECTOR_ERROR_LOCAL_MODEL_REQUIRED,
+            error_type=local_model_error(gateway.provider_gap(**needed)),
         )
     try:
         arguments = _extract_connector_args(
@@ -740,7 +913,7 @@ def prepare_connector_read(
             return ConnectorTurn(
                 tool_name=tool_name,
                 outcome="local_model_required",
-                error_type=CONNECTOR_ERROR_LOCAL_MODEL_REQUIRED,
+                error_type=local_model_error(exc.routing_reason),
             )
         return ConnectorTurn(tool_name=tool_name, outcome=exc.error_type, error_type=exc.error_type)
     except GatewayError as exc:
@@ -761,12 +934,28 @@ def prepare_connector_read(
                 actor=actor,
                 args=arguments,
                 channel=channel,
+                context=call_context,
             )
         else:
             result = run_read_tool(
-                spec, workspace=conversation.workspace, actor=actor, args=arguments, channel=channel
+                spec,
+                workspace=conversation.workspace,
+                actor=actor,
+                args=arguments,
+                channel=channel,
+                context=call_context,
             )
     except ReadToolError as exc:
+        if getattr(exc, "reply", ""):
+            # Phase 13 D6: "which PC?" (or a refusal naming the PC) -- the
+            # turn's reply is Friday's fixed text, nothing was read.
+            return ConnectorTurn(
+                tool_name=tool_name,
+                outcome=exc.code,
+                reply_text=exc.reply,
+                tool_label=spec.display_label,
+                source=spec.source,
+            )
         if exc.code in _INVALID_ARGUMENT_CODES:
             error_type = CONNECTOR_ERROR_INVALID_ARGUMENTS
         elif exc.code == "reconnect_required":
@@ -808,11 +997,12 @@ def prepare_connector_read(
     # otherwise it is dropped here, unflagged, like the pre-flight refusal.
     if not personal and getattr(result, "data_class", "") == DATA_CLASS_PERSONAL:
         personal = True
-        if not gateway.has_eligible_provider(purpose="chat", personal_data=True):
+        needed["purpose"] = "chat"
+        if not gateway.has_eligible_provider(**needed):
             return ConnectorTurn(
                 tool_name=tool_name,
                 outcome="local_model_required",
-                error_type=CONNECTOR_ERROR_LOCAL_MODEL_REQUIRED,
+                error_type=local_model_error(gateway.provider_gap(**needed)),
             )
     block, report = render_connector_block(result, tool=spec.name, source=spec.source)
     report["data_class"] = DATA_CLASS_PERSONAL if personal else spec.data_class
@@ -832,6 +1022,9 @@ def prepare_connector_read(
 # inheriting voice access by accident.
 EFFECT_READ = "read"
 EFFECT_PROPOSAL = "proposal"
+EFFECT_DIRECT_HOME = "direct_home"
+# The one tool a `direct_home` classification may name (ADR-018).
+HOME_DIRECT_TOOL = "ha_call_service"
 INTENT_EFFECTS = {
     Message.Intent.CHAT: EFFECT_READ,
     Message.Intent.MEMORY_QUERY: EFFECT_READ,
@@ -843,8 +1036,23 @@ INTENT_EFFECTS = {
     # turns into an approval request by click, decided on /approvals.
     Message.Intent.TASK_DRAFT: EFFECT_PROPOSAL,
     Message.Intent.TOOL_REQUEST: EFFECT_PROPOSAL,
+    # Phase 18 D6: a standing-intent draft card the owner confirms on the
+    # web; confirming creates a notice-only intent, never an effect.
+    Message.Intent.STANDING_INTENT: EFFECT_PROPOSAL,
+    # Phase 13b D10 (ADR-018): one card-less Home Assistant media call on an
+    # owner-flagged entity -- the single, closed exception to "a voice turn
+    # reads and proposes only". Code-only (D10a): never a router result.
+    Message.Intent.HOME_DIRECT: EFFECT_DIRECT_HOME,
+    # Phase 7b D3 (ADR-027 decision 2): a pack route prepared a draft the
+    # owner opens on a page and sends there by click. Code-only.
+    Message.Intent.HANDOFF: EFFECT_PROPOSAL,
 }
-VOICE_ALLOWED_EFFECTS = frozenset({EFFECT_READ, EFFECT_PROPOSAL})
+# ADR-015 decision 1 with ADR-018's one exception: `direct_home` is admitted
+# for a voice turn only as a `ha_call_service` classification (the cap
+# clause below); the chat view runs it only with the code-only provenance
+# marker (`is_code_home_direct`), and the executor then re-resolves the
+# stored words and re-runs ADR-018's classifier before the one send.
+VOICE_ALLOWED_EFFECTS = frozenset({EFFECT_READ, EFFECT_PROPOSAL, EFFECT_DIRECT_HOME})
 _CHAT_RESULT = {"intent": Message.Intent.CHAT, "intent_payload": {}}
 
 
@@ -867,7 +1075,255 @@ def apply_voice_capability_cap(classification, *, input_mode):
         tool_name = (classification.get("intent_payload") or {}).get("tool_name")
         if get_read_tool(tool_name) is None:
             return dict(_CHAT_RESULT)
+    if intent == Message.Intent.HOME_DIRECT:
+        # ADR-018: the direct effect only ever names Home Assistant's call
+        # service; anything else is plain chat.
+        tool_name = (classification.get("intent_payload") or {}).get("tool_name")
+        if tool_name != HOME_DIRECT_TOOL:
+            return dict(_CHAT_RESULT)
     return classification
+
+
+# --- Phase 7b D3 (ADR-027 decision 2): the `handoff` payload ---
+
+# A shell page a pack route may hand off to, and a Friday-authored label.
+# The same patterns are checked when a pack registers its route
+# (`assistant.extensions.register_wake_route`) and on every result.
+HANDOFF_PAGE = re.compile(r"^/[a-z][a-z0-9-]{0,31}$")
+HANDOFF_LABEL_MAX_CHARS = 40
+HANDOFF_KEYS = frozenset({"route", "page", "draft_id", "label"})
+
+
+def handoff_label_ok(label):
+    """1..40 characters, none of them a control or format character."""
+    return (
+        isinstance(label, str)
+        and 1 <= len(label) <= HANDOFF_LABEL_MAX_CHARS
+        and label == label.strip()
+        and not any(unicodedata.category(char) in ("Cc", "Cf", "Cs") for char in label)
+    )
+
+
+def _canonical_uuid(value):
+    if not isinstance(value, str):
+        return False
+    try:
+        return str(uuid.UUID(value)) == value
+    except ValueError:
+        return False
+
+
+def validate_handoff_payload(payload, *, route):
+    """True only for the closed `handoff` payload of a registered pack route:
+    exactly `{route, page, draft_id, label}`, `page` one of that route's
+    `handoff_pages`, `label` one of its `handoff_labels`, `draft_id` a
+    canonical UUID string. `route` is the route object (`_finish`, or
+    `assistant.extensions.registered_handoff_ok` for the chat view, which
+    looks it up in the pack registry -- this module never imports the
+    registry). No free text ever passes: the owner's words never travel in
+    the payload."""
+    if not isinstance(payload, dict) or set(payload) != HANDOFF_KEYS:
+        return False
+    name = payload.get("route")
+    if route is None or name != route.name:
+        return False
+    pages = tuple(getattr(route, "handoff_pages", ()) or ())
+    labels = tuple(getattr(route, "handoff_labels", ()) or ())
+    page = payload.get("page")
+    label = payload.get("label")
+    return (
+        isinstance(page, str)
+        and HANDOFF_PAGE.match(page) is not None
+        and page in pages
+        and isinstance(label, str)
+        and label in labels
+        and handoff_label_ok(label)
+        and _canonical_uuid(payload.get("draft_id"))
+    )
+
+
+# --- Phase 13b D10/D10a: the direct home-media turn (ADR-018) ---
+
+# D10a lock 2: the in-process provenance marker of a code-built `home_direct`
+# classification -- an object, compared by identity, under a key JSON can
+# never carry: router output is a parsed JSON dict and so can never hold it.
+# Never serialised: `strip_provenance` removes it before the `Message` row is
+# saved.
+_CODE_ORIGIN = object()
+PROVENANCE_KEY = "_provenance"
+
+ORIGIN_VOICE = "voice"
+ORIGIN_NODE = "node"
+ORIGIN_CHAT = "chat"
+
+# Fixed Friday texts of the direct turn's fallbacks (no model call).
+DIRECT_FALLBACK_REPLY = "Bunu doğrudan yapmadım; onay kartı ekranda."
+DIRECT_ERROR_REPLY = "Komutu gönderirken bir sorun oldu; komut gitmiş olabilir, tekrar denemedim."
+DIRECT_NOT_RESOLVED_REPLY = "Bunu doğrudan yapmadım; isteğini yeniden söyler misin?"
+
+
+def direct_origin(*, channel, input_mode):
+    """The ADR-018 origin of a turn (server-side, never client-asserted):
+    `node` for a paired node's voice channel, `voice` for web voice, `chat`
+    for a typed web turn; None for every other channel."""
+    from core.channels import CHANNEL_NODE_VOICE, CHANNEL_WEB
+
+    if channel == CHANNEL_NODE_VOICE and input_mode == Message.InputMode.VOICE:
+        return ORIGIN_NODE
+    if channel == CHANNEL_WEB and input_mode == Message.InputMode.VOICE:
+        return ORIGIN_VOICE
+    if channel == CHANNEL_WEB and input_mode == Message.InputMode.TEXT:
+        return ORIGIN_CHAT
+    return None
+
+
+def home_direct_classification(resolution, *, origin, node_id=None):
+    """The single factory of a `home_direct` classification (D10a lock 2):
+    the resolver's exact draft arguments plus the code-only marker. Called
+    by the `home.control` route and `route_typed_home_direct` only."""
+    return {
+        "intent": Message.Intent.HOME_DIRECT,
+        "intent_payload": {
+            "tool_name": resolution.tool_name,
+            "arguments": dict(resolution.arguments),
+            "origin": origin,
+            "node_id": node_id,
+        },
+        PROVENANCE_KEY: _CODE_ORIGIN,
+    }
+
+
+def is_code_home_direct(classification):
+    """A `home_direct` classification built by Friday's code: the marker by
+    identity, never by value."""
+    return (
+        isinstance(classification, dict)
+        and classification.get("intent") == Message.Intent.HOME_DIRECT
+        and classification.get(PROVENANCE_KEY) is _CODE_ORIGIN
+    )
+
+
+def strip_provenance(classification):
+    """The classification without the marker (what may be persisted)."""
+    return {k: v for k, v in classification.items() if k != PROVENANCE_KEY}
+
+
+def classify_direct_draft(resolution, *, workspace, actor, channel, input_mode):
+    """ADR-018's admission verdict for a resolver draft, through the port
+    (never direct without a registered classifier). Read-only."""
+    from tools.home_ports import classify_home_direct
+
+    return classify_home_direct(
+        workspace=workspace,
+        actor=actor,
+        arguments=dict(resolution.arguments),
+        origin=direct_origin(channel=channel, input_mode=input_mode),
+        channel=channel,
+        input_mode=input_mode,
+    )
+
+
+def route_typed_home_direct(conversation, *, actor, content, channel, input_mode, node_id=None):
+    """D10: the typed pre-router step. For a typed web turn of the workspace
+    owner whose words the deterministic home matcher resolves to one draft
+    that ADR-018 admits as direct, the `home_direct` classification (no
+    `router.intent` call). Anything else -- a miss, an ask, a refusal, a
+    non-direct draft, another channel -- is None and the turn goes to the
+    router exactly as in Phase 13."""
+    from core.channels import CHANNEL_WEB
+    from tools.home_ports import OUTCOME_DRAFT, resolve_home_command
+
+    if channel != CHANNEL_WEB or input_mode != Message.InputMode.TEXT:
+        return None
+    workspace = conversation.workspace
+    if (
+        actor is None
+        or not getattr(actor, "is_authenticated", False)
+        or getattr(actor, "is_agent", False)
+        or str(workspace.owner_id) != str(actor.pk)
+    ):
+        return None
+    resolution = resolve_home_command(workspace=workspace, actor=actor, text=content)
+    if resolution is None or resolution.outcome != OUTCOME_DRAFT:
+        return None
+    if resolution.tool_name != HOME_DIRECT_TOOL:
+        return None
+    verdict = classify_direct_draft(
+        resolution, workspace=workspace, actor=actor, channel=channel, input_mode=input_mode
+    )
+    if not verdict.direct:
+        return None
+    return home_direct_classification(
+        resolution, origin=direct_origin(channel=channel, input_mode=input_mode), node_id=node_id
+    )
+
+
+@dataclass(frozen=True)
+class DirectTurn:
+    """How the chat view answers a `home_direct` turn: the user message's
+    final intent and payload, and Friday's fixed reply. A `tool_request`
+    intent is the fallback card (nothing was sent)."""
+
+    intent: str
+    intent_payload: dict
+    reply: str
+
+
+def run_direct_turn(classification, *, workspace, actor, message, channel, input_mode, node_id):
+    """The turn's one direct call, through the port, with the saved user
+    `Message` (the executor re-resolves its text, D10a lock 3), and the
+    turn's outcome from the executor's answer:
+
+    - `sent`: the call was attempted -- `home_direct` with the call's id and
+      the executor's fixed reply (a failure after the send is reported,
+      never replaced by a card);
+    - `not_direct`, nothing sent: the `tool_request` card with the
+      executor's (re-resolved) arguments, or -- when the stored words now
+      resolve to an ask or a refusal -- that text with no card;
+    - `error`: the executor raised and may have reached the send: no card,
+      a fixed "may have gone" reply."""
+    from tools.home_ports import (
+        DIRECT_NOT_AVAILABLE,
+        DIRECT_RUN_ERROR,
+        DIRECT_RUN_SENT,
+        run_home_direct,
+    )
+    from tools.registry import list_tool_names
+
+    payload = dict(classification["intent_payload"])
+    run = run_home_direct(
+        workspace=workspace,
+        actor=actor,
+        message=message,
+        origin=direct_origin(channel=channel, input_mode=input_mode),
+        channel=channel,
+        node_id=node_id,
+    )
+    if run.outcome == DIRECT_RUN_SENT:
+        payload.update({"call_id": run.call_id, "outcome": run.outcome})
+        return DirectTurn(Message.Intent.HOME_DIRECT, payload, run.reply or DIRECT_ERROR_REPLY)
+    if run.outcome == DIRECT_RUN_ERROR:
+        payload.update({"outcome": run.outcome, "reason": run.reason})
+        return DirectTurn(Message.Intent.HOME_DIRECT, payload, DIRECT_ERROR_REPLY)
+    arguments = dict(run.arguments or {})
+    tool_name = run.tool_name or HOME_DIRECT_TOOL
+    if not arguments and run.reason == DIRECT_NOT_AVAILABLE and not run.reply:
+        # No (working) executor: nothing was re-resolved or sent; the card
+        # carries the code-built classification's own arguments.
+        arguments = dict(payload.get("arguments") or {})
+    if arguments and tool_name in list_tool_names():
+        return DirectTurn(
+            Message.Intent.TOOL_REQUEST,
+            {
+                "tool_name": tool_name,
+                "payload": {"arguments": arguments},
+                "direct_reason": run.reason,
+            },
+            run.reply or DIRECT_FALLBACK_REPLY,
+        )
+    return DirectTurn(
+        Message.Intent.CHAT, {"direct_reason": run.reason}, run.reply or DIRECT_NOT_RESOLVED_REPLY
+    )
 
 
 @transaction.atomic
@@ -915,20 +1371,32 @@ _FORK_KEPT_INTENTS = {
 
 
 @transaction.atomic
-def fork_conversation(*, source, actor, cut_before_id=None, channel=""):
+def fork_conversation(*, source, actor, cut_before_id=None, last_common_id=None, channel=""):
     """A new conversation in `source`'s workspace (same title and private
     flag) seeded with copies of `source`'s messages created before the
-    message `cut_before_id` (all of them when None, or when it is not a
-    message of `source`) -- Phase 4 branch 6's fork for an OpenAI-compatible
+    message `cut_before_id` -- Phase 4 branch 6's fork for an OpenAI-compatible
     client that regenerated or edited a turn: the server history stays
     authoritative and the original conversation is left untouched.
+
+    No `cut_before_id` copies everything. One that is not a message of
+    `source` never does: the caller asked for a cut, so the copy ends with
+    the last turn both sides are known to share -- the user message
+    `last_common_id` and the replies to it -- and is empty when that is not a
+    message of `source` either. The facade gets there when the diverging
+    turn's request died, or is still running, before its message was written;
+    what the source holds after the shared turns was then added elsewhere
+    (the web chat, a pin) and is not part of the client's chat. `private` and
+    `personal_data` carry over in every case, also to an empty copy; so does
+    `local_only`, since the copies may repeat a file kept from the cloud.
 
     Copies are trusted rows of the same workspace (never client-supplied
     text): role, content, status, author, channel, the injected memory /
     chunk ids and plain intents; they keep the source's timestamps, so the
     order is unchanged. No ModelUsage link (the usage belongs to the
     original reply), no overlay provenance (owner-only, web-only), no
-    task-draft/tool-request payloads. The extraction cursor is placed on the
+    task-draft/tool-request payloads, no attachment links (Phase 22: the files
+    stay with the original message; the copy keeps `attachment_counts`, so the
+    model still learns that they existed). The extraction cursor is placed on the
     last copy: the source already had its chance to extract them.
 
     Returns `(conversation, {source_message_id: copy_id})`.
@@ -946,8 +1414,16 @@ def fork_conversation(*, source, actor, cut_before_id=None, channel=""):
         )
     )
     cut_ids = [str(m.id) for m in originals]
-    if cut_before_id is not None and str(cut_before_id) in cut_ids:
-        originals = originals[: cut_ids.index(str(cut_before_id))]
+    if cut_before_id is not None:
+        if str(cut_before_id) in cut_ids:
+            end = cut_ids.index(str(cut_before_id))
+        elif last_common_id is not None and str(last_common_id) in cut_ids:
+            end = cut_ids.index(str(last_common_id)) + 1
+            while end < len(originals) and originals[end].role != Message.Role.USER:
+                end += 1
+        else:
+            end = 0
+        originals = originals[:end]
     copies = [
         Message(
             id=uuid.uuid4(),
@@ -961,6 +1437,7 @@ def fork_conversation(*, source, actor, cut_before_id=None, channel=""):
             memories_used=original.memories_used,
             chunks_used=original.chunks_used,
             intent=original.intent if original.intent in _FORK_KEPT_INTENTS else "",
+            attachment_counts=original.attachment_counts,
         )
         for original in originals
     ]
@@ -972,11 +1449,13 @@ def fork_conversation(*, source, actor, cut_before_id=None, channel=""):
     if copies:
         conversation.last_extracted_message = copies[-1]
         conversation.save(update_fields=["last_extracted_message", "updated_at"])
-    if source.personal_data:
+    limits = conversation_limits(source)
+    if any(limits.values()):
         # D5: the copies may carry personal-class content (replies built on
         # a personal read); the fork inherits the restriction with them.
-        conversation.personal_data = True
-        conversation.save(update_fields=["personal_data", "updated_at"])
+        conversation.personal_data = limits["personal_data"]
+        conversation.local_only = limits["local_only"]
+        conversation.save(update_fields=["personal_data", "local_only", "updated_at"])
     record_audit(
         action="assistant.conversation.forked",
         actor=actor,
@@ -1029,7 +1508,9 @@ def mark_conversation_private(*, conversation, actor):
     Cascades in the same transaction: every Memory row already extracted
     from this conversation is rejected (if still pending) or archived (if
     approved) via `memory.services.privatize_conversation_memories`, so
-    nothing born from it stays retrievable after the flag lands.
+    nothing born from it stays retrievable after the flag lands; and its
+    experience source (Phase 18 D3) is forgotten through
+    `skills.ports.forget_experience`.
     """
     locked = Conversation.objects.select_for_update().get(pk=conversation.pk)
     if locked.private:
@@ -1043,6 +1524,11 @@ def mark_conversation_private(*, conversation, actor):
         resource=locked,
     )
     privatize_conversation_memories(conversation=locked, actor=actor)
+    # Phase 18 D3: nothing learned from a private conversation -- its
+    # unconsumed experience source is deleted, a consumed one blanked.
+    from skills.ports import forget_experience
+
+    forget_experience(workspace=locked.workspace, conversation_ref=locked.pk)
     return locked
 
 
@@ -1061,6 +1547,26 @@ def mark_conversation_personal_data(*, conversation, actor):
     locked.save(update_fields=["personal_data"])
     record_audit(
         action="assistant.conversation.marked_personal_data",
+        actor=actor,
+        workspace=locked.workspace,
+        resource=locked,
+    )
+    return locked
+
+
+@transaction.atomic
+def mark_conversation_local_only(*, conversation, actor):
+    """One-way, like `mark_conversation_personal_data`, which it runs first: a
+    file the owner did not allow to reach the cloud entered this conversation
+    (ADR-028 amendment). Idempotent: no second audit row."""
+    mark_conversation_personal_data(conversation=conversation, actor=actor)
+    locked = Conversation.objects.select_for_update().get(pk=conversation.pk)
+    if locked.local_only:
+        return locked
+    locked.local_only = True
+    locked.save(update_fields=["local_only"])
+    record_audit(
+        action="assistant.conversation.marked_local_only",
         actor=actor,
         workspace=locked.workspace,
         resource=locked,
@@ -1102,6 +1608,19 @@ class TurnSkill:
     block: str = ""
     entries: list = field(default_factory=list)
     outcome: dict = field(default_factory=dict)
+    # Phase 18 D2: a forced `/skill <name>` (or a `skill.<name>` route)
+    # whose current version's latest scan is `dangerous` -- the turn answers
+    # with this Friday template instead of a completion.
+    blocked_reply: str = ""
+
+
+def skill_blocked_reply(skill):
+    """Friday's fixed reply for a forced skill blocked by its scan: the
+    owner-approved name and a link to the skill's page, nothing else."""
+    return (
+        f"“{skill.name}” becerisi güvenlik taramasında tehlikeli bulundu; "
+        f"kullanmıyorum. İncelemek için: /skills/{skill.pk}"
+    )
 
 
 def select_turn_skill(
@@ -1137,12 +1656,20 @@ def select_turn_skill(
             workspace=workspace,
             content=content,
             voice=input_mode == Message.InputMode.VOICE,
-            personal_data=conversation_has_personal_data(conversation),
             context_report=context_report,
+            **conversation_limits(conversation),
+        )
+    if forced_name and selection.outcome == skill_match.OUTCOME_SCAN_BLOCKED:
+        return TurnSkill(
+            outcome=dict(selection.report), blocked_reply=skill_blocked_reply(selection.skill)
         )
     if selection.version is None:
         return TurnSkill(outcome=dict(selection.report))
-    block, entry = skill_match.render_skill_block(selection.version)
+    # Phase 18 D4: a learned skill's references render as untrusted data,
+    # picked by term overlap with the owner's own words of this turn.
+    block, entry = skill_match.render_skill_block(
+        selection.version, skill=selection.skill, content=content
+    )
     record_use(selection.skill.pk)
     return TurnSkill(block=block, entries=[entry], outcome=dict(selection.report))
 
@@ -1157,6 +1684,8 @@ def build_gateway_stream(
     report_extra=None,
     connector_turn=None,
     skill_turn=None,
+    context_scope="full",
+    inbound_block="",
 ):
     """Start the gateway call and return (generator, usage_holder, memory_ids,
     chunk_ids, overlay_source_workspaces).
@@ -1190,14 +1719,21 @@ def build_gateway_stream(
     `connector_turn` (optional, Phase 5 branch 4) is this turn's
     `prepare_connector_read` outcome: an error ends the turn with that SSE
     error and no gateway call at all; otherwise its fenced block joins the
-    context. The chat call passes `personal_data` read fresh off the
-    conversation (D5) -- a personal read of this very turn has already set
-    it, so the completion that first sees personal content is already
-    restricted to allowed providers.
+    context. The chat call passes the conversation's limits read fresh (D5)
+    -- a personal read of this very turn has already set the flag, so the
+    completion that first sees personal content is already restricted to
+    allowed providers. A conversation that must stay local and finds no local
+    model ends with `CONVERSATION_LOCAL_ONLY`.
 
     `skill_turn` (optional, Phase 12 D15) is `select_turn_skill`'s result:
     its `<skill>` block joins the system context and its outcome the
     context report (`skills`, `skills_match`). It changes nothing else.
+
+    `context_scope` (Phase 16 D1) is passed straight to `build_context`:
+    `none` is a non-personal channel account's empty-context turn.
+
+    `inbound_block` (Phase 16 D6) is passed straight to `build_context`: an
+    email turn's fenced untrusted subject and body excerpt.
     """
     if connector_turn is not None and connector_turn.error_type:
         return _eager_error_stream(GatewayError(connector_turn.error_type)), {}, [], [], {}
@@ -1213,6 +1749,8 @@ def build_gateway_stream(
             connector_reads=connector_turn.reads if connector_turn else None,
             skill_block=skill_turn.block if skill_turn else "",
             skill_entries=skill_turn.entries if skill_turn else None,
+            context_scope=context_scope,
+            inbound_block=inbound_block,
         )
     )
     if skill_turn is not None and skill_turn.outcome:
@@ -1220,6 +1758,7 @@ def build_gateway_stream(
     if report_extra:
         context_report = {**context_report, **report_extra}
     usage_holder = {}
+    limits = conversation_limits(conversation)
     try:
         gateway_stream = gateway.complete(
             purpose="chat",
@@ -1230,8 +1769,12 @@ def build_gateway_stream(
             stream=True,
             context_report=context_report,
             on_usage=lambda usage: usage_holder.__setitem__("usage", usage),
-            personal_data=conversation_has_personal_data(conversation),
+            **limits,
         )
+    except NoProviderAvailable as exc:
+        if limits["local_only"]:
+            exc = GatewayError(_local_only_error(exc.routing_reason), retryable=exc.retryable)
+        gateway_stream = _eager_error_stream(exc)
     except GatewayError as exc:
         gateway_stream = _eager_error_stream(exc)
     return gateway_stream, usage_holder, memory_ids, chunk_ids, overlay_source_workspaces
@@ -1256,12 +1799,16 @@ def iter_assistant_reply_events(
     channel=Message.Channel.WEB,
     connector_reads=None,
     route=None,
+    done_extra=None,
+    extract_memory=True,
 ):
     """The assistant reply as structured events (Phase 4 branch 6): zero or
     more `{"type": "chunk", "text"}`, then -- only on success -- the
     optional `draft_event`, then exactly one terminal event, `{"type":
     "done", "message_id", "usage", "memories_used", "chunks_used",
-    "overlay_source_workspaces"}` or `{"type": "error", "error_type"}`. The
+    "overlay_source_workspaces"}` or `{"type": "error", "error_type"}` (plus
+    `"budget"`, its name, when a spending limit refused the call, and
+    `"reason"`, one of `ai_core.exceptions.REASONS`, when there is one). The
     assistant Message row is persisted (single write site) before the
     terminal event is yielded. Every consumer reads these dicts: the web
     chat through the SSE encoder (`stream_assistant_reply`), the Telegram
@@ -1302,6 +1849,12 @@ def iter_assistant_reply_events(
     `route` (Phase 12 D8) is the wake route that answered this voice turn
     (`Message.route`), or None. A routed reply that made no model call is
     Friday's own stored text, so it allocates no memory extraction job.
+
+    `done_extra` (Phase 22 D4/D5) is merged into the `done` event of an
+    attachment turn; only such a turn's stream yields `MODEL_WAITING`, sent
+    as `{"type": "status", "state": "waiting_model"}` before and between its
+    chunks. It also passes `extract_memory=False`: its answer is derived from
+    a file, so memory extraction never reads it.
     """
     token = request_id_var.set(request_id)
     try:
@@ -1317,6 +1870,8 @@ def iter_assistant_reply_events(
             channel,
             connector_reads or [],
             route,
+            done_extra,
+            extract_memory,
         )
     finally:
         request_id_var.reset(token)
@@ -1354,6 +1909,8 @@ def _assistant_reply_events(
     channel=Message.Channel.WEB,
     connector_reads=(),
     route=None,
+    done_extra=None,
+    extract_memory=True,
 ):
     accumulated = []
     status = Message.Status.FAILED  # defined even if no branch below runs
@@ -1361,11 +1918,19 @@ def _assistant_reply_events(
 
     try:
         for chunk in gateway_stream:
+            if chunk is MODEL_WAITING:
+                yield {"type": "status", "state": "waiting_model"}
+                continue
             accumulated.append(chunk)
             yield {"type": "chunk", "text": chunk}
     except GatewayError as exc:
         status = Message.Status.PARTIAL if accumulated else Message.Status.FAILED
         terminal_event = {"type": "error", "error_type": exc.error_type}
+        if isinstance(exc, BudgetExceeded):
+            # Which limit: the web chat explains the monthly total (Phase 23 D9).
+            terminal_event["budget"] = exc.budget
+        if exc.reason:
+            terminal_event["reason"] = exc.reason
     except GeneratorExit:
         status = Message.Status.PARTIAL if accumulated else Message.Status.FAILED
         gateway_stream.close()  # close the inner gateway generator explicitly
@@ -1385,6 +1950,7 @@ def _assistant_reply_events(
             "chunks_used": chunk_ids,
             "overlay_source_workspaces": overlay_source_workspaces,
             "connector_reads": list(connector_reads),
+            **(done_extra or {}),
         }
     finally:
         # Single Message write — id is fixed up front, and (per review) the
@@ -1402,6 +1968,7 @@ def _assistant_reply_events(
             channel=channel,
             connector_reads=list(connector_reads),
             route=route,
+            extract_memory=extract_memory,
         )
 
     if draft_event is not None and terminal_event["type"] == "done":
@@ -1423,6 +1990,7 @@ def _persist_assistant_message(
     channel=Message.Channel.WEB,
     connector_reads=None,
     route=None,
+    extract_memory=True,
 ):
     """The single write site for the assistant `Message` row.
 
@@ -1438,6 +2006,11 @@ def _persist_assistant_message(
     at all, allocation-time enforcement point (a) of the private-flag gate
     — points (b)/(c) in memory/tasks.py and memory/jobs.py cover the
     already-allocated-job and finalization-time races this one can't.
+
+    `extract_memory=False` (an attachment turn, ADR-028 decision 4), whatever
+    the status: no job, and the cursor moves past this message, because the
+    next turn's range would otherwise include it. Anything before it that no
+    job covered yet (a turn whose reply failed) is skipped with it.
     """
     locked_conversation = Conversation.objects.select_for_update().get(pk=conversation.pk)
     message = Message.objects.create(
@@ -1455,6 +2028,10 @@ def _persist_assistant_message(
         connector_reads=connector_reads or [],
         route=route,
     )
+    if not extract_memory:
+        locked_conversation.last_extracted_message = message
+        locked_conversation.save(update_fields=["last_extracted_message"])
+        return message
     # A routed reply with no model call (Phase 12 D8) is Friday's stored
     # text: nothing to distill, and the route stays free of model calls.
     routed_without_model = route is not None and usage is None

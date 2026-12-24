@@ -44,7 +44,10 @@ implemented in Phase 6 branch 1 (`docs/prompts/phase-6-voice-identity/brief.md`,
 - **Fallback attempts.** Tier entries may become ordered target lists;
   each attempt is its own `ModelUsage` row recording the served provider
   and model. If every cloud target fails, the tier may fall back to the
-  local model (the HUD shows *offline-local*).
+  local model (the HUD shows *offline-local*). *(Implemented 2026-12-06 by
+  ADR-023 decision 1, Phase 19 branch 1a: one row per provider attempt,
+  sharing a `call_id`, exactly one `is_final` row per gateway call; until
+  then the gateway had written one row per call.)*
 - **No second door.** No LiteLLM proxy or external router. OmniRoute was
   evaluated on 2026-11-20 and rejected as a dependency; its routing-trace
   and circuit-breaker ideas may be copied into `ai_core` later.

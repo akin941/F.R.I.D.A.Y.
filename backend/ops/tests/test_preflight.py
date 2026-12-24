@@ -214,6 +214,7 @@ def test_no_provider_rows_fails():
     assert [(r.name, r.status) for r in result] == [("providers", FAIL)]
 
 
+@pytest.mark.usefixtures("no_total_budget")  # the rows are unpriced
 def test_every_configured_provider_gets_one_pinned_call(settings, monkeypatch, adapters):
     calls, failing = adapters
     settings.AI_FAKE_PROVIDER = False
@@ -257,6 +258,7 @@ def test_every_configured_provider_gets_one_pinned_call(settings, monkeypatch, a
     assert detail["provider:chat-a"] == "model chat-a-model answered"
 
 
+@pytest.mark.usefixtures("no_total_budget")  # the rows are unpriced
 def test_a_broken_provider_fails_and_is_never_masked_by_a_fallback(settings, monkeypatch, adapters):
     calls, failing = adapters
     settings.AI_FAKE_PROVIDER = False
@@ -631,9 +633,12 @@ def test_voice_config_names_an_enabled_cloud_audio_row(settings, monkeypatch):
     call_command("seed_ai_defaults", stdout=StringIO())
     monkeypatch.setenv("OPENROUTER_API_KEY", "k" * 20)
     # The owner's deliberate d2 toggle.
-    ModelProvider.objects.filter(name="openrouter-tts").update(
-        is_active=True, personal_data_allowed=True
-    )
+    rows = ModelProvider.objects.filter(name="openrouter-tts")
+    rows.update(is_active=True, personal_data_allowed=True)
+    # Phase 23 D2: it means nothing on an OpenRouter audio row ...
+    assert "cloud audio enabled" not in _voice_config()["voice_providers"].detail
+    # ... and stays the owner's decision on another host.
+    rows.update(base_url="https://audio.example.test/v1")
     detail = _voice_config()["voice_providers"].detail
     assert detail.endswith("; cloud audio enabled: openrouter-tts")
 
@@ -866,3 +871,55 @@ def test_record_last_result_survives_a_cache_outage(monkeypatch):
     summary = command.record_last_result([CheckResult("a", PASS), CheckResult("b", WARN)])
     assert summary["status"] == WARN
     assert summary["pass"] == 1 and summary["warn"] == 1
+
+
+def test_voice_eval_budget_check(settings):
+    """Phase 6 branch 3a follow-up: the eval purposes' own budget row."""
+    from ai_core.models import AIBudget
+
+    settings.AI_FAKE_PROVIDER = True
+    call_command("seed_ai_defaults", stdout=StringIO())
+    result = _voice_config()["voice_eval_budget"]
+    assert result == CheckResult(
+        "voice_eval_budget", PASS, "voice_eval: monthly 5 USD, session 2 USD"
+    )
+    AIBudget.objects.filter(name="voice_eval").update(purposes=["voice.eval_stt"])
+    result = _voice_config()["voice_eval_budget"]
+    assert (result.status, result.detail) == (
+        WARN,
+        "no active budget covers voice.eval_tts: run seed_ai_defaults (voice_eval refuses to run)",
+    )
+    AIBudget.objects.filter(name="voice_eval").update(is_active=False)
+    assert _voice_config()["voice_eval_budget"].status == WARN
+    # The live voice budget check is unaffected.
+    assert _voice_config()["voice_budget"].status == PASS
+
+
+# --- the bounded mode (Phase 23 D10, the setup page) --------------------------
+
+
+def test_a_time_limit_only_shortens_and_ends_with_its_block(settings, monkeypatch):
+    settings.PREFLIGHT_TIMEOUT_SECONDS = 10
+    seen = []
+    monkeypatch.setattr(
+        preflight, "redis_ping", lambda url, *, timeout: seen.append(timeout) or True
+    )
+    settings.REDIS_URL = "redis://redis:6379/0"
+    preflight.check_redis()
+    with preflight.time_limit(2):
+        preflight.check_redis()
+    with preflight.time_limit(60):
+        preflight.check_redis()
+    preflight.check_redis()
+    assert seen == [10, 2, 10, 10]
+
+
+def test_under_a_time_limit_the_first_worker_is_enough(monkeypatch):
+    from celery import current_app
+
+    calls = []
+    monkeypatch.setattr(current_app.control, "ping", lambda **kwargs: calls.append(kwargs) or [{}])
+    preflight.celery_ping(timeout=10)
+    with preflight.time_limit(2):
+        preflight.celery_ping(timeout=2)
+    assert calls == [{"timeout": 10}, {"timeout": 2, "limit": 1}]

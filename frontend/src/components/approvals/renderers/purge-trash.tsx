@@ -11,13 +11,20 @@ function purgeSummary(request: ApiApprovalRequest): ApiPurgeTrashDisplaySummary 
 function PurgeSummary({ request }: { request: ApiApprovalRequest }) {
   const summary = purgeSummary(request);
   if (!summary) return <NoSummary />;
-  const total = summary.task_count + summary.document_count;
+  const images = summary.image_count ?? 0;
+  const attachments = summary.attachment_count ?? 0;
+  const total = summary.task_count + summary.document_count + images + attachments;
   const more = total - summary.titles.length;
   return (
     <div className="flex flex-col gap-1 text-sm">
       <p className="font-medium">
         {tr.approvals.purgeSummary(summary.task_count, summary.document_count)}
+        {images > 0 ? tr.approvals.purgeImages(images) : null}
+        {attachments > 0 ? tr.approvals.purgeAttachments(attachments) : null}
       </p>
+      {attachments > 0 ? (
+        <p className="text-muted-foreground">{tr.approvals.purgeAttachmentsHint}</p>
+      ) : null}
       {summary.titles.length > 0 ? (
         <ul className="list-inside list-disc">
           {summary.titles.map((title, index) => (
@@ -48,7 +55,11 @@ export const purgeTrashRenderer: ApprovalRenderer = {
     const copy = tr.approvals.consequence.purge_trash;
     const summary = purgeSummary(request);
     if (decision === "approve" && summary) {
-      return copy.approveWith(summary.task_count, summary.document_count);
+      return copy.approveWith(
+        summary.task_count,
+        summary.document_count,
+        summary.attachment_count ?? 0,
+      );
     }
     return copy[decision];
   },

@@ -7,6 +7,7 @@ from rest_framework.settings import api_settings
 from rest_framework.views import APIView
 
 from accounts.authentication import PersonalAccessTokenAuthentication
+from approvals import paging
 from approvals.models import ApprovalRequest
 from approvals.serializers import ApprovalRequestCreateSerializer, ApprovalRequestSerializer
 from approvals.services import (
@@ -80,6 +81,10 @@ _CHOICE_FILTERS = {
     "origin": ApprovalRequest.Origin.values,
     "requested_channel": ApprovalRequest.RequestedChannel.values,
 }
+# `status=decided`: every status but pending. The inbox pages its waiting and
+# its decided requests apart, so old decisions never push a pending one off
+# the first page.
+STATUS_DECIDED = "decided"
 _TOOL_NAME_MAX_CHARS = ApprovalRequest._meta.get_field("tool_name").max_length
 
 
@@ -104,11 +109,14 @@ def _resolve_optional_workspace(request):
 
 def _apply_filters(request, requests):
     """Narrow an already actor-scoped queryset by the inbox filters: status,
-    origin, requested channel (each validated against its choices) and
-    tool. Returns (queryset, error)."""
+    origin, requested channel (each validated against its choices; status
+    also takes `decided`) and tool. Returns (queryset, error)."""
     for param, allowed in _CHOICE_FILTERS.items():
         value = request.query_params.get(param)
         if not value:
+            continue
+        if param == "status" and value == STATUS_DECIDED:
+            requests = requests.exclude(status=ApprovalRequest.Status.PENDING)
             continue
         if value not in allowed:
             return None, Response(
@@ -126,6 +134,11 @@ def _apply_filters(request, requests):
 
 
 class ApprovalRequestListCreateView(APIView):
+    """`GET /api/v1/approvals/requests` -- newest first. With `limit` (1-100)
+    and/or `before` (the previous page's `next_cursor`) one page:
+    `{"results", "next_cursor", "count"}`; with neither, every row as a bare
+    array (see `approvals.paging`). `POST` creates a request."""
+
     permission_classes = [IsAuthenticated]
     authentication_classes = _PAT_ALLOWLISTED_AUTHENTICATION_CLASSES
 
@@ -161,20 +174,31 @@ class ApprovalRequestListCreateView(APIView):
         requests, error = _apply_filters(request, requests)
         if error is not None:
             return error
-        # This list is unpaginated and the serializer's `execution` field
-        # reads each tool's execution row per request (Codex review,
-        # branch 4) -- select_related the one relation that exists today
-        # so that read is a cache hit, not an N+1 query. registry.py's own
-        # "extract once a second tool needs it" rule (see its module
-        # docstring) applies here too: this stays a single hardcoded
-        # relation name until a second describe_execution-backed tool
-        # actually needs a generic batch-prefetch hook. `workspace` is read
-        # per row by `display_summary`'s curator check.
+        try:
+            page = paging.parse(request.query_params)
+        except paging.InvalidPaging as exc:
+            return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
+        # The serializer's `execution` field reads each tool's execution row
+        # per request (Codex review, branch 4) -- select_related the one
+        # relation that exists today so that read is a cache hit, not an N+1
+        # query. registry.py's own "extract once a second tool needs it" rule
+        # (see its module docstring) applies here too: this stays a single
+        # hardcoded relation name until a second describe_execution-backed
+        # tool actually needs a generic batch-prefetch hook. `workspace` is
+        # read per row by `display_summary`'s curator check.
         requests = requests.select_related("vault_export_run", "workspace").order_by(
             "-created_at", "-id"
         )
+        context = {"request": request}
+        if page is None:
+            return Response(ApprovalRequestSerializer(requests, many=True, context=context).data)
+        rows, next_cursor, count = paging.page_of(requests, *page)
         return Response(
-            ApprovalRequestSerializer(requests, many=True, context={"request": request}).data
+            {
+                "results": ApprovalRequestSerializer(rows, many=True, context=context).data,
+                "next_cursor": next_cursor,
+                "count": count,
+            }
         )
 
     def post(self, request):

@@ -17,6 +17,11 @@ class MessageChannel(models.TextChoices):
     OPENAI = "openai"
     # The node's voice child (Phase 11 D4): a live voice turn.
     NODE_VOICE = "node_voice"
+    # The `channels` app's low-trust chat kinds (Phase 16 D1, ADR-020).
+    DISCORD = "discord"
+    SLACK = "slack"
+    SIGNAL = "signal"
+    EMAIL = "email"
 
 
 class Conversation(WorkspaceScopedModel, TimestampedModel):
@@ -73,6 +78,13 @@ class Conversation(WorkspaceScopedModel, TimestampedModel):
     # `personal_data=True` (read fresh off this row before each call), so
     # only providers with `personal_data_allowed` can ever see it.
     personal_data = models.BooleanField(default=False)
+    # Phase 23 (ADR-028 amendment): a turn of this conversation was answered
+    # from a file the owner did not allow to reach the cloud, so its history
+    # may repeat that file. One-way, set by `assistant.services.
+    # mark_conversation_local_only` with the message that carries the file and
+    # copied by a fork; never from a request. From then on every gateway call
+    # of this conversation is `local_only=True`, whatever its purpose.
+    local_only = models.BooleanField(default=False)
     # Phase 11 D5: the non-web channel that opened this conversation
     # (`node_voice` for a live voice session, `openai` for the facade), ""
     # for the web, the CLI and every row older than the column. Written once
@@ -82,6 +94,11 @@ class Conversation(WorkspaceScopedModel, TimestampedModel):
     opened_via = models.CharField(
         max_length=20, blank=True, default="", choices=MessageChannel.choices
     )
+    # Phase 18 D3: when the experience collector (`assistant.experience`)
+    # last looked at this conversation, idle. Written only by the collector;
+    # a conversation with a newer message is looked at again (and recorded
+    # at most once, `skills.ports.record_experience` is idempotent).
+    experience_recorded_at = models.DateTimeField(null=True, blank=True)
 
     class Meta:
         ordering = ["-created_at"]
@@ -112,6 +129,22 @@ class Message(WorkspaceScopedModel, TimestampedModel):
         TOOL_REQUEST = "tool_request"
         # Phase 5 branch 4 (brief D4): one connector read this turn.
         CONNECTOR_READ = "connector_read"
+        # Phase 13b D10/D10a (ADR-018): one direct Home Assistant media call
+        # this turn. Code-only: the model router can never return it
+        # (`assistant.intent.CODE_ONLY_INTENTS`); only the `home.control`
+        # route and the typed home step build it, with an in-process
+        # provenance marker the chat view checks.
+        HOME_DIRECT = "home_direct"
+        # Phase 18 D6 (ADR-022 decision 5): "tell me when X happens" -- one
+        # `intents.draft` call and a draft card the owner confirms on the
+        # web (confirm-class, no effect until confirmed, notice only after).
+        STANDING_INTENT = "standing_intent"
+        # Phase 7b D3 (ADR-027 decision 2): a module pack's wake route
+        # prepared something for the owner to open on a page ("Atölyede
+        # aç"). Code-only (`assistant.intent.CODE_ONLY_INTENTS`): only a
+        # registered pack route builds it, with a closed payload
+        # (`assistant.services.validate_handoff_payload`).
+        HANDOFF = "handoff"
 
     Channel = MessageChannel
 
@@ -208,6 +241,11 @@ class Message(WorkspaceScopedModel, TimestampedModel):
         on_delete=models.SET_NULL,
         related_name="followups",
     )
+    # Phase 22 D4: how many attachments the owner sent with this message,
+    # `{"image": 1, "document": 2}`; {} for every other message. Later turns
+    # tell the model only this. A forked copy keeps it without the links
+    # (`MessageAttachment`). Immutable once written, never in the API.
+    attachment_counts = models.JSONField(default=dict, blank=True)
 
     class Meta:
         ordering = ["created_at"]
@@ -218,6 +256,34 @@ class Message(WorkspaceScopedModel, TimestampedModel):
 
     def __str__(self):
         return f"{self.role} message {self.id}"
+
+
+class MessageAttachment(WorkspaceScopedModel, TimestampedModel):
+    """Phase 22 D3 (ADR-028 decision 3): one attachment the owner sent with
+    one message. Created with the message by `assistant.attachment_turns`,
+    never changed. `cloud_allowed` is the owner's consent for this file in
+    this message only. After a purge `attachment` is null; the kind and hash
+    stay."""
+
+    message = models.ForeignKey(Message, on_delete=models.CASCADE, related_name="attachments")
+    attachment = models.ForeignKey(
+        "attachments.Attachment", null=True, on_delete=models.SET_NULL, related_name="+"
+    )
+    kind = models.CharField(max_length=10, choices=[("image", "Image"), ("document", "Document")])
+    ordinal = models.PositiveSmallIntegerField()
+    sha256 = models.CharField(max_length=64)
+    cloud_allowed = models.BooleanField(default=False)
+
+    class Meta:
+        ordering = ["ordinal"]
+        constraints = [
+            models.UniqueConstraint(
+                fields=["message", "ordinal"], name="assistant_message_attachment_ordinal"
+            )
+        ]
+
+    def __str__(self):
+        return f"{self.kind} {self.ordinal} of message {self.message_id}"
 
 
 class WakeRouteAlias(WorkspaceScopedModel, TimestampedModel):

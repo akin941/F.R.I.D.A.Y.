@@ -1,5 +1,13 @@
 import { test, expect } from "@playwright/test";
-import { enroll, holdSpace, installVoiceStubs, recordVoiceRequests, voiceProbe } from "./voice-helpers";
+import {
+  enroll,
+  holdSpace,
+  installVoiceStubs,
+  recordVoiceRequests,
+  sendTypedVoiceTurn,
+  voiceProbe,
+  withoutLivePanelRead,
+} from "./voice-helpers";
 
 /**
  * "A `?mute=1` voice tab is silent" (Phase 6 A7) -- the browser half of
@@ -31,12 +39,14 @@ test("a ?mute=1 voice tab opens no mic, uploads nothing and plays nothing", asyn
   await page.waitForTimeout(1_500);
 
   // A typed turn still gets its reply on screen -- but never spoken.
-  const composer = page.getByPlaceholder("Friday'ye yaz…");
-  await composer.fill("Hello, Friday");
-  await composer.press("Enter");
+  await sendTypedVoiceTurn(page, "Hello, Friday");
   await expect(page.getByTestId("voice-reply")).toContainText(FAKE_REPLY, { timeout: 20_000 });
   await page.waitForTimeout(1_500);
 
-  expect(voiceRequests.map((r) => new URL(r.url()).pathname)).toEqual([]);
+  // The live-voice panel's status read is the only /api/voice/* request a
+  // muted tab may make: no transcription, no speech, nothing else.
+  expect(
+    withoutLivePanelRead(voiceRequests).map((r) => `${r.method()} ${new URL(r.url()).pathname}`),
+  ).toEqual([]);
   expect(await voiceProbe(page)).toEqual({ getUserMedia: 0, played: 0 });
 });

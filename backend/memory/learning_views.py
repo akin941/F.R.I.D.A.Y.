@@ -24,12 +24,14 @@ from memory.serializers import (
     LearningBulkApproveSerializer,
     LearningDigestQuerySerializer,
     MemoryCurateSerializer,
+    MemorySeenSerializer,
     MemorySerializer,
 )
 from memory.services import (
     CoreBlockInvalid,
     DuplicateMemory,
     InvalidTransition,
+    MemoryChanged,
     MemoryPermissionDenied,
 )
 
@@ -38,10 +40,15 @@ _ERRORS = (
     MemoryPermissionDenied,
     InvalidTransition,
     DuplicateMemory,
+    MemoryChanged,
     CoreBlockInvalid,
     graph_services.GraphError,
 )
-_CONFLICTS = (graph_services.SupersedeOrder, graph_services.SupersedeTargetChanged)
+_CONFLICTS = (
+    MemoryChanged,
+    graph_services.SupersedeOrder,
+    graph_services.SupersedeTargetChanged,
+)
 
 
 def _error(exc):
@@ -90,8 +97,11 @@ class LearningDigestView(APIView):
 
 class LearningItemActionView(APIView):
     """POST /memory/learning/proposals/<kind>/<id>/<action>: approve | edit |
-    reject for a memory proposal (body: optional curated fields), approve |
-    reject for a core-block proposal (no body)."""
+    reject for a memory proposal (body: `seen_updated_at` from the digest item,
+    and optional curated fields for approve and edit), approve | reject for a
+    core-block proposal (no body). Only a memory proposal can change its text
+    while it waits: an edited fact becomes a new row, and a core-block proposal
+    is never edited."""
 
     permission_classes = _PERMISSIONS
 
@@ -110,8 +120,9 @@ class LearningItemActionView(APIView):
         if item is None:
             return Response(status=status.HTTP_404_NOT_FOUND)
         fields = {}
-        if kind == digest.KIND_MEMORY and action in ("approve", "edit"):
-            serializer = MemoryCurateSerializer(data=request.data)
+        if kind == digest.KIND_MEMORY:
+            body = MemorySeenSerializer if action == "reject" else MemoryCurateSerializer
+            serializer = body(data=request.data)
             serializer.is_valid(raise_exception=True)
             fields = serializer.validated_data
         elif kind == digest.KIND_FACT and action == "edit":
@@ -133,7 +144,8 @@ class LearningItemActionView(APIView):
 
 
 class LearningBulkApproveView(APIView):
-    """POST /memory/learning/bulk-approve {"ids": [...]}: work_log only."""
+    """POST /memory/learning/bulk-approve {"items": [{"id", "seen_updated_at"}]}:
+    work_log only, all or nothing."""
 
     permission_classes = _PERMISSIONS
 
@@ -144,7 +156,7 @@ class LearningBulkApproveView(APIView):
             rows = digest.bulk_approve(
                 actor=request.user,
                 channel=request_channel(request),
-                memory_ids=body.validated_data["ids"],
+                items=body.validated_data["items"],
             )
         except _ERRORS as exc:
             return _error(exc)

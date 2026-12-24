@@ -3,6 +3,7 @@
 (`file://`, no remote), the owner-identity and agent-trailer rules, the
 cursor, pause semantics and the runner-beat wiring. No real git remote."""
 
+import hashlib
 import os
 import subprocess
 from datetime import timedelta
@@ -14,6 +15,7 @@ from django.utils import timezone
 from accounts.services import register_user
 from harness import ingestion, runner
 from harness.models import HarnessImplementationJob, HarnessRepo
+from memory.ingestion.scrubber import scrub_text
 from memory.ingestion.services import ensure_default_sources
 from memory.models import Episode, IngestionCounter, IngestionSource, WorkspaceMappingRule
 from memory.tests.ingestion_helpers import add_rule
@@ -341,7 +343,7 @@ def test_firm_repo_lands_only_in_the_firm_workspace(firm, personal, fixture_repo
     add_rule(git_source, REPO_RULE, str(firm_repo.id), firm)
     sha = fixture_repo.commit("firm change")
     ingestion.ingest_repo_commits()
-    episode = Episode.objects.get(external_id=f"commit:{firm_repo.id}:{sha}")
+    episode = _episodes()[sha]
     assert episode.workspace_id == firm.id
     assert not Episode.objects.filter(workspace=personal).exists()
 
@@ -457,6 +459,87 @@ def test_a_port_failure_is_counted_not_raised(repo, fixture_repo, monkeypatch):
     monkeypatch.setattr(ingestion.ports, "record_episode", explode)
     result = ingestion.ingest_repo_commits()
     assert result["results"] == {"error": 1}
+
+
+# --- shas the scrubber reads as PII ------------------------------------------------
+
+# sha1/sha256 digests with a digit run that passes a PII rule (about 1
+# sha1 in 240, 1 sha256 in 160).
+PII_SHAPED_SHAS = {
+    "phone": "4653247374a4d8bf0da603ff71160f3fa9de69fa",
+    "card": "13ccc10502245999629390fa21ef57836a78ece4",
+    "tckn": "ce50f008a76d85871c36913442620e73cc3e54ae",
+    "sha256": "73d95e8162024368367c63bc279f2eb1c184a746657630357dcbed9babb66d7a",
+}
+
+
+def _commit(sha, message="a change"):
+    when = (timezone.now() - timedelta(hours=1)).isoformat()
+    return {
+        "sha": sha,
+        "parents": [],
+        "author_email": OWNER_EMAIL,
+        "authored_at": when,
+        "committed_at": when,
+        "message": message,
+        "files_changed": 1,
+        "insertions": 1,
+        "deletions": 0,
+    }
+
+
+def _fake_log(monkeypatch, *commits):
+    monkeypatch.setattr(runner, "commit_log", lambda **kwargs: list(commits))
+
+
+@pytest.mark.parametrize("sha", PII_SHAPED_SHAS.values(), ids=PII_SHAPED_SHAS)
+def test_a_pii_shaped_sha_is_stored_whole(repo, git_source, monkeypatch, sha):
+    assert scrub_text(sha).hits  # the scrubber itself still reads it as PII
+    _fake_log(monkeypatch, _commit(sha))
+    assert ingestion.ingest_repo_commits()["results"] == {"stored": 1}
+    episode = Episode.objects.get()
+    assert episode.metadata["sha"] == sha
+    assert episode.scrub_report == {}
+    assert _counter(git_source).scrubber_hits == {}
+
+
+def test_a_sha_in_a_commit_message_is_still_scrubbed_as_text(repo, monkeypatch):
+    sha = PII_SHAPED_SHAS["card"]
+    _fake_log(monkeypatch, _commit(sha, message=f"This reverts commit {sha}."))
+    ingestion.ingest_repo_commits()
+    episode = Episode.objects.get()
+    assert sha not in episode.owner_text
+    assert "[PII:card]" in episode.owner_text
+    assert episode.metadata["sha"] == sha
+
+
+def test_pii_shaped_shas_neither_collapse_nor_duplicate(repo, monkeypatch):
+    commits = [_commit(sha) for sha in PII_SHAPED_SHAS.values()]
+    _fake_log(monkeypatch, *commits)
+    assert ingestion.ingest_repo_commits()["results"] == {"stored": len(commits)}
+    HarnessRepo.objects.filter(pk=repo.pk).update(last_ingested_sha="")
+    assert ingestion.ingest_repo_commits()["results"] == {"duplicate": len(commits)}
+    assert set(_episodes()) == set(PII_SHAPED_SHAS.values())
+
+
+def test_a_row_stored_with_a_redacted_sha_still_dedupes(repo, monkeypatch):
+    """Rows written before the sha was kept: the metadata is redacted, the
+    dedupe key is the sha256 of the whole external id."""
+    sha = PII_SHAPED_SHAS["card"]
+    _fake_log(monkeypatch, _commit(sha))
+    raw_id = f"commit:{repo.id}:{sha}"
+    stored_id = "sha256:" + hashlib.sha256(raw_id.encode()).hexdigest()
+    Episode.all_objects.create(
+        workspace=repo.workspace,
+        source=IngestionSource.objects.get(kind=IngestionSource.Kind.GIT),
+        kind="git.commit",
+        external_id=stored_id,
+        occurred_at=timezone.now(),
+        metadata={"sha": scrub_text(sha).text},
+        expires_at=timezone.now() + timedelta(days=7),
+    )
+    assert ingestion.ingest_repo_commits()["results"] == {"duplicate": 1}
+    assert Episode.all_objects.count() == 1
 
 
 # --- wiring ----------------------------------------------------------------------

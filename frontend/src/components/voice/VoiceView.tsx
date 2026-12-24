@@ -12,6 +12,7 @@ import { LiveVoicePanel } from "@/components/voice/LiveVoicePanel";
 import { WakeSettingsPanel } from "@/components/voice/WakeSettingsPanel";
 import { TaskDraftCard } from "@/components/chat/TaskDraftCard";
 import { ToolRequestCard } from "@/components/chat/ToolRequestCard";
+import { HandoffCard, type Handoff, validHandoff } from "@/components/chat/HandoffCard";
 import type { TaskDraft, ToolRequestDraft } from "@/components/chat/drafts";
 import { mapErrorType } from "@/components/chat/errors";
 import { localDateString } from "@/components/tasks/TodayView";
@@ -127,6 +128,8 @@ export function VoiceView({
   const [preview, setPreview] = useState(false);
   const [taskDrafts, setTaskDrafts] = useState<TaskDraft[]>([]);
   const [toolDrafts, setToolDrafts] = useState<Record<string, LiveTool>>({});
+  // Phase 7b D3: pack handoff cards ("Atölyede aç") from this loop's turns.
+  const [handoffs, setHandoffs] = useState<Handoff[]>([]);
   const [confirmed, setConfirmed] = useState<Record<string, string>>({});
   const [proposals, setProposals] = useState<ApiMemory[]>([]);
 
@@ -198,7 +201,14 @@ export function VoiceView({
             ...prev.filter((d) => d.sourceMessageId !== event.source_message_id),
             { sourceMessageId: event.source_message_id, title: event.title, dueDate: event.due_date },
           ]);
-        } else {
+        } else if (event.kind === "handoff") {
+          const handoff = validHandoff({ page: event.page, draftId: event.draft_id, label: event.label });
+          if (handoff) {
+            setHandoffs((prev) => [...prev.filter((h) => h.draftId !== handoff.draftId), handoff].slice(-5));
+          }
+        } else if (event.kind === "tool") {
+          // Phase 18 D6: a standing-intent draft is confirmed on the chat
+          // page's card (rebuilt from the persisted message), not here.
           setToolDrafts((prev) => ({
             ...prev,
             [event.source_message_id]: {
@@ -206,6 +216,7 @@ export function VoiceView({
                 sourceMessageId: event.source_message_id,
                 toolName: event.tool_name,
                 payload: event.payload,
+                ...(event.direct_reason ? { directReason: event.direct_reason } : {}),
               },
               created: null,
             },
@@ -253,6 +264,7 @@ export function VoiceView({
       controller.resetConversation();
       setTaskDrafts([]);
       setToolDrafts({});
+      setHandoffs([]);
     }
   }, [workspaceId, controller]);
 
@@ -459,7 +471,7 @@ export function VoiceView({
         </div>
       ) : null}
 
-      {taskDrafts.length > 0 || Object.keys(toolDrafts).length > 0 ? (
+      {taskDrafts.length > 0 || Object.keys(toolDrafts).length > 0 || handoffs.length > 0 ? (
         <section className="flex w-full max-w-xl flex-col gap-3" aria-label={tr.voice.draftsHeading}>
           <h2 className="text-xs font-medium text-muted-foreground">{tr.voice.draftsHeading}</h2>
           {workspaceId
@@ -497,6 +509,9 @@ export function VoiceView({
                 />
               ))
             : null}
+          {handoffs.map((handoff) => (
+            <HandoffCard key={handoff.draftId} handoff={handoff} />
+          ))}
         </section>
       ) : null}
 
@@ -549,6 +564,10 @@ export function VoiceView({
         &quot;Hey Friday, günaydın&quot; gibi sesli komutlar ve takma adları:{" "}
         <Link href="/settings/wake-routes" className="underline underline-offset-2">
           Sesli komutlar
+        </Link>
+        {" · "}
+        <Link href="/settings/voice" className="underline underline-offset-2">
+          Konuşma sesi
         </Link>
       </p>
 

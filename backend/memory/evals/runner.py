@@ -40,7 +40,7 @@ from django.test.utils import override_settings
 from django.utils import timezone
 
 from ai_core import compression
-from ai_core.budgets import spent
+from ai_core.budgets import covers, spent
 from ai_core.exceptions import BudgetExceeded, GatewayError
 from ai_core.gateway import InferenceGateway
 from ai_core.models import AIBudget, ModelUsage, PromptTemplate
@@ -49,7 +49,7 @@ from memory.evals.results import month_spend, write_result
 from memory.evals.retrieval import BASELINE_MODE, retriever_for
 from memory.evals.schema import COMPRESSION_TAG
 from memory.evals.world import clear_case_rows, ensure_world, load_case
-from memory.ingestion.extraction import needs_personal_data
+from memory.ingestion.extraction import is_private, needs_personal_data
 
 ANSWER_PURPOSE = "memory.eval_answer"
 PROMPT_NAME = "friday_memory_eval_answer"
@@ -106,6 +106,8 @@ def db_month_spend(now=None):
 
 
 def run_spend(run_id, arm=None):
+    """This run's spend: every row, failed attempts included (Phase 19 D2 --
+    an attempt's cost is real spend)."""
     rows = ModelUsage.objects.filter(context_report__eval_run_id=str(run_id))
     if arm:
         rows = rows.filter(context_report__eval_arm=arm)
@@ -174,9 +176,11 @@ def _context_report(config):
 
 def compression_totals(run_id, arm):
     """`(pre_tokens, post_tokens, applied_calls)` summed over the compression
-    reports of one arm's `ModelUsage` rows."""
+    reports of one arm's FINAL `ModelUsage` rows (Phase 19 D2: the gateway
+    writes the compression block on a call's final row only, so each call
+    is counted once however many attempts it took)."""
     rows = ModelUsage.objects.filter(
-        context_report__eval_run_id=str(run_id), context_report__eval_arm=arm
+        context_report__eval_run_id=str(run_id), context_report__eval_arm=arm, is_final=True
     ).values_list("context_report", flat=True)
     pre = post = applied = 0
     for report in rows:
@@ -231,6 +235,7 @@ def run_cases(cases, config, *, results_dir, spend_dirs=()):
             workspace=workspace,
             query_text=case.question,
             personal_data=case.is_private,
+            local_only=case.is_private,
         )
         ranked = loaded.refs(retrieved.ranked_ids)
         outcome = metrics.CaseOutcome(
@@ -245,8 +250,9 @@ def run_cases(cases, config, *, results_dir, spend_dirs=()):
             continue
 
         personal_data = case.is_private or any(needs_personal_data(e) for e in retrieved.episodes)
+        local_only = case.is_private or any(is_private(e) for e in retrieved.episodes)
         if not gateway.has_eligible_provider(
-            purpose=config.answer_purpose, personal_data=personal_data
+            purpose=config.answer_purpose, personal_data=personal_data, local_only=local_only
         ):
             counts["no_provider"] += 1
             continue
@@ -259,6 +265,7 @@ def run_cases(cases, config, *, results_dir, spend_dirs=()):
                 prompt_version=prompt,
                 context_report=_context_report(config),
                 personal_data=personal_data,
+                local_only=local_only,
             )
         except BudgetExceeded:
             counts["budget_stopped"] = len(cases) - index
@@ -347,7 +354,7 @@ def check_compression_purpose(purpose):
             "AI_LEARNING_EVAL_PURPOSES in config/settings/eval.py"
         )
     row = AIBudget.objects.filter(name=BUDGET_NAME).first()
-    if row is not None and purpose not in (row.purposes or []):
+    if row is not None and not covers(row, purpose):
         raise EvalRefused(
             f"the {BUDGET_NAME} budget row does not cover {purpose!r}: add it to that "
             "AIBudget row's purposes (admin) before a compression compare"

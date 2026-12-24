@@ -225,6 +225,23 @@ def test_mail_search_lists_bounded_metadata(connect, fake, workspace, owner, cap
         _read(workspace, owner, "mail_search", {"query": "x", "unknown": 1})
 
 
+def test_mail_search_poll_items_carry_the_message_id(connect, fake, workspace, owner):
+    """Phase 20 D5: over the flow channel (a poll's context) the reduced
+    result lists `messages` keyed by the Gmail message id (metadata and
+    snippet only). `calendar_agenda` is not pollable: no event id."""
+    from connectors.tests.test_catalogue import flow_read, poll_items_of
+
+    connect(google.READ_SCOPES)
+    result = flow_read("mail_search", workspace, owner, {"query": "from:ahmet", "max_results": 2})
+    keys = poll_items_of("mail_search", result)
+    assert len(keys) == 2 and all(isinstance(k, str) and k for k in keys)
+    assert set(result.structured["messages"][0]) >= {"id", "subject", "snippet"}
+    assert "body" not in result.structured["messages"][0]
+    agenda = flow_read("calendar_agenda", workspace, owner, {"days": 1})
+    assert all("id" not in event for event in agenda.structured["events"])
+    assert get_read_tool("calendar_agenda").poll_items is None
+
+
 def test_mail_read_defaults_to_the_latest_message_and_is_bounded(
     connect, fake, workspace, owner, settings
 ):

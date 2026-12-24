@@ -1,7 +1,10 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import { existsSync, readFileSync } from "node:fs";
+import path from "node:path";
 import { EnrollForm, guessDeviceName } from "@/components/auth/EnrollForm";
+import { tr } from "@/lib/i18n/tr";
 
 const replace = vi.fn();
 const push = vi.fn();
@@ -56,9 +59,14 @@ describe("EnrollForm", () => {
   });
 
   it.each([
-    [400, "invalid_code", "Kod geçersiz"],
+    [400, "invalid_code", "yanlış, süresi dolmuş ya da daha önce kullanılmış"],
+    [400, "invalid_code", "make friday-pair"],
     [403, "pin_network_refused", "yalnızca yerel ağdan"],
-    [429, undefined, "Çok fazla deneme"],
+    [429, undefined, "bir saati bulabilir"],
+    [500, undefined, "make friday yaz"],
+    [403, undefined, "http://localhost:3001 adresini aç"],
+    [403, "permission_denied", "Cihaz eşleştirilemedi"],
+    [400, undefined, "Cihaz eşleştirilemedi"],
   ])("explains a %s (%s) refusal", async (status, code, message) => {
     vi.stubGlobal(
       "fetch",
@@ -71,6 +79,61 @@ describe("EnrollForm", () => {
     await userEvent.click(screen.getByRole("button", { name: "Cihazı eşleştir" }));
     expect(await screen.findByRole("alert")).toHaveTextContent(message);
     expect(push).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    [403, tr.enroll.wrongAddress],
+    [401, tr.enroll.notTrusted],
+  ])("explains a %s when resuming after a sign-out", async (status, message) => {
+    window.history.pushState({}, "", "/enroll?signed_out=1");
+    vi.stubGlobal("fetch", vi.fn(async () => jsonResponse(status, { detail: "x" })));
+    render(<EnrollForm />);
+    await userEvent.click(await screen.findByRole("button", { name: "Bu cihazla devam et" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent(message);
+    window.history.pushState({}, "", "/enroll");
+  });
+
+  it("says how to start Friday when nothing answers", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (url: string) => {
+        if (url === "/api/auth/session/start") return jsonResponse(401);
+        throw new TypeError("Failed to fetch");
+      }),
+    );
+    render(<EnrollForm />);
+    await userEvent.type(await screen.findByLabelText("Eşleştirme kodu"), "00000000");
+    await userEvent.click(screen.getByRole("button", { name: "Cihazı eşleştir" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent("make friday yaz");
+  });
+
+  it("says first how to get a code on this Mac, with a command to copy", async () => {
+    vi.stubGlobal("fetch", vi.fn(async () => jsonResponse(401)));
+    const user = userEvent.setup();
+    const copied = vi.spyOn(navigator.clipboard, "writeText");
+    render(<EnrollForm />);
+    const input = await screen.findByLabelText("Eşleştirme kodu");
+    const here = screen.getByText(tr.enroll.onThisMac);
+    const other = screen.getByText(tr.enroll.otherDevice);
+    expect(here.compareDocumentPosition(input)).toBe(Node.DOCUMENT_POSITION_FOLLOWING);
+    expect(input.compareDocumentPosition(other)).toBe(Node.DOCUMENT_POSITION_FOLLOWING);
+    await user.click(screen.getByRole("button", { name: "Komutu kopyala" }));
+    expect(copied).toHaveBeenCalledWith("make friday-pair");
+    expect(await screen.findByText("Kopyalandı")).toBeInTheDocument();
+    expect(document.body.textContent).not.toContain("manage.py");
+  });
+
+  it("names a command and a button that exist", () => {
+    const root = path.resolve(__dirname, "../../../..");
+    const makefile = readFileSync(path.join(root, "Makefile"), "utf8");
+    expect(makefile).toContain(`\n${tr.enroll.command.replace("make ", "")}:`);
+    expect(existsSync(path.join(root, "deploy/host/friday_pair.py"))).toBe(true);
+    const devices = readFileSync(
+      path.join(root, "frontend/src/components/integrations/DevicesPanel.tsx"),
+      "utf8",
+    );
+    expect(devices).toContain("Yeni cihaz eşleştir");
+    expect(tr.enroll.otherDeviceHint).toContain("“Yeni cihaz eşleştir”");
   });
 
   it("has no password field", async () => {

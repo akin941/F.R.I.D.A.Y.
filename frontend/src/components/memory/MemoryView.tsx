@@ -1,5 +1,6 @@
 "use client";
 
+import Link from "next/link";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Alert, AlertDescription } from "@/components/ui/alert";
@@ -15,6 +16,7 @@ import {
 } from "@/components/memory/labels";
 import { useWorkspace } from "@/contexts/workspace-context";
 import { apiGetJson, apiPostJson, errorMessage } from "@/lib/api-client";
+import { tr } from "@/lib/i18n/tr";
 import type { ApiMemory, MemoryStatus, MemoryType } from "@/types/api";
 import { VIEW_SCROLL_ROOT } from "@/components/shell/view-scroll";
 import { DeepLinkTarget, useDeepLinkTarget } from "@/components/shell/deep-link-target";
@@ -160,7 +162,10 @@ export function MemoryView() {
         <div>
           <h1 className="text-2xl font-semibold tracking-tight">Hafıza</h1>
           <p className="text-sm text-muted-foreground">
-            Friday&apos;nin hatırladığı, seçilmiş bilgiler, tercihler ve anılar.
+            Friday&apos;nin hatırladığı, seçilmiş bilgiler, tercihler ve anılar.{" "}
+            <Link href="/tanisalim" className="underline underline-offset-2">
+              {tr.intro.link}
+            </Link>
           </p>
         </div>
         <div className="flex gap-2">
@@ -232,7 +237,6 @@ export function MemoryView() {
                   >
                     <MemoryCard
                       memory={memory}
-                      variant="pending"
                       onChanged={handleChanged}
                       onDeleted={handleDeleted}
                     />
@@ -295,7 +299,6 @@ export function MemoryView() {
                   >
                     <MemoryCard
                       memory={memory}
-                      variant="list"
                       onChanged={handleChanged}
                       onDeleted={handleDeleted}
                     />

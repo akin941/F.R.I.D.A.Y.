@@ -19,7 +19,13 @@ adds `graphify_repo_ids`: harness repo ids whose Graphify code graph was
 retired (the repo's `graphify_enabled` switch turned off). Retiring only
 closes windows and hides rows; this approved request deletes the repo's
 `system` facts and entities for good. The ids are the repos' (an opaque
-`repo_ref` to memory, which never imports harness).
+`repo_ref` to memory, which never imports harness). Phase 18 D6 adds
+`intent_ids`: trashed standing intents (`intents.services`, the one edge
+`tools` has into `intents`). Phase 19 D7 adds `image_ids`: trashed
+generated images (`media.services`, the one edge `tools` has into
+`media`). Phase 22 D1 adds `attachment_ids`: trashed chat attachments
+(`attachments.services`, the one edge `tools` has into `attachments`), shown
+by content hash, never by file name.
 
 The purge itself happens in `create_execution`, i.e. inside the approval
 decision's own transaction: a handful of row deletes needs no worker, and
@@ -37,8 +43,11 @@ import uuid
 
 from django.db import transaction
 
+from attachments.services import purge_trashed_attachment, purgeable_attachments
+from intents.services import purge_trashed_intent, purgeable_intents
 from knowledge.models import KnowledgeDocument
 from knowledge.services import purge_trashed_document
+from media.services import purge_trashed_image, purgeable_images
 from memory.graph.code_graph import purge_code_graph, purgeable_code_graphs
 from memory.graph.services import (
     purge_entity,
@@ -100,6 +109,20 @@ def _purge_code_graph(row, actor, request_id):
     return purge_code_graph(row, actor=actor, approval_request_id=request_id)
 
 
+def _purge_intent(row, actor, request_id):
+    return purge_trashed_intent(row, reason="approval", actor=actor, approval_request_id=request_id)
+
+
+def _purge_image(row, actor, request_id):
+    return purge_trashed_image(row, reason="approval", actor=actor, approval_request_id=request_id)
+
+
+def _purge_attachment(row, actor, request_id):
+    return purge_trashed_attachment(
+        row, reason="approval", actor=actor, approval_request_id=request_id
+    )
+
+
 # key -> (purgeable queryset for a workspace, purge one row, display field);
 # a key whose ids are not the rows' primary keys names its id field in
 # `_ID_FIELDS`.
@@ -113,6 +136,12 @@ _KEYS = {
     "fact_ids": (purgeable_facts, _purge_fact, "statement"),
     "entity_ids": (purgeable_entities, _purge_entity, "name"),
     "graphify_repo_ids": (purgeable_code_graphs, _purge_code_graph, "repo_ref"),
+    # Phase 18 D6: trashed standing intents.
+    "intent_ids": (purgeable_intents, _purge_intent, "label"),
+    # Phase 19 D7: trashed generated images (shown by content hash).
+    "image_ids": (purgeable_images, _purge_image, "sha256"),
+    # Phase 22 D1: trashed chat attachments (the hash, never the label).
+    "attachment_ids": (purgeable_attachments, _purge_attachment, "sha256"),
 }
 _ID_FIELDS = {"graphify_repo_ids": "repo_ref"}
 _COUNT_NAMES = {
@@ -123,6 +152,9 @@ _COUNT_NAMES = {
     "fact_ids": "fact_count",
     "entity_ids": "entity_count",
     "graphify_repo_ids": "graphify_repo_count",
+    "intent_ids": "intent_count",
+    "image_ids": "image_count",
+    "attachment_ids": "attachment_count",
 }
 
 

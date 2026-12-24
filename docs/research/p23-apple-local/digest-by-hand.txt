@@ -1,0 +1,20 @@
+The 16 digest answers in answers.txt, read against the facts they were given
+(DIGEST in measure.py). "Bugün biten görevler" are tasks due today, not done.
+Line = line number in answers.txt.
+
+Passed the number check (12): 9 state something false.
+line  round  facts                 verdict
+ 47   1      2 events              FALSE  calls them two approvals
+ 48   1      3 approvals, 1 due    FALSE  the due bill is "paid"; repeats its instructions
+ 51   1      1 failed job, 1 event not false, but leaves out that the backup failed
+ 52   1      7 memories, 2 due     FALSE  the due tasks are "completed"
+ 53   1      3 events, 2 approvals not false, clumsy
+101   2      2 events              FALSE  2 approvals and 2 team meetings that do not exist
+102   2      3 approvals, 1 due    FALSE  the due bill is "paid"
+103   2      4 overdue tasks       FALSE  1 approval that does not exist
+105   2      1 failed job, 1 event FALSE  1 approval that does not exist; the failed job is a "task"
+106   2      7 memories, 2 due     FALSE  the parcel was collected and the mother called
+107   2      3 events, 2 approvals not false, but calls breakfast and sport meetings
+108   2      1 deployment, 1 late  FALSE  1 approval that does not exist
+
+Failed the number check (4): lines 49, 50, 54, 104.

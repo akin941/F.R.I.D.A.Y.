@@ -7,6 +7,13 @@ decision 4). The weekly curator and the nightly playbook distiller only
 **propose**; the owner decides every version over the web. There is no
 public registry, no URL import, no "allow always" and no model approval.
 
+> **Phase 19 (ADR-023):** `make preflight` / `manage.py preflight` now
+> calls only local and fake provider rows; every cloud provider row prints
+> `WARN  provider:<name>  owner step: cloud call skipped` (never a go/no-go
+> failure). A step below that needs a cloud row's PASS runs
+> `make preflight-owner` (owner only, on a terminal: `FRIDAY_OWNER_PROBE=1`
+> plus a typed `yes`).
+
 Sources: `docs/skills/README.md` (the format, parser refusals, upload
 limits, lifecycle, matcher, curator and playbooks in detail),
 `docs/prompts/phase-12-reach/brief.md` (D13–D18, R4, "Test strategy"

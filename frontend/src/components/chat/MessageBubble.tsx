@@ -5,8 +5,11 @@ import { Button } from "@/components/ui/button";
 import { CopyButton, Markdown } from "@/components/ui/markdown";
 import { ChannelBadge, SourceBadges, VoiceInputBadge } from "@/components/chat/badges";
 import { SourcesList } from "@/components/chat/SourcesList";
+import { MessageAttachments } from "@/components/chat/MessageAttachments";
+import { BrowserCaptures } from "@/components/chat/BrowserCaptures";
 import type { ChatMessageView } from "@/components/chat/types";
 import { tr } from "@/lib/i18n/tr";
+import type { ApiMessageAttachment } from "@/types/api";
 
 function TypingDots() {
   return (
@@ -33,15 +36,36 @@ export function MessageBubble({
   message,
   workspaceId,
   onRetry,
+  retryNote,
+  onAttachAgain,
+  onToKnowledge,
+  onDeleteAttachment,
 }: {
   message: ChatMessageView;
   workspaceId: string;
   /** Offered on the latest reply only, when it ended partial or failed. */
   onRetry?: () => void;
+  /** Phase 22: what a retry repeats, or why there is none. */
+  retryNote?: string;
+  /** "Tekrar ekle" on a sent file. */
+  onAttachAgain?: (attachment: ApiMessageAttachment) => void;
+  /** "Bilgi tabanına ekle" on a sent document. */
+  onToKnowledge?: (attachment: ApiMessageAttachment) => void;
+  /** "Sil" on a sent file. */
+  onDeleteAttachment?: (attachment: ApiMessageAttachment, opener: HTMLElement) => void;
 }) {
   if (message.role === "user") {
     return (
       <div className="flex flex-col items-end gap-1" data-testid="user-message">
+        <MessageAttachments
+          attachments={message.attachments ?? []}
+          workspaceId={workspaceId}
+          onAgain={onAttachAgain}
+          onToKnowledge={onToKnowledge}
+          // Not on the optimistic bubble: its message may not be stored yet, and
+          // the stored row replaces it (and the focus in it).
+          onDelete={message.local ? undefined : onDeleteAttachment}
+        />
         <div className="max-w-[85%] rounded-2xl bg-primary px-4 py-2 text-sm break-words whitespace-pre-wrap text-primary-foreground">
           {message.content}
         </div>
@@ -60,8 +84,21 @@ export function MessageBubble({
       {message.content ? (
         <Markdown>{message.content}</Markdown>
       ) : streaming ? (
-        <TypingDots />
+        <div className="flex flex-col">
+          {message.waitingNote ? (
+            <p className="text-sm text-muted-foreground" data-testid="waiting-note">
+              {message.waitingNote}
+            </p>
+          ) : null}
+          <TypingDots />
+        </div>
       ) : null}
+      {message.contextTruncated ? (
+        <p className="text-xs text-warning" data-testid="reply-truncated">
+          {tr.chat.attachments.replyTruncated}
+        </p>
+      ) : null}
+      <BrowserCaptures reads={message.connectorReads} />
       {interrupted ? (
         <div
           role="status"
@@ -74,6 +111,7 @@ export function MessageBubble({
               {tr.chat.retry}
             </Button>
           ) : null}
+          {retryNote ? <span className="basis-full">{retryNote}</span> : null}
         </div>
       ) : null}
       {/* The action row is laid out while streaming too (its copy button

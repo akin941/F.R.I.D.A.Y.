@@ -87,6 +87,10 @@ def test_seed_ai_defaults_seeds_the_prompt_and_both_budgets():
         "skills.match",
         PURPOSE,
         "skills.playbook_distill",
+        # Phase 18 D3: the experience review's purpose joins the same row.
+        "skills.propose",
+        # Phase 18 D4: the learn job's purpose joins the same row.
+        "skills.learn",
     ]
     weekly = AIBudget.objects.get(name="skills_curate_weekly")
     assert weekly.purposes == [PURPOSE] and weekly.daily_limit_usd == Decimal("0.5")

@@ -110,7 +110,7 @@ def fact_base(actor, workspace, as_of=None):
     return scoped.model_eligible_as_of(as_of)
 
 
-def _embed(*, actor, workspace, query_text, personal_data):
+def _embed(*, actor, workspace, query_text, personal_data, local_only):
     try:
         result = InferenceGateway().embed(
             purpose="memory.retrieval",
@@ -118,6 +118,7 @@ def _embed(*, actor, workspace, query_text, personal_data):
             actor=actor,
             workspace=workspace,
             personal_data=personal_data,
+            local_only=local_only,
         )
     except GatewayError:
         return None, None
@@ -244,17 +245,37 @@ def _select_within_budget(ranked):
     return selected
 
 
-def retrieve(*, actor, workspace, query_text, personal_data, as_of=None, k=DEFAULT_K):
+def retrieve(
+    *,
+    actor,
+    workspace,
+    query_text,
+    personal_data,
+    as_of=None,
+    k=DEFAULT_K,
+    semantic=True,
+    local_only=False,
+):
+    """`semantic=False` (Phase 17 D9, the MCP `memory_search`): full text
+    only -- the query is never embedded, so no gateway call is made at all
+    (`query_vector=None`, both vector lists empty). The report then says
+    `retrieval_semantic: false`, not "degraded". `local_only`: the query itself
+    is private (an eval case, a conversation that must stay on this machine)."""
     reference = as_of or timezone.now()
     hops = configured_hops()
     query_vector = provider_id = None
     embed_degraded = False
     lists = {"memory_vector": [], "fact_vector": [], "memory_fulltext": [], "fact_fulltext": []}
     if query_text:
-        query_vector, provider_id = _embed(
-            actor=actor, workspace=workspace, query_text=query_text, personal_data=personal_data
-        )
-        embed_degraded = query_vector is None
+        if semantic:
+            query_vector, provider_id = _embed(
+                actor=actor,
+                workspace=workspace,
+                query_text=query_text,
+                personal_data=personal_data,
+                local_only=local_only,
+            )
+            embed_degraded = query_vector is None
         lists = candidate_lists(
             actor=actor,
             workspace=workspace,
@@ -316,6 +337,7 @@ def retrieve(*, actor, workspace, query_text, personal_data, as_of=None, k=DEFAU
         "retrieval_hops": hops,
         "retrieval_hop_facts": len(reached),
         "retrieval_embed_degraded": embed_degraded,
+        "retrieval_semantic": bool(semantic),
         "fact_count": len(selected_facts),
         "fact_ids": [str(f.id) for f in selected_facts],
     }

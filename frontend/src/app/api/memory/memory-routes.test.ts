@@ -1,3 +1,5 @@
+import { readFileSync } from "node:fs";
+import path from "node:path";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { NextRequest } from "next/server";
 
@@ -41,6 +43,19 @@ function stubBackend(status = 200, body: unknown = { ok: true }) {
   return fetchMock;
 }
 
+/** `{kind: actions}` as `memory/ingestion/digest.py` has it, read from its source. */
+function backendProposalActions(): Record<string, string[]> {
+  const file = path.resolve(__dirname, "../../../../../backend/memory/ingestion/digest.py");
+  const source = readFileSync(file, "utf8");
+  const kinds = [...source.matchAll(/^KIND_(\w+) = "([\w-]+)"$/gm)];
+  return Object.fromEntries(
+    kinds.map(([, name, kind]) => {
+      const literal = source.match(new RegExp(`^${name}_ACTIONS = \\S*\\{([^}]*)\\}`, "m"));
+      return [kind, [...(literal?.[1] ?? "").matchAll(/"(\w+)"/g)].map((m) => m[1])];
+    }),
+  );
+}
+
 const p = <T extends Record<string, string>>(value: T) => ({ params: Promise.resolve(value) });
 type Handler = (r: NextRequest, c: unknown) => Promise<Response>;
 
@@ -59,6 +74,7 @@ describe("GET routes", () => {
     ["@/app/api/memory/core-blocks/[label]/route", `/api/memory/core-blocks/developer?workspace=${WS}`, { label: "developer" }, `/memory/core-blocks/developer?workspace=${WS}`],
     ["@/app/api/memory/core-blocks/[label]/versions/route", `/api/memory/core-blocks/self/versions?workspace=${WS}`, { label: "self" }, `/memory/core-blocks/self/versions?workspace=${WS}`],
     ["@/app/api/memory/sessions/route", `/api/memory/sessions?workspace=${WS}&limit=5`, {}, `/memory/sessions?workspace=${WS}&limit=5`],
+    ["@/app/api/memory/intro/route", "/api/memory/intro", {}, "/memory/intro"],
     ["@/app/api/memory/self-sources/route", "/api/memory/self-sources", {}, "/ai/self-sources"],
   ];
 
@@ -96,18 +112,22 @@ describe("GET routes", () => {
     expect((await source.GET(get("/x"), p({ sourceId: "../ai" }))).status).toBe(404);
     const block = await import("@/app/api/memory/core-blocks/[label]/route");
     expect((await block.GET(get(`/x?workspace=${WS}`), p({ label: "../x" }))).status).toBe(404);
+    const intro = await import("@/app/api/memory/intro/[questionId]/route");
+    expect((await intro.POST(mutate("/x", "POST", {}), p({ questionId: "../x" }))).status).toBe(404);
     expect(fetchMock).not.toHaveBeenCalled();
   });
 });
 
 describe("mutation routes", () => {
   const cases: [string, string, string, unknown, Record<string, string>, string][] = [
-    ["@/app/api/memory/learning/bulk-approve/route", "POST", "/api/memory/learning/bulk-approve", { ids: [ID] }, {}, "/memory/learning/bulk-approve"],
+    ["@/app/api/memory/learning/bulk-approve/route", "POST", "/api/memory/learning/bulk-approve", { items: [{ id: ID, seen_updated_at: "2026-12-24T10:00:00.123456+03:00" }] }, {}, "/memory/learning/bulk-approve"],
     ["@/app/api/memory/learning/proposals/[kind]/[itemId]/[action]/route", "POST", "/x", { title: "t" }, { kind: "memory", itemId: ID, action: "edit" }, `/memory/learning/proposals/memory/${ID}/edit`],
+    ["@/app/api/memory/learning/proposals/[kind]/[itemId]/[action]/route", "POST", "/x", { seen_updated_at: "2026-12-24T10:00:00.123456+03:00" }, { kind: "memory", itemId: ID, action: "reject" }, `/memory/learning/proposals/memory/${ID}/reject`],
     ["@/app/api/memory/ingestion/sources/[sourceId]/route", "PATCH", "/x", { enabled: true }, { sourceId: ID }, `/memory/ingestion/sources/${ID}`],
     ["@/app/api/memory/ingestion/sources/[sourceId]/rules/route", "POST", "/x", { rule_type: "repo", pattern: "1", target_workspace: WS }, { sourceId: ID }, `/memory/ingestion/sources/${ID}/rules`],
     ["@/app/api/memory/ingestion/rules/[ruleId]/route", "PATCH", "/x", { enabled: false }, { ruleId: ID }, `/memory/ingestion/rules/${ID}`],
     ["@/app/api/memory/ingestion/scrub-terms/route", "POST", "/x", { workspace: WS, term: "Acme" }, {}, "/memory/ingestion/scrub-terms"],
+    ["@/app/api/memory/intro/[questionId]/route", "POST", "/x", { answer: "a", sensitivity: "private" }, { questionId: "people" }, "/memory/intro/people"],
     ["@/app/api/memory/core-blocks/[label]/route", "PATCH", `/x?workspace=${WS}`, { content: "c" }, { label: "developer" }, `/memory/core-blocks/developer?workspace=${WS}`],
     ["@/app/api/memory/core-blocks/[label]/rollback/route", "POST", `/x?workspace=${WS}`, { version: 2 }, { label: "developer" }, `/memory/core-blocks/developer/rollback?workspace=${WS}`],
   ];
@@ -144,6 +164,7 @@ describe("mutation routes", () => {
       { kind: "task", itemId: ID, action: "approve" },
       { kind: "memory", itemId: "nope", action: "approve" },
       { kind: "memory", itemId: ID, action: "toString" },
+      { kind: "constructor", itemId: ID, action: "assign" },
     ]) {
       expect((await POST(mutate("/x", "POST", {}), p(params))).status).toBe(404);
     }
@@ -154,6 +175,35 @@ describe("mutation routes", () => {
     const [url, init] = fetchMock.mock.calls[0]!;
     expect(url.endsWith(`/memory/learning/proposals/core-block/${ID}/approve`)).toBe(true);
     expect(init?.body).toBeUndefined();
+  });
+
+  it("proposal actions: every kind and action the backend takes goes through, and no other", async () => {
+    const { POST } = await import("@/app/api/memory/learning/proposals/[kind]/[itemId]/[action]/route");
+    cookiesMock.mockResolvedValue(cookieStore("token"));
+    const backend = backendProposalActions();
+    // The parse itself: a kind without its actions would hide a gap.
+    expect(Object.keys(backend).sort()).toEqual(["core-block", "fact", "memory"]);
+    for (const actions of Object.values(backend)) expect(actions).toContain("approve");
+
+    const every = [...new Set(Object.values(backend).flat())];
+    for (const [kind, actions] of Object.entries(backend)) {
+      for (const action of every) {
+        const fetchMock = stubBackend(200, { id: ID });
+        const response = await POST(mutate("/x", "POST", { a: 1 }), p({ kind, itemId: ID, action }));
+        const label = `${kind} ${action}`;
+        if (!actions.includes(action)) {
+          expect([label, response.status]).toEqual([label, 404]);
+          expect(fetchMock).not.toHaveBeenCalled();
+          continue;
+        }
+        expect([label, response.status]).toEqual([label, 200]);
+        const [url, init] = fetchMock.mock.calls[0]!;
+        expect(url.endsWith(`/memory/learning/proposals/${kind}/${ID}/${action}`)).toBe(true);
+        // `LearningItemActionView` reads a body for a memory and a fact's edit.
+        const withBody = kind === "memory" || (kind === "fact" && action === "edit");
+        expect([label, init?.body]).toEqual([label, withBody ? JSON.stringify({ a: 1 }) : undefined]);
+      }
+    }
   });
 
   it("forget/restore: only those two actions, no body", async () => {

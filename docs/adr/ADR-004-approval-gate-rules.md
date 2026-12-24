@@ -22,6 +22,13 @@ low-risk tool per user, based on observed error rates — never for the hard rul
 > write-class taxonomy (gate-class vs confirm-class) is formalized. All hard
 > rules above stay in force.
 
+> Note (2026-12-05, Proposed with ADR-021 decision 10): a new approval
+> **origin** `mcp` (and request channel `mcp`) -- a local coding agent may
+> *propose* a card over Friday's MCP endpoint, only for a tool on the
+> closed `MCP_PROPOSABLE_TOOLS` list that also names `mcp` itself (v1:
+> `task_create`). **No new decider:** decisions stay web-only by the owner;
+> the MCP client has no decide, delete, send or run tool.
+
 ## Consequences
 Some friction on every write action, traded for the ability to grant agents real
 capabilities safely. The approval gate ships in MVP 5, before any agent runtime.

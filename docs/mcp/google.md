@@ -27,13 +27,20 @@ R4; ADR-010). Setup and recovery: `docs/runbooks/google-connector.md`.
   `schema_sha256` and bump the manifest `version` in the same commit.
 
 ## Tools
-| Friday name | Bridge tool | Kind | Schema pin (sha256) | Scope (any of) | Gate / user-invocable | work_log |
-|---|---|---|---|---|---|---|
-| `mail_search` | `gmail.messages.search` | read | `1e9d499346a7f61e…` | `gmail.readonly` | — | — |
-| `mail_read` | `gmail.messages.read` | read | `0d95b8182eb2bff1…` | `gmail.readonly` | — | — |
-| `calendar_agenda` | `calendar.events.agenda` | read | `a5275ab8f20b76df…` | `calendar.readonly`, `calendar.events` | — | — |
-| `mail_send` | `gmail.messages.send` | write | `ff4a0ca8f64a6ce1…` | `gmail.send` | `mail_send` / yes | yes (private) |
-| `calendar_create_event` | `calendar.events.insert` | write | `a2be9cda597cefab…` | `calendar.events` | `calendar_create_event` / yes | yes (private) |
+| Friday name | Bridge tool | Kind | Schema pin (sha256) | Scope (any of) | Gate / user-invocable | work_log | Poll (Phase 20 D5) |
+|---|---|---|---|---|---|---|---|
+| `mail_search` | `gmail.messages.search` | read | `1e9d499346a7f61e…` | `gmail.readonly` | — | — | `messages[].id`, ≤ 20 |
+| `mail_read` | `gmail.messages.read` | read | `0d95b8182eb2bff1…` | `gmail.readonly` | — | — | — |
+| `calendar_agenda` | `calendar.events.agenda` | read | `a5275ab8f20b76df…` | `calendar.readonly`, `calendar.events` | — | — | — (no event id) |
+| `mail_send` | `gmail.messages.send` | write | `ff4a0ca8f64a6ce1…` | `gmail.send` | `mail_send` / yes | yes (private) | — |
+| `calendar_create_event` | `calendar.events.insert` | write | `a2be9cda597cefab…` | `calendar.events` | `calendar_create_event` / yes | yes (private) | — |
+
+**Flow reads (Phase 15 D1, ADR-019).** `mail_search` and `calendar_agenda` (not `mail_read`: its message id would come from data) carry `flow_read=True`:
+an owner-approved flow version may run it unattended over the `flow`
+channel, and only inside that version's allowlist. Every argument is a
+scope field there (fail closed), so the flow names each one literally;
+the read pipeline, scope check, per-call class and `connector.read` audit
+(channel `flow`) are unchanged. No write is ever a flow read.
 
 Bounds: `mail_search` ≤ 20 messages (from, subject, date, 300-char
 snippet); `mail_read` one message's text body (text/plain, else text/html

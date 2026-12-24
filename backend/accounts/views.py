@@ -42,6 +42,7 @@ from accounts.serializers import (
 from audit.services import record_audit
 from core.channels import request_device_id
 from core.client_ip import trusted_client_ip
+from core.json_only import JsonPostOnly
 from core.permissions import IsNodeChannel, IsNodeVoiceChannel, IsOwner, IsWebChannel
 from core.throttling import EnrollGlobalThrottle, EnrollPerSourceThrottle, ScopedRateThrottle
 from workspaces.models import Workspace, WorkspaceMember
@@ -58,14 +59,15 @@ def _session_payload(device, tokens):
     return {**tokens, "device": TrustedDeviceSerializer(device).data}
 
 
-class EnrollView(APIView):
+class EnrollView(JsonPostOnly, APIView):
     """`POST /api/v1/auth/enroll` -- anonymous device enrollment with a
     pairing code or the remote access key (Phase 4 branch 2). Returns the
     device secret (once) plus a first JWT pair; the BFF stores all three in
     HttpOnly cookies and never hands them to the browser's JavaScript.
 
     Two-tier throttle: per BFF-validated client IP, plus an install-wide
-    ceiling (core/throttling.py)."""
+    ceiling (core/throttling.py). JSON only, like the other anonymous views
+    here (`JsonPostOnly`): a web page's form post must not spend a guess."""
 
     authentication_classes = []
     permission_classes = [AllowAny]
@@ -103,7 +105,7 @@ class EnrollView(APIView):
         return Response(payload, status=status.HTTP_201_CREATED)
 
 
-class DeviceSessionView(APIView):
+class DeviceSessionView(JsonPostOnly, APIView):
     """`POST /api/v1/auth/devices/session` -- mint a fresh JWT pair from a
     device secret: the BFF's silent re-mint when a refresh fails, and the
     session start on a fresh page load. A rejected secret is 401 (the
@@ -130,7 +132,7 @@ class DeviceSessionView(APIView):
         return Response(_session_payload(device, tokens))
 
 
-class DeviceTokenRefreshView(TokenRefreshView):
+class DeviceTokenRefreshView(JsonPostOnly, TokenRefreshView):
     """simplejwt's refresh (rotation + blacklist-after-rotation) under the
     "refresh" throttle scope, refusing a token whose device is revoked or
     idle-expired, or that has no device at all (401)."""
@@ -140,7 +142,7 @@ class DeviceTokenRefreshView(TokenRefreshView):
     throttle_scope = "refresh"
 
 
-class LogoutView(APIView):
+class LogoutView(JsonPostOnly, APIView):
     """Ends a web session server-side (Phase 4 branch 1): blacklists the
     refresh token in the body, so it can never mint another access token.
     Called by the BFF's logout route ("Çıkış"). The device stays trusted --
@@ -644,6 +646,24 @@ class PersonalAccessTokenListCreateView(APIView):
                 status=status.HTTP_400_BAD_REQUEST,
             )
 
+        if serializer.validated_data["kind"] == PersonalAccessToken.Kind.MCP and not (
+            request.user.is_owner
+            and not request.user.is_agent
+            and workspace.type == Workspace.Type.PERSONAL
+            and workspace.owner_id == request.user.id
+        ):
+            # Phase 17 D9: Friday's MCP endpoint is the owner's, bound to
+            # their personal workspace (MCP in company workspaces is
+            # deferred).
+            return Response(
+                {
+                    "code": "invalid",
+                    "detail": "An mcp token can only be minted by the owner, "
+                    "bound to their personal workspace.",
+                },
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
         ttl_days = serializer.validated_data.get("expires_in_days") or (
             settings.PAT_DEFAULT_TTL_DAYS
         )
@@ -653,6 +673,7 @@ class PersonalAccessTokenListCreateView(APIView):
             user=request.user,
             name=serializer.validated_data["name"],
             kind=serializer.validated_data["kind"],
+            scopes=serializer.validated_data["scopes"],
             token_hash=hash_token(raw_token),
             expires_at=timezone.now() + timedelta(days=ttl_days),
         )
@@ -664,6 +685,7 @@ class PersonalAccessTokenListCreateView(APIView):
             metadata={
                 "via": "web",
                 "kind": token.kind,
+                "scopes": list(token.scopes),
                 "expires_at": token.expires_at.isoformat(),
             },
         )

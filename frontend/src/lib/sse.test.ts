@@ -63,6 +63,37 @@ describe("SSEStreamParser", () => {
     ]);
   });
 
+  it("parses the attachment turn's wait and its cut document (Phase 22)", () => {
+    const parser = new SSEStreamParser();
+    const events = parser.push(
+      new Uint8Array([
+        ...frame({ type: "status", state: "waiting_model" }),
+        ...frame({ type: "status", state: "something_new" }),
+        ...frame({ type: "done", message_id: "m1", attachments_truncated: true }),
+        ...frame({ type: "done", message_id: "m2", attachments_truncated: "yes" }),
+      ]),
+    );
+    expect(events.filter((event) => event.type === "status")).toEqual([
+      { type: "status", state: "waiting_model" },
+    ]);
+    const done = events.filter((event) => event.type === "done");
+    expect(done).toHaveLength(2);
+    expect(done[0]).toMatchObject({ message_id: "m1", attachments_truncated: true });
+    expect(done[1]!.attachments_truncated ?? false).toBe(false);
+  });
+
+  it("passes the well-formed connector reads of a done event through", () => {
+    const read = { tool: "gmail", source: "google_mail", data_class: "personal", size: 3, truncated: false };
+    const [event] = new SSEStreamParser().push(
+      frame({ type: "done", message_id: "m1", connector_reads: [read, null, "x", { source: 1 }] }),
+    );
+    expect(event).toMatchObject({ connector_reads: [read] });
+    const [other] = new SSEStreamParser().push(
+      frame({ type: "done", message_id: "m1", connector_reads: "x" }),
+    );
+    expect(other).not.toHaveProperty("connector_reads");
+  });
+
   it("parses memories_used on a done event", () => {
     const parser = new SSEStreamParser();
     const events = parser.push(
@@ -257,6 +288,20 @@ describe("SSEStreamParser", () => {
     expect(events).toEqual([]);
   });
 
+  it("parses a handoff draft with exactly its three fields (Phase 7b D3)", () => {
+    const parser = new SSEStreamParser();
+    const id = "11111111-1111-4111-8111-111111111111";
+    expect(
+      parser.push(
+        frame({ type: "draft", kind: "handoff", page: "/workshop", draft_id: id, label: "Atölyede aç", text: "x" }),
+      ),
+    ).toEqual([{ type: "draft", kind: "handoff", page: "/workshop", draft_id: id, label: "Atölyede aç" }]);
+    expect(parser.push(frame({ type: "draft", kind: "handoff", page: "/workshop", draft_id: 7, label: "x" }))).toEqual(
+      [],
+    );
+    expect(parser.push(frame({ type: "draft", kind: "handoff", draft_id: id, label: "x" }))).toEqual([]);
+  });
+
   it("ignores unknown event types without crashing", () => {
     const parser = new SSEStreamParser();
     const events = parser.push(frame({ type: "heartbeat" }));
@@ -270,5 +315,24 @@ describe("SSEStreamParser", () => {
     );
     const events = parser.push(bytes);
     expect(events).toEqual([{ type: "chunk", text: "crlf" }]);
+  });
+});
+
+describe("error events (Phase 23 D9)", () => {
+  const parse = (payload: object) =>
+    new SSEStreamParser().push(new TextEncoder().encode(`data: ${JSON.stringify(payload)}\n\n`));
+
+  it("keeps the name of the limit that refused, and nothing that is not a name", () => {
+    const refused = { type: "error", error_type: "budget_exceeded" };
+    expect(parse({ ...refused, budget: "total_monthly" })).toEqual([
+      { ...refused, budget: "total_monthly" },
+    ]);
+    expect(parse({ ...refused, budget: 3 })).toEqual([refused]);
+  });
+
+  it("keeps the reason of a refused call", () => {
+    const refused = { type: "error", error_type: "provider_error" };
+    expect(parse({ ...refused, reason: "no_credit" })).toEqual([{ ...refused, reason: "no_credit" }]);
+    expect(parse({ ...refused, reason: { a: 1 } })).toEqual([refused]);
   });
 });

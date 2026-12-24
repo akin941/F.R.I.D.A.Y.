@@ -329,6 +329,25 @@ def pin_allowed_from(client_ip):
     return ip_in_networks(client_ip, settings.DEVICE_PAIRING_NETWORKS)
 
 
+def pairing_status():
+    """What `make friday` and `make friday-pair` need to know: is there an
+    owner, how many browsers could open a session now, and does a PIN work
+    from a browser on this machine. No names, no ids; reads only.
+
+    `local_pin`: such a browser reaches Django through the BFF with no
+    trusted address (no reverse proxy) or with a loopback one, so all three
+    must pass."""
+    owner = get_owner()
+    browsers = TrustedDevice.objects.filter(
+        user=owner, kind=TrustedDevice.Kind.BROWSER, revoked_at__isnull=True
+    )
+    return {
+        "owner": owner is not None,
+        "browsers": sum(device.is_usable() for device in browsers) if owner else 0,
+        "local_pin": all(pin_allowed_from(ip) for ip in (None, "127.0.0.1", "::1")),
+    }
+
+
 def _audit_enroll_failure(*, reason, kind, client_ip, device_kind=TrustedDevice.Kind.BROWSER):
     cache.add(_FAILURE_AUDIT_KEY, 0, timeout=_FAILURE_AUDIT_WINDOW_SECONDS)
     if cache.incr(_FAILURE_AUDIT_KEY) > _FAILURE_AUDIT_LIMIT:

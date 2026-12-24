@@ -226,7 +226,7 @@ IMAGE_BLOCK = ImageContent(data="aGVsbG8=", mime_type="image/png")
 
 # --- GitHub (Phase 5 branch 5) ---
 #
-# A fake `github-mcp-server`: the four pinned tools with exactly the pinned
+# A fake `github-mcp-server`: the six pinned tools with exactly the pinned
 # schemas, plus `merge_pull_request` and `create_or_update_file`, which the
 # manifest does not list -- they must stay unreachable even though the
 # server offers them. Results mimic the server's JSON-in-text replies.
@@ -248,6 +248,16 @@ class GithubServerState:
     pr_number: int = 42
     create_is_error: bool = False
     on_call: object = None
+    # Phase 21 D7: `list_issues` (GraphQL-shaped nodes, `graphql_issue`) and
+    # `list_pull_requests` (REST-shaped, `rest_pull`), filtered by `state`,
+    # ordered as requested and cut at `perPage` like the real server.
+    # `issues_answer` / `pulls_answer` replace the whole JSON answer;
+    # `list_error_text` makes both list tools answer `isError` with it.
+    issues: list = field(default_factory=list)
+    pulls: list = field(default_factory=list)
+    issues_answer: object = None
+    pulls_answer: object = None
+    list_error_text: str = ""
 
     def __post_init__(self):
         from connectors.manifests.github import SERVER_SCHEMAS
@@ -296,6 +306,23 @@ def build_github_server(state):
             )
         if params.name == "pull_request_read":
             return text({"number": args.get("pullNumber"), "title": "A PR", "state": "open"})
+        if params.name in ("list_issues", "list_pull_requests") and state.list_error_text:
+            return CallToolResult(content=[TextContent(text=state.list_error_text)], is_error=True)
+        if params.name == "list_issues":
+            if state.issues_answer is not None:
+                return text(state.issues_answer)
+            rows = _listed(state.issues, args, "createdAt", "OPEN", "orderBy", "CREATED_AT")
+            return text(
+                {
+                    "issues": rows,
+                    "pageInfo": {"hasNextPage": False, "endCursor": ""},
+                    "totalCount": len(rows),
+                }
+            )
+        if params.name == "list_pull_requests":
+            if state.pulls_answer is not None:
+                return text(state.pulls_answer)
+            return text(_listed(state.pulls, args, "created_at", "open", "sort", "created"))
         if params.name == "create_pull_request":
             if state.create_is_error:
                 return CallToolResult(content=[TextContent(text="boom")], is_error=True)
@@ -315,6 +342,83 @@ def build_github_server(state):
         on_list_tools=list_tools,
         on_call_tool=call_tool,
     )
+
+
+def _listed(rows, args, created_key, default_state, order_arg, created_order):
+    """A list tool's page: `state` filter ("all" keeps every row), newest
+    created first only when asked (else the stored order), `perPage` cut."""
+    wanted = args.get("state", default_state)
+    picked = [r for r in rows if wanted in ("all", r.get("state"))]
+    if args.get(order_arg) == created_order and str(args.get("direction", "")).lower() == "desc":
+        picked = sorted(picked, key=lambda r: r.get(created_key) or "", reverse=True)
+    return picked[: int(args.get("perPage") or 30)]
+
+
+def iso(moment):
+    """`2026-12-11T10:00:00Z` for an aware datetime (GitHub's spelling)."""
+    return moment.strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def graphql_issue(number, created_at, *, title=None, state="OPEN", labels=("bug",), **extra):
+    """One `list_issues` node as the GraphQL-backed server answers it --
+    with the fields the reducer must drop (body, url, avatar, email)."""
+    node = {
+        "id": f"I_kw{number}",
+        "number": number,
+        "title": title if title is not None else f"Issue {number}",
+        "body": f"BODY-CANARY-{number} secret steps",
+        "state": state,
+        "url": f"https://github.com/acme/app/issues/{number}",
+        "author": {
+            "login": "octo-cat",
+            "avatarUrl": "https://avatars.example/AVATAR-CANARY",
+            "email": "EMAIL-CANARY@example.com",
+        },
+        "labels": {"nodes": [{"name": name, "color": "fff"} for name in labels]},
+        "comments": {"totalCount": 2},
+        "createdAt": created_at,
+        "updatedAt": created_at,
+    }
+    node.update(extra)
+    return node
+
+
+def rest_issue(number, created_at, *, title=None, state="open", pull_request=False):
+    """One REST-shaped issue (`/repos/{o}/{r}/issues`); with
+    `pull_request=True` it is a PR the issues endpoint also returns."""
+    row = {
+        "number": number,
+        "title": title if title is not None else f"Issue {number}",
+        "body": f"BODY-CANARY-{number}",
+        "state": state,
+        "html_url": f"https://github.com/acme/app/issues/{number}",
+        "user": {"login": "octo-cat", "avatar_url": "https://avatars.example/AVATAR-CANARY"},
+        "labels": [{"name": "bug"}],
+        "comments": 1,
+        "created_at": created_at,
+        "updated_at": created_at,
+    }
+    if pull_request:
+        row["pull_request"] = {"url": "https://api.github.com/repos/acme/app/pulls/1"}
+    return row
+
+
+def rest_pull(number, created_at, *, title=None, state="open", draft=False, base="main"):
+    """One REST-shaped pull request (`/repos/{o}/{r}/pulls`)."""
+    return {
+        "number": number,
+        "title": title if title is not None else f"PR {number}",
+        "body": f"BODY-CANARY-{number}",
+        "state": state,
+        "draft": draft,
+        "html_url": f"https://github.com/acme/app/pull/{number}",
+        "user": {"login": "octo-cat", "avatar_url": "https://avatars.example/AVATAR-CANARY"},
+        "labels": [{"name": "feature"}],
+        "base": {"ref": base, "sha": HEAD_SHA},
+        "head": {"ref": f"feature/{number}", "sha": MOVED_SHA},
+        "created_at": created_at,
+        "updated_at": created_at,
+    }
 
 
 def github_connector(state):

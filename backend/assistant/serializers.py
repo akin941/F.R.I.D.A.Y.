@@ -20,6 +20,8 @@ class ConversationSerializer(serializers.ModelSerializer):
             "created_at",
             "private",
             "personal_data",
+            # Phase 23: only models on this Mac answer here (read-only).
+            "local_only",
             "origin_channel",
             # Phase 11 D5: which non-web channel opened it (read-only).
             "opened_via",
@@ -92,6 +94,7 @@ class MessageSerializer(serializers.ModelSerializer):
             "route",
             "followup_of",
             "confirmed_task",
+            "confirmed_intent",
         ]
         read_only_fields = fields
 
@@ -105,6 +108,27 @@ class MessageSerializer(serializers.ModelSerializer):
     def get_confirmed_task(self, obj):
         task_id = getattr(obj, "confirmed_task_ref", None)
         return str(task_id) if task_id else None
+
+    # Phase 18 D6: the standing intent confirmed from this draft message
+    # (`StandingIntent.draft_ref`), read from the `confirmed_intent_ref`
+    # annotation; null when unannotated or unconfirmed.
+    confirmed_intent = serializers.SerializerMethodField()
+
+    def get_confirmed_intent(self, obj):
+        intent_id = getattr(obj, "confirmed_intent_ref", None)
+        if intent_id:
+            return str(intent_id)
+        # The consumed-draft marker (kept after the intent was purged), so a
+        # reloaded chat never offers a second confirm.
+        payload = obj.intent_payload if isinstance(obj.intent_payload, dict) else {}
+        consumed = payload.get("confirmed_intent")
+        return str(consumed) if consumed and obj.intent == "standing_intent" else None
+
+
+class AttachmentReferenceSerializer(serializers.Serializer):
+    # Not a UUIDField: a malformed id is the same 404 as an unknown one.
+    id = serializers.CharField(max_length=64)
+    cloud_allowed = serializers.BooleanField(required=False, default=False)
 
 
 class MessageCreateSerializer(serializers.Serializer):
@@ -129,6 +153,11 @@ class MessageCreateSerializer(serializers.Serializer):
     input_mode = serializers.ChoiceField(
         choices=Message.InputMode.choices, required=False, default=Message.InputMode.TEXT
     )
+
+    # Phase 22 D3: files of the attachment store sent with this message, and
+    # the owner's answer to the 409 `attachment_private_ack_required`.
+    attachments = AttachmentReferenceSerializer(many=True, required=False, default=list)
+    acknowledge_private = serializers.BooleanField(required=False, default=False)
 
     def validate_content(self, value):
         if not value.strip():

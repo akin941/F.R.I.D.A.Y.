@@ -6,6 +6,13 @@ a morning write one short spoken digest. Every run is **unattended**, and an
 unattended run is denied every effect except writing its own rows (ADR-016
 decision 1). Nothing here approves, sends, runs or creates anything.
 
+> **Phase 19 (ADR-023):** `make preflight` / `manage.py preflight` now
+> calls only local and fake provider rows; every cloud provider row prints
+> `WARN  provider:<name>  owner step: cloud call skipped` (never a go/no-go
+> failure). A step below that needs a cloud row's PASS runs
+> `make preflight-owner` (owner only, on a terminal: `FRIDAY_OWNER_PROBE=1`
+> plus a typed `yes`).
+
 Sources: `docs/prompts/phase-12-reach/brief.md` (D1–D8, D18–D20, "Go/no-go
 record"), ADR-016 (proactive runs, schedules and instruction skills),
 ADR-015 (the voice cap the spoken routes live inside),
@@ -131,7 +138,8 @@ every D2 effect (all denied, one audit row each).
   found anything (a quiet day produces nothing, by design). Otherwise check
   `proactive_schedules` (paused? overdue?) and the worker beat.
 - **The digest is the template text.** See `fallback_reason`; with
-  `no_provider`, add a `personal_data_allowed` (local) provider row.
+  `no_provider`, run `make friday-brain` or add a local row with
+  `personal_data_allowed`.
 - **The bell is empty after enabling the heartbeat.** Expected for items that
   were already there at the first run (the baseline); new items notify.
 - **"Günaydın" on the Mac answers "Bugün için brifing yok".** No digest for

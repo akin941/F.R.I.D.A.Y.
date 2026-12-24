@@ -8,6 +8,8 @@ export const POLL_FAST_MS = 3_000;
 // Only a human can move it forward (e.g. a gate awaiting the owner's
 // decision) -- refresh occasionally in case it was decided elsewhere.
 export const POLL_SLOW_MS = 30_000;
+// A figure that only informs (this month's spend).
+export const POLL_MINUTE_MS = 60_000;
 
 /**
  * `refetchInterval` for a query whose cadence depends on its own data:

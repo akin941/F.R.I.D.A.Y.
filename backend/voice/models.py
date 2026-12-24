@@ -66,3 +66,27 @@ class VoiceTurnTrace(WorkspaceScopedModel, TimestampedModel):
 
     def __str__(self):
         return f"VoiceTurnTrace {self.trace_id}"
+
+
+class VoicePreference(WorkspaceScopedModel, TimestampedModel):
+    """The owner's voice for one language (Phase 19 D8, ADR-023): a TTS
+    provider row NAME (not a foreign key: a row may be renamed or removed,
+    and the gateway re-checks eligibility on every call anyway) plus an
+    optional voice id from that row's closed list. Personal workspace only;
+    set only by the owner over the web (`voice.preferences.set_preference`,
+    audited `voice.preference_changed`). No free text: a row name and a
+    closed-list voice id."""
+
+    language = models.CharField(max_length=8)
+    provider = models.CharField(max_length=100)
+    voice = models.CharField(max_length=64, blank=True, default="")
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(
+                fields=["workspace", "language"], name="voice_preference_unique_per_language"
+            )
+        ]
+
+    def __str__(self):
+        return f"VoicePreference {self.language} -> {self.provider}"

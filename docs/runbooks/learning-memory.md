@@ -12,6 +12,13 @@ session only** (a PAT of any kind gets 401 on these endpoints); the web app
 pages are `/memory/ingestion`, `/memory/learning`, `/memory/core-blocks` and
 `/sessions`.
 
+> **Phase 19 (ADR-023):** `make preflight` / `manage.py preflight` now
+> calls only local and fake provider rows; every cloud provider row prints
+> `WARN  provider:<name>  owner step: cloud call skipped` (never a go/no-go
+> failure). A step below that needs a cloud row's PASS runs
+> `make preflight-owner` (owner only, on a terminal: `FRIDAY_OWNER_PROBE=1`
+> plus a typed `yes`).
+
 What Friday learns from in 8A (d5): **git commits** of registered harness
 repos, **harness outcomes** (the owner's typed goal; model text only as
 fenced context), **Claude Code hook events** (sessions panel only — no owner
@@ -40,10 +47,11 @@ and 3 core-block proposals a week; each quotes the owner's own words.
    metadata only), optionally `MEMORY_EPISODE_TTL_DAYS_PERSONAL` (30) /
    `_FIRM` (14), `MEMORY_INGESTION_DEFAULT_DAILY_TOKEN_BUDGET`,
    `MEMORY_LEARNING_DIGEST_DAYS` (2).
-5. Calendar and `private` (sensitive-repo) episodes are extracted only by a
-   `personal_data_allowed` (local) provider. Without one those jobs fail
-   closed and the episodes expire unlearned — keep a local chat provider
-   active if you enable the calendar source.
+5. Calendar and transcript episodes are extracted only by a
+   `personal_data_allowed` provider: the brain of `make friday-brain` (a cloud
+   model) or a local row. `private` (sensitive-repo, private note) episodes are
+   extracted only by a local one. Without such a provider those jobs fail closed
+   and the episodes expire unlearned.
 6. The git producer runs on the **harness runner's beat**
    (`make harness-runner`, `HARNESS_RUNNER_BEAT=true`) because it clones
    with the runner's credentials; everything else runs on the compose
@@ -90,7 +98,8 @@ Two more sources, `claude_code_transcripts` and `codex_transcripts`, read
 never assistant text, tool calls, tool results, file contents or
 harness-injected text (`<system-reminder>`, `<command-…>`,
 `<environment_context>`, …). They are **personal-class**: their episodes are
-extracted only by a `personal_data_allowed` (local) provider, like calendar.
+extracted only by a `personal_data_allowed` provider, like calendar. With the
+brain connected that is a cloud model.
 
 - **No rules of their own.** They route through the `claude_code_hooks`
   source's `path_prefix` rules (one path registry); a rule write on a
@@ -201,7 +210,9 @@ workspace, each with the quote it was learned from. Per item: approve, edit
 (memories) or reject. Only `work_log` items can be bulk-approved;
 `self`/`developer`/`preferences` core-block proposals are per item, and a
 core-block proposal built on an older block version is refused (re-read the
-block). Unanswered proposals expire with no effect. Voice never approves a
+block). A memory proposal that changed after the page showed it (edited in
+another tab, say) is not decided either: the card shows the current text and
+asks again. Unanswered proposals expire with no effect. Voice never approves a
 proposal (ADR-015).
 
 ## 6. Forget and restore a source

@@ -6,6 +6,13 @@ baseline, and records the numbers. The harness and a synthetic public seed
 are in the repo (`backend/memory/evals/`). The private set is **never**
 committed.
 
+> **Phase 19 (ADR-023):** `make preflight` / `manage.py preflight` now
+> calls only local and fake provider rows; every cloud provider row prints
+> `WARN  provider:<name>  owner step: cloud call skipped` (never a go/no-go
+> failure). A step below that needs a cloud row's PASS runs
+> `make preflight-owner` (owner only, on a terminal: `FRIDAY_OWNER_PROBE=1`
+> plus a typed `yes`).
+
 The eval set measures retrieval and answers. It gates two later decisions:
 - flipping `MEMORY_RETRIEVAL_MODE` to `hybrid` (branch 4, decided at the
   closeout);
@@ -112,8 +119,8 @@ the case.
 **Flag every case built from firm or personal work data
 `sensitivity: private`.** For such a case:
 - every setup row is stored `private`;
-- the answer call runs with `personal_data=True`, so it goes only to a
-  provider with `personal_data_allowed` (a local model);
+- the answer call runs with `personal_data=True` and `local_only=True`, so it
+  goes only to a local model with `personal_data_allowed`;
 - with only cloud providers configured, the case is counted `no_provider`:
   no call is made and it gets no answer metric.
 

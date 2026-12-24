@@ -1,5 +1,6 @@
 import threading
 from functools import partial
+from unittest import mock
 
 import pytest
 from django.db import OperationalError, connection
@@ -15,6 +16,7 @@ from memory.services import (
     InvalidTransition,
     MemoryPermissionDenied,
     approve_memory,
+    conversation_memory_counts,
     create_memory,
     delete_memory,
     edit_memory,
@@ -730,6 +732,30 @@ class TestWorkLogChokePoint:
         memory = record_work_log(workspace=workspace, title="Real one", content="Real summary.")
         assert memory.memory_type == Memory.Type.WORK_LOG
         assert memory.source == Memory.Source.SYSTEM_GENERATED
+
+
+@pytest.mark.django_db(transaction=True)
+def test_the_privacy_cascade_opens_its_own_transaction():
+    """Called directly, without a caller's transaction: the row locks need
+    one, and all rows change together or none does."""
+    owner = register_user(email="direct@test.dev", password=PASSWORD, name="Direct")
+    workspace = Workspace.objects.get(owner=owner)
+    conversation = Conversation.objects.create(workspace=workspace, created_by=owner)
+    approved = approve_memory(memory=suggestion(workspace), actor=owner)
+    pending = suggestion(workspace, content="Likes tea.")
+    Memory.objects.filter(pk__in=[approved.pk, pending.pk]).update(source_conversation=conversation)
+    assert conversation_memory_counts(conversation) == (1, 1)
+
+    with mock.patch("memory.services._record", side_effect=[None, RuntimeError("planted")]):
+        with pytest.raises(RuntimeError, match="planted"):
+            privatize_conversation_memories(conversation=conversation, actor=owner)
+    assert conversation_memory_counts(conversation) == (1, 1)
+
+    privatize_conversation_memories(conversation=conversation, actor=owner)
+    approved.refresh_from_db()
+    pending.refresh_from_db()
+    assert (approved.status, approved.privacy_locked) == (Memory.Status.ARCHIVED, True)
+    assert pending.status == Memory.Status.REJECTED
 
 
 @pytest.mark.django_db(transaction=True)

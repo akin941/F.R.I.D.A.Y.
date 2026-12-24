@@ -765,7 +765,8 @@ class EpisodeExtractionJob(WorkspaceScopedModel, TimestampedModel):
     Planned nightly (`memory.ingestion.extraction.plan_nightly_extraction`):
     at most one open job per workspace and data class; `personal_data` jobs
     hold only personal-class (calendar) or `private` episodes and are sent
-    with `personal_data=True` -- never batched with cloud-eligible ones.
+    with `personal_data=True` -- never batched with cloud-eligible ones; a
+    `private` one also goes to local rows only (Phase 23).
     `candidates` holds the provenance-checked survivors until the
     workspace's consolidation turns them into proposals (D10); they are
     derived from scrubbed owner text, so forget-source strips a source's

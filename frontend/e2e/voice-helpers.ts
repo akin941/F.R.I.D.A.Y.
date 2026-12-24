@@ -73,6 +73,25 @@ export function recordVoiceRequests(page: Page) {
   return requests;
 }
 
+/**
+ * The recorded requests without the "Canlı ses (Mac)" panel's status read
+ * (Phase 11 D12, `LiveVoicePanel`): `GET /api/voice/live`, issued when
+ * /voice mounts (twice under React strict mode), carries no audio or text
+ * and returns the wake-model verdicts and storm mutes. Exactly that request
+ * is left out; any other method, path or query on /api/voice/* stays in.
+ */
+export function withoutLivePanelRead(requests: Request[]) {
+  return requests.filter((request) => {
+    const url = new URL(request.url());
+    return !(
+      request.method() === "GET" &&
+      url.pathname === "/api/voice/live" &&
+      url.search === "" &&
+      request.postData() === null
+    );
+  });
+}
+
 /** Enroll this browser context as an owner device (see global-setup.ts). */
 export async function enroll(page: Page, deviceName: string) {
   await page.goto("/enroll");
@@ -89,4 +108,21 @@ export async function holdSpace(page: Page, ms: number) {
   await page.keyboard.down("Space");
   await page.waitForTimeout(ms);
   await page.keyboard.up("Space");
+}
+
+/**
+ * Type a turn into /voice's composer and send it with Enter. Right after a
+ * page load the server-rendered textarea is visible before React handles it:
+ * what is typed then is dropped. "Gönder" is enabled only once the page has
+ * the text, so type until it is.
+ */
+export async function sendTypedVoiceTurn(page: Page, text: string) {
+  await expect(page.getByRole("combobox", { name: "Aktif çalışma alanı" })).toContainText("Personal");
+  const composer = page.getByPlaceholder("Friday'ye yaz…");
+  await expect(async () => {
+    await composer.fill("");
+    await composer.fill(text);
+    await expect(page.getByRole("button", { name: "Gönder", exact: true })).toBeEnabled({ timeout: 1_000 });
+  }).toPass({ timeout: 20_000 });
+  await composer.press("Enter");
 }

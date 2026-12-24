@@ -1,12 +1,10 @@
 "use client";
 
 import { useEffect, useMemo, useRef, useState } from "react";
-import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useInfiniteQuery, useQueryClient, type QueryKey } from "@tanstack/react-query";
 import { Button } from "@/components/ui/button";
-import { ErrorState } from "@/components/ui/error-state";
 import { PageHeader } from "@/components/ui/page-header";
 import { Separator } from "@/components/ui/separator";
-import { Skeleton } from "@/components/ui/skeleton";
 import {
   Select,
   SelectContent,
@@ -15,6 +13,7 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { ApprovalCard, INBOX_ITEM_ATTRIBUTE } from "@/components/approvals/ApprovalCard";
+import { InboxSection, type InboxPages } from "@/components/approvals/InboxSection";
 import {
   APPROVAL_STATUSES,
   APPROVAL_STATUS_LABELS,
@@ -27,9 +26,10 @@ import { useWorkspace } from "@/contexts/workspace-context";
 import { apiGetJson } from "@/lib/api-client";
 import { tr } from "@/lib/i18n/tr";
 import { queryKeys } from "@/lib/query/keys";
-import { pollWhile } from "@/lib/query/polling";
+import { POLL_SLOW_MS, fastestPollInterval, pollWhile } from "@/lib/query/polling";
 import type {
   ApiApprovalRequest,
+  ApiApprovalRequestPage,
   ApprovalOrigin,
   ApprovalRequestedChannel,
 } from "@/types/api";
@@ -38,8 +38,8 @@ import { cn } from "@/lib/utils";
 
 const copy = tr.approvals.inbox;
 const ALL = "all";
-const ORIGINS: ApprovalOrigin[] = ["human", "agent", "harness"];
-const CHANNELS: ApprovalRequestedChannel[] = ["web", "cli", "telegram", "system", "unknown"];
+const ORIGINS: ApprovalOrigin[] = ["human", "agent", "harness", "flow", "mcp"];
+const CHANNELS: ApprovalRequestedChannel[] = ["web", "cli", "telegram", "mcp", "system", "unknown"];
 
 /** The inbox filters, each `"all"` or one exact value (server-side filters). */
 export interface InboxFilters {
@@ -63,9 +63,61 @@ function activeFilters(filters: InboxFilters): Record<string, string> {
   return Object.fromEntries(Object.entries(filters).filter(([, value]) => value !== ALL));
 }
 
-export function inboxUrl(filters: InboxFilters): string {
-  const query = new URLSearchParams({ scope: "all", ...activeFilters(filters) });
+const PAGE_SIZE = 50;
+
+function inboxUrl(filters: Record<string, string>, before: string | null): string {
+  const query = new URLSearchParams({ scope: "all", ...filters, limit: String(PAGE_SIZE) });
+  if (before) query.set("before", before);
   return `/api/approvals/requests?${query.toString()}`;
+}
+
+function rowsOf(data: InboxPages | undefined): ApiApprovalRequest[] {
+  return data?.pages.flatMap((page) => page.results) ?? [];
+}
+
+/** The pending pages once `id` is decided. */
+function withoutRow(data: InboxPages, id: string): InboxPages {
+  if (!rowsOf(data).some((row) => row.id === id)) return data;
+  return {
+    ...data,
+    pages: data.pages.map((page) => ({
+      ...page,
+      count: page.count - 1,
+      results: page.results.filter((row) => row.id !== id),
+    })),
+  };
+}
+
+/** The history pages once `decided` joins them (the section sorts its rows). */
+function withRow(data: InboxPages, decided: ApiApprovalRequest): InboxPages {
+  if (rowsOf(data).some((row) => row.id === decided.id)) return data;
+  return {
+    ...data,
+    pages: data.pages.map((page, index) => ({
+      ...page,
+      count: page.count + 1,
+      results: index === 0 ? [decided, ...page.results] : page.results,
+    })),
+  };
+}
+
+/** One section's pages. A refetch reloads every loaded page in order, each
+ * from the cursor of the one before it, so the rows stay gapless. The filters
+ * are the query key, so a new filter starts from its own first page and a
+ * cursor never crosses filters. */
+function useInboxPages(
+  filters: Record<string, string>,
+  enabled: boolean,
+  pollInterval: (rows: ApiApprovalRequest[]) => number | null,
+) {
+  return useInfiniteQuery<ApiApprovalRequestPage, Error, InboxPages, QueryKey, string | null>({
+    queryKey: queryKeys.approvalInbox(filters),
+    queryFn: ({ pageParam }) => apiGetJson<ApiApprovalRequestPage>(inboxUrl(filters, pageParam)),
+    initialPageParam: null,
+    getNextPageParam: (last) => last.next_cursor,
+    enabled,
+    refetchInterval: pollWhile<InboxPages>((data) => pollInterval(rowsOf(data))),
+  });
 }
 
 function isTypingTarget(target: EventTarget | null): boolean {
@@ -149,8 +201,10 @@ function FilterSelect({
  * belongs to (`scope=all`; the backend's `for_actor()` limits rows to
  * memberships), each row labeled with its workspace. Filters by status,
  * tool, workspace, origin and requested channel (server-side). Pending
- * requests first, then the decided history. Each card links to its routed
- * detail (`/approvals/[requestId]`).
+ * requests first, then the decided history, each paged on its own query: old
+ * decisions never push a pending request out of sight, and the pending total
+ * is the server's count, not the number of loaded cards. Each card links to
+ * its routed detail (`/approvals/[requestId]`).
  */
 export function ApprovalInbox() {
   const queryClient = useQueryClient();
@@ -159,15 +213,55 @@ export function ApprovalInbox() {
   const listRef = useRef<HTMLDivElement>(null);
   useInboxKeyboardNavigation(listRef);
 
+  const showPending = filters.status === ALL || filters.status === "pending";
+  const showHistory = filters.status !== "pending";
+  const active = activeFilters(filters);
+  const pendingFilters = { ...active, status: "pending" };
+
   // Polls while something can still change on its own -- an in-flight
   // execution (fast/slow per tool) or a pending request (slow, for a
   // decision made elsewhere or the TTL) -- never while the tab is hidden.
-  const query = useQuery({
-    queryKey: queryKeys.approvalInbox(activeFilters(filters)),
-    queryFn: () => apiGetJson<ApiApprovalRequest[]>(inboxUrl(filters)),
-    refetchInterval: pollWhile<ApiApprovalRequest[]>(listPollInterval),
-  });
-  const requests = useMemo(() => query.data ?? [], [query.data]);
+  const pendingQuery = useInboxPages(pendingFilters, showPending, listPollInterval);
+  const waiting = showPending && rowsOf(pendingQuery.data).length > 0;
+  const historyFilters = {
+    ...active,
+    status: filters.status === ALL ? "decided" : filters.status,
+  };
+  const historyQuery = useInboxPages(
+    historyFilters,
+    showHistory,
+    (rows) => fastestPollInterval([listPollInterval(rows), waiting ? POLL_SLOW_MS : null]),
+  );
+
+  // The two queries load apart, so a request decided between them can be in
+  // both for a moment. A decision is final: the decided copy wins.
+  const { pending, decided } = useMemo(() => {
+    const decided = showHistory
+      ? rowsOf(historyQuery.data).sort((a, b) => Date.parse(b.created_at) - Date.parse(a.created_at))
+      : [];
+    const decidedIds = new Set(decided.map((row) => row.id));
+    const pending = showPending
+      ? rowsOf(pendingQuery.data).filter((row) => !decidedIds.has(row.id))
+      : [];
+    return { pending, decided };
+  }, [pendingQuery.data, historyQuery.data, showPending, showHistory]);
+
+  // A request that left the pending list was decided or expired elsewhere:
+  // the history may have polled just before that, and with nothing left
+  // waiting it would not poll again. This restarts a history request still in
+  // flight, whose answer may predate the decision.
+  const filterKey = JSON.stringify(active);
+  const lastPending = useRef<{ filterKey: string; ids: string[] }>({ filterKey, ids: [] });
+  const refetchHistory = historyQuery.refetch;
+  useEffect(() => {
+    if (!pendingQuery.data) return;
+    const ids = rowsOf(pendingQuery.data).map((row) => row.id);
+    const previous = lastPending.current;
+    lastPending.current = { filterKey, ids };
+    if (!showHistory || previous.filterKey !== filterKey) return;
+    const known = new Set([...ids, ...decided.map((row) => row.id)]);
+    if (previous.ids.some((id) => !known.has(id))) void refetchHistory();
+  }, [pendingQuery.data, decided, filterKey, showHistory, refetchHistory]);
 
   const workspaceById = useMemo(
     () => new Map((workspaces ?? []).map((workspace) => [workspace.id, workspace])),
@@ -175,10 +269,16 @@ export function ApprovalInbox() {
   );
 
   function handleChanged(updated: ApiApprovalRequest) {
-    queryClient.setQueryData<ApiApprovalRequest[]>(
-      queryKeys.approvalInbox(activeFilters(filters)),
-      (prev = []) => prev.map((r) => (r.id === updated.id ? updated : r)),
+    queryClient.setQueryData<InboxPages>(
+      queryKeys.approvalInbox(pendingFilters),
+      (prev) => prev && withoutRow(prev, updated.id),
     );
+    if (showHistory) {
+      queryClient.setQueryData<InboxPages>(
+        queryKeys.approvalInbox(historyFilters),
+        (prev) => prev && withRow(prev, updated),
+      );
+    }
     // Other filter views, the detail page and the nav badge.
     void queryClient.invalidateQueries({ queryKey: queryKeys.allApprovals() });
     void queryClient.invalidateQueries({ queryKey: queryKeys.activitySummary() });
@@ -188,11 +288,9 @@ export function ApprovalInbox() {
     setFilters((prev) => ({ ...prev, [key]: value }));
   }
 
-  const pending = requests.filter((r) => r.status === "pending");
-  const decided = requests.filter((r) => r.status !== "pending");
+  const pendingTotal = Math.max(pendingQuery.data?.pages.at(-1)?.count ?? 0, pending.length);
+  const historyTotal = historyQuery.data?.pages.at(-1)?.count ?? 0;
   const filtered = Object.values(filters).some((value) => value !== ALL);
-  const showPending = filters.status === ALL || filters.status === "pending";
-  const showHistory = filters.status !== "pending";
 
   function card(request: ApiApprovalRequest) {
     const workspace = workspaceById.get(request.workspace);
@@ -266,49 +364,35 @@ export function ApprovalInbox() {
       </div>
       <p className="text-xs text-muted-foreground">{copy.shortcuts}</p>
 
-      {query.isError && !query.data ? (
-        <ErrorState
-          error={query.error}
-          title={copy.loadFailed}
-          onRetry={() => void query.refetch()}
-          retrying={query.isFetching}
-        />
-      ) : query.isPending ? (
-        <div className="flex flex-col gap-3">
-          <Skeleton className="h-24 w-full" />
-          <Skeleton className="h-24 w-full" />
-        </div>
-      ) : (
-        <div ref={listRef} className="flex flex-col gap-6">
-          {showPending ? (
-            <section aria-labelledby="approvals-pending" className="flex flex-col gap-3">
-              <h2 id="approvals-pending" className="text-lg font-medium tracking-tight">
-                {copy.pending} {pending.length > 0 ? `(${pending.length})` : ""}
-              </h2>
-              {pending.length === 0 ? (
-                <p className="text-sm text-muted-foreground">{copy.noPending}</p>
-              ) : (
-                <div className="flex flex-col gap-3">{pending.map(card)}</div>
-              )}
-            </section>
-          ) : null}
+      <div ref={listRef} className="flex flex-col gap-6">
+        {showPending ? (
+          <InboxSection
+            key={`pending:${filterKey}`}
+            id="approvals-pending"
+            title={pendingTotal > 0 ? `${copy.pending} (${pendingTotal})` : copy.pending}
+            empty={copy.noPending}
+            query={pendingQuery}
+            rows={pending}
+            remaining={pendingTotal - pending.length}
+            renderCard={card}
+          />
+        ) : null}
 
-          {showPending && showHistory ? <Separator /> : null}
+        {showPending && showHistory ? <Separator /> : null}
 
-          {showHistory ? (
-            <section aria-labelledby="approvals-history" className="flex flex-col gap-3">
-              <h2 id="approvals-history" className="text-lg font-medium tracking-tight">
-                {copy.history}
-              </h2>
-              {decided.length === 0 ? (
-                <p className="text-sm text-muted-foreground">{copy.noHistory}</p>
-              ) : (
-                <div className="flex flex-col gap-3">{decided.map(card)}</div>
-              )}
-            </section>
-          ) : null}
-        </div>
-      )}
+        {showHistory ? (
+          <InboxSection
+            key={`history:${filterKey}`}
+            id="approvals-history"
+            title={copy.history}
+            empty={copy.noHistory}
+            query={historyQuery}
+            rows={decided}
+            remaining={historyTotal - decided.length}
+            renderCard={card}
+          />
+        ) : null}
+      </div>
     </div>
   );
 }

@@ -46,9 +46,11 @@ export const AFFIRMATION_REPLY =
   "Sesle onay veremem. Onay ve kararları ekrandaki karttan ya da Onaylar sayfasından verebilirsin.";
 
 /** Spoken notice for a draft card that arrived in a voice turn. */
-export const DRAFT_NOTICE: Record<"task" | "tool", string> = {
+export const DRAFT_NOTICE: Record<"task" | "tool" | "intent", string> = {
   task: "Görev taslağı ekranda; oluşturmak için karta tıkla.",
   tool: "Onay gerektiren bir istek taslağı ekranda; göndermek için karta tıkla.",
+  // Phase 18 D6: confirmed on the chat page's card (web only).
+  intent: "Haber isteği taslağı hazır; sohbet sayfasındaki karttan onayla.",
 };
 
 export interface ApiUsageReceipt {

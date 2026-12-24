@@ -88,6 +88,27 @@ def test_prod_settings_fail_hard_without_each_required_variable(missing):
     assert missing in result.stderr
 
 
+@pytest.mark.parametrize("value", ["", "default", " default "])
+def test_prod_settings_refuse_reservations_on_the_default_alias(value):
+    env = {**PROD_ENV, "AI_RESERVATION_DB_ALIAS": value}
+    result = _run("import django; django.setup()", **env)
+    assert result.returncode != 0
+    assert "ImproperlyConfigured" in result.stderr
+    assert "AI_RESERVATION_DB_ALIAS" in result.stderr
+
+
+def test_prod_settings_keep_the_reservation_alias():
+    result = _run(
+        "import json, django; django.setup(); from django.conf import settings as s; "
+        "print(json.dumps([s.AI_RESERVATION_DB_ALIAS, sorted(s.DATABASES)]))",
+        **{**PROD_ENV, "AI_RESERVATION_DB_ALIAS": "ai_reservations"},
+    )
+    assert result.returncode == 0, result.stderr
+    alias, databases = json.loads(result.stdout.strip().splitlines()[-1])
+    assert alias == "ai_reservations"
+    assert databases == ["ai_reservations", "default"]
+
+
 def test_prod_settings_refuse_the_dev_fallback_secret_even_with_debug_env():
     from config.settings.base import DEV_FALLBACK_SECRET_KEY
 
@@ -256,3 +277,73 @@ def test_the_live_voice_gate_settings_are_checked_at_boot(name, value, ok):
     assert (result.returncode == 0) is ok, result.stderr[-500:]
     if not ok:
         assert name.split("_PER")[0][:20] in result.stderr
+
+
+@pytest.mark.parametrize(
+    "path", ["%2e%2e/edits", "images%2Fedits", "images\\edits", "a#b", "x:y", "../e", "a//b"]
+)
+def test_the_edit_path_check_refuses_encoded_and_host_paths(monkeypatch, path):
+    """Phase 7b D6: IMAGE_EDIT_ENDPOINT_PATHS holds a PATH under the row's
+    own base_url -- the boot check refuses what the adapter refuses
+    (`openai_compat.EDIT_PATH_REFUSED`), percent-encoding included."""
+    from django.core.exceptions import ImproperlyConfigured
+
+    from config.settings import base
+
+    monkeypatch.setattr(base, "IMAGE_EDIT_ENDPOINT_PATHS", {"image-local": path})
+    with pytest.raises(ImproperlyConfigured):
+        base._vision_bounds()
+    monkeypatch.setattr(base, "IMAGE_EDIT_ENDPOINT_PATHS", {"image-local": "/images/edit-v2/"})
+    base._vision_bounds()
+
+
+# --- Phase 22 (ADR-028) ---
+
+
+def test_error_reports_carry_no_content():
+    """Decision 9, install-wide: what the real `sentry_sdk.init` was given."""
+    code = (
+        "import django; django.setup(); import sentry_sdk; "
+        "o = sentry_sdk.get_client().options; "
+        "print(o['include_local_variables'], o['send_default_pii'], o['max_request_body_size']); "
+        "print(*(o[k].__module__ for k in "
+        "('before_send', 'before_send_transaction', 'before_breadcrumb')))"
+    )
+    result = _run(code, **PROD_ENV, SENTRY_DSN="https://key@sentry.invalid/1")
+    assert result.returncode == 0, result.stderr
+    options, hooks = result.stdout.strip().splitlines()[-2:]
+    assert options == "False False never"
+    assert hooks == " ".join(["core.error_reports"] * 3)
+
+
+_ATTACHMENT_RANGES = {
+    "ATTACHMENT_TEXT_MAX_BYTES": (1_000, 5_000_000),
+    "ATTACHMENT_TEXT_MAX_CHARS": (10_000, 250_000),
+    "ATTACHMENTS_PER_DAY": (1, 500),
+    "ATTACHMENT_STORAGE_MAX_MB": (16, 4_096),
+    "ATTACHMENT_UNATTACHED_HOURS": (1, 168),
+    "ATTACHMENT_RETENTION_DAYS": (1, 3_650),
+    "ATTACHMENT_MAX_PER_TURN": (1, 8),
+    "ATTACHMENT_TURN_MAX_CHARS": (2_000, 200_000),
+    "ATTACHMENT_VISION_TIMEOUT_READ": (30, 600),
+    "ATTACHMENT_PDF_MAX_BYTES": (65_536, 20_971_520),
+    "ATTACHMENT_PDF_MAX_PAGES": (1, 300),
+    "ATTACHMENT_PDF_TIMEOUT_SECONDS": (5, 30),
+    "ATTACHMENT_PDF_MEMORY_MB": (256, 1_024),
+}
+
+
+@pytest.mark.parametrize("name", sorted(_ATTACHMENT_RANGES))
+def test_an_attachment_setting_out_of_range_refuses_to_boot(name):
+    low, high = _ATTACHMENT_RANGES[name]
+    for value in (low - 1, high + 1):
+        result = _run("import django; django.setup()", **PROD_ENV, **{name: str(value)})
+        assert result.returncode != 0
+        assert f"{name} must be between {low} and {high}." in result.stderr
+
+
+@pytest.mark.parametrize("bound", [0, 1], ids=["lowest", "highest"])
+def test_the_attachment_bounds_themselves_boot(bound):
+    values = {name: str(bounds[bound]) for name, bounds in _ATTACHMENT_RANGES.items()}
+    result = _run("import django; django.setup()", **PROD_ENV, **values)
+    assert result.returncode == 0, result.stderr

@@ -1,9 +1,10 @@
 #!/usr/bin/env node
 /**
  * Phase 6 A8 build-manifest check: after `next build`, the three.js / R3F
- * code must live only in chunks that the /hud route alone can reach --
- * never in any other route's entry chunks, and not even in /hud's own
- * entry chunks (it is loaded with a dynamic import, after first paint).
+ * code must live only in chunks that the /hud route (and, since Phase 7
+ * D12, the /workshop route's stage) alone can reach -- never in any other
+ * route's entry chunks, and not even in those two routes' own entry
+ * chunks (both load it with a dynamic import, after first paint).
  *
  *   npm run build && npm run check:hud-bundle
  *
@@ -21,6 +22,8 @@ const ROOT = path.resolve(path.dirname(new URL(import.meta.url).pathname), "..")
 const NEXT = path.join(ROOT, ".next");
 const CHUNKS = path.join(NEXT, "static", "chunks");
 const HUD_ROUTE = "/(shell)/hud/page";
+// Phase 7 D12: the Workshop stage, the other lazy three.js user.
+const GL_ROUTES = new Set([HUD_ROUTE, "/(shell)/workshop/page"]);
 // three.js's renderer class name survives minification (it is a string in
 // error messages); the shader uniform names are the HUD orb's own.
 const GL_MARKERS = ["WebGLRenderer", "uOutputVolume"];
@@ -94,9 +97,9 @@ for (const [route, manifest] of Object.entries(manifests)) {
   for (const gl of glChunks) {
     if (entries.has(gl)) problems.push(`${route} loads the three.js chunk ${gl} eagerly`);
   }
-  if (route === HUD_ROUTE) {
+  if (GL_ROUTES.has(route)) {
     const reach = closure(entries);
-    if (!glChunks.some((gl) => reach.has(gl))) problems.push(`${HUD_ROUTE} cannot reach the three.js chunk`);
+    if (!glChunks.some((gl) => reach.has(gl))) problems.push(`${route} cannot reach the three.js chunk`);
     continue;
   }
   const reach = closure(entries);
@@ -107,5 +110,5 @@ for (const [route, manifest] of Object.entries(manifests)) {
 
 if (problems.length) fail(`\n  ${problems.join("\n  ")}`);
 console.log(
-  `check-hud-bundle: ok -- ${glChunks.length} three.js chunk(s), reachable from ${HUD_ROUTE} only (lazily), ${Object.keys(manifests).length} routes checked`,
+  `check-hud-bundle: ok -- ${glChunks.length} three.js chunk(s), reachable from ${[...GL_ROUTES].join(", ")} only (lazily), ${Object.keys(manifests).length} routes checked`,
 );

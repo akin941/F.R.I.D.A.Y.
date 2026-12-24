@@ -1,10 +1,11 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { QueryClientProvider } from "@tanstack/react-query";
 import { ThemeProvider } from "next-themes";
 import { Toaster } from "@/components/ui/sonner";
 import { TooltipProvider } from "@/components/ui/tooltip";
+import { AUTH_LOST_EVENT } from "@/lib/auth-events";
 import { migrateLegacyStorageKey } from "@/lib/legacy-storage";
 import { makeQueryClient } from "@/lib/query/client";
 
@@ -25,6 +26,13 @@ export function Providers({ children }: { children: React.ReactNode }) {
   // first load after the upgrade the pre-paint script still saw no key.
   useState(() => migrateLegacyStorageKey(THEME_STORAGE_KEY, LEGACY_THEME_STORAGE_KEY));
   const [queryClient] = useState(makeQueryClient);
+  useEffect(() => {
+    // Logging out is a client-side navigation: without this the cached answers
+    // of the last session would outlive it.
+    const forget = () => queryClient.clear();
+    window.addEventListener(AUTH_LOST_EVENT, forget);
+    return () => window.removeEventListener(AUTH_LOST_EVENT, forget);
+  }, [queryClient]);
   return (
     <ThemeProvider
       attribute="class"

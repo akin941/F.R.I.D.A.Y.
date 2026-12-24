@@ -19,6 +19,8 @@ SECTION_TITLES = {
     "n8n": "n8n sonuçları",
     "followups": "Takip mesajları",
     "skills": "Beceri önerileri",
+    "intents": "Haber istekleri",
+    "flows": "Akışlar",
 }
 
 PROBE_FACT_NAMES = {
@@ -31,6 +33,8 @@ PROBE_FACT_NAMES = {
     "memory.learning_card": "Öğrenme önerisi",
     "nodes.link": "Bağlantı sorunu",
     "ai_core.budgets": "Sınırına yaklaşan bütçe",
+    "intents.fired": "Gerçekleşen haber isteği",
+    "flows.notified": "Bildirim bırakan akış çalışması",
 }
 
 # One sentence per probe: `{n}` is the count, `{labels}` the joined labels.
@@ -44,6 +48,8 @@ PROBE_SENTENCES = {
     "memory.learning_card": "Öğrenme kartında {n} öneri var.",
     "nodes.link": "Mac bağlantısında sorun var: {labels}.",
     "ai_core.budgets": "{n} bütçe sınırına yaklaştı.",
+    "intents.fired": "{n} haber isteğin gerçekleşti: {labels}.",
+    "flows.notified": "{n} akış çalışması bildirim bıraktı: {labels}.",
 }
 GENERIC_SENTENCE = "{name}: {n}."
 OPENING = "Günaydın."

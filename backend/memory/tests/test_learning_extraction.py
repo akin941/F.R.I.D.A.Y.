@@ -7,6 +7,8 @@ import json
 from unittest import mock
 
 import pytest
+from django.db import connection
+from django.test.utils import CaptureQueriesContext
 from django.utils import timezone
 
 from ai_core.models import AIBudget, ModelUsage
@@ -16,6 +18,7 @@ from memory.ingestion.extraction import (
     parse_episode_candidates,
     plan_nightly_extraction,
 )
+from memory.ingestion.scrubber import scrub_value
 from memory.models import (
     Episode,
     EpisodeExtractionJob,
@@ -25,6 +28,7 @@ from memory.models import (
     ScrubTerm,
 )
 from memory.tests.learning_helpers import (
+    as_cloud,
     candidates_reply,
     capture_llm,
     enable,
@@ -145,6 +149,42 @@ def test_second_scrub_applies_rules_added_after_ingestion(git, personal, llm):
     assert f"[TERM:{term.id}]" in text or "[TERM:" in text
 
 
+def test_second_scrub_keeps_a_commit_sha_that_looks_like_pii(git, personal, llm):
+    sha = "13ccc10502245999629390fa21ef57836a78ece4"  # holds a Luhn-valid run
+    fake_provider()
+    episode(git, owner_text=OWNER_LINE, metadata={"sha": sha, "branch": sha})
+    run_all(plan())
+    text = payload_text(llm.of("memory.episode_extraction")[0])
+    assert f'"sha": "{sha}"' in text
+    assert text.count(sha) == 1  # no other metadata value gets the exemption
+
+
+@pytest.mark.parametrize(
+    "metadata", [["13ccc10502245999629390fa21ef57836a78ece4"], "x", 7, None, {}]
+)
+def test_second_scrub_of_metadata_that_is_not_an_object_never_raises(git, personal, metadata):
+    row = Episode.objects.get(pk=episode(git, owner_text=OWNER_LINE))
+    row.metadata = metadata
+    clean, _ = scrub_value(metadata or {})
+    assert extraction.second_scrub(row, ())["metadata"] == json.dumps(clean)
+
+
+def test_the_episode_source_is_not_queried_once_per_episode(git, personal, llm):
+    """The second scrub reads `episode.source.kind`."""
+    fake_provider()
+
+    def source_queries(count):
+        for index in range(count):
+            episode(git, owner_text=f"{OWNER_LINE}, part {count} of item {index}")
+        (job_id,) = plan()
+        with CaptureQueriesContext(connection) as queries:
+            run_all([job_id])
+        assert EpisodeExtractionJob.objects.get(pk=job_id).status == "succeeded"
+        return sum('FROM "memory_ingestionsource"' in q["sql"] for q in queries)
+
+    assert source_queries(1) == source_queries(6)
+
+
 def test_one_model_usage_per_call_with_a_text_free_context_report(git, personal, llm):
     fake_provider()
     episode(git, owner_text=OWNER_LINE, context_text="secretive context words")
@@ -185,15 +225,18 @@ def test_calendar_and_private_episodes_go_with_personal_data_only(
 
     def spy(self, purpose, messages, **kwargs):
         if purpose == "memory.episode_extraction":
-            seen.append((kwargs.get("personal_data"), payload_text(messages)))
+            flags = (kwargs.get("personal_data"), kwargs.get("local_only"))
+            seen.append((flags, payload_text(messages)))
         return original(self, purpose, messages, **kwargs)
 
     monkeypatch.setattr(InferenceGateway, "complete", spy)
     run_all(plan())
-    assert len(seen) == 2
-    personal_call = next(text for flag, text in seen if flag)
-    cloud_call = next(text for flag, text in seen if not flag)
-    assert "quarterly review" in personal_call and "backup schedule" in personal_call
+    assert len(seen) == 3
+    calls = dict(seen)
+    personal_call, private_call = calls[(True, False)], calls[(True, True)]
+    cloud_call = calls[(False, False)]
+    assert "quarterly review" in personal_call and "backup schedule" not in personal_call
+    assert "backup schedule" in private_call
     assert OWNER_LINE in cloud_call
     assert "quarterly review" not in cloud_call and "backup schedule" not in cloud_call
 
@@ -286,6 +329,48 @@ def test_self_target_is_dropped_and_counted_firm_cannot_target_personal_blocks(
     assert [c["target"] for c in by_ws[firm.id]] == ["current_focus"]
     drops = IngestionCounter.objects.get(source=git).learning_drops
     assert drops["self_target"] == 1 and drops["invalid_target"] == 1
+
+
+@pytest.mark.parametrize("local_row", [True, False])
+def test_a_private_episode_never_reaches_a_cloud_row_allowed_personal_data(
+    sources, git, personal, llm, monkeypatch, local_row
+):
+    """Phase 23: the owner may allow a cloud row personal data (calendar), but
+    what he marked private stays on his machine, or waits."""
+    from ai_core.gateway import InferenceGateway
+    from memory.tests.ingestion_helpers import add_rule
+
+    fake_provider(personal_data_allowed=True, name="cloud-brain")
+    as_cloud(monkeypatch, "cloud-brain")
+    if local_row:
+        local = fake_provider(personal_data_allowed=True, name="own-machine")
+        local.priority = 5
+        local.save()
+    calendar = sources[Kind.CALENDAR]
+    add_rule(calendar, "calendar_binding", "b1", personal)
+    cal = episode(
+        calendar,
+        owner_text="Plan the quarterly review with the design team",
+        kind="calendar.event",
+        mapping_key="calendar:b1",
+    )
+    private = episode(git, owner_text="Private repo: rotate the backup", sensitivity="private")
+    served = []
+    original = InferenceGateway.complete
+
+    def spy(self, purpose, messages, **kwargs):
+        result = original(self, purpose, messages, **kwargs)
+        served.append((result.usage.provider.name, payload_text(messages)))
+        return result
+
+    monkeypatch.setattr(InferenceGateway, "complete", spy)
+    run_all(plan())
+    by_row = {name: text for name, text in served}
+    assert "quarterly review" in by_row["cloud-brain"]
+    assert all("rotate the backup" not in text for name, text in served if name == "cloud-brain")
+    assert ("rotate the backup" in by_row.get("own-machine", "")) is local_row
+    assert Episode.objects.get(pk=cal).extracted_at is not None
+    assert (Episode.objects.get(pk=private).extracted_at is not None) is local_row
 
 
 def test_private_and_calendar_episodes_cannot_target_a_core_block(sources, git, personal, llm):

@@ -65,6 +65,7 @@ def select_context_chunks(
     char_budget=None,
     personal_data=False,
     fused=False,
+    local_only=False,
 ):
     """Return the ordered, budgeted list of KnowledgeChunk rows for a gateway
     call and record the access (`knowledge.context_accessed`, ids only —
@@ -82,7 +83,8 @@ def select_context_chunks(
 
     `personal_data` (Phase 5 D5): as in `memory.context.
     select_context_memories` -- the query embedding goes only to a provider
-    with `personal_data_allowed`; with none, zero chunks.
+    with `personal_data_allowed`; with none, zero chunks. `local_only`: the
+    query belongs to a conversation that must stay on this machine.
 
     `fused` (Phase 8B D8, `MEMORY_RETRIEVAL_MODE=hybrid`): the vector list
     and a full-text list over the generated `search` column are fused with
@@ -98,6 +100,7 @@ def select_context_chunks(
             max_chunks=max_chunks,
             char_budget=char_budget,
             personal_data=personal_data,
+            local_only=local_only,
         )
     if max_chunks is None:
         max_chunks = MAX_CONTEXT_CHUNKS
@@ -111,6 +114,7 @@ def select_context_chunks(
             actor=actor,
             workspace=workspace,
             personal_data=personal_data,
+            local_only=local_only,
         )
     except GatewayError:
         # A knowledge-retrieval failure must never fail the whole chat turn
@@ -203,7 +207,14 @@ def _eligible_chunks(actor, workspace):
 
 
 def select_fused_chunks(
-    *, actor, workspace, query_text, max_chunks=None, char_budget=None, personal_data=False
+    *,
+    actor,
+    workspace,
+    query_text,
+    max_chunks=None,
+    char_budget=None,
+    personal_data=False,
+    local_only=False,
 ):
     """Vector top-50 plus full-text top-50, fused with RRF (Phase 8B D8),
     then the legacy budget rules. Knowledge keeps its own selector and
@@ -221,6 +232,7 @@ def select_fused_chunks(
                 actor=actor,
                 workspace=workspace,
                 personal_data=personal_data,
+                local_only=local_only,
             )
         except GatewayError:
             result = None

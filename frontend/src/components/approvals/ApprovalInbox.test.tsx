@@ -7,6 +7,7 @@ import {
   W2,
   approvalRequest,
   implementSummary,
+  inboxResponse,
   jsonResponse,
   pushSummary,
 } from "@/components/approvals/test-fixtures";
@@ -45,8 +46,8 @@ describe("ApprovalInbox", () => {
   });
 
   it("lists every firm's requests on one screen, each labeled with its workspace", async () => {
-    const fetchMock = vi.fn(async () =>
-      jsonResponse([
+    const fetchMock = vi.fn(async (input: string) =>
+      inboxResponse(input, [
         approvalRequest({ id: "r1", workspace: "w1" }),
         approvalRequest({ id: "r2", workspace: "w2", tool_name: "harness_push" }),
       ]),
@@ -59,12 +60,15 @@ describe("ApprovalInbox", () => {
     expect(within(first).getByText("Kişisel")).toBeInTheDocument();
     expect(within(screen.getByTestId("approval-r2")).getByText("Acme")).toBeInTheDocument();
     expect(screen.getByRole("heading", { name: /Bekleyenler \(2\)/ })).toBeInTheDocument();
-    // One cross-workspace query, not one per workspace.
-    expect(inboxCalls(fetchMock).map((url) => url.search)).toEqual(["?scope=all"]);
+    // One cross-workspace query per section, not one per workspace.
+    expect(inboxCalls(fetchMock).map((url) => url.search)).toEqual([
+      "?scope=all&status=pending&limit=50",
+      "?scope=all&status=decided&limit=50",
+    ]);
   });
 
   it("labels a row of an unknown workspace instead of dropping it", async () => {
-    vi.stubGlobal("fetch", vi.fn(async () => jsonResponse([approvalRequest({ workspace: "w9" })])));
+    vi.stubGlobal("fetch", vi.fn(async (input: string) => inboxResponse(input, [approvalRequest({ workspace: "w9" })])));
     renderWithClient(<ApprovalInbox />);
     expect(await screen.findByText("Bilinmeyen çalışma alanı")).toBeInTheDocument();
     // No membership role known -> no decision controls.
@@ -75,8 +79,8 @@ describe("ApprovalInbox", () => {
     workspacesHolder.current = [W1, { ...W2, role: "member" }];
     vi.stubGlobal(
       "fetch",
-      vi.fn(async () =>
-        jsonResponse([
+      vi.fn(async (input: string) =>
+        inboxResponse(input, [
           approvalRequest({ id: "r1", workspace: "w1" }),
           approvalRequest({ id: "r2", workspace: "w2" }),
         ]),
@@ -93,7 +97,7 @@ describe("ApprovalInbox", () => {
   });
 
   it("sends every filter server-side and can clear them", async () => {
-    const fetchMock = vi.fn(async () => jsonResponse([]));
+    const fetchMock = vi.fn(async (input: string) => inboxResponse(input, []));
     vi.stubGlobal("fetch", fetchMock);
 
     renderWithClient(<ApprovalInbox />);
@@ -118,18 +122,21 @@ describe("ApprovalInbox", () => {
         workspace: "w2",
         origin: "harness",
         requested_channel: "system",
+        limit: "50",
       });
     });
     // A decided-status filter shows only the history section.
     expect(screen.queryByRole("heading", { name: /Bekleyenler/ })).not.toBeInTheDocument();
 
     await userEvent.click(screen.getByRole("button", { name: "Filtreleri temizle" }));
-    await waitFor(() => expect(inboxCalls(fetchMock).at(-1)!.search).toBe("?scope=all"));
+    await waitFor(() =>
+      expect(inboxCalls(fetchMock).at(-1)!.search).toBe("?scope=all&status=decided&limit=50"),
+    );
   });
 
   it("hides the workspace filter when there is only one workspace", async () => {
     workspacesHolder.current = [W1];
-    vi.stubGlobal("fetch", vi.fn(async () => jsonResponse([])));
+    vi.stubGlobal("fetch", vi.fn(async (input: string) => inboxResponse(input, [])));
     renderWithClient(<ApprovalInbox />);
     await screen.findByText("Karar bekleyen bir şey yok.");
     expect(
@@ -148,7 +155,7 @@ describe("ApprovalInbox", () => {
         current = { ...pending, status: "approved", decided_by: "u1" };
         return jsonResponse(current);
       }
-      return jsonResponse([current]);
+      return inboxResponse(input, [current]);
     });
     vi.stubGlobal("fetch", fetchMock);
 
@@ -186,7 +193,7 @@ describe("ApprovalInbox", () => {
         current = { ...pending, status: "rejected", decided_by: "u1" };
         return jsonResponse(current);
       }
-      return jsonResponse([current]);
+      return inboxResponse(input, [current]);
     });
     vi.stubGlobal("fetch", fetchMock);
 
@@ -215,7 +222,7 @@ describe("ApprovalInbox", () => {
     vi.setSystemTime(new Date("2026-09-27T10:00:00Z"));
     vi.stubGlobal(
       "fetch",
-      vi.fn(async () => jsonResponse([approvalRequest({ expires_at: "2026-09-27T12:30:00Z" })])),
+      vi.fn(async (input: string) => inboxResponse(input, [approvalRequest({ expires_at: "2026-09-27T12:30:00Z" })])),
     );
 
     renderWithClient(<ApprovalInbox />);
@@ -226,14 +233,14 @@ describe("ApprovalInbox", () => {
   it("says a pending request past its expiry can no longer be decided", async () => {
     vi.stubGlobal(
       "fetch",
-      vi.fn(async () => jsonResponse([approvalRequest({ expires_at: "2020-01-01T00:00:00Z" })])),
+      vi.fn(async (input: string) => inboxResponse(input, [approvalRequest({ expires_at: "2020-01-01T00:00:00Z" })])),
     );
     renderWithClient(<ApprovalInbox />);
     expect(await screen.findByText("Süresi doldu — artık karar verilemez.")).toBeInTheDocument();
   });
 
   it("links every card to its routed detail", async () => {
-    vi.stubGlobal("fetch", vi.fn(async () => jsonResponse([approvalRequest({ id: "r1" })])));
+    vi.stubGlobal("fetch", vi.fn(async (input: string) => inboxResponse(input, [approvalRequest({ id: "r1" })])));
     renderWithClient(<ApprovalInbox />);
     expect(await screen.findByRole("link", { name: "Obsidian vault dışa aktarımı" })).toHaveAttribute(
       "href",
@@ -242,8 +249,8 @@ describe("ApprovalInbox", () => {
   });
 
   it("navigates with j/k only -- no single-key decision", async () => {
-    const fetchMock = vi.fn(async () =>
-      jsonResponse([
+    const fetchMock = vi.fn(async (input: string) =>
+      inboxResponse(input, [
         approvalRequest({ id: "r1" }),
         approvalRequest({ id: "r2", tool_name: "harness_push" }),
       ]),
@@ -271,8 +278,8 @@ describe("ApprovalInbox", () => {
   it("renders the run status for an approved request (vault export counters)", async () => {
     vi.stubGlobal(
       "fetch",
-      vi.fn(async () =>
-        jsonResponse([
+      vi.fn(async (input: string) =>
+        inboxResponse(input, [
           approvalRequest({
             status: "approved",
             decided_by: "u1",
@@ -300,8 +307,8 @@ describe("ApprovalInbox", () => {
   it("maps a harness execution to Turkish job labels and never prints vault counters", async () => {
     vi.stubGlobal(
       "fetch",
-      vi.fn(async () =>
-        jsonResponse([
+      vi.fn(async (input: string) =>
+        inboxResponse(input, [
           approvalRequest({
             tool_name: "harness_push",
             status: "approved",
@@ -332,8 +339,8 @@ describe("ApprovalInbox", () => {
   it("renders Gate A from its display summary with a link to the job", async () => {
     vi.stubGlobal(
       "fetch",
-      vi.fn(async () =>
-        jsonResponse([
+      vi.fn(async (input: string) =>
+        inboxResponse(input, [
           approvalRequest({
             tool_name: "harness_implement",
             workspace: "w2",
@@ -369,9 +376,10 @@ describe("ApprovalInbox", () => {
     let calls = 0;
     vi.stubGlobal(
       "fetch",
-      vi.fn(async () => {
+      vi.fn(async (input: string) => {
+        if (input.includes("status=pending")) return inboxResponse(input, []);
         calls += 1;
-        return jsonResponse([
+        return inboxResponse(input, [
           calls === 1 ? decided : { ...decided, execution: { ...execution, status: "succeeded" } },
         ]);
       }),
@@ -392,9 +400,9 @@ describe("ApprovalInbox", () => {
     let calls = 0;
     vi.stubGlobal(
       "fetch",
-      vi.fn(async () => {
-        calls += 1;
-        return jsonResponse([approvalRequest()]);
+      vi.fn(async (input: string) => {
+        if (input.includes("status=pending")) calls += 1;
+        return inboxResponse(input, [approvalRequest()]);
       }),
     );
 
@@ -418,7 +426,205 @@ describe("ApprovalInbox", () => {
   it("shows the load error instead of an empty inbox", async () => {
     vi.stubGlobal("fetch", vi.fn(async () => jsonResponse({ code: "permission_denied" }, 403)));
     renderWithClient(<ApprovalInbox />);
-    expect(await screen.findByText("Onay istekleri yüklenemedi.")).toBeInTheDocument();
+    // One per section: neither may read as "none".
+    expect(await screen.findAllByText("Onay istekleri yüklenemedi.")).toHaveLength(2);
     expect(screen.queryByText("Karar bekleyen bir şey yok.")).not.toBeInTheDocument();
+  });
+
+  describe("paging", () => {
+    function rows(prefix: string, count: number, status: "pending" | "approved") {
+      return Array.from({ length: count }, (_, index) =>
+        approvalRequest({
+          id: `${prefix}${index}`,
+          status,
+          created_at: new Date(Date.UTC(2026, 6, 9) - index * 60_000).toISOString(),
+        }),
+      );
+    }
+    const pendingSection = () => screen.getByRole("region", { name: /Bekleyenler/ });
+    const historySection = () => screen.getByRole("region", { name: "Karara bağlananlar" });
+    const more = (section: HTMLElement) =>
+      within(section).getByRole("button", { name: "Daha fazla göster" });
+    const titleLink = (id: string) => within(screen.getByTestId(`approval-${id}`)).getByRole("link");
+
+    it("counts every pending request and can reach all of them", async () => {
+      const all = rows("p", 120, "pending");
+      const fetchMock = vi.fn(async (input: string) => inboxResponse(input, all));
+      vi.stubGlobal("fetch", fetchMock);
+      renderWithClient(<ApprovalInbox />);
+
+      expect(await screen.findByRole("heading", { name: "Bekleyenler (120)" })).toBeInTheDocument();
+      expect(screen.queryByTestId("approval-p50")).not.toBeInTheDocument();
+      expect(within(pendingSection()).getByText("70 istek daha var.")).toBeInTheDocument();
+
+      await userEvent.click(more(pendingSection()));
+      expect(await screen.findByTestId("approval-p99")).toBeInTheDocument();
+      expect(titleLink("p50")).toHaveFocus();
+      expect(within(pendingSection()).getByText("20 istek daha var.")).toBeInTheDocument();
+
+      await userEvent.click(more(pendingSection()));
+      expect(await screen.findByTestId("approval-p119")).toBeInTheDocument();
+      // The button is gone, and focus is on the first new card, not lost.
+      expect(titleLink("p100")).toHaveFocus();
+      expect(within(pendingSection()).queryByRole("button", { name: "Daha fazla göster" })).toBeNull();
+      expect(within(pendingSection()).getByText("Hepsi gösteriliyor.")).toBeInTheDocument();
+      expect(screen.getByRole("heading", { name: "Bekleyenler (120)" })).toBeInTheDocument();
+      expect(new Set(all.map((r) => r.id)).size).toBe(
+        within(pendingSection()).getAllByRole("link").length,
+      );
+    }, 20_000);
+
+    it("shows an old pending request whatever the number of newer decisions", async () => {
+      const decided = rows("d", 60, "approved");
+      const old = approvalRequest({ id: "old", created_at: "2026-07-01T00:00:00Z" });
+      vi.stubGlobal("fetch", vi.fn(async (input: string) => inboxResponse(input, [...decided, old])));
+      renderWithClient(<ApprovalInbox />);
+
+      expect(await screen.findByTestId("approval-old")).toBeInTheDocument();
+      expect(screen.getByRole("heading", { name: "Bekleyenler (1)" })).toBeInTheDocument();
+      await userEvent.click(more(historySection()));
+      expect(await screen.findByTestId("approval-d59")).toBeInTheDocument();
+      // One page never ends with "everything is shown".
+      expect(within(pendingSection()).queryByText("Hepsi gösteriliyor.")).toBeNull();
+    }, 20_000);
+
+    it("says it is loading, and a second press sends nothing", async () => {
+      const all = rows("d", 60, "approved");
+      let release = () => {};
+      const fetchMock = vi.fn(async (input: string) => {
+        if (input.includes("before=")) await new Promise<void>((resolve) => (release = resolve));
+        return inboxResponse(input, all);
+      });
+      vi.stubGlobal("fetch", fetchMock);
+      renderWithClient(<ApprovalInbox />);
+      await screen.findByTestId("approval-d0");
+
+      await userEvent.click(more(historySection()));
+      const busy = await screen.findByRole("button", { name: "Yükleniyor…" });
+      expect(busy).toHaveAttribute("aria-disabled", "true");
+      expect(busy).toHaveFocus();
+      await userEvent.click(busy);
+      expect(inboxCalls(fetchMock).filter((url) => url.searchParams.has("before"))).toHaveLength(1);
+
+      // The owner moves on while it loads: focus is not taken back.
+      titleLink("d3").focus();
+      await act(async () => release());
+      expect(await screen.findByTestId("approval-d59")).toBeInTheDocument();
+      expect(titleLink("d3")).toHaveFocus();
+    }, 20_000);
+
+    it("keeps the loaded rows when the next page fails, and the button tries again", async () => {
+      const all = rows("p", 60, "pending");
+      let failing = true;
+      vi.stubGlobal(
+        "fetch",
+        vi.fn(async (input: string) =>
+          failing && input.includes("before=")
+            ? jsonResponse({ code: "server_error" }, 500)
+            : inboxResponse(input, all),
+        ),
+      );
+      renderWithClient(<ApprovalInbox />);
+      await screen.findByTestId("approval-p0");
+
+      await userEvent.click(more(pendingSection()));
+      expect(await within(pendingSection()).findByText("Devamı yüklenemedi.")).toBeInTheDocument();
+      expect(screen.getByTestId("approval-p49")).toBeInTheDocument();
+      expect(screen.getByRole("heading", { name: "Bekleyenler (60)" })).toBeInTheDocument();
+      expect(more(pendingSection())).toHaveFocus();
+
+      failing = false;
+      await userEvent.click(more(pendingSection()));
+      expect(await screen.findByTestId("approval-p59")).toBeInTheDocument();
+      expect(screen.queryByText("Devamı yüklenemedi.")).not.toBeInTheDocument();
+    }, 20_000);
+
+    it("starts a new filter from its first page", async () => {
+      const all = rows("p", 60, "pending");
+      const fetchMock = vi.fn(async (input: string) => inboxResponse(input, all));
+      vi.stubGlobal("fetch", fetchMock);
+      renderWithClient(<ApprovalInbox />);
+      await screen.findByTestId("approval-p0");
+      await userEvent.click(more(pendingSection()));
+      await screen.findByTestId("approval-p59");
+
+      await userEvent.click(screen.getByRole("combobox", { name: "Kaynak filtresi" }));
+      await userEvent.click(await screen.findByRole("option", { name: "Harness" }));
+      await waitFor(() => expect(screen.queryByTestId("approval-p59")).not.toBeInTheDocument());
+      expect(await screen.findByTestId("approval-p49")).toBeInTheDocument();
+      const filtered = inboxCalls(fetchMock).filter((url) => url.searchParams.has("origin"));
+      expect(filtered.length).toBeGreaterThan(0);
+      expect(filtered.every((url) => !url.searchParams.has("before"))).toBe(true);
+    }, 20_000);
+
+    it("a failed section shows its own error beside the other's rows", async () => {
+      vi.stubGlobal(
+        "fetch",
+        vi.fn(async (input: string) =>
+          input.includes("status=pending")
+            ? jsonResponse({ code: "server_error" }, 500)
+            : inboxResponse(input, rows("d", 1, "approved")),
+        ),
+      );
+      renderWithClient(<ApprovalInbox />);
+      expect(await screen.findByTestId("approval-d0")).toBeInTheDocument();
+      expect(
+        await within(pendingSection()).findByText("Onay istekleri yüklenemedi."),
+      ).toBeInTheDocument();
+      expect(screen.queryByText("Karar bekleyen bir şey yok.")).not.toBeInTheDocument();
+    });
+
+    it("a decision lowers the total by one and moves the card to the history", async () => {
+      let all = rows("p", 60, "pending");
+      let frozen = false;
+      vi.stubGlobal(
+        "fetch",
+        vi.fn(async (input: string, init?: RequestInit) => {
+          if (init?.method === "POST") {
+            const updated = { ...all[0]!, status: "approved" as const };
+            all = [updated, ...all.slice(1)];
+            frozen = true;
+            return jsonResponse(updated);
+          }
+          // The refetches after the decision never answer: this is the
+          // cache update alone.
+          if (frozen) await new Promise(() => {});
+          return inboxResponse(input, all);
+        }),
+      );
+      renderWithClient(<ApprovalInbox />);
+      const card = await screen.findByTestId("approval-p0");
+      await userEvent.click(within(card).getByRole("button", { name: "Onayla" }));
+      await confirmInDialog("Evet, onayla");
+      expect(await within(historySection()).findByTestId("approval-p0")).toBeInTheDocument();
+      expect(screen.getByRole("heading", { name: "Bekleyenler (59)" })).toBeInTheDocument();
+      expect(within(pendingSection()).getByText("10 istek daha var.")).toBeInTheDocument();
+    }, 20_000);
+
+    it("reloads the history when the last pending request is decided elsewhere", async () => {
+      vi.useFakeTimers({ shouldAdvanceTime: true });
+      let row = approvalRequest();
+      let pendingCalls = 0;
+      vi.stubGlobal(
+        "fetch",
+        vi.fn(async (input: string) => {
+          if (input.includes("status=decided")) {
+            // A history poll that raced the decision answers as of just
+            // before it.
+            return inboxResponse(input, pendingCalls < 2 ? [] : [row]);
+          }
+          pendingCalls += 1;
+          return inboxResponse(input, [row]);
+        }),
+      );
+      renderWithClient(<ApprovalInbox />);
+      await screen.findByTestId("approval-r1");
+      row = { ...row, status: "rejected" };
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(31_000);
+      });
+      expect(await within(historySection()).findByTestId("approval-r1")).toBeInTheDocument();
+      expect(screen.getByText("Karar bekleyen bir şey yok.")).toBeInTheDocument();
+    });
   });
 });

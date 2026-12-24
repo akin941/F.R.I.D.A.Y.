@@ -24,6 +24,16 @@ def compose_followup_task(followup_id):
     return str(status) if status else None
 
 
+@shared_task(name="assistant.tasks.collect_experience")
+def collect_experience():
+    """Phase 18 D3: every 15 minutes, idle multi-step owner conversations
+    become bounded experience sources (`assistant.experience`). No model
+    call; nothing here proposes a skill."""
+    from assistant.experience import collect
+
+    return collect()
+
+
 @shared_task
 def recover_followups_task():
     """Every minute: wake follow-ups whose read ended without a notification

@@ -71,8 +71,8 @@ function forwardQuery(request: NextRequest, spec: QuerySpec): URLSearchParams | 
   return query;
 }
 
-async function forward(response: Response, emptyBody: unknown) {
-  if (response.status === 202 || response.status === 204) {
+async function forward(response: Response, emptyBody: unknown, acceptedBody = false) {
+  if ((response.status === 202 && !acceptedBody) || response.status === 204) {
     return new NextResponse(null, { status: response.status });
   }
   const body = await response.json().catch(() => emptyBody);
@@ -103,7 +103,17 @@ export async function proxyMutation(
   request: NextRequest,
   method: "POST" | "PUT" | "PATCH",
   backendPath: string,
-  { withBody = true }: { withBody?: boolean } = {},
+  {
+    withBody = true,
+    acceptedBody = false,
+    query = "",
+  }: {
+    withBody?: boolean;
+    /** Forward a 202's JSON body (e.g. the Workshop's `{call}`) instead of dropping it. */
+    acceptedBody?: boolean;
+    /** An already validated `?...` suffix for the backend path. */
+    query?: string;
+  } = {},
 ) {
   const originError = rejectCrossOrigin(request);
   if (originError) return originError;
@@ -121,8 +131,8 @@ export async function proxyMutation(
       return NextResponse.json({ detail: "Invalid JSON body." }, { status: 400 });
     }
   }
-  const response = await backendFetch(backendPath, { method, accessToken, body: payload });
-  return forward(response, {});
+  const response = await backendFetch(`${backendPath}${query}`, { method, accessToken, body: payload });
+  return forward(response, {}, acceptedBody);
 }
 
 /** A body-less DELETE to `backendPath` (Origin checked first, then the session). */

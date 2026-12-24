@@ -50,7 +50,8 @@ from django.utils import timezone
 from ai_core.exceptions import GatewayError
 from ai_core.gateway import InferenceGateway
 from ai_core.models import PromptTemplate
-from assistant.models import Conversation, Message
+from assistant.context import conversation_limits
+from assistant.models import Message
 from memory.context import neutralize_fence, strip_invisible_formatting
 from tools.node_action_ports import TrustVerdict
 
@@ -218,14 +219,6 @@ def _prompt_version():
     return template.active_version
 
 
-def _personal_data(conversation_id):
-    return bool(
-        Conversation.objects.filter(pk=conversation_id)
-        .values_list("personal_data", flat=True)
-        .first()
-    )
-
-
 def _model_step(*, workspace, actor, source, evidence, capability, args, modes):
     """One `control.trust_check` call; returns `(verdict, reason)` or None
     (unavailable)."""
@@ -258,7 +251,7 @@ def _model_step(*, workspace, actor, source, evidence, capability, args, modes):
             prompt_version=prompt_version,
             stream=False,
             context_report=report,
-            personal_data=_personal_data(source.conversation_id),
+            **conversation_limits(source.conversation),
         )
     except GatewayError as exc:
         logger.info("trust check unavailable: %s", exc.error_type)

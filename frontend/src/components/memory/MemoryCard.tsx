@@ -11,6 +11,7 @@ import {
   MEMORY_TYPE_LABELS,
 } from "@/components/memory/labels";
 import { MemoryFields, type MemoryFieldsValue } from "@/components/memory/MemoryFields";
+import { canSave, changedNotice, changedRow, keepTyped, seen } from "@/components/memory/seen";
 import { apiDelete, apiPatchJson, apiPostJson, errorMessage } from "@/lib/api-client";
 import { tr } from "@/lib/i18n/tr";
 import type { ApiMemory } from "@/types/api";
@@ -26,22 +27,64 @@ function toFieldsValue(memory: ApiMemory): MemoryFieldsValue {
   };
 }
 
+/** The text of a row, with its type, privacy and (unless it waits) status. */
+function MemoryText({ memory }: { memory: ApiMemory }) {
+  return (
+    <>
+      <p className="whitespace-pre-wrap text-sm">{memory.content}</p>
+      <div className="flex flex-wrap gap-2 text-xs text-muted-foreground">
+        <span>{MEMORY_TYPE_LABELS[memory.memory_type]}</span>
+        <span>&middot;</span>
+        <span>{MEMORY_SENSITIVITY_LABELS[memory.sensitivity]}</span>
+        {memory.status !== "pending_approval" ? (
+          <>
+            <span>&middot;</span>
+            <span>{MEMORY_STATUS_LABELS[memory.status]}</span>
+          </>
+        ) : null}
+      </div>
+    </>
+  );
+}
+
+/** One memory with the actions its status allows. */
 export function MemoryCard({
-  memory,
+  memory: loaded,
   onChanged,
   onDeleted,
-  variant = "list",
 }: {
   memory: ApiMemory;
   onChanged: (memory: ApiMemory) => void;
   onDeleted: (id: string) => void;
-  /** "pending" shows Approve/Reject; "list" shows the status-appropriate actions. */
-  variant?: "pending" | "list";
 }) {
+  // The row as it turned out to be when a decision was refused because it had
+  // changed. Kept here, not handed to the page: with another status the page
+  // would move the card to its other list, and what was typed would be gone.
+  const [current, setCurrent] = useState<ApiMemory | null>(null);
+  const memory = current ?? loaded;
+  // Above 0 the card says so, until the next step. It counts the refusals: the
+  // notice's key, so that a screen reader reads the next one out too.
+  const [changed, setChanged] = useState(0);
   const [editing, setEditing] = useState(false);
   const [fields, setFields] = useState<MemoryFieldsValue>(toFieldsValue(memory));
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+
+  function applied(updated: ApiMemory) {
+    setCurrent(null);
+    setChanged(0);
+    onChanged(updated);
+  }
+
+  /** True when `err` said the row had changed and the card now shows it. */
+  async function showedChange(err: unknown): Promise<boolean> {
+    const now = await changedRow(err, memory.id);
+    if (!now) return false;
+    setCurrent(now);
+    setChanged((count) => count + 1);
+    setFields((typed) => keepTyped(typed, toFieldsValue(memory), toFieldsValue(now)));
+    return true;
+  }
 
   async function run<T>(action: () => Promise<T>) {
     setBusy(true);
@@ -49,6 +92,7 @@ export function MemoryCard({
     try {
       return await action();
     } catch (err) {
+      if (await showedChange(err)) return undefined;
       setError(errorMessage(err, "İşlem tamamlanamadı."));
       return undefined;
     } finally {
@@ -58,38 +102,51 @@ export function MemoryCard({
 
   async function handleSaveEdit(event: React.FormEvent) {
     event.preventDefault();
-    const updated = await run(() => apiPatchJson<ApiMemory>(`/api/memories/${memory.id}`, fields));
+    const updated = await run(() =>
+      apiPatchJson<ApiMemory>(`/api/memories/${memory.id}`, { ...fields, ...seen(memory) }),
+    );
     if (updated) {
-      onChanged(updated);
+      applied(updated);
       setEditing(false);
     }
   }
 
   async function handleApprove() {
     const updated = await run(() =>
-      apiPostJson<ApiMemory>(`/api/memories/${memory.id}/approve`),
+      apiPostJson<ApiMemory>(`/api/memories/${memory.id}/approve`, seen(memory)),
     );
-    if (updated) onChanged(updated);
+    if (updated) applied(updated);
   }
 
   // Reject, forget and delete run only from their confirmation dialog,
   // which reports its own failure (so these throw instead of `run`).
   async function handleReject() {
-    onChanged(await apiPostJson<ApiMemory>(`/api/memories/${memory.id}/reject`));
+    try {
+      applied(await apiPostJson<ApiMemory>(`/api/memories/${memory.id}/reject`, seen(memory)));
+    } catch (err) {
+      // The dialog closes; the card behind it shows what changed.
+      if (!(await showedChange(err))) throw err;
+    }
   }
 
   async function handleForget() {
-    onChanged(await apiPostJson<ApiMemory>(`/api/memories/${memory.id}/forget`));
+    applied(await apiPostJson<ApiMemory>(`/api/memories/${memory.id}/forget`));
   }
 
   async function handleRestore() {
     const updated = await run(() => apiPostJson<ApiMemory>(`/api/memories/${memory.id}/restore`));
-    if (updated) onChanged(updated);
+    if (updated) applied(updated);
   }
 
   async function handleDelete() {
     await apiDelete(`/api/memories/${memory.id}`);
     onDeleted(memory.id);
+  }
+
+  function startEditing() {
+    setFields(toFieldsValue(memory));
+    setChanged(0);
+    setEditing(true);
   }
 
   if (editing) {
@@ -105,6 +162,15 @@ export function MemoryCard({
                 <AlertDescription>{error}</AlertDescription>
               </Alert>
             ) : null}
+            {changed ? (
+              <Alert key={changed}>
+                <AlertDescription className="flex flex-col gap-2">
+                  <p>{changedNotice(memory, true)}</p>
+                  <p className="font-medium">{memory.title}</p>
+                  <MemoryText memory={memory} />
+                </AlertDescription>
+              </Alert>
+            ) : null}
             <MemoryFields value={fields} onChange={setFields} idPrefix={`edit-${memory.id}`} />
           </CardContent>
           <CardFooter className="flex justify-end gap-2">
@@ -112,14 +178,14 @@ export function MemoryCard({
               type="button"
               variant="outline"
               onClick={() => {
-                setFields(toFieldsValue(memory));
                 setEditing(false);
+                applied(memory);
               }}
               disabled={busy}
             >
               İptal
             </Button>
-            <Button type="submit" disabled={busy}>
+            <Button type="submit" disabled={busy || !canSave(memory)}>
               {busy ? "Kaydediliyor…" : "Kaydet"}
             </Button>
           </CardFooter>
@@ -139,23 +205,17 @@ export function MemoryCard({
             <AlertDescription>{error}</AlertDescription>
           </Alert>
         ) : null}
-        <p className="whitespace-pre-wrap text-sm">{memory.content}</p>
-        <div className="flex flex-wrap gap-2 text-xs text-muted-foreground">
-          <span>{MEMORY_TYPE_LABELS[memory.memory_type]}</span>
-          <span>&middot;</span>
-          <span>{MEMORY_SENSITIVITY_LABELS[memory.sensitivity]}</span>
-          {variant === "list" ? (
-            <>
-              <span>&middot;</span>
-              <span>{MEMORY_STATUS_LABELS[memory.status]}</span>
-            </>
-          ) : null}
-        </div>
+        {changed ? (
+          <Alert key={changed}>
+            <AlertDescription>{changedNotice(memory, false)}</AlertDescription>
+          </Alert>
+        ) : null}
+        <MemoryText memory={memory} />
       </CardContent>
       <CardFooter className="flex flex-wrap justify-end gap-2">
-        {variant === "pending" ? (
+        {memory.status === "pending_approval" ? (
           <>
-            <Button variant="outline" size="sm" onClick={() => setEditing(true)} disabled={busy}>
+            <Button variant="outline" size="sm" onClick={startEditing} disabled={busy}>
               Düzenle
             </Button>
             <ConfirmDialog
@@ -176,9 +236,9 @@ export function MemoryCard({
             </Button>
           </>
         ) : null}
-        {variant === "list" && memory.status === "approved" ? (
+        {memory.status === "approved" ? (
           <>
-            <Button variant="outline" size="sm" onClick={() => setEditing(true)} disabled={busy}>
+            <Button variant="outline" size="sm" onClick={startEditing} disabled={busy}>
               Düzenle
             </Button>
             <ConfirmDialog
@@ -196,12 +256,12 @@ export function MemoryCard({
             />
           </>
         ) : null}
-        {variant === "list" && memory.status === "archived" ? (
+        {memory.status === "archived" ? (
           <Button variant="outline" size="sm" onClick={() => void handleRestore()} disabled={busy}>
             Geri yükle
           </Button>
         ) : null}
-        {variant === "list" && memory.status === "rejected" ? (
+        {memory.status === "rejected" ? (
           <ConfirmDialog
             trigger={
               <Button variant="destructive" size="sm" disabled={busy}>

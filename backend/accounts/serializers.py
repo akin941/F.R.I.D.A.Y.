@@ -8,6 +8,8 @@ from rest_framework_simplejwt.settings import api_settings as jwt_settings
 
 from accounts.models import (
     MINTABLE_PAT_KINDS,
+    PAT_SCOPE_FIRM,
+    PAT_SCOPES,
     DevicePairingCode,
     PersonalAccessToken,
     TrustedDevice,
@@ -46,6 +48,16 @@ class PersonalAccessTokenCreateSerializer(serializers.Serializer):
         default=PersonalAccessToken.Kind.CLI,
     )
 
+    # Phase 17 D9: the data scopes. Omitted -> `["firm"]`. Only an `mcp`
+    # token may carry `personal` (memory and session search over MCP, an
+    # EXTERNAL model reading personal data: the owner ticks it under a
+    # warning). `firm` is always included.
+    scopes = serializers.ListField(
+        child=serializers.ChoiceField(choices=[(scope, scope) for scope in PAT_SCOPES]),
+        required=False,
+        max_length=len(PAT_SCOPES),
+    )
+
     def validate_expires_in_days(self, value):
         # Validated here, not via max_value=, so the cap follows the live
         # setting rather than its value at import time.
@@ -54,6 +66,26 @@ class PersonalAccessTokenCreateSerializer(serializers.Serializer):
                 f"Ensure this value is less than or equal to {settings.PAT_MAX_TTL_DAYS}."
             )
         return value
+
+    def validate(self, attrs):
+        kind = attrs.get("kind", PersonalAccessToken.Kind.CLI)
+        requested = set(attrs.get("scopes") or [PAT_SCOPE_FIRM])
+        requested.add(PAT_SCOPE_FIRM)
+        scopes = [scope for scope in PAT_SCOPES if scope in requested]
+        if kind != PersonalAccessToken.Kind.MCP and scopes != [PAT_SCOPE_FIRM]:
+            raise serializers.ValidationError(
+                {"scopes": "Only an mcp token may carry a scope other than firm."}
+            )
+        if kind == PersonalAccessToken.Kind.MCP:
+            cap = settings.MCP_TOKEN_MAX_TTL_DAYS
+            days = attrs.get("expires_in_days")
+            if days is not None and days > cap:
+                raise serializers.ValidationError(
+                    {"expires_in_days": f"An mcp token lives at most {cap} days."}
+                )
+            attrs["expires_in_days"] = days or cap
+        attrs["scopes"] = scopes
+        return attrs
 
 
 class PersonalAccessTokenSerializer(serializers.ModelSerializer):
@@ -73,6 +105,9 @@ class PersonalAccessTokenSerializer(serializers.ModelSerializer):
             # Phase 11 D3: the node device a `node_voice` token descends
             # from (null for every other kind). Read-only.
             "node_device",
+            # Phase 17 D9: the data scopes (`["firm"]` unless an `mcp`
+            # token was minted with `personal`).
+            "scopes",
         ]
         read_only_fields = fields
 
