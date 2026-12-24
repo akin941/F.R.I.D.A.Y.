@@ -1,4 +1,5 @@
 from rest_framework import serializers
+from rest_framework.exceptions import APIException
 
 from memory.intro import ANSWER_MAX_CHARS
 from memory.models import Memory
@@ -75,12 +76,29 @@ class LearningDigestQuerySerializer(serializers.Serializer):
     days = serializers.IntegerField(min_value=1, max_value=14, required=False)
 
 
+class SeenRequired(APIException):
+    """The request does not say which text was shown (a page from before that
+    rule, or before the digest carried it) → 400; the page must be reloaded."""
+
+    status_code = 400
+    default_detail = "seen_updated_at of the shown memory is required."
+    default_code = "memory.seen_required"
+
+
 class MemorySeenSerializer(serializers.Serializer):
     """The `updated_at` of the row as the page showed it, sent back untouched.
     Required, so that a caller without it gets a 400 and never a decision on a
     text nobody read (`memory.services.MemoryChanged`)."""
 
     seen_updated_at = serializers.DateTimeField()
+
+    def to_internal_value(self, data):
+        try:
+            return super().to_internal_value(data)
+        except serializers.ValidationError as exc:
+            if "seen_updated_at" in exc.detail:
+                raise SeenRequired from None
+            raise
 
 
 class LearningBulkItemSerializer(MemorySeenSerializer):

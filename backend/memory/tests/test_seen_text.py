@@ -153,8 +153,16 @@ def test_every_door_needs_to_know_what_was_shown(client, target, door):
     for seen in (None, "", "dün"):
         response = knock(client, door, target, seen)
         assert response.status_code == 400, response.content
-        assert response.json()["code"] == "invalid"
+        assert response.json()["code"] == "memory.seen_required"
     assert snapshot(target) == before
+
+
+def test_another_invalid_field_keeps_the_general_code(client, target):
+    now = shown(client, target)["updated_at"]
+    body = {"content": " ", "seen_updated_at": now}
+    response = client.patch(f"/api/v1/memories/{target.pk}", body, format="json")
+    assert (response.status_code, response.json()["code"]) == (400, "invalid")
+    assert "content" in response.json()
 
 
 def test_the_old_bulk_body_approves_nothing(client, target):
@@ -171,6 +179,10 @@ def test_one_changed_row_stops_the_whole_bulk_approval(client, owner, personal, 
     ]
     items = [{"id": str(row.pk), "seen_updated_at": row.updated_at.isoformat()} for row in rows]
     edit_memory(memory=rows[2], actor=owner, content="dört")
+    # The newest row is approved first, so this one is done when the stale one
+    # is reached, and has to be undone.
+    fresh = edit_memory(memory=rows[1], actor=owner, content="beş")
+    items[1]["seen_updated_at"] = fresh.updated_at.isoformat()
     response = client.post(f"{LEARNING}/bulk-approve", {"items": items}, format="json")
     assert response.status_code == 409
     assert set(Memory.objects.values_list("status", flat=True)) == {Status.PENDING_APPROVAL}

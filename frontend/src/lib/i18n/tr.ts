@@ -218,7 +218,11 @@ export const ERROR_MESSAGES = {
     specific: true,
   },
   "memory.changed": {
-    message: "Bu not, sen gördükten sonra değişti; hiçbir şey yapılmadı. Sayfayı yenileyip yeniden bak.",
+    message: "Bu not, sen gördükten sonra değişti. Sayfayı yenileyip yeniden bak.",
+    specific: true,
+  },
+  "memory.seen_required": {
+    message: "Bu sayfa eski kalmış; sayfayı yenileyip yeniden dene.",
     specific: true,
   },
   "memory.core_block.permission_denied": {
@@ -3013,8 +3017,12 @@ export const tr = {
       private: "Özel",
     } satisfies Record<MemorySensitivity, string>,
     changed: "Bu not sen bakarken değişti; hiçbir şey yapılmadı, şimdiki hali aşağıda.",
+    // The decision may be the owner's own, when only its answer got lost.
+    decided: "Bu not artık onay beklemiyor; şimdiki hali aşağıda.",
     changedWhileEditing:
-      "Bu not sen yazarken değişti; kaydedilmedi, önce şimdiki hali, altında senin yazdıkların var.",
+      "Bu not sen yazarken değişti; bu kaydetme uygulanmadı. Önce şimdiki hali, altında senin yazdıkların var.",
+    closedWhileEditing:
+      "Bu not artık düzenlenemez. Önce şimdiki hali, altında senin yazdıkların var.",
   },
   // Phase 8A branch 6: the learning-memory screens.
   learning: {

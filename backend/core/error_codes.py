@@ -86,6 +86,7 @@ DOMAIN_ERROR_CODES = frozenset(
         "memory.invalid_transition",
         "memory.duplicate",
         "memory.changed",
+        "memory.seen_required",
         # Core memory blocks (Phase 8A branch 2, D7).
         "memory.core_block.permission_denied",
         "memory.core_block.invalid",

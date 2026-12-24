@@ -1,4 +1,5 @@
 import { ApiError, apiGetJson } from "@/lib/api-client";
+import { tr } from "@/lib/i18n/tr";
 import type { ApiMemory } from "@/types/api";
 
 /**
@@ -20,6 +21,17 @@ export async function changedRow(err: unknown, id: string): Promise<ApiMemory | 
   } catch {
     return null;
   }
+}
+
+/** What to say above the row that `changedRow` brought. */
+export function changedNotice(now: ApiMemory, editing: boolean): string {
+  if (editing) return canSave(now) ? tr.memory.changedWhileEditing : tr.memory.closedWhileEditing;
+  return now.status === "pending_approval" ? tr.memory.changed : tr.memory.decided;
+}
+
+/** Only a waiting or an approved memory can be edited (`edit_memory`). */
+export function canSave(row: ApiMemory): boolean {
+  return row.status === "pending_approval" || row.status === "approved";
 }
 
 /** What the owner typed stays; a field they did not touch follows the row, so

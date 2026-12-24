@@ -315,7 +315,7 @@ describe("LearningCardView", () => {
           }
           const fields = { ...body, seen_updated_at: undefined, items: undefined };
           for (const { id } of asked) {
-            const status = input.endsWith("/edit") ? "pending_approval" : "approved";
+            const status = input.endsWith("/edit") ? rows.get(id)!.status : "approved";
             rows.set(id, {
               ...rows.get(id)!,
               ...fields,
@@ -393,7 +393,70 @@ describe("LearningCardView", () => {
       change(M1, { status: "rejected" });
       await userEvent.click(within(card).getByRole("button", { name: "Onayla" }));
       expect(await within(card).findByText(tr.status.memory.rejected)).toBeInTheDocument();
+      expect(within(card).getByRole("alert")).toHaveTextContent(tr.memory.decided);
       expect(within(card).queryByRole("button")).not.toBeInTheDocument();
+    });
+
+    it("an edit of a memory approved elsewhere leaves the card once it is saved", async () => {
+      const { rows, change } = backend([memoryItem()]);
+      renderWithClient(<LearningCardView />);
+      const card = await screen.findByTestId(`learning-item-${M1}`);
+      await userEvent.click(within(card).getByRole("button", { name: "Düzenle" }));
+      await userEvent.type(within(card).getByLabelText("Başlık"), "!");
+      change(M1, { status: "approved" });
+      await userEvent.click(within(card).getByRole("button", { name: "Kaydet" }));
+      expect(await within(card).findByRole("alert")).toHaveTextContent(tr.memory.changedWhileEditing);
+      expect(within(card).getByText(tr.status.memory.approved)).toBeInTheDocument();
+      // The digest does not answer again, so the card itself has to know.
+      const answer = globalThis.fetch;
+      vi.stubGlobal("fetch", (input: string, init?: RequestInit) =>
+        input === "/api/memory/learning/digest" ? new Promise(() => {}) : answer(input, init),
+      );
+      await userEvent.click(within(card).getByRole("button", { name: "Kaydet" }));
+      await waitFor(() => expect(card).not.toBeInTheDocument());
+      expect(rows.get(M1)).toMatchObject({ title: "Prefers small PRs!", status: "approved" });
+    });
+
+    it("an edit of a memory rejected elsewhere cannot be saved, and stays readable", async () => {
+      const { sent, change } = backend([memoryItem()]);
+      renderWithClient(<LearningCardView />);
+      const card = await screen.findByTestId(`learning-item-${M1}`);
+      await userEvent.click(within(card).getByRole("button", { name: "Düzenle" }));
+      await userEvent.type(within(card).getByLabelText("Başlık"), "!");
+      change(M1, { status: "rejected" });
+      await userEvent.click(within(card).getByRole("button", { name: "Kaydet" }));
+      expect(await within(card).findByRole("alert")).toHaveTextContent(tr.memory.closedWhileEditing);
+      expect(within(card).getByRole("button", { name: "Kaydet" })).toBeDisabled();
+      expect(within(card).getByLabelText("Başlık")).toHaveValue("Prefers small PRs!");
+      expect(sent).toHaveLength(1);
+      await userEvent.click(within(card).getByRole("button", { name: "Vazgeç" }));
+      expect(within(card).getByRole("alert")).toHaveTextContent(tr.memory.decided);
+      expect(within(card).queryByRole("button")).not.toBeInTheDocument();
+    });
+
+    it("a second refusal is a new alert", async () => {
+      const { change } = backend([memoryItem()]);
+      renderWithClient(<LearningCardView />);
+      const card = await screen.findByTestId(`learning-item-${M1}`);
+      change(M1, {});
+      await userEvent.click(within(card).getByRole("button", { name: "Onayla" }));
+      const first = await within(card).findByRole("alert");
+      change(M1, { updated_at: "2026-11-20T09:30:00.000002+03:00" });
+      await userEvent.click(within(card).getByRole("button", { name: "Onayla" }));
+      await waitFor(() => expect(first).not.toBeInTheDocument());
+      expect(within(card).getByRole("alert")).toHaveTextContent(tr.memory.changed);
+    });
+
+    it("tells the owner to reload a page that does not know what it showed", async () => {
+      vi.stubGlobal("fetch", async (input: string) =>
+        input === "/api/memory/learning/digest"
+          ? new Response(JSON.stringify(digest([memoryItem({ updated_at: undefined })])))
+          : new Response(JSON.stringify({ code: "memory.seen_required" }), { status: 400 }),
+      );
+      renderWithClient(<LearningCardView />);
+      const card = await screen.findByTestId(`learning-item-${M1}`);
+      await userEvent.click(within(card).getByRole("button", { name: "Onayla" }));
+      expect(await within(card).findByRole("alert")).toHaveTextContent(/sayfayı yenileyip/);
     });
 
     it("stops the whole bulk approval, also when the card reloaded behind the question", async () => {

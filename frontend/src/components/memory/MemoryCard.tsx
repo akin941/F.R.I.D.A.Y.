@@ -11,7 +11,7 @@ import {
   MEMORY_TYPE_LABELS,
 } from "@/components/memory/labels";
 import { MemoryFields, type MemoryFieldsValue } from "@/components/memory/MemoryFields";
-import { changedRow, keepTyped, seen } from "@/components/memory/seen";
+import { canSave, changedNotice, changedRow, keepTyped, seen } from "@/components/memory/seen";
 import { apiDelete, apiPatchJson, apiPostJson, errorMessage } from "@/lib/api-client";
 import { tr } from "@/lib/i18n/tr";
 import type { ApiMemory } from "@/types/api";
@@ -62,7 +62,9 @@ export function MemoryCard({
   // would move the card to its other list, and what was typed would be gone.
   const [current, setCurrent] = useState<ApiMemory | null>(null);
   const memory = current ?? loaded;
-  const [changed, setChanged] = useState(false); // says so, until the next step
+  // Above 0 the card says so, until the next step. It counts the refusals: the
+  // notice's key, so that a screen reader reads the next one out too.
+  const [changed, setChanged] = useState(0);
   const [editing, setEditing] = useState(false);
   const [fields, setFields] = useState<MemoryFieldsValue>(toFieldsValue(memory));
   const [busy, setBusy] = useState(false);
@@ -70,7 +72,7 @@ export function MemoryCard({
 
   function applied(updated: ApiMemory) {
     setCurrent(null);
-    setChanged(false);
+    setChanged(0);
     onChanged(updated);
   }
 
@@ -79,7 +81,7 @@ export function MemoryCard({
     const now = await changedRow(err, memory.id);
     if (!now) return false;
     setCurrent(now);
-    setChanged(true);
+    setChanged((count) => count + 1);
     setFields((typed) => keepTyped(typed, toFieldsValue(memory), toFieldsValue(now)));
     return true;
   }
@@ -143,7 +145,7 @@ export function MemoryCard({
 
   function startEditing() {
     setFields(toFieldsValue(memory));
-    setChanged(false);
+    setChanged(0);
     setEditing(true);
   }
 
@@ -161,9 +163,9 @@ export function MemoryCard({
               </Alert>
             ) : null}
             {changed ? (
-              <Alert>
+              <Alert key={changed}>
                 <AlertDescription className="flex flex-col gap-2">
-                  <p>{tr.memory.changedWhileEditing}</p>
+                  <p>{changedNotice(memory, true)}</p>
                   <p className="font-medium">{memory.title}</p>
                   <MemoryText memory={memory} />
                 </AlertDescription>
@@ -183,7 +185,7 @@ export function MemoryCard({
             >
               İptal
             </Button>
-            <Button type="submit" disabled={busy}>
+            <Button type="submit" disabled={busy || !canSave(memory)}>
               {busy ? "Kaydediliyor…" : "Kaydet"}
             </Button>
           </CardFooter>
@@ -204,8 +206,8 @@ export function MemoryCard({
           </Alert>
         ) : null}
         {changed ? (
-          <Alert>
-            <AlertDescription>{tr.memory.changed}</AlertDescription>
+          <Alert key={changed}>
+            <AlertDescription>{changedNotice(memory, false)}</AlertDescription>
           </Alert>
         ) : null}
         <MemoryText memory={memory} />

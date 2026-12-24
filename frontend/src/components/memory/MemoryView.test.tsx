@@ -542,6 +542,44 @@ describe("MemoryView", () => {
       expect(screen.getByText("Onaylandı")).toBeInTheDocument();
     });
 
+    it("offers no save when the note was rejected elsewhere meanwhile", async () => {
+      const { state, sent } = backend(proposal());
+      render(<MemoryView />);
+      await userEvent.click(await screen.findByRole("button", { name: "Düzenle" }));
+      await userEvent.type(screen.getByLabelText("İçerik"), " Always.");
+      state.row = { ...state.row, status: "rejected", updated_at: NOW };
+      await userEvent.click(screen.getByRole("button", { name: "Kaydet" }));
+      expect(await screen.findByRole("alert")).toHaveTextContent(tr.memory.closedWhileEditing);
+      expect(screen.getByRole("button", { name: "Kaydet" })).toBeDisabled();
+      expect(screen.getByLabelText("İçerik")).toHaveValue("Drinks coffee black. Always.");
+      expect(sent).toHaveLength(1);
+    });
+
+    it("does not say that nothing happened when the lost answer was a yes", async () => {
+      const { state } = backend(proposal());
+      render(<MemoryView />);
+      await screen.findByText("Drinks coffee black.");
+      state.row = { ...state.row, status: "approved", updated_at: NOW };
+      await userEvent.click(screen.getByRole("button", { name: "Onayla" }));
+      expect(await screen.findByRole("alert")).toHaveTextContent(tr.memory.decided);
+      expect(screen.getByText("Onaylandı")).toBeInTheDocument();
+    });
+
+    it.each([false, true])("a second refusal is a new alert (editing: %s)", async (editing) => {
+      const { state } = backend(proposal());
+      render(<MemoryView />);
+      await screen.findByText("Drinks coffee black.");
+      if (editing) await userEvent.click(screen.getByRole("button", { name: "Düzenle" }));
+      const button = editing ? "Kaydet" : "Onayla";
+      state.row = { ...state.row, updated_at: NOW };
+      await userEvent.click(screen.getByRole("button", { name: button }));
+      const first = await screen.findByRole("alert");
+      state.row = { ...state.row, updated_at: "2026-12-24T10:06:00.000002+03:00" };
+      await userEvent.click(screen.getByRole("button", { name: button }));
+      await waitFor(() => expect(first).not.toBeInTheDocument());
+      expect(screen.getByRole("alert")).toBeInTheDocument();
+    });
+
     it("opens the form with the current text after a refused approval", async () => {
       const { state } = backend(proposal());
       render(<MemoryView />);

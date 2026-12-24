@@ -16,7 +16,7 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { Textarea } from "@/components/ui/textarea";
 import { LearningSubnav } from "@/components/memory/LearningSubnav";
 import { useLearningDigest } from "@/components/memory/learning-queries";
-import { changedRow, keepTyped, seen } from "@/components/memory/seen";
+import { canSave, changedNotice, changedRow, keepTyped, seen } from "@/components/memory/seen";
 import { VIEW_SCROLL_ROOT } from "@/components/shell/view-scroll";
 import { ApiError, apiPostJson, errorMessage } from "@/lib/api-client";
 import { formatDateTime } from "@/lib/format/relative-time";
@@ -117,6 +117,8 @@ export function LearningItemCard({ item }: { item: ApiLearningItem }) {
   const [opened, setOpened] = useState(item);
   // The row after a decision that was refused because it had changed.
   const [current, setCurrent] = useState<ApiMemory | null>(null);
+  // The notice's key: a screen reader reads the next refusal out too.
+  const [refusals, setRefusals] = useState(0);
   const [statement, setStatement] = useState(item.kind === "fact" ? item.statement : "");
 
   /** Puts the row as it is now on the card, and only there. */
@@ -148,6 +150,7 @@ export function LearningItemCard({ item }: { item: ApiLearningItem }) {
     );
     if (item.kind === "memory") setOpened({ ...item, title, content, updated_at: now.updated_at });
     setCurrent(now);
+    setRefusals((count) => count + 1);
     showRow(now);
     return true;
   }
@@ -172,8 +175,9 @@ export function LearningItemCard({ item }: { item: ApiLearningItem }) {
       const row = await apiPostJson<ApiMemory>(proposalPath(item, action), payload);
       setCurrent(null);
       // A fact edit is applied at once as the owner's own approved version
-      // (D2), so the proposal leaves the card like an approval.
-      if (action === "edit" && item.kind === "memory") {
+      // (D2), so the proposal leaves the card like an approval. So does an
+      // edited memory that was approved elsewhere: nothing waits here.
+      if (item.kind === "memory" && action === "edit" && row.status === "pending_approval") {
         setEditing(false);
         showRow(row);
       } else {
@@ -227,8 +231,12 @@ export function LearningItemCard({ item }: { item: ApiLearningItem }) {
       </CardHeader>
       <CardContent className="flex flex-col gap-3">
         {current ? (
-          <div role="alert" className="flex flex-col gap-1 rounded-md border px-3 py-2 text-sm">
-            <p>{editing ? tr.memory.changedWhileEditing : tr.memory.changed}</p>
+          <div
+            key={refusals}
+            role="alert"
+            className="flex flex-col gap-1 rounded-md border px-3 py-2 text-sm"
+          >
+            <p>{changedNotice(current, editing)}</p>
             {editing ? <p className="break-words whitespace-pre-wrap">{current.content}</p> : null}
           </div>
         ) : null}
@@ -280,7 +288,11 @@ export function LearningItemCard({ item }: { item: ApiLearningItem }) {
               rows={4}
             />
             <div className="flex flex-wrap gap-2">
-              <Button type="submit" size="sm" disabled={busy || !text.content.trim()}>
+              <Button
+                type="submit"
+                size="sm"
+                disabled={busy || !text.content.trim() || (current !== null && !canSave(current))}
+              >
                 {busy ? copy.busy : copy.saveOnly}
               </Button>
               <Button type="button" size="sm" variant="outline" onClick={() => setEditing(false)}>
