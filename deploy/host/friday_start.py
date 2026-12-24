@@ -8,6 +8,8 @@ that `make up-local-tls` starts (compose.yml + compose.local-tls.yml) plus the
 production web UI as a host process on 127.0.0.1:3001, the speech server on
 127.0.0.1:8000 and the FridayNode app.
 
+The Mac's own model, off by default, is friday_model.py's part.
+
 Standard library only, and it runs on macOS's own Python 3.9. Everything that
 touches the machine goes through `Host`, so the tests replace that one class.
 
@@ -42,6 +44,12 @@ import traceback
 from collections import namedtuple
 from datetime import datetime, timezone
 from pathlib import Path
+
+# `python3 -I` leaves the script's own folder out of the import path.
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+sys.dont_write_bytecode = True
+
+import friday_model  # noqa: E402
 
 # Exit codes (`make` itself turns every failure into 2 and prints this number).
 OK = 0
@@ -549,12 +557,16 @@ class Friday:
         return lines
 
     def ours(self, kind, pid):
-        """The process if it is provably our `web` UI or `speaches`, else None."""
+        """The process if it is provably our `web` UI, `speaches` or the Mac's own
+        model, else None."""
         process = self.process(pid)
         if process is None:
             return None
         if kind == "speaches":
             command, folder = "speaches.main:create_app" in process.args, self.speaches
+        elif kind == friday_model.KIND:
+            command = friday_model.is_command(self, process.args)
+            folder = friday_model.folder(self)
         else:
             folder = self.frontend
             command = bool(_NEXT_START.search(process.args))
@@ -1316,6 +1328,7 @@ class Friday:
         self.containers_step()
         self.ui_step()
         self.voice_step()
+        friday_model.step(self)
         self.app_step()
         self.browser_step()
         if not self.has_brain_key():
@@ -1353,6 +1366,7 @@ class Friday:
             self.say(f"- Ses başlamaz: {SPEECH_PORT} numaralı kapıda başka bir program var")
         else:
             self.say(f"- Ses sunucusu: {'çalışıyor, dokunmaz' if ours else 'başlatır'}")
+        friday_model.plan(self)
         app = self.node_app()
         if self.switched_off("FRIDAY_START_MAC_APP"):
             self.say("- FridayNode'u açmaz (ayarlarda kapalı)")
@@ -1415,6 +1429,7 @@ class Friday:
         self.say("Friday kapatılıyor")
         self._stop_kind("web", UI_PORT, "Arayüz")
         self._stop_kind("speaches", SPEECH_PORT, "Ses sunucusu")
+        friday_model.stop(self)
         self._quit_node_app()
         if docker:
             self._stop_containers()

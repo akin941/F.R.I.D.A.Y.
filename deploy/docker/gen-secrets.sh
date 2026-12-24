@@ -63,6 +63,12 @@ has_key BROWSER_PROXY_TOKEN || append BROWSER_PROXY_TOKEN "$(random_hex 32)"
 # service token; no job the runner starts ever holds it.
 has_key CODE_RUNNER_TOKEN || append CODE_RUNNER_TOKEN "$(random_hex 32)"
 
+# The token of the Mac's own model (Phase 23 D13), shared by its helper and the
+# containers: only once the owner has switched the helper on.
+if grep -Eiq "^(export )?FRIDAY_START_APPLE_MODEL=[\"']?(true|1|yes|on)[\"']?([[:space:]]|\$)" "$ENV_FILE"; then
+    has_key APPLE_LOCAL_API_KEY || append APPLE_LOCAL_API_KEY "$(random_hex 32)"
+fi
+
 if ! has_key POSTGRES_PASSWORD; then
     # POSTGRES_PASSWORD only takes effect when the data volume is first
     # initialized. A stack created before this script existed keeps the

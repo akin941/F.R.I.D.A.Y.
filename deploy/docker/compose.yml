@@ -94,6 +94,11 @@ services:
       OLLAMA_BASE_URL: "${OLLAMA_BASE_URL:-http://host.docker.internal:11434/v1}"
       OLLAMA_EMBED_MODEL_ID: "${OLLAMA_EMBED_MODEL_ID:-}"
       OLLAMA_EMBED_DIMENSION: "${OLLAMA_EMBED_DIMENSION:-}"
+      # The Mac's own model (Phase 23 D13): a helper `make friday` starts on
+      # the Mac's loopback only when FRIDAY_START_APPLE_MODEL=true, which also
+      # makes this token. Its row is seeded inactive.
+      APPLE_LOCAL_API_KEY: "${APPLE_LOCAL_API_KEY:-}"
+      APPLE_LOCAL_BASE_URL: "${APPLE_LOCAL_BASE_URL:-http://host.docker.internal:8007/v1}"
       # Voice (Phase 6, ADR-011): the local speech server (speaches) runs
       # natively on the host like Ollama; VOICE_API_KEY is a placeholder
       # opt-in. OpenRouter audio rows never serve speech (Phase 23 D2). See

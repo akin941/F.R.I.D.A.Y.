@@ -1576,7 +1576,9 @@ def test_the_service_lists_match_compose():
         assert path.is_file(), name
 
 
-@pytest.mark.parametrize("name", ["friday_start.py", "friday_brain.py", "friday_pair.py"])
+@pytest.mark.parametrize(
+    "name", ["friday_start.py", "friday_brain.py", "friday_pair.py", "friday_model.py"]
+)
 def test_the_scripts_run_on_the_macos_python_with_the_standard_library_only(name):
     source = SCRIPT.with_name(name).read_text(encoding="utf-8")
     tree = ast.parse(source, feature_version=(3, 9))
@@ -1586,11 +1588,13 @@ def test_the_scripts_run_on_the_macos_python_with_the_standard_library_only(name
             imported |= {alias.name.split(".")[0] for alias in node.names}
         elif isinstance(node, ast.ImportFrom):
             imported.add(node.module.split(".")[0])
-    assert imported - {"friday_start"} <= set(sys.stdlib_module_names)
+    assert imported - {"friday_start", "friday_model"} <= set(sys.stdlib_module_names)
 
 
 @pytest.mark.skipif(sys.platform != "darwin", reason="macOS's own Python")
-@pytest.mark.parametrize("name", ["friday_start.py", "friday_brain.py", "friday_pair.py"])
+@pytest.mark.parametrize(
+    "name", ["friday_start.py", "friday_brain.py", "friday_pair.py", "friday_model.py"]
+)
 def test_the_scripts_load_on_the_macos_python(name):
     load = "import runpy, sys; runpy.run_path(sys.argv[1], run_name='loaded')"
     command = ["/usr/bin/python3", "-I", "-c", load, str(SCRIPT.with_name(name))]
