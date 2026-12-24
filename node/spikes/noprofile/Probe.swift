@@ -92,7 +92,8 @@ func aclContents(_ acl: SecACL) -> (apps: [SecTrustedApplication]?, description:
 
 /// default: what SecItemAdd makes. strict: every authorization, encrypt
 /// included, only for this app. any: every authorization for every app.
-/// trust:<path>: this app and the app at <path>.
+/// trust:<path>: this app and the app at <path>. only:<path>: just that app,
+/// so the item's app list looks exactly like one that app made itself.
 func makeAccess(_ mode: String) -> SecAccess? {
     var me: SecTrustedApplication?
     SecTrustedApplicationCreateFromPath(nil, &me)
@@ -104,20 +105,34 @@ func makeAccess(_ mode: String) -> SecAccess? {
         guard status == errSecSuccess, let other else { return nil }
         trusted.append(other)
     }
+    if mode.hasPrefix("only:") {
+        var other: SecTrustedApplication?
+        let status = SecTrustedApplicationCreateFromPath(String(mode.dropFirst(5)), &other)
+        guard status == errSecSuccess, let other else { return nil }
+        trusted = [other]
+    }
     var access: SecAccess?
     guard SecAccessCreate(service as CFString, trusted as CFArray, &access) == errSecSuccess, let access else {
         return nil
     }
-    if mode == "strict" || mode == "any" {
+    if mode == "strict" || mode == "any" || mode.hasPrefix("only:") {
         for acl in aclList(access) {
             let auths = SecACLCopyAuthorizations(acl) as? [String] ?? []
             if auths.contains(kSecACLAuthorizationChangeACL as String) { continue }
-            let apps: CFArray? = mode == "strict" ? trusted as CFArray : nil
+            let apps: CFArray? = mode == "any" ? nil : trusted as CFArray
             let status = SecACLSetContents(acl, apps, service as CFString, SecKeychainPromptSelector())
             guard status == errSecSuccess else { return nil }
         }
     }
     return access
+}
+
+/// The path a trusted application entry names.
+func appPath(_ app: SecTrustedApplication) -> String {
+    var data: CFData?
+    SecTrustedApplicationCopyData(app, &data)
+    let text = String(decoding: (data as Data?) ?? Data(), as: UTF8.self)
+    return URL(fileURLWithPath: text.filter { !$0.isWhitespace && $0 != "\0" }).lastPathComponent
 }
 
 func hexDecoded(_ text: String) -> String {
@@ -170,11 +185,23 @@ case "file-acl":
         let auths = (SecACLCopyAuthorizations(acl) as? [String] ?? [])
             .map { $0.replacingOccurrences(of: "ACLAuthorization", with: "") }.sorted().joined(separator: ",")
         let contents = aclContents(acl)
-        let apps = contents.apps.map { "\($0.count) app(s)" } ?? "ANY app"
+        let apps = contents.apps.map { "[" + $0.map(appPath).joined(separator: ",") + "]" } ?? "ANY app"
         let note = auths.contains("Partition") ? " " + hexDecoded(contents.description) : ""
         return "  [\(auths)] -> \(apps)\(note)"
     }
     finish("acl:\n" + lines.joined(separator: "\n"))
+
+case "spawn-tcc":
+    // Another program, started as this app's child: whose grants does it get?
+    let child = Process()
+    let pipe = Pipe()
+    child.executableURL = URL(fileURLWithPath: arg(1))
+    child.arguments = ["tcc"]
+    child.standardOutput = pipe
+    guard (try? child.run()) != nil else { finish("spawn failed") }
+    let output = pipe.fileHandleForReading.readDataToEndOfFile()
+    child.waitUntilExit()
+    finish("child " + String(decoding: output, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines))
 
 case "dp-add":
     var query = dataProtectionQuery(arg(1), group: args.count > 3 ? args[3] : nil)

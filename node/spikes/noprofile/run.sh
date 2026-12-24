@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# run.sh: the whole no-profile signing matrix (ADR-013, D12), then clean up.
+# run.sh: the no-profile signing matrix (ADR-013, D12), then clean up. Not
+# covered: the expired-profile and xcodebuild results, which were made by hand.
 #
 #   FRIDAY_NODE_TEAM_ID=<Personal Team ID> ./run.sh
 #   ... FRIDAY_NODE_SPIKE_BUNDLE_ID=<PTSpike's bundle id> ./run.sh   # adds the TCC part
@@ -23,7 +24,7 @@ show() { printf '%-58s %s\n' "$1" "$2"; }
 
 cleanup() {
   local i a
-  for i in own strict planted planted-tool planted-signer leak adhoc-own moved tool; do
+  for i in own strict planted planted-tool planted-signer leak adhoc-own moved tool forged-only team; do
     security delete-generic-password -s p23-signing-spike -a "$i" >/dev/null 2>&1
   done
   for a in "$WORK"/*.app; do "$LSREGISTER" -u "$a" 2>/dev/null; done
@@ -42,6 +43,10 @@ OU="designated => identifier \"$ID\" and anchor apple generic and certificate le
 for v in plain kag appid teamid appgroup adhoc; do app probe "$v" "$v" "$ID" 1; done
 app probe2 rebuild plain "$ID" 2
 app probe2 ou plain "$ID" 3 "$OU"
+NODEBUG="$OU and ! entitlement[\"com.apple.security.get-task-allow\"] exists"
+app probe ou-nodebug plain "$ID" 4 "$NODEBUG"
+app probe2 ou-nodebug2 plain "$ID" 5 "$NODEBUG"
+app probe debug debug "$ID" 6
 app probe signer plain "$ID-other" 1
 app probe2 adhoc2 adhoc "$ID" 2
 
@@ -54,7 +59,16 @@ p plain file-acl own
 for a in plain rebuild ou signer adhoc; do show "$a reads own / strict" "$(p $a file-read own) / $(p $a file-read strict)"; done
 echo "== 2b. who can delete, overwrite, plant"
 for a in signer adhoc; do show "$a deletes strict" "$(p $a file-delete strict)"; done
+p plain file-acl strict > "$WORK/acl-genuine"
 show "signer overwrites strict; app then" "$(p signer file-update strict FORGED); $(p plain file-read strict)"
+p plain file-acl strict > "$WORK/acl-overwritten"
+p signer file-add forged-only FORGED "only:$WORK/plain.app" >/dev/null
+show "signer plants an item trusting only the app; app reads" "$(p plain file-read forged-only)"
+p plain file-acl forged-only > "$WORK/acl-planted"
+sed 1d "$WORK/acl-genuine"
+for f in overwritten planted; do
+  cmp -s "$WORK/acl-genuine" "$WORK/acl-$f" && show "  access list, genuine vs $f" "IDENTICAL" || { show "  access list, genuine vs $f" "differs"; diff "$WORK/acl-genuine" "$WORK/acl-$f"; }
+done
 show "adhoc overwrites strict; app then" "$(p adhoc file-update strict FORGED); $(p plain file-read strict)"
 show "app repairs (delete, add); app then" "$(p plain file-delete strict); $(p plain file-add strict v2 strict); $(p plain file-read strict)"
 p adhoc file-add planted FORGED any >/dev/null; show "app reads item planted by adhoc (any app)" "$(p plain file-read planted)"
@@ -81,6 +95,11 @@ show "LocalAuthentication" "$(p plain la)"
 
 echo "== 3. designated requirement"
 for a in plain rebuild ou adhoc; do show "$a" "$(codesign -d -r- "$WORK/$a.app" 2>&1 | sed -n 's/^#* *designated => //p' | redact)"; done
+p ou-nodebug file-add team v strict >/dev/null
+show "item made under team + no-debug requirement: its rebuild" "$(p ou-nodebug2 file-read team)"
+show "  a debug build (default requirement) reads it" "$(p debug file-read team)"
+p plain file-add strict v strict >/dev/null 2>&1
+show "item made under the default requirement: a debug build" "$(p debug file-read strict)"
 p adhoc file-add adhoc-own v >/dev/null; show "ad-hoc rebuild reads its item" "$(p adhoc2 file-read adhoc-own)"
 
 if [[ -n ${FRIDAY_NODE_SPIKE_BUNDLE_ID:-} ]]; then
@@ -93,5 +112,9 @@ if [[ -n ${FRIDAY_NODE_SPIKE_BUNDLE_ID:-} ]]; then
   for a in tcc tcc-ou tcc-adhoc plain; do   # plain: control, never granted
     open -n -g "$WORK/$a.app" --args --out "$WORK/$a.out" tcc; sleep 4
     show "$a" "$(cat "$WORK/$a.out" 2>/dev/null)"
+  done
+  for a in tcc plain; do   # the child is "signer", which holds no grant itself
+    open -n -g "$WORK/$a.app" --args --out "$WORK/$a.child" spawn-tcc "$WORK/signer.app/Contents/MacOS/Probe"; sleep 4
+    show "ungranted program as a child of $a" "$(cat "$WORK/$a.child" 2>/dev/null)"
   done
 fi

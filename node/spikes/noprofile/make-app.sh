@@ -9,6 +9,7 @@
 #   appid     plain + com.apple.application-identifier
 #   teamid    plain + com.apple.developer.team-identifier
 #   appgroup  plain + com.apple.security.application-groups (<team>.p23spike)
+#   debug     plain + com.apple.security.get-task-allow (a debugger may attach)
 #   adhoc     plain, ad-hoc signature (no certificate)
 set -euo pipefail
 APP=$1 VARIANT=$2 BUNDLE_ID=$3 BUILD=$4 REQUIREMENT=${5:-}
@@ -29,7 +30,7 @@ plistlib.dump({
 }, open(info, "wb"))
 keys = {"com.apple.security.device.audio-input": True, "com.apple.security.automation.apple-events": True}
 extra = {
-    "plain": {}, "adhoc": {},
+    "plain": {}, "adhoc": {}, "debug": {"com.apple.security.get-task-allow": True},
     "kag": {"keychain-access-groups": [f"{team}.{bundle}"]},
     "appid": {"com.apple.application-identifier": f"{team}.{bundle}"},
     "teamid": {"com.apple.developer.team-identifier": team},

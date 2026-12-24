@@ -14,7 +14,8 @@ FRIDAY_NODE_TEAM_ID=<...> FRIDAY_NODE_SPIKE_BUNDLE_ID=<PTSpike bundle id> ./run.
 - `Probe.swift`: one Keychain / Secure Enclave / TCC operation per run, with
   Keychain interaction off, so a call that would show a dialog fails instead.
 - `make-app.sh`: bundles and signs one variant by hand, with no profile.
-- `run.sh`: the whole matrix, then deletes its Keychain items and files.
+- `run.sh`: the matrix, then deletes its Keychain items and files. It does not
+  cover the expired-profile and `xcodebuild` results; those were made by hand.
 - `watchdog.sh`: 2.5 GB footprint, time and 12 GB free-disk limits.
 
 It uses only Keychain items of service `p23-signing-spike`, installs nothing in
