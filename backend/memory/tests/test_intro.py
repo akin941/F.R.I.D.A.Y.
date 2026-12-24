@@ -9,7 +9,11 @@ import pytest
 from django.db import connection, transaction
 from rest_framework.test import APIClient
 
-from accounts.authentication import TOKEN_PREFIX, hash_token
+from accounts.authentication import (
+    TOKEN_PREFIX,
+    PersonalAccessTokenAuthentication,
+    hash_token,
+)
 from accounts.models import PersonalAccessToken, User
 from accounts.services import register_user
 from ai_core.models import ModelUsage
@@ -20,6 +24,7 @@ from memory.core_blocks import select_core_blocks
 from memory.models import Memory
 from memory.services import approve_memory, edit_memory, forget_memory, reject_memory
 from memory.tests.ingestion_helpers import PASSWORD
+from memory.views import IntroAnswerView, IntroView
 from workspaces.models import WorkspaceMember
 
 pytestmark = pytest.mark.django_db
@@ -92,12 +97,16 @@ def test_answer_role_matrix(owner, personal, web_client, principal, expected):
     assert Memory.objects.exists() == (expected == 200)
 
 
-@pytest.mark.parametrize("method, path", [("get", URL), ("post", f"{URL}/work")])
-def test_the_owner_without_a_web_session_is_refused(owner, method, path):
-    """An authenticated owner whose request is no web session: only
-    `IsWebChannel` stands in the way."""
-    client = APIClient()
-    client.force_authenticate(owner)
+@pytest.mark.parametrize(
+    "view, method, path", [(IntroView, "get", URL), (IntroAnswerView, "post", f"{URL}/work")]
+)
+def test_the_owner_without_a_web_session_is_refused(
+    owner, personal, web_client, monkeypatch, view, method, path
+):
+    """Even if these views took the owner's CLI token one day: it is no web
+    session, and then only `IsWebChannel` stands in the way."""
+    monkeypatch.setattr(view, "authentication_classes", [PersonalAccessTokenAuthentication])
+    client = _client("owner-pat-cli", owner, personal, web_client)
     response = getattr(client, method)(path, format="json")
     assert response.status_code == 403
     assert response.data["code"] == "channel_forbidden"
