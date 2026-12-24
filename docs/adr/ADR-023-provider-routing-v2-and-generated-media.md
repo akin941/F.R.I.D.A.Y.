@@ -34,6 +34,9 @@ budget over every gateway call (see "As landed — Phase 23 branch 1").
 Amended 2026-12-24 by Phase 23 branch 2 (`feat/p23-brain-setup`): the three
 OpenRouter brain rows, the owner's consent and trial before personal data, and
 the month's spend on screen (see "As landed — Phase 23 branch 2").
+Amended 2026-12-24 (**Proposed**): the Mac's own model was measured, serves no
+purpose, and its code is not merged (see "Phase 23: the Mac's own model,
+measured").
 
 **Implements the ADR-003 amendment of 2026-11-20** ("each attempt is its
 own `ModelUsage` row") and corrects the gateway's former "exactly one row
@@ -1051,3 +1054,65 @@ cause in `start.log`.
 OpenRouter's real answers: the envelope and fields of `GET /key`, whether an
 upstream name is reported at all, the exact error bodies, and how both Claude
 models behave with the profile above.
+
+## Phase 23: the Mac's own model, measured
+
+Status: Proposed, 2026-12-24 (Phase 23 D13). **Conclusion: none yet.** No purpose
+is served by the model built into macOS, and nothing was merged for it.
+
+### What was measured
+Apple's on-device model (FoundationModels) on the owner's Mac: M3, 8 GB, macOS
+27.3. It is available, Turkish is supported, and prompt and answer share 8,192
+tokens. Three rounds over HTTP through a small local helper, with the seeded
+prompts, the product's own parsers and invented Turkish text; no owner data, no
+cloud call, no judge model. "Usable" means the parser accepted the answer and it
+was right; the digest texts were also read by hand.
+
+| Purpose | Usable | Median | What went wrong |
+|---|---|---|---|
+| `router.intent` | 43 of 72 | 0.5 s | general questions became `knowledge_query`, statements became tasks, `tool_name` left out |
+| `router.task_draft` | 1 of 36 | 0.7 s | JSON in a code fence, which the parser refuses; without the fence about 6 in 10 are right, and relative dates and weekdays are often missed |
+| `memory.extraction` | 17 of 30 | 1.2 s | never "nothing to keep" (0 of 9): a greeting became a memory or an invalid type |
+| `proactive.digest` | 18 of 24 pass the number check | 1.2 s | 8 of those 18 state something false, e.g. calendar entries called approvals |
+
+- **Speed:** the first answer after a pause takes 2.1–3.6 s.
+- **Memory:** about 1.8 GB more wired memory while it answers, given back within
+  15 seconds; swap grew by 0.3–0.6 GB. That is a lot next to Docker on 8 GB.
+- **Refusals:** none in these 162 answers, but the plain request "Yarın annemi
+  aramayı hatırlat." with a short prompt was declined 2 times out of 6, in ordinary
+  words that look like an answer. Harmful prompts raise a proper error.
+- **Limits:** 8 to 24 different cases per purpose, one Mac, one day. The intent
+  prompt was sent without the tool list the product adds. Pictures were not measured.
+
+### Why the code is not merged
+With no purpose to serve, a local server, a token, a provider row and a start step
+are only cost and attack surface. The work is parked on `feat/p23-apple-local`, tip
+`9a57f60bcc11f0ac7bfa4697bc55dd674ee8dfae`: the helper, the row field
+`allowed_purposes` with its audited command, the inactive row `apple-local`, the
+start and stop step, and their tests. These purposes use the cloud rows, under the
+personal-data and budget rules above.
+
+### Conditions for reopening
+A reason to measure again: a new version of the model, or guided generation for the
+JSON purposes. The latter settles the shape only, not wrong intents or dates; in a
+first probe it invented an exchange rate. Then all of these:
+
+1. **Thresholds,** on at least 100 new Turkish cases per purpose (50 for the digest),
+   with the complete product prompt:
+
+   | Purpose | Required |
+   |---|---|
+   | `router.intent` | 95 % right; an ordinary sentence never becomes `tool_request` |
+   | `router.task_draft` | 98 % parsed, 95 % with the right title and date, no invented date |
+   | `memory.extraction` | 95 % right, and "nothing to keep" right in 95 % of such cases |
+   | `proactive.digest` | no false statement, read by a person |
+   | all | at most 1 % refusals; median 1.5 s or less |
+
+   Each purpose is decided alone. `chat` stays excluded.
+2. **The port risk is solved first.** While the helper does not run, another program
+   on the Mac can listen on its port and would receive the token and the text. The
+   helper must prove that it is Friday's before either is sent, for example by
+   answering a fresh challenge on the same connection.
+3. **Memory** is measured while Docker, the web UI and voice run.
+4. The branch is rebased (its migration 0029 may need a new number), tested once with
+   a real `make friday` and from a container, and reviewed independently.

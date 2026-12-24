@@ -256,7 +256,10 @@ separate test bundle id. If the key's storage changes, ADR-013 gets an amendment
 before the feature branch. If it fails, stop: the owner chooses between the paid
 account and regular rebuilds (decision 5).
 
-**D13 — The Mac's own model.** A small Swift helper on 127.0.0.1 with a random
+**D13 — The Mac's own model.** *Measured 2026-12-24 and parked: no purpose passed, so
+nothing below is merged. Result, parked branch and conditions for reopening: ADR-023,
+"Phase 23: the Mac's own model, measured". Until then the cloud rows serve every
+purpose, under the same rules.* The design was: a small Swift helper on 127.0.0.1 with a random
 token, OpenAI-compatible chat only, a new **local** row with its own provider
 name, inactive by default. A new row field `allowed_purposes` (JSON list, empty =
 all, as today) is enforced in `_eligible_providers` before every ordering, so the
@@ -276,7 +279,7 @@ one of them.
 | 4 | `spike/p23-node-signing`, `feat/p23-node-signing` | D12 | — |
 | 5 | `feat/p23-setup-page` | D10 | 2, 3 |
 | 6 | `feat/p23-intro` | D11 | 2 |
-| 7 | `feat/p23-apple-local` | D13 | 2 |
+| 7 | `feat/p23-apple-local` | D13 — measured, **parked, not merged**; the result is in ADR-023 (`docs/p23-apple-local-result`) | 2 |
 | 8 | `chore/p23-closeout` | live acceptance, docs | all |
 
 Branch 1 of the plan (`feat/p23-brain-setup`) is split in two so the gateway
