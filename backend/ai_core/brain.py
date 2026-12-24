@@ -220,12 +220,12 @@ def _is_tls(error):
     return False
 
 
-def local_row_gap(provider):
+def local_row_gap(provider, *, read_seconds=PROBE_READ_SECONDS):
     """`NO_SERVER`, `NO_MODEL` or "" for a local row, from its server's own
     `/models` (no model call, no key sent). Only a clear answer counts: a busy
     server, a refusal, a certificate problem or an unknown shape is not "gone".
     `NO_SERVER` may still mean "not started": the owner decides."""
-    timeout = httpx.Timeout(PROBE_READ_SECONDS, connect=PROBE_CONNECT_SECONDS)
+    timeout = httpx.Timeout(read_seconds, connect=PROBE_CONNECT_SECONDS)
     body = b""
     try:
         with (

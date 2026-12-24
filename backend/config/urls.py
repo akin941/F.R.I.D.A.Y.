@@ -11,6 +11,7 @@ from accounts.authentication import (
 )
 from accounts.voice_live import NodeVoiceStormGuard, NodeVoiceTriggerGuard
 from config.activity import ActivitySummaryView
+from config.setup_page import SetupView
 from deploys.urls import build_urlpatterns as deploy_urlpatterns
 from hud.urls import build_urlpatterns as hud_urlpatterns
 from memory.urls import build_hook_urlpatterns
@@ -130,6 +131,9 @@ urlpatterns = [
     # Cross-app read-only aggregate for the shell's badges (Phase 4
     # branch 3); lives in the composition root, see config/activity.py.
     path("api/v1/activity/summary", ActivitySummaryView.as_view(), name="activity-summary"),
+    # Phase 23 D10: the owner's setup page. Here for the same reason, and
+    # because no app may import `ops`; see config/setup_page.py.
+    path("api/v1/setup", SetupView.as_view(), name="setup"),
     # No audit-log admin by design: Django admin bypasses `for_actor()`
     # workspace scoping (ADR-001; see approvals/admin.py for the same
     # argument). The audit trail is read through scoped application code.
