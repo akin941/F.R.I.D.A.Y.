@@ -719,13 +719,13 @@ conformance locks are untouched. What changed is server-side only:
 
 ## Implementation notes — Personal Team spike (runbook A1, `feat/mac-a1-spike`, 2026-11-26)
 
-**Result changed to FAIL on 2026-12-24.** The expiry check below was done
-late and failed: the installed app stops launching when its 7-day profile
-expires. A1-F (the paid account) applies unless the owner accepts "Amendment
-2026-12-24" or another option in its table. The measurements below still hold.
-Original result:
+**Result: FAIL (2026-12-24).** The expiry check below was done late and
+failed: the installed app stops launching when its 7-day profile expires. The
+agreed consequence is the paid account (runbook A1.5 "Fail", A1-F). Only the
+owner can change that, by choosing another option in "Amendment 2026-12-24".
 
-**PASS, conditional on the 2026-12-04 expiry check** — (a) to (d)
+The measurements below still hold. As recorded on 2026-11-26, before that
+check (superseded): a pass conditional on the 2026-12-04 expiry check; (a) to (d)
 of "Amendment 2026-11-25 (d9 revised)" hold on the owner's Mac, with the
 node credential in the **data protection keychain**. The runbook's Fail
 criterion "a profile's expiry would break the installed app" cannot be
@@ -935,21 +935,40 @@ variant" bullet of the 2026-11-25 amendment.*
 
 ### The owner's choice
 
+The fallback agreed earlier for a failed expiry check is the paid account
+(runbook `mac-session-handoff.md`, A1.5 "Fail" and A1-F), option C. **Choosing
+A, B or D changes that decision**, and is recorded here with its date.
+
 | Option | What the owner does | Cost | What stays at risk |
 |---|---|---|---|
-| **A. This amendment** (no profile) | Once: set the signing key to ask, pair and set up again. Renew the certificate by November 2027 | Free | Any program running as the owner can delete the node's settings. One that signs with the owner's key can read the node's secret and forge its settings, undetected |
-| **B. Weekly rebuild** (today's design) | Rebuild every week, Apple account signed in to Xcode. A rebuild before expiry reused the same profile (A1), so it may help only once the app has already stopped. Whether renewal works, or could run unattended, is untested | Free, plus time each week | The settings are better protected. The signing-key risk stays, and the app stops whenever a week is missed |
-| **C. Paid Apple account** | Enrol, sign with the new identity. If the team or bundle id changes: pair, set up and grant permissions again | 99 USD a year | The settings are better protected, with no weekly stop. The signing-key risk stays. Untested here |
-| **D. Leave the Mac app off** | Nothing. This is the state since 2026-12-03 | Free | Nothing new; the features below do not work |
+| **A. This amendment** (no profile) | Once: set the signing key to ask, pair and set up again. Renew the certificate by November 2027 | Free | Any program running as the owner can delete the node's settings. One that signs with the owner's key can read the node's secret and forge its settings, undetected. **With voice on, any program can swap the voice code and use the app's microphone, screen and control permissions\*** |
+| **B. Weekly rebuild** (today's design) | Rebuild every week, Apple account signed in to Xcode. A rebuild before expiry reused the same profile (A1), so it may help only once the app has already stopped. Whether renewal works, or could run unattended, is untested | Free, plus time each week | The settings are better protected. The signing-key risk stays, and the app stops whenever a week is missed. **With voice on, any program can swap the voice code and use the app's microphone, screen and control permissions\*** |
+| **C. Paid Apple account** | Enrol, sign with the new identity. If the team or bundle id changes: pair, set up and grant permissions again | 99 USD a year | The settings are better protected, with no weekly stop. The signing-key risk stays. Untested here. **With voice on, any program can swap the voice code and use the app's microphone, screen and control permissions\*** |
+| **D. Leave the Mac app off** | Best: revoke the old node in Friday and remove the app's macOS permissions, so nothing can borrow them. The app has been off since 2026-12-03 | Free | Nothing from the app once both are done; the features below do not work |
+
+**\* Voice code (A, B and C).** With voice on, the app starts a program from
+`~/Library/Application Support/Friday/voice/.venv` and checks only that
+folder's `uv.lock`, not the program itself. So **any program running as the
+owner can swap that code, with no certificate at all**, and should then get the
+app's permissions: microphone, control of other apps, screen. That a child gets
+them was measured; this exact path was read in the code, not run. It exists
+today and no option fixes it. Follow-up task: `fix/node-voice-integrity`,
+separate from this amendment. Until then, keeping voice off ("Kapalı") means
+the app does not start that program.
+
+**Making the signing key ask** (A, item 6) would help B and C in the same way.
+It is untested, so no option counts on it.
 
 **Without the Mac app (D)** these do not work: reading Claude Code and Codex
-sessions, learning from their transcripts, git status, `ccusage` usage, open
-windows and front app; every action on the Mac (repo commands, AppleScript
+sessions, learning from their transcripts, git status, open windows and front
+app; every action on the Mac (repo commands, AppleScript
 recipes, opening or focusing apps, pressing buttons, typing); live voice with
 the global hotkey, the nightly voice self-test, and always-on "Hey Friday"
 (not enabled yet in any case).
-Claude Code hooks sent through `friday-node hook` stop too, but can post over
-HTTP instead (`docs/runbooks/claude-code-hooks.md`). **Still working:** chat,
+Claude Code hooks that call `friday-node hook` stop too; the owner must switch
+them by hand to the HTTP relay, `friday-hook`
+(`docs/runbooks/claude-code-hooks.md`). `ccusage` usage is not lost: the app
+never provided it (it reports it as unsupported). **Still working:** chat,
 memory, approvals and the rest of the web app, including push-to-talk on the
 `/voice` page.
 
@@ -990,7 +1009,7 @@ guards; any program on this Mac could still use the key.
 - Any program of the same user can delete or corrupt the items.
 - **A program can sign with the owner's development certificate.** `codesign`
   used that key here without asking, so any program of the same user can do the
-  same until item 6 is done. It can then, undetected and without Touch ID:
+  same. Item 6 is meant to stop that, but is untested. It can then, undetected and without Touch ID:
   - read the node's secret;
   - **forge the `credential`**, which holds the server address, the TLS pin and
     the pinned server signing keys. The node then obeys an attacker's server,
@@ -998,22 +1017,23 @@ guards; any program on this Mac could still use the key.
     forged too. Gated actions still open the local window, but the attacker
     writes the request;
   - **forge the `command-mappings`** so that the app starts the attacker's
-    program (item 4), without a click and with the app's TCC grants. Item 4
-    closes this path, not the forgery.
+    program with the app's TCC grants. Item 4 closes only the **no-click**
+    path: a later repo command that the owner approves still starts the forged
+    `node` path (`SrtExecutor.start`), and the window shows the command, not
+    that path.
 - macOS may ask "allow access?" on another program's behalf. The owner must
   never allow it.
 - The system no longer enforces "this device only".
 
 The signing-key risk is not new. Such a program can already take the app's TCC
 grants today, and could probably reach today's items while a profile is valid
-(reasoned, not tested). Separately, and also today: the app starts
-`friday-voice` from a folder the user can write to and checks only its
-`uv.lock` (read in the code, not tested).
+(reasoned, not tested). The voice code (\* above) needs no certificate.
 
 ### What is kept
 
-Programs without the owner's certificate cannot read the items without a dialog
-or make the app accept forged ones. The items are not synced to iCloud. Touch ID
+Programs without the owner's certificate cannot themselves read the items
+without a dialog or make the app accept forged ones (the voice code, \* above,
+is a way around this). The items are not synced to iCloud. Touch ID
 still guards edits made in the app, but not the stored items. Server-side
 revocation, rotation and the kill switch are unchanged.
 
