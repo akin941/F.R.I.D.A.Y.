@@ -31,6 +31,30 @@ describe("the words of the setup page", () => {
     }
   });
 
+  it("say how to switch on what is off, and how to leave out what is optional", () => {
+    for (const [reason, state] of Object.entries(reasons)) {
+      const { hint } = words[reason]!;
+      if (reason === "mac.stopped" || !/^(voice|mac)\./.test(reason)) {
+        expect(hint, reason).toBeUndefined();
+        continue;
+      }
+      const setting = reason.startsWith("voice.") ? "FRIDAY_START_VOICE" : "FRIDAY_START_MAC_APP";
+      if (state === "ready") expect(hint, reason).toBeUndefined();
+      else if (state === "off") expect(hint, reason).toMatch(`${setting} satırını sil`);
+      else expect(hint, reason).toMatch(`${setting}=false satırını ekle`);
+    }
+  });
+
+  it("promise nothing about the Mac app that the page cannot know", () => {
+    const away = words["mac.away"]!.step!.text;
+    expect(away).toContain("Açılmazsa imzasının süresi dolmuş olabilir");
+    for (const reason of ["mac.away", "mac.not_paired"]) {
+      expect(words[reason]!.step!.text).toContain("docs/runbooks/friday-start.md");
+    }
+    const guide = readFileSync(path.join(ROOT, "docs/runbooks/friday-start.md"), "utf8");
+    expect(guide).toMatch(/^### FridayNode/m);
+  });
+
   it("name only commands, guides and buttons that exist", () => {
     const makefile = readFileSync(path.join(ROOT, "Makefile"), "utf8");
     for (const [reason, { step }] of Object.entries(words)) {

@@ -179,12 +179,13 @@ export const STATUS_TONES = {
     approved: "success",
     retired: "neutral",
   },
-  // Phase 23 D10: something the owner has not done yet is a warning; what a
-  // later phase brings is inert.
+  // Phase 23 D10: something the owner has not done yet is a warning; what the
+  // owner switched off or a later phase brings is inert.
   setup: {
     ready: "success",
     missing: "warning",
     trouble: "danger",
+    off: "neutral",
     later: "neutral",
   },
 } as const satisfies {

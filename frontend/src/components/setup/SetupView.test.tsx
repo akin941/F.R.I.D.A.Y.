@@ -35,7 +35,7 @@ const DONE: ApiSetup = {
 
 function answer(...answers: [body: unknown, status?: number][]) {
   const fetchMock = vi.fn(async (input: string) => {
-    expect(input).toBe("/api/setup");
+    expect(input).toMatch(/^\/api\/setup(\?fresh=1)?$/);
     const [body, status = 200] = answers.length > 1 ? answers.shift()! : answers[0]!;
     return new Response(JSON.stringify(body), { status });
   });
@@ -103,6 +103,28 @@ describe("SetupView", () => {
     expect(screen.queryByRole("button", { name: "Komutu kopyala" })).not.toBeInTheDocument();
   });
 
+  it("shows what is switched off without alarm, and quietly how to switch it on", async () => {
+    answer([
+      {
+        items: [item("voice.off", "off"), item("mac.away", "trouble"), ...LATER],
+        next: "mac",
+      },
+    ]);
+    renderWithClient(<SetupView />);
+    const voice = await screen.findByTestId("setup-voice");
+    expect(voice.querySelector("[data-status]")).toHaveTextContent("Kapalı");
+    expect(voice).toHaveTextContent("Sesi sen kapattın; Friday yazıyla çalışır.");
+    expect(voice).toHaveTextContent("FRIDAY_START_VOICE satırını sil");
+    expect(voice).not.toHaveAttribute("aria-current");
+    expect(screen.getByTestId("setup-mac")).toHaveTextContent("FRIDAY_START_MAC_APP=false");
+  });
+
+  it("keeps the way to leave a part out to the item that is next", async () => {
+    answer([FRESH]);
+    renderWithClient(<SetupView />);
+    expect(await screen.findByTestId("setup-voice")).not.toHaveTextContent("isteğe bağlı");
+  });
+
   it("asks nothing of the owner when only later phases are left", async () => {
     answer([DONE]);
     renderWithClient(<SetupView />);
@@ -127,6 +149,35 @@ describe("SetupView", () => {
     answer([{ items: [{ ...FRESH.items[0], reason: "brain.new" }], next: "brain" }]);
     renderWithClient(<SetupView />);
     expect(await screen.findByText(tr.setup.unknown)).toBeInTheDocument();
+  });
+
+  it("has the live region on the page before it says what is next", async () => {
+    answer([FRESH]);
+    renderWithClient(<SetupView />);
+    const live = screen.getByRole("status");
+    expect(live).toHaveTextContent(tr.common.loading);
+    await screen.findByTestId("setup-brain");
+    expect(live).toBeInTheDocument();
+    expect(live).toHaveTextContent("Sıradaki adım: Beyin");
+  });
+
+  it("looks again on purpose, and only then asks for a fresh answer", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      const fetchMock = answer([FRESH]);
+      renderWithClient(<SetupView />);
+      const button = await screen.findByRole("button", { name: tr.setup.refresh });
+      await userEvent.setup({ advanceTimers: vi.advanceTimersByTime }).click(button);
+      await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(2));
+      await vi.advanceTimersByTimeAsync(POLL_SLOW_MS + 1000);
+      expect(fetchMock.mock.calls.map(([url]) => url).slice(0, 3)).toEqual([
+        "/api/setup",
+        "/api/setup?fresh=1",
+        "/api/setup",
+      ]);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("says that it is loading, and that there is nothing", async () => {

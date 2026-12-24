@@ -1325,8 +1325,8 @@ export interface ApiBrainStatus {
 // --- The setup page (Phase 23 D10, `GET /api/v1/setup`) ---
 
 export type SetupItemId = "brain" | "start" | "voice" | "mac" | "google" | "briefing";
-/** `later`: comes in a later phase; nothing for the owner to do. */
-export type SetupState = "ready" | "missing" | "trouble" | "later";
+/** `off`: switched off by the owner. `later`: comes in a later phase. Neither asks for anything. */
+export type SetupState = "ready" | "missing" | "trouble" | "off" | "later";
 /** The closed table `REASONS` of backend/config/setup_page.py. */
 export type SetupReason =
   | "brain.ready"
@@ -1341,12 +1341,17 @@ export type SetupReason =
   | "start.gateway_down"
   | "voice.ready"
   | "voice.missing"
+  | "voice.cloud"
   | "voice.server_silent"
+  | "voice.key_refused"
   | "voice.model_missing"
+  | "voice.unconfirmed"
+  | "voice.off"
   | "mac.ready"
   | "mac.not_paired"
   | "mac.away"
   | "mac.stopped"
+  | "mac.off"
   | "google.later"
   | "briefing.later";
 

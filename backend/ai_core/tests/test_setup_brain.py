@@ -6,6 +6,7 @@ client: no network, no key, no model."""
 import io
 import json
 import ssl
+import time
 from datetime import UTC, date, datetime
 from decimal import Decimal
 
@@ -773,6 +774,53 @@ def test_only_a_clear_answer_makes_a_local_row_dead(monkeypatch, server, gap):
     assert brain.local_row_gap(local_row()) == gap
     assert sent[0].url.path == "/v1/models"
     assert "authorization" not in sent[0].headers
+
+
+def test_the_strict_question_sends_the_rows_key(monkeypatch):
+    sent = []
+
+    def handler(request):
+        sent.append(request.headers.get("authorization"))
+        return models("llama3.1:8b")(request)
+
+    monkeypatch.setattr(brain, "probe_transport", httpx.MockTransport(handler))
+    monkeypatch.setenv("OLLAMA_API_KEY", "placeholder")
+    row = local_row()
+    assert brain.local_row_answer(row, seconds=2) == brain.LISTED
+    monkeypatch.delenv("OLLAMA_API_KEY")
+    assert brain.local_row_answer(row, seconds=2) == brain.LISTED
+    assert sent == ["Bearer placeholder", None]
+
+
+@pytest.mark.parametrize(
+    "fields",
+    [
+        {"locality": "cloud"},
+        {"base_url": "https://cloud.example.test/v1"},  # still declared local
+    ],
+)
+def test_the_strict_question_never_leaves_this_machine(monkeypatch, fields):
+    def handler(request):
+        raise AssertionError("asked")
+
+    monkeypatch.setattr(brain, "probe_transport", httpx.MockTransport(handler))
+    monkeypatch.setenv("OLLAMA_API_KEY", "placeholder")
+    with pytest.raises(ValueError, match="only a local row"):
+        brain.local_row_answer(local_row(**fields), seconds=2)
+
+
+def test_the_strict_question_ends_with_a_body_that_only_trickles(monkeypatch):
+    def trickle():
+        for _ in range(100):
+            time.sleep(0.02)
+            yield b" "
+
+    monkeypatch.setattr(
+        brain,
+        "probe_transport",
+        httpx.MockTransport(lambda r: httpx.Response(200, content=trickle())),
+    )
+    assert brain.local_row_answer(local_row(), seconds=0.1) == brain.SILENT
 
 
 def test_ollamas_latest_tag_is_the_same_model(monkeypatch):
