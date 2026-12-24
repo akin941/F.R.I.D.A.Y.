@@ -63,6 +63,10 @@ WEB = "web"
 BACKGROUND = ("worker", "node-gateway", "channels")
 # Those of BACKGROUND with a healthcheck in compose.yml.
 WITH_HEALTHCHECK = ("worker", "node-gateway")
+# What the owner may tell `make friday` to leave alone, and how. The setup page
+# reads the same words (backend/config/setup_page.py).
+SWITCHES = ("FRIDAY_START_VOICE", "FRIDAY_START_MAC_APP")
+OFF_VALUES = ("false", "0", "no", "off")
 IMAGE_INPUTS = (
     "deploy/docker/Dockerfile.dev",
     "backend/uv.lock",
@@ -458,11 +462,11 @@ class Friday:
         """A command that only reads. Its output is never logged."""
         return self.host.run(args, env=env, timeout=timeout)
 
-    def do(self, *args, cwd=None, timeout=120):
+    def do(self, *args, cwd=None, env=None, timeout=120):
         """A command that changes something. Logged, with .env values removed."""
         if self.dry_run:
             raise AssertionError("a dry run changes nothing")
-        result = self.host.run(args, cwd=cwd, timeout=timeout)
+        result = self.host.run(args, cwd=cwd, env=env, timeout=timeout)
         output = (result.out + b"\n" + result.err).decode("utf-8", "replace")
         self.log(f"$ {' '.join(map(str, args))}\nexit {result.code}\n{output}")
         return result
@@ -472,7 +476,12 @@ class Friday:
         return ("docker", "compose", "-p", PROJECT, *files, *args)
 
     def compose(self, *args, timeout=1800):
-        return self.do(*self.compose_command(*args), timeout=timeout)
+        """The containers get the switches of the env file only. One given for
+        a single run would change their environment, and so recreate all of
+        them now and again next time."""
+        kept = read_env(self.docker_dir / ".env", self.host.env)
+        env = {name: kept.get(name, "") for name in SWITCHES}
+        return self.do(*self.compose_command(*args), env=env, timeout=timeout)
 
     def wait(self, check, seconds, every=2):
         """`check()` until it is true (True) or the deadline passes (False)."""
@@ -1098,12 +1107,15 @@ class Friday:
     def voice_state(self):
         """'off', 'missing', 'unset' or 'on'."""
         env = self.docker_env()
-        wanted = env.get("FRIDAY_START_VOICE") or "true"
-        if wanted.strip().lower() in ("false", "0", "no", "off"):
+        if self.switched_off("FRIDAY_START_VOICE"):
             return "off"
         if not (self.speaches / ".venv/bin/uvicorn").is_file():
             return "missing"
         return "on" if env.get("VOICE_API_KEY") else "unset"
+
+    def switched_off(self, name):
+        """Did the owner tell `make friday` to leave this part alone?"""
+        return (self.docker_env().get(name) or "true").strip().lower() in OFF_VALUES
 
     def docker_env(self):
         """What Compose works with: the env file, and the environment over it."""
@@ -1193,6 +1205,9 @@ class Friday:
 
     def app_step(self):
         self.say("5/5 FridayNode")
+        if self.switched_off("FRIDAY_START_MAC_APP"):
+            self.say("  FridayNode ayarlarda kapalı; açılmadı.")
+            return
         app = self.node_app()
         if app is None:
             self.say("  FridayNode kurulu değil; atlandı.")
@@ -1267,7 +1282,9 @@ class Friday:
         else:
             self.say(f"- Ses sunucusu: {'çalışıyor, dokunmaz' if ours else 'başlatır'}")
         app = self.node_app()
-        if app is None:
+        if self.switched_off("FRIDAY_START_MAC_APP"):
+            self.say("- FridayNode'u açmaz (ayarlarda kapalı)")
+        elif app is None:
             self.say("- FridayNode kurulu değil")
         else:
             expiry = self.signing_expiry(app)

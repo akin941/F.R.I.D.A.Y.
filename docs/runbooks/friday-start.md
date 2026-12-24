@@ -65,10 +65,14 @@ what changed.
    (`docs/runbooks/voice-setup.md` §1) and `VOICE_API_KEY` is set. On an 8 GB Mac
    you can leave it off: `FRIDAY_START_VOICE=false` in `deploy/docker/.env`, or
    for one run `FRIDAY_START_VOICE=false make friday`. This does not stop a
-   server that already runs.
+   server that already runs. Only the line in the file reaches the setup page.
 5. **"FridayNode".** Opens the app if it is installed, and says until when its
    signature is valid. If the app did not open, it says so ("FridayNode
-   açılmadı").
+   açılmadı"). To leave the app out, put `FRIDAY_START_MAC_APP=false` in
+   `deploy/docker/.env` (or in front of the command, for one run): it is then
+   not opened and nothing is said about its signature. An app that is already
+   open stays open. After a change of either line, `make friday` restarts the
+   containers once, so that the setup page knows.
 
 Then it opens `http://localhost:3001` and prints the summary. A problem with the
 voice or the Mac app is a note ("Not: …"), never a failure. The one next step is
@@ -79,20 +83,27 @@ the most important one: a problem of the core, then a missing brain
 
 "Kurulum" in the menu under "Ayarlar" (also linked from the spending line in
 the HUD and, when something is wrong, in the chat). It shows brain, start,
-voice, Mac app, Google and briefing as "Hazır", "Eksik" or "Sorunlu", and the
-next step of the first item that is not ready, and only that one. For the owner's
-web session only; it changes nothing and calls no model.
+voice, Mac app, Google and briefing as "Hazır", "Eksik", "Sorunlu" or "Kapalı",
+and exactly one next step. Friday's core (brain, start) comes first, then voice
+and the Mac app; in each group a fault comes before something not set up yet.
+For the owner's web session only; it changes nothing and calls no model.
 
 - It looks from inside the containers. It sees whether FridayNode is
   connected and when it last was, not whether the app is installed, open or
   validly signed: `make friday` says that.
-- It cannot know that you left the voice off on purpose
-  (`FRIDAY_START_VOICE=false`). Then "Ses" stays "Sorunlu" and stays the next
-  step; ignore it.
+- What you left off in `deploy/docker/.env` (`FRIDAY_START_VOICE=false`,
+  `FRIDAY_START_MAC_APP=false`) says "Kapalı" and is never the next step; if it
+  runs all the same, "Hazır". A switch given for one run only is not seen: then
+  the voice says "Sorunlu".
+- "Ses" is "Hazır" only when the local speech server names the configured models
+  in its own list. The page asks it with `VOICE_API_KEY`; a refused key, a
+  missing model, silence and an answer it does not understand are told apart. A
+  cloud speech service is not asked, and the page says so.
 - Google and the spoken briefing say "Sonraki aşamada gelecek" and are never
   the next step.
 - The answers of Redis, the worker, the node gateway and the speech server are
-  at most 15 seconds old (`backend/config/setup_page.py`).
+  at most 15 seconds old, after "Yeniden bak" at most 2
+  (`backend/config/setup_page.py`).
 
 ## What `make friday-stop` does
 
@@ -137,6 +148,8 @@ A free Apple account signs the app for seven days. Build and install it again:
 `node/friday-node/scripts/build-sign-local.sh --install`
 (`docs/runbooks/mac-session-handoff.md`). Until then macOS may refuse to open it
 ("FridayNode açılmadı: imzasının süresi … günü doldu."); everything else works.
+The same command installs the app the first time. If you do not want to renew it
+every week, leave it off: `FRIDAY_START_MAC_APP=false` in `deploy/docker/.env`.
 
 ## Files
 
