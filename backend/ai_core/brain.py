@@ -11,7 +11,9 @@ No model call and no write here; the command does both.
 
 import json
 import math
+import os
 import ssl
+import time
 from dataclasses import dataclass
 from datetime import date
 from decimal import Decimal
@@ -220,43 +222,85 @@ def _is_tls(error):
     return False
 
 
-def local_row_gap(provider, *, read_seconds=PROBE_READ_SECONDS):
-    """`NO_SERVER`, `NO_MODEL` or "" for a local row, from its server's own
-    `/models` (no model call, no key sent). Only a clear answer counts: a busy
-    server, a refusal, a certificate problem or an unknown shape is not "gone".
-    `NO_SERVER` may still mean "not started": the owner decides."""
+# What a server's model list says about a row's model.
+LISTED = "listed"
+NOT_LISTED = "not_listed"
+NO_CONNECTION = "no_connection"  # nothing accepts a connection there
+SILENT = "silent"  # a timeout, a broken connection or a server error
+REFUSED = "refused"  # 401 or 403
+UNCLEAR = "unclear"  # any other answer
+
+
+def _model_list_answer(provider, *, read_seconds, key="", total_seconds=None):
+    """Ask the row's server for its `/models` (no model call) and look the
+    row's model up in it. `total_seconds` also ends a body that only trickles."""
     timeout = httpx.Timeout(read_seconds, connect=PROBE_CONNECT_SECONDS)
+    # As bytes: a key that is no valid header value is an httpx error below,
+    # whose text is not used.
+    headers = {"Authorization": b"Bearer " + os.fsencode(key)} if key else {}
+    started = time.monotonic()
     body = b""
     try:
         with (
             httpx.Client(
                 transport=probe_transport, timeout=timeout, follow_redirects=False, trust_env=False
             ) as client,
-            client.stream("GET", f"{provider.base_url.rstrip('/')}/models") as response,
+            client.stream(
+                "GET", f"{provider.base_url.rstrip('/')}/models", headers=headers
+            ) as response,
         ):
+            if response.status_code in (401, 403):
+                return REFUSED
             if response.status_code != 200:
-                return ""
+                return SILENT if response.status_code >= 500 else UNCLEAR
             for piece in response.iter_bytes():
                 body += piece
                 if len(body) > PROBE_MAX_BYTES:
-                    return ""
+                    return UNCLEAR
+                if total_seconds is not None and time.monotonic() - started > total_seconds:
+                    return SILENT
     except (httpx.ConnectError, httpx.ConnectTimeout) as error:
-        return "" if _is_tls(error) else NO_SERVER
+        return UNCLEAR if _is_tls(error) else NO_CONNECTION
+    except (httpx.TimeoutException, httpx.NetworkError, httpx.RemoteProtocolError):
+        return SILENT
     except (httpx.HTTPError, httpx.InvalidURL, OSError):
-        return ""
+        return UNCLEAR
     try:
         payload = json.loads(body)
     except (ValueError, RecursionError):
-        return ""
+        return UNCLEAR
     models = payload.get("data") if isinstance(payload, dict) else None
     if models is None and isinstance(payload, dict) and payload.get("object") == "list":
         models = []  # Ollama without a single model answers `"data": null`
     if not isinstance(models, list):
-        return ""
+        return UNCLEAR
     names = [model.get("id") for model in models if isinstance(model, dict)]
-    if any(_same_model(provider.model_id, name) for name in names):
-        return ""
-    return NO_MODEL
+    return LISTED if any(_same_model(provider.model_id, name) for name in names) else NOT_LISTED
+
+
+def local_row_gap(provider):
+    """`NO_SERVER`, `NO_MODEL` or "" for a local row, from its server's own
+    `/models` (no key sent). Only a clear answer counts: a busy server, a
+    refusal, a certificate problem or an unknown shape is not "gone".
+    `NO_SERVER` may still mean "not started": the owner decides."""
+    answer = _model_list_answer(provider, read_seconds=PROBE_READ_SECONDS)
+    return {NO_CONNECTION: NO_SERVER, NOT_LISTED: NO_MODEL}.get(answer, "")
+
+
+def local_row_answer(provider, *, seconds):
+    """The strict question, for the setup page: `LISTED` only when the local
+    row's server names its model. Any doubt is its own answer, and no
+    connection counts as `SILENT`.
+
+    The row's own key goes along, since a speech server started with a key
+    lists nothing without it: only to a local row's server, never through a
+    proxy or a redirect. A row that is not local is refused."""
+    if effective_locality(provider) != LOCAL:
+        raise ValueError("only a local row is asked")
+    slots = pools.set_slots(provider)
+    key = os.environ[pools.slot_env_name(provider, slots[0])] if slots else ""
+    answer = _model_list_answer(provider, read_seconds=seconds, key=key, total_seconds=seconds)
+    return SILENT if answer == NO_CONNECTION else answer
 
 
 def dead_local_rows():

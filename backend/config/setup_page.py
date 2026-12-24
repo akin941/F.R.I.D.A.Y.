@@ -3,8 +3,8 @@
 Six items in a fixed order: brain, start, voice, the Mac app, Google, the
 briefing. Each carries one `reason` of the closed table `REASONS`, which also
 gives its state. `next` names the first item the owner has to do something
-about; the page shows that one's next step and no other. The words and the
-steps are the web UI's (`tr.setup`).
+about (`next_item`); the page shows that one's next step and no other. The
+words and the steps are the web UI's (`tr.setup`).
 
 Nothing is checked here that is not checked elsewhere: `ops.preflight` (brain,
 Redis, worker, node gateway), `ai_core.brain` (state, month, a local server's
@@ -14,21 +14,26 @@ with the time the Mac was last seen). No model is called, nothing is written,
 and no check's detail text leaves this module: only the codes below, and a time.
 
 What a container cannot see is not claimed: whether the Mac app is installed or
-open is judged by its link alone, and the page says so. Google sign-in and the
-spoken briefing are later phases; they are never `next`.
+open is judged by its link alone, and the page says so. What the owner switched
+off for `make friday` (`FRIDAY_START_VOICE`, `FRIDAY_START_MAC_APP`) is "off",
+not a fault, unless it works all the same. Google sign-in and the spoken
+briefing are later phases. Neither is ever `next`.
 
 Cheap: the checks that wait for another process are bounded
-(`PROBE_SECONDS`) and kept for `PROBE_CACHE_SECONDS`. There is no throttle on
-purpose: throttles fail closed without Redis, and that is when this page has
-something to say.
+(`PROBE_SECONDS`) and kept for `PROBE_KEEP_SECONDS` in this process's memory,
+not in Redis, which may be the very thing that hangs. For the same reason there
+is no throttle: throttles fail closed without Redis, and that is when this page
+has something to say. `?fresh=1` (the owner pressed "Yeniden bak") accepts only
+an answer younger than `PROBE_FRESH_SECONDS`.
 
 It lives in the composition root like `config.activity`: it reads several apps
 side by side, and no app may import `ops`.
 """
 
-import logging
+import time
+from threading import Lock
 
-from django.core.cache import cache
+from django.conf import settings
 from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
 from rest_framework.settings import api_settings
@@ -45,11 +50,10 @@ from nodes.selectors import node_presence_page
 from ops import preflight
 from voice.services import PURPOSE_STT, PURPOSE_TTS
 
-logger = logging.getLogger(__name__)
-
 READY = "ready"
 MISSING = "missing"
 TROUBLE = "trouble"
+OFF = "off"
 LATER = "later"
 
 # The web UI has words for each (frontend/src/components/setup/catalog.test.ts
@@ -67,21 +71,31 @@ REASONS = {
     "start.gateway_down": TROUBLE,
     "voice.ready": READY,
     "voice.missing": MISSING,
+    "voice.cloud": READY,
     "voice.server_silent": TROUBLE,
+    "voice.key_refused": TROUBLE,
     "voice.model_missing": TROUBLE,
+    "voice.unconfirmed": TROUBLE,
+    "voice.off": OFF,
     "mac.ready": READY,
     "mac.not_paired": MISSING,
     "mac.away": TROUBLE,
     "mac.stopped": TROUBLE,
+    "mac.off": OFF,
     "google.later": LATER,
     "briefing.later": LATER,
 }
 
+# Friday works without these.
+OPTIONAL = ("voice", "mac")
+# The values that switch a part off, as deploy/host/friday_start.py reads them.
+OFF_VALUES = ("false", "0", "no", "off")
+
 # How long one check may wait for another process, and how long its answer is
 # kept. The page asks every 30 seconds.
 PROBE_SECONDS = 2
-PROBE_CACHE_SECONDS = 15
-PROBE_CACHE_KEY = "setup:probes"
+PROBE_KEEP_SECONDS = 15
+PROBE_FRESH_SECONDS = 2
 
 
 def brain_reason():
@@ -122,7 +136,14 @@ def start_reason():
 
 def voice_reason():
     """The rows a voice turn would use first. A local speech server is asked
-    only for its model list; a cloud row is not asked at all."""
+    only for its model list, and only a list that names the model is "ready";
+    a cloud row is not asked at all."""
+    troubles = {
+        brain.SILENT: "voice.server_silent",
+        brain.REFUSED: "voice.key_refused",
+        brain.NOT_LISTED: "voice.model_missing",
+        brain.UNCLEAR: "voice.unconfirmed",
+    }
     gateway = InferenceGateway()
     chosen = []
     for purpose, capability in (
@@ -137,13 +158,12 @@ def voice_reason():
         if not rows:
             return "voice.missing"
         chosen.append(rows[0])
-    for row in chosen:
-        if effective_locality(row) != LOCAL:
-            continue
-        gap = brain.local_row_gap(row, read_seconds=PROBE_SECONDS)
-        if gap:
-            return "voice.server_silent" if gap == brain.NO_SERVER else "voice.model_missing"
-    return "voice.ready"
+    local = [row for row in chosen if effective_locality(row) == LOCAL]
+    for row in local:
+        answer = brain.local_row_answer(row, seconds=PROBE_SECONDS)
+        if answer != brain.LISTED:
+            return troubles[answer]
+    return "voice.ready" if len(local) == len(chosen) else "voice.cloud"
 
 
 def mac_item(owner):
@@ -159,44 +179,67 @@ def mac_item(owner):
     return "mac.away", mac["last_heartbeat_at"]
 
 
-def probe_reasons():
-    """The two answers that need another process. The cache is Redis, which may
-    be the very thing that is down: then every request asks again."""
-    try:
-        kept = cache.get(PROBE_CACHE_KEY)
-    except Exception:  # noqa: BLE001 -- any cache backend error
-        logger.warning("setup page: the cache does not answer")
-        kept = None
-    if isinstance(kept, dict) and kept.keys() == {"start", "voice"}:
-        return kept
-    found = {"start": start_reason(), "voice": voice_reason()}
-    try:
-        cache.set(PROBE_CACHE_KEY, found, timeout=PROBE_CACHE_SECONDS)
-    except Exception:  # noqa: BLE001 -- as above
-        logger.warning("setup page: the cache does not store")
-    return found
+class Probes:
+    """The last answers of the two checks that need another process. One
+    request asks at a time; those that waited for it take its answer."""
+
+    def __init__(self):
+        self._lock = Lock()
+        self.clear()
+
+    def clear(self):
+        self._found = None
+        self._at = 0.0
+
+    def reasons(self, max_age):
+        with self._lock:
+            if self._found is None or time.monotonic() - self._at >= max_age:
+                self._found = {"start": start_reason(), "voice": voice_reason()}
+                self._at = time.monotonic()
+            return dict(self._found)
 
 
-def setup_items(owner):
-    probes = probe_reasons()
+probes = Probes()
+
+
+def _switched_off(value):
+    return value.strip().lower() in OFF_VALUES
+
+
+def setup_items(owner, *, fresh=False):
+    found = probes.reasons(PROBE_FRESH_SECONDS if fresh else PROBE_KEEP_SECONDS)
     mac, last_seen_at = mac_item(owner)
     reasons = {
         "brain": brain_reason(),
-        "start": probes["start"],
-        "voice": probes["voice"],
+        "start": found["start"],
+        "voice": found["voice"],
         "mac": mac,
         "google": "google.later",
         "briefing": "briefing.later",
     }
+    for name, switch in (
+        ("voice", settings.FRIDAY_START_VOICE),
+        ("mac", settings.FRIDAY_START_MAC_APP),
+    ):
+        if _switched_off(switch) and REASONS[reasons[name]] != READY:
+            reasons[name] = f"{name}.off"
     return [
         {
             "id": name,
             "state": REASONS[reason],
             "reason": reason,
-            "last_seen_at": last_seen_at if name == "mac" else None,
+            "last_seen_at": last_seen_at if reason == "mac.away" else None,
         }
         for name, reason in reasons.items()
     ]
+
+
+def next_item(items):
+    """What Friday needs comes before what it can do without, and in each a
+    fault before something not set up yet."""
+    todo = [item for item in items if item["state"] in (MISSING, TROUBLE)]
+    todo.sort(key=lambda item: (item["id"] in OPTIONAL, item["state"] == MISSING))
+    return todo[0]["id"] if todo else None
 
 
 class SetupView(APIView):
@@ -209,8 +252,7 @@ class SetupView(APIView):
     ]
 
     def get(self, request):
-        items = setup_items(request.user)
-        todo = [item["id"] for item in items if item["state"] in (MISSING, TROUBLE)]
-        response = Response({"items": items, "next": todo[0] if todo else None})
+        items = setup_items(request.user, fresh=request.query_params.get("fresh") == "1")
+        response = Response({"items": items, "next": next_item(items)})
         response["Cache-Control"] = "private, no-store"
         return response

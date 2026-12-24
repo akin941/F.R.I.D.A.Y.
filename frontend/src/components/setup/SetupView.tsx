@@ -51,6 +51,10 @@ function CommandToCopy({ command }: { command: string }) {
   );
 }
 
+function Hint({ text }: { text: string }) {
+  return <p className="text-xs text-muted-foreground">{text}</p>;
+}
+
 function NextStep({ step }: { step: NonNullable<SetupWords["step"]> }) {
   return (
     <div className="flex flex-col gap-2 border-t pt-3" data-testid="setup-next-step">
@@ -97,6 +101,7 @@ function SetupItem({ item, isNext }: { item: ApiSetupItem; isNext: boolean }) {
         </p>
       </div>
       {isNext && words.step ? <NextStep step={words.step} /> : null}
+      {words.hint && (isNext || !words.step) ? <Hint text={words.hint} /> : null}
     </li>
   );
 }
@@ -105,9 +110,6 @@ function SetupList({ setup }: { setup: ApiSetup }) {
   if (setup.items.length === 0) return <EmptyState title={copy.empty} />;
   return (
     <>
-      <p role="status" className="text-sm font-medium">
-        {setup.next ? copy.nextIs(copy.items[setup.next] ?? setup.next) : copy.allReady}
-      </p>
       <ol className="flex flex-col gap-3">
         {setup.items.map((item) => (
           <SetupItem key={item.id} item={item} isNext={item.id === setup.next} />
@@ -123,13 +125,18 @@ function SetupList({ setup }: { setup: ApiSetup }) {
   );
 }
 
+function summary(setup: ApiSetup) {
+  if (setup.items.length === 0) return null;
+  return setup.next ? copy.nextIs(copy.items[setup.next] ?? setup.next) : copy.allReady;
+}
+
 /**
  * `/kurulum` (Phase 23 D10): what is ready, what is not, and the one next
  * step. Read-only; every step is done in the Mac's Terminal or on the page it
  * links to. The backend answers the installation's owner only.
  */
 export function SetupView() {
-  const { data, error, isPending, isFetching, refetch } = useSetup();
+  const { data, error, isPending, isFetching, look } = useSetup();
   return (
     <div className={cn(VIEW_SCROLL_ROOT, "gap-4 p-6")} data-testid="setup-view">
       <PageHeader
@@ -142,7 +149,7 @@ export function SetupView() {
               variant="outline"
               size="sm"
               aria-busy={isFetching}
-              onClick={() => void refetch()}
+              onClick={() => void look()}
             >
               <RefreshCw aria-hidden className={cn(isFetching && "motion-safe:animate-spin")} />
               {copy.refresh}
@@ -154,13 +161,17 @@ export function SetupView() {
         <ErrorState
           error={error}
           title={data ? copy.refreshFailed : copy.loadFailed}
-          onRetry={() => void refetch()}
+          onRetry={() => void look()}
           retrying={isFetching}
         />
       ) : null}
+      {/* On the page from the start: a screen reader announces what changes in
+          a live region, not one that arrives together with its text. */}
+      <p role="status" className={cn("text-sm font-medium", !data && "sr-only")}>
+        {data ? summary(data) : isPending ? tr.common.loading : null}
+      </p>
       {isPending ? (
-        <div role="status" className="flex flex-col gap-3">
-          <span className="sr-only">{tr.common.loading}</span>
+        <div aria-hidden className="flex flex-col gap-3">
           {Object.keys(copy.items).map((id) => (
             <Skeleton key={id} className="h-20 w-full" />
           ))}

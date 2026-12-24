@@ -2,13 +2,21 @@
 first unfinished item, and nothing but codes in the answer. The checks are the
 existing ones; only their outside contacts are replaced."""
 
+import ast
 import json
 import secrets
+import threading
+import time
+from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime
 from decimal import Decimal
+from pathlib import Path
 
 import httpx
 import pytest
+import yaml
+from django.conf import settings as django_settings
+from django.core.cache import caches
 from rest_framework.test import APIClient
 
 from accounts.authentication import TOKEN_PREFIX, hash_token
@@ -40,7 +48,7 @@ class Mac:
         self.redis = True
         self.workers = [{"w1": {"ok": "pong"}}]
         self.gateway = (200, json.dumps({"status": "ok", "redis": True}))
-        self.speech = 401  # speaches with a key: it answers, but not to us
+        self.speech = ["model-stt", "model-tts"]
         self.online = set()
         self.asked = []
 
@@ -48,6 +56,9 @@ class Mac:
 @pytest.fixture(autouse=True)
 def mac(settings, monkeypatch):
     mac = Mac()
+    setup_page.probes.clear()
+    settings.FRIDAY_START_VOICE = "true"
+    settings.FRIDAY_START_MAC_APP = "true"
     settings.AI_FAKE_PROVIDER = False
     settings.CELERY_TASK_ALWAYS_EAGER = False
     settings.REDIS_URL = "redis://redis:6379/0"
@@ -70,12 +81,15 @@ def mac(settings, monkeypatch):
     def speech(request):
         mac.asked.append(("speech", request.extensions["timeout"]["read"]))
         assert request.method == "GET" and request.url.path == "/v1/models"
-        assert "authorization" not in request.headers
+        assert request.url.host == "host.docker.internal"
         if isinstance(mac.speech, Exception):
             raise mac.speech
-        if isinstance(mac.speech, list):
-            return httpx.Response(200, json={"data": [{"id": name} for name in mac.speech]})
-        return httpx.Response(mac.speech)
+        if isinstance(mac.speech, httpx.Response):
+            return mac.speech
+        # speaches started with a key: 403 with another one, and without one.
+        if request.headers.get("authorization") != "Bearer placeholder-voice":
+            return httpx.Response(403, json={"detail": "API key required."})
+        return httpx.Response(200, json={"data": [{"id": name} for name in mac.speech]})
 
     monkeypatch.setattr(preflight, "redis_ping", redis_ping)
     monkeypatch.setattr(preflight, "celery_ping", celery_ping)
@@ -134,8 +148,8 @@ def with_mac(owner, mac):
     return node
 
 
-def answer(client):
-    response = client.get(URL)
+def answer(client, **query):
+    response = client.get(URL, query)
     assert response.status_code == 200
     return response.json()
 
@@ -231,9 +245,32 @@ def test_everything_done_leaves_no_next_step(client, with_brain, with_voice, wit
 
 def test_the_first_unfinished_item_is_next(client, with_brain, mac):
     assert answer(client)["next"] == "voice"
-    setup_page.cache.clear()
+    setup_page.probes.clear()
     mac.workers = []
     assert answer(client)["next"] == "start"  # a problem before a missing one
+
+
+@pytest.mark.parametrize(
+    ("states", "expected"),
+    [
+        ({"brain": "missing", "start": "trouble", "voice": "trouble"}, "start"),
+        ({"brain": "missing", "voice": "trouble", "mac": "trouble"}, "brain"),
+        ({"voice": "missing", "mac": "trouble"}, "mac"),
+        ({"voice": "missing", "mac": "missing"}, "voice"),
+        ({"voice": "off", "mac": "missing"}, "mac"),
+        ({"voice": "off", "mac": "off"}, None),
+    ],
+)
+def test_what_friday_needs_comes_before_what_it_can_do_without(states, expected):
+    names = ("brain", "start", "voice", "mac")
+    items = [{"id": name, "state": states.get(name, "ready")} for name in names]
+    items += [{"id": name, "state": "later"} for name in ("google", "briefing")]
+    assert setup_page.next_item(items) == expected
+
+
+def test_a_missing_brain_comes_before_a_broken_voice(client, with_voice, mac):
+    mac.speech = httpx.ConnectError("refused")
+    assert answer(client)["next"] == "brain"
 
 
 def test_only_codes_leave_the_server(client, with_brain, with_voice, with_mac, mac):
@@ -323,14 +360,63 @@ def test_what_is_not_configured_here_is_no_fault(client, settings):
 # --- voice
 
 
-def test_a_speech_server_that_answers(client, with_voice):
+def test_a_speech_server_that_lists_the_models(client, with_voice):
     assert reason(client, "voice") == "voice.ready"
 
 
-def test_a_silent_speech_server_is_asked_once(client, with_voice, mac):
+@pytest.mark.parametrize(
+    ("speech", "expected"),
+    [
+        (httpx.ConnectError("refused"), "voice.server_silent"),
+        (httpx.ConnectTimeout("t"), "voice.server_silent"),
+        (httpx.ReadTimeout("t"), "voice.server_silent"),
+        (httpx.ReadError("reset"), "voice.server_silent"),
+        (httpx.RemoteProtocolError("disconnected"), "voice.server_silent"),
+        (httpx.Response(500), "voice.server_silent"),
+        (httpx.Response(503), "voice.server_silent"),
+        (httpx.Response(401), "voice.key_refused"),
+        (httpx.Response(403), "voice.key_refused"),
+        (httpx.Response(404), "voice.unconfirmed"),
+        (httpx.Response(302, headers={"location": "https://x.example/"}), "voice.unconfirmed"),
+        (httpx.Response(200, text="hello"), "voice.unconfirmed"),
+        (httpx.Response(200, json={"error": "x"}), "voice.unconfirmed"),
+    ],
+)
+def test_only_a_model_list_makes_the_voice_ready(client, with_voice, mac, speech, expected):
+    mac.speech = speech
+    assert reason(client, "voice") == expected
+    assert [name for name, _ in mac.asked].count("speech") == 1
+
+
+def test_another_key_than_the_servers_is_refused(client, with_voice, monkeypatch, caplog):
+    monkeypatch.setenv("VOICE_API_KEY", "placeholder-other")
+    with caplog.at_level("DEBUG"):
+        assert reason(client, "voice") == "voice.key_refused"
+    assert "placeholder" not in caplog.text
+
+
+@pytest.mark.parametrize("switched_off", ["false", " FALSE ", "0", "no", "off"])
+def test_a_voice_that_was_switched_off_is_no_fault(
+    client, with_brain, with_voice, mac, settings, switched_off
+):
+    settings.FRIDAY_START_VOICE = switched_off
+    mac.speech = httpx.ConnectError("refused")
+    body = answer(client)
+    row = next(row for row in body["items"] if row["id"] == "voice")
+    assert (row["state"], row["reason"]) == ("off", "voice.off")
+    assert body["next"] == "mac"
+
+
+@pytest.mark.parametrize("value", ["true", "", "1", "evet"])
+def test_any_other_value_leaves_the_voice_on(client, with_voice, mac, settings, value):
+    settings.FRIDAY_START_VOICE = value
     mac.speech = httpx.ConnectError("refused")
     assert reason(client, "voice") == "voice.server_silent"
-    assert [name for name, _ in mac.asked].count("speech") == 1
+
+
+def test_a_switched_off_voice_that_runs_is_ready(client, with_voice, settings):
+    settings.FRIDAY_START_VOICE = "false"
+    assert reason(client, "voice") == "voice.ready"
 
 
 def test_a_speech_server_without_the_model(client, with_voice, mac):
@@ -361,7 +447,7 @@ def test_a_cloud_voice_is_never_asked(client, with_voice, mac):
         base_url="https://speech.example.com/v1", locality=ModelProvider.Locality.CLOUD
     )
     AIBudget.objects.update(is_active=False)
-    assert reason(client, "voice") == "voice.ready"
+    assert reason(client, "voice") == "voice.cloud"
     assert "speech" not in [name for name, _ in mac.asked]
 
 
@@ -379,6 +465,21 @@ def test_a_mac_that_is_away_says_when_it_was_seen(client, with_mac, mac):
     row = item(client, "mac")
     assert (row["state"], row["reason"]) == ("trouble", "mac.away")
     assert datetime.fromisoformat(row["last_seen_at"]) == SEEN
+
+
+def test_a_mac_app_that_was_switched_off_is_no_fault(
+    client, with_brain, with_voice, with_mac, mac, settings
+):
+    settings.FRIDAY_START_MAC_APP = "false"
+    assert reason(client, "mac") == "mac.ready"  # opened by hand
+    mac.online.clear()
+    Node.objects.update(last_heartbeat_at=SEEN)
+    body = answer(client)
+    row = next(row for row in body["items"] if row["id"] == "mac")
+    assert (row["state"], row["reason"], row["last_seen_at"]) == ("off", "mac.off", None)
+    assert body["next"] is None
+    Node.objects.all().delete()
+    assert reason(client, "mac") == "mac.off"
 
 
 def test_the_kill_switch(client, owner, with_mac):
@@ -402,23 +503,101 @@ def test_every_question_is_bounded(client, with_voice, mac):
     assert {seconds for _, seconds in mac.asked} == {setup_page.PROBE_SECONDS}
 
 
-def test_the_answers_of_other_processes_are_kept_for_a_moment(client, with_voice, mac):
+@pytest.fixture
+def clock(monkeypatch):
+    class Clock:
+        now = 1000.0
+
+        def monotonic(self):
+            return self.now
+
+    clock = Clock()
+    monkeypatch.setattr(setup_page, "time", clock)
+    return clock
+
+
+def test_the_answers_of_other_processes_are_kept_for_a_moment(client, with_voice, mac, clock):
     answer(client)
     mac.asked.clear()
     mac.workers = []
+    clock.now += setup_page.PROBE_KEEP_SECONDS - 0.1
     assert reason(client, "start") == "start.ready"
     assert mac.asked == []
-    setup_page.cache.clear()
+    clock.now += 0.1
     assert reason(client, "start") == "start.background_down"
 
 
-def test_the_page_still_answers_without_a_cache(client, monkeypatch, mac):
-    class Down:
-        def get(self, *args, **kwargs):
-            raise ConnectionError("redis")
+def test_looking_again_on_purpose_hardly_waits(client, mac, clock):
+    answer(client)
+    mac.asked.clear()
+    mac.workers = []
+    clock.now += setup_page.PROBE_FRESH_SECONDS - 0.1
+    assert answer(client, fresh="1")["items"][1]["reason"] == "start.ready"
+    assert mac.asked == []  # still bounded
+    clock.now += 0.1
+    assert answer(client)["items"][1]["reason"] == "start.ready"
+    assert answer(client, fresh="1")["items"][1]["reason"] == "start.background_down"
+    assert answer(client)["items"][1]["reason"] == "start.background_down"
 
-        set = get
 
-    monkeypatch.setattr(setup_page, "cache", Down())
+def test_requests_at_the_same_moment_ask_once(monkeypatch):
+    asked, together = [], threading.Barrier(5)
+
+    def slow():
+        asked.append(1)
+        time.sleep(0.05)
+        return "start.ready"
+
+    monkeypatch.setattr(setup_page, "start_reason", slow)
+    monkeypatch.setattr(setup_page, "voice_reason", lambda: "voice.ready")
+
+    def ask(_):
+        together.wait(timeout=5)
+        return setup_page.probes.reasons(15)
+
+    with ThreadPoolExecutor(5) as pool:
+        found = list(pool.map(ask, range(5)))
+    assert found == [{"start": "start.ready", "voice": "voice.ready"}] * 5
+    assert len(asked) == 1
+
+
+def test_a_failed_look_keeps_nothing_and_blocks_nobody(monkeypatch):
+    def broken():
+        raise RuntimeError
+
+    monkeypatch.setattr(setup_page, "voice_reason", lambda: "voice.ready")
+    monkeypatch.setattr(setup_page, "start_reason", broken)
+    with pytest.raises(RuntimeError):
+        setup_page.probes.reasons(15)
+    monkeypatch.setattr(setup_page, "start_reason", lambda: "start.ready")
+    assert setup_page.probes.reasons(15)["start"] == "start.ready"
+
+
+def test_the_page_does_not_touch_the_cache(client, with_voice, monkeypatch, mac):
+    """Redis may be what hangs, and the cache's client waits without end."""
+
+    def hangs(*args, **kwargs):
+        raise AssertionError("the cache was used")
+
+    for name in ("get", "get_many", "set", "add", "incr"):
+        monkeypatch.setattr(type(caches["default"]), name, hangs)
     mac.redis = False
     assert reason(client, "start") == "start.background_down"
+
+
+# --- the switches of `make friday`
+
+
+def test_the_switches_reach_the_page_in_the_words_of_the_script():
+    deploy = Path(__file__).resolve().parents[3] / "deploy"
+    script = ast.parse((deploy / "host/friday_start.py").read_text())
+    constants = {
+        ast.unparse(node.targets[0]): node.value
+        for node in script.body
+        if isinstance(node, ast.Assign)
+    }
+    assert ast.literal_eval(constants["OFF_VALUES"]) == setup_page.OFF_VALUES
+    web = yaml.safe_load((deploy / "docker/compose.yml").read_text())["services"]["web"]
+    for name in ast.literal_eval(constants["SWITCHES"]):
+        assert web["environment"][name] == f"${{{name}:-true}}"
+        assert hasattr(django_settings, name)

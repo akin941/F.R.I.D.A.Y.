@@ -42,9 +42,17 @@ import type {
   SetupState,
 } from "@/types/api";
 
+/** How to leave out a part Friday works without. */
+const SETUP_LEAVE_VOICE_OFF =
+  "Ses isteğe bağlı. Kapalı kalsın istersen deploy/docker/.env dosyasına FRIDAY_START_VOICE=false satırını ekle, sonra make friday yaz.";
+const SETUP_LEAVE_MAC_OFF =
+  "Mac uygulaması isteğe bağlı. Kapalı kalsın istersen deploy/docker/.env dosyasına FRIDAY_START_MAC_APP=false satırını ekle, sonra make friday yaz.";
+
 /** What `/kurulum` says for one reason, and the one step that changes it. */
 export interface SetupWords {
   text: string;
+  /** Quiet, under the step (or under the text where there is no step). */
+  hint?: string;
   step?: { text: string } & ({ command: string } | { href: string; link: string });
 }
 
@@ -744,6 +752,7 @@ export const tr = {
       ready: "Hazır",
       missing: "Eksik",
       trouble: "Sorunlu",
+      off: "Kapalı",
       later: "Sonraki aşamada gelecek",
     } satisfies Record<SetupState, string>,
     reasons: {
@@ -806,40 +815,68 @@ export const tr = {
         },
       },
       "voice.ready": { text: "Ses sunucusu yanıt veriyor. Sesli sayfasında deneyebilirsin." },
+      "voice.cloud": {
+        text: "Ses bir bulut servisiyle ayarlı; çalışıp çalışmadığı buradan denenmez. Sesli sayfasında deneyebilirsin.",
+      },
       "voice.missing": {
         text: "Ses henüz kurulmamış; Friday yazıyla çalışır.",
+        hint: SETUP_LEAVE_VOICE_OFF,
         step: {
           text: "Kurulum birkaç adımdır ve İngilizce bir rehberde yazılı. Rehberi açmak için Mac'te, Friday klasöründe bu komutu yaz:",
           command: "open -e docs/runbooks/voice-setup.md",
         },
       },
       "voice.server_silent": {
-        text: "Ses ayarlı ama ses sunucusu yanıt vermiyor; Friday yazıyla çalışır. Sesi bilerek kapattıysan bir sorun yok.",
+        text: "Ses ayarlı ama ses sunucusu yanıt vermiyor; Friday yazıyla çalışır.",
+        hint: SETUP_LEAVE_VOICE_OFF,
         step: {
-          text: "Sesi açmak için Mac'te Terminal'i aç ve Friday klasöründe bu komutu yaz. Ses yine açılmazsa deploy/docker/.env dosyasına bak; FRIDAY_START_VOICE=false satırı varsa sil ve komutu yinele.",
+          text: "Sesi açmak için Mac'te Terminal'i aç ve Friday klasöründe bu komutu yaz:",
+          command: "make friday",
+        },
+      },
+      "voice.key_refused": {
+        text: "Ses sunucusu açık ama Friday'in anahtarını kabul etmiyor; ses bu yüzden çalışmaz.",
+        hint: SETUP_LEAVE_VOICE_OFF,
+        step: {
+          text: "Sunucu eski bir anahtarla açılmış olabilir. Mac'te Terminal'i aç, Friday klasöründe önce make friday-stop, ardından bu komutu yaz:",
           command: "make friday",
         },
       },
       "voice.model_missing": {
         text: "Ses sunucusu açık ama gereken ses modeli içinde yok.",
+        hint: SETUP_LEAVE_VOICE_OFF,
         step: {
           text: "Modeli indirme adımı İngilizce bir rehberde yazılı. Rehberi açmak için Mac'te, Friday klasöründe bu komutu yaz:",
           command: "open -e docs/runbooks/voice-setup.md",
         },
       },
+      "voice.unconfirmed": {
+        text: "Ses sunucusunun adresinden beklenmedik bir yanıt geldi; sesin çalışıp çalışmadığı anlaşılamadı.",
+        hint: SETUP_LEAVE_VOICE_OFF,
+        step: {
+          text: "Ses sunucusunun nasıl denendiği İngilizce bir rehberde yazılı. Rehberi açmak için Mac'te, Friday klasöründe bu komutu yaz:",
+          command: "open -e docs/runbooks/voice-setup.md",
+        },
+      },
+      "voice.off": {
+        text: "Sesi sen kapattın; Friday yazıyla çalışır.",
+        hint: "Yeniden açmak için deploy/docker/.env dosyasındaki FRIDAY_START_VOICE satırını sil, sonra make friday yaz.",
+      },
       "mac.ready": { text: "Mac uygulaması (FridayNode) açık ve bağlı." },
       "mac.not_paired": {
         text: "Mac uygulaması (FridayNode) Friday ile eşleşmemiş. Mac'te kurulu olup olmadığı buradan görülemez.",
+        hint: SETUP_LEAVE_MAC_OFF,
         step: {
-          text: "Cihazlar sayfasında “Ağ dışı Mac için güçlü kod” düğmesine bas; çıkan kodu FridayNode menüsündeki “Eşleştir…” penceresine yaz. Pencerenin sorduğu sunucu adresi ve sertifika pini docs/runbooks/friday-node.md rehberinde yazılı.",
+          text: "Uygulama kurulu değilse önce docs/runbooks/friday-start.md rehberinin “FridayNode” bölümüne göre kur. Sonra Cihazlar sayfasında “Ağ dışı Mac için güçlü kod” düğmesine bas; çıkan kodu FridayNode menüsündeki “Eşleştir…” penceresine yaz. Pencerenin sorduğu sunucu adresi ve sertifika pini docs/runbooks/friday-node.md rehberinde yazılı.",
           href: "/devices",
           link: "Cihazlar sayfasını aç",
         },
       },
       "mac.away": {
         text: "Mac uygulaması (FridayNode) bağlı değil. Kapalı mı, yoksa Mac uykuda mı, buradan görülemez.",
+        hint: SETUP_LEAVE_MAC_OFF,
         step: {
-          text: "Uygulamayı açmak için Mac'te Terminal'i aç ve Friday klasöründe bu komutu yaz:",
+          text: "Uygulamayı açmayı denemek için Mac'te Terminal'i aç ve Friday klasöründe bu komutu yaz. Açılmazsa imzasının süresi dolmuş olabilir; ne yapacağın docs/runbooks/friday-start.md rehberinin “FridayNode” bölümünde yazılı.",
           command: "make friday",
         },
       },
@@ -850,6 +887,10 @@ export const tr = {
           href: "/devices",
           link: "Cihazlar sayfasını aç",
         },
+      },
+      "mac.off": {
+        text: "Mac uygulamasını (FridayNode) sen kapattın; Friday onsuz da çalışır.",
+        hint: "Yeniden açmak için deploy/docker/.env dosyasındaki FRIDAY_START_MAC_APP satırını sil, sonra make friday yaz.",
       },
       "google.later": {
         text: "Google hesabını buradan bağlamak sonraki aşamada gelecek; şimdi yapman gereken bir şey yok.",

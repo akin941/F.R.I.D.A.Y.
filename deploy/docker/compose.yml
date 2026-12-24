@@ -70,6 +70,10 @@ services:
       # gateway's /healthz over the compose network; the TLS pin check is
       # opt-in (both empty = a warning).
       PREFLIGHT_NODE_GATEWAY_URL: "${PREFLIGHT_NODE_GATEWAY_URL:-http://node-gateway:8002/healthz}"
+      # Phase 23 D10: what `make friday` leaves off on purpose; `/kurulum`
+      # (web) then shows it as off instead of broken.
+      FRIDAY_START_VOICE: "${FRIDAY_START_VOICE:-true}"
+      FRIDAY_START_MAC_APP: "${FRIDAY_START_MAC_APP:-true}"
       NODE_TLS_PIN_SHA256: "${NODE_TLS_PIN_SHA256:-}"
       PREFLIGHT_NODE_TLS_URL: "${PREFLIGHT_NODE_TLS_URL:-}"
       # OpenRouter (Phase 5 closeout): the seeded `openrouter` row stays
