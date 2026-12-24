@@ -79,7 +79,7 @@ stopped its new trial.
 
 | | |
 |---|---|
-| Sent | what you write to Friday and that chat's history; what you say, as text; approved normal memories and normal documents; personal information Friday reads for you (calendar, mail, later the text on the screen); an attached file you allowed for the cloud |
+| Sent | what you write to Friday and that chat's history; when you ask about an old chat, short pieces found in your old chats; what you say, as text; approved normal memories and normal documents; personal information Friday reads for you (calendar, mail, later the text on the screen); an attached file you allowed for the cloud |
 | Sent at night, to learn | raw text you have **not approved yet**, from the learning sources you switched on: calendar, Git commits, harness jobs, Claude Code sessions, Codex sessions, the Obsidian inbox. The page "Öğrenme kaynakları" shows which are on |
 | To | Anthropic's Claude Haiku 5.5 and Sonnet 5.6, and Amazon's Titan for searching memories; on Amazon Bedrock and Google Vertex servers, through OpenRouter |
 | Never | memories, notes and documents you marked private; a file you did not allow for the cloud, and the chat about it; screenshots; voice recordings |
@@ -134,6 +134,8 @@ In Friday itself:
 |---|---|
 | "Bu ayın harcama sınırına (10 $) gelindi. …" | Wait for the 1st, or raise it with `make friday-brain`. |
 | "Beyin bağlı değil; …" | Run `make friday-brain`. |
+| "Bulut beyni bağlı değil; yalnızca bu Mac'teki bir model yanıtlayabilir. …" | Not an error. Without a working local model Friday cannot answer; run `make friday-brain` to connect the cloud brain. |
+| "Bu Mac'teki model art arda hata verdi; …" | The chat may only use a model on this Mac and that model failed several times. Wait a minute; check that it is open. |
 | "Bu Mac'teki model yanıt vermedi. …" | You use only a local model and it is closed or slow. Open it, or connect the brain. |
 | "Bu sohbette buluta göndermemeyi seçtiğin bir dosya var; …" | Only a model on this Mac may go on with this chat, and none answers. Start a new chat. |
 | "OpenRouter hesabında bakiye kalmamış ya da …", "Anahtarın … kendi sınırı dolmuş …" | Add credit, or raise the key's limit, at OpenRouter. |

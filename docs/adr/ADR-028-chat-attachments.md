@@ -144,8 +144,27 @@ Five facts shape the decisions:
    conversation holds a file kept from the cloud, start a new one. Migration
    `assistant` 0023 marks existing conversations from the stored consent; a
    forked copy, whose consent is not stored, is marked as well.
+   *Readers from outside the conversation:* past-chat search returned its text to
+   any other conversation, and so to the cloud. `assistant.search` now leaves
+   `local_only` conversations out unless the caller asks for them; only the
+   owner's own search page and a chat that is itself `local_only` do. The MCP
+   server's `session_search` never does, because its client has its own model. A
+   chat that searched is told that conversations kept on this Mac were left out.
+   The other readers were walked. The memory extraction and the experience
+   collector skip a private conversation, which a `local_only` one always is; a
+   fork inherits the mark; the trust check, follow-ups, delegated agents, voice and
+   channels run inside the conversation with its limits. Digests, probes, flows,
+   the harness, knowledge, the Workshop, exports and the vault mirror read no
+   messages. The owner's own clients still show the conversation
+   (web, and a CLI token of theirs). `test_every_reader_of_messages_is_known` lists
+   each place that touches message rows and fails when a new one appears.
+   A local model that only pauses after errors is not called missing: the turn ends
+   with `attachment_model_cooling`. The composer knows `local_only` and says before
+   sending that consent changes nothing or that a new conversation is needed.
    *Not covered:* the owner's own new words are transcribed as before (they are
-   not history), and a client that sends an old conversation's text to the
+   not history). Task, card and reminder drafts and the arguments of a read (such as
+   a web search) are written from the new message alone, never from the history, but
+   once made they are ordinary records or requests. And a client that sends an old conversation's text to the
    stateless `friday-lite` model decides that itself.
 
 7. **PDF through a contained child process.** `pypdf`, pinned exactly, runs

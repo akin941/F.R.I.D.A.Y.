@@ -1038,7 +1038,9 @@ cause in `start.log`.
   `brain`: `connected`, `restricted` (no personal data), `other` (another cloud
   row or the fake model answers), `local` (only models on this Mac; whether they
   run is not known without asking) or `none`. Only `none` is called a missing
-  brain; a local model that times out gets its own words.
+  brain; `local` gets a quiet line that only a model on this Mac may answer, here
+  and in preflight, and a local model that times out gets its own words. The spent
+  amount is rounded down, so the full limit is shown only once it is reached.
 - The chat's `error` event names the refusing budget (`budget`), so that a
   narrower limit is not called the monthly one.
 - Preflight row `brain`: WARN when not or only partly connected, with the fake

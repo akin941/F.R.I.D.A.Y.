@@ -52,7 +52,7 @@ MCP **client** side (connectors) is unchanged.
 | `notices_list(limit?)` | read | firm | unread proactive notices (titles); `personal`-class notices only with the `personal` scope |
 | `approvals_list(limit?)` | read | firm | pending cards: id, tool, origin, age, a **fixed Friday template** summary — never a payload value |
 | `memory_search(query, limit?)` | read | personal | approved, non-private memories and facts — **full text only** (`hybrid.retrieve(semantic=False)`: no embedding, no gateway call) |
-| `session_search(query, limit?)` | read | personal | the owner's own past conversation snippets (the D6 service) |
+| `session_search(query, limit?)` | read | personal | the owner's own past conversation snippets (the D6 service), never from a conversation kept on the Mac (`local_only`, ADR-028) |
 | `propose_task(title, notes?)` | propose | firm | creates a pending `task_create` card |
 | `propose_approval(tool, args)` | propose | firm | creates a pending card for a tool on `MCP_PROPOSABLE_TOOLS` |
 

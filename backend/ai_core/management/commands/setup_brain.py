@@ -79,6 +79,7 @@ Friday'in beyni bu Mac'te değil; soruların yanıtlanmak için internete gider.
 Ne gider:
   - Friday'e yazdıkların ve o sohbetin geçmişi (özel işaretli sohbetlerde de);
     sesle söylediklerin yazıya çevrilmiş olarak
+  - eski bir sohbeti sorduğunda, eski sohbetlerinden bulunan kısa parçalar
   - onayladığın normal anılar ve bilgi tabanındaki normal belgeler
   - Friday'in senin için okuduğu kişisel bilgiler: takvim, posta, bağladığın
     diğer kaynaklar ve ileride ekrandaki yazılar
@@ -101,6 +102,7 @@ Saklanır mı:
 Ne asla gitmez:
   - özel işaretlediğin anılar, notlar ve belgeler
   - buluta izin vermediğin bir dosya ve o dosyanın konuşulduğu sohbet
+    (başka bir sohbette yapılan aramada da çıkmaz)
   - ekran görüntüleri ve ses kayıtları
 """
 

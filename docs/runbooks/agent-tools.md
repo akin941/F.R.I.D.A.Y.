@@ -91,7 +91,8 @@ Nothing to start: a GIN index over the existing message text
 - `/chat` has a search box (your own conversations only, never another
   member's, in any workspace). The `session_search` read (personal class,
   web and voice) lets the chat look up past turns; results are fenced as
-  `source="sessions"`.
+  `source="sessions"`. A chat with a file you kept from the cloud is found by
+  the search box and by another such chat, never by an ordinary chat or over MCP.
 - Check: `make preflight` → `session_search_index` PASS. FAIL means the
   index is missing (run `make migrate`) or the planner stopped using it.
 

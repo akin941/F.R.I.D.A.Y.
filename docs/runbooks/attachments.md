@@ -140,7 +140,9 @@ settings. The trash is emptied after `TRASH_RETENTION_DAYS`.
   still costs.
 - Friday's answer about a local file stays in the conversation, so from that
   message on only models on this Mac answer there, also about files you would
-  allow for the cloud. Without a local model, start a new conversation.
+  allow for the cloud. Without a local model, start a new conversation. Another
+  chat that searches old chats does not find this one (your own search box does),
+  and neither does an MCP client.
 - The PDF reader is a separate process with limits, not a sandbox: it runs as
   the same user in the same container.
 

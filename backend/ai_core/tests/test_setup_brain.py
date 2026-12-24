@@ -332,6 +332,8 @@ def test_the_consent_says_what_goes_where_and_what_never_goes(vendor, owner):
         "ekran görüntüleri ve ses kayıtları",
         "sesle söylediklerin yazıya çevrilmiş olarak",
         "henüz onaylamadığın ham metinler",
+        "eski sohbetlerinden bulunan kısa parçalar",
+        "başka bir sohbette yapılan aramada da çıkmaz",
         "buluta izin vermediğin bir dosya ve o dosyanın konuşulduğu sohbet",
     ):
         assert words in text
