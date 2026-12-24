@@ -109,11 +109,19 @@ function SetupItem({ item, isNext }: { item: ApiSetupItem; isNext: boolean }) {
 function SetupList({ setup }: { setup: ApiSetup }) {
   if (setup.items.length === 0) return <EmptyState title={copy.empty} />;
   return (
-    <ol className="flex flex-col gap-3">
-      {setup.items.map((item) => (
-        <SetupItem key={item.id} item={item} isNext={item.id === setup.next} />
-      ))}
-    </ol>
+    <>
+      <ol className="flex flex-col gap-3">
+        {setup.items.map((item) => (
+          <SetupItem key={item.id} item={item} isNext={item.id === setup.next} />
+        ))}
+      </ol>
+      <p className="text-sm text-muted-foreground">
+        {copy.introLine}{" "}
+        <Link href="/tanisalim" className="underline underline-offset-2">
+          {tr.intro.link}
+        </Link>
+      </p>
+    </>
   );
 }
 

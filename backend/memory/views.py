@@ -9,6 +9,7 @@ from rest_framework.views import APIView
 from core.api_errors import service_error_response
 from core.channels import request_channel
 from core.permissions import IsOwner, IsWebChannel
+from memory import intro
 from memory.core_blocks import (
     CORE_BLOCK_CHAR_BUDGETS,
     CORE_BLOCK_ORDER,
@@ -19,6 +20,7 @@ from memory.models import CoreMemoryBlock, CoreMemoryBlockVersion, Memory
 from memory.serializers import (
     CoreBlockRollbackSerializer,
     CoreBlockUpdateSerializer,
+    IntroAnswerSerializer,
     MemoryCreateSerializer,
     MemoryCurateSerializer,
     MemorySerializer,
@@ -344,3 +346,81 @@ class CoreBlockRollbackView(APIView):
         except (MemoryPermissionDenied, InvalidTransition, CoreBlockInvalid) as exc:
             return _core_block_error_response(exc)
         return Response(_block_payload(label, block))
+
+
+# --- "Tanışalım" (Phase 23 D11) ---
+#
+# Owner only, web session only, like the core blocks. Always the owner's
+# personal workspace: the client cannot name another one.
+
+
+def _intro_question_payload(question, memory):
+    return {
+        "id": question.id,
+        "private_by_default": question.private,
+        # Set when the answer is offered for the `preferences` core block.
+        "every_chat_lead": question.lead if question.every_chat else None,
+        "answer": {
+            "text": intro.answer_text(question, memory),
+            "sensitivity": memory.sensitivity,
+            "status": memory.status,
+        }
+        if memory
+        else None,
+    }
+
+
+def _intro_response(data):
+    response = Response(data)
+    response["Cache-Control"] = "private, no-store"
+    return response
+
+
+class IntroView(APIView):
+    permission_classes = [IsAuthenticated, IsWebChannel, IsOwner]
+
+    def get(self, request):
+        workspace = intro.personal_workspace(request.user)
+        if workspace is None:
+            return Response(status=status.HTTP_404_NOT_FOUND)
+        answers = intro.current_answers(actor=request.user, workspace=workspace)
+        record_read(actor=request.user, workspace=workspace, memories=list(answers.values()))
+        return _intro_response(
+            {
+                "workspace": str(workspace.id),
+                "waiting": intro.waiting_count(actor=request.user, workspace=workspace),
+                "questions": [
+                    _intro_question_payload(question, answers.get(question.id))
+                    for question in intro.QUESTIONS
+                ],
+            }
+        )
+
+
+class IntroAnswerView(APIView):
+    permission_classes = [IsAuthenticated, IsWebChannel, IsOwner]
+
+    def post(self, request, question_id):
+        question = intro.BY_ID.get(question_id)
+        workspace = intro.personal_workspace(request.user)
+        if question is None or workspace is None:
+            return Response(status=status.HTTP_404_NOT_FOUND)
+        serializer = IntroAnswerSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        try:
+            memory, withdrawn = intro.answer_question(
+                actor=request.user,
+                workspace=workspace,
+                question=question,
+                channel=request_channel(request),
+                **serializer.validated_data,
+            )
+        except (MemoryPermissionDenied, InvalidTransition, DuplicateMemory) as exc:
+            return _service_error_response(exc)
+        return _intro_response(
+            {
+                "question": _intro_question_payload(question, memory),
+                "withdrawn": withdrawn,
+                "waiting": intro.waiting_count(actor=request.user, workspace=workspace),
+            }
+        )

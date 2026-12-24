@@ -105,6 +105,40 @@ For the owner's web session only; it changes nothing and calls no model.
   at most 15 seconds old, after "Yeniden bak" at most 2
   (`backend/config/setup_page.py`).
 
+## "Tanışalım" (`/tanisalim`)
+
+Ten fixed questions, one at a time, linked from `/kurulum` and from the memory
+page. For the owner's web session only; no model is called.
+
+- Each answer is an ordinary memory proposal in the owner's personal workspace.
+  Nothing is approved here: the last screen links to the memory page, where each
+  one is approved, edited or rejected.
+- Every question can be skipped, and saved answers stay. The page opens after
+  the last answered question; there is no separate record of progress. It
+  recognises an answer by its title ("Tanışalım: …"), so a renamed one counts as
+  not answered.
+- Answering again changes the proposal that still waits. An approved memory is
+  never changed from here: a new answer is a new proposal, and the old one stays
+  until you forget it on the memory page. If you go back to the approved answer
+  in the same words, the other one that still waits is withdrawn (deleted, so it
+  can be proposed again later) and the page says so. An answer you rejected or
+  forgot is not proposed again in the same words.
+- An approved memory is not part of every chat. For the form of address and the
+  reply style, the last screen therefore offers "Her web sohbetine ekle": it
+  shows one line and, on that click only, writes it to your `preferences` core
+  block (`/memory/core-blocks`), in place of its own earlier line. That does not
+  wait for the memory's approval. The line goes to the cloud with every web chat;
+  voice through the Mac app, Telegram and the other channels do not read this
+  block. Not offered for private answers. Rejecting or forgetting the memory does
+  not remove the line; do that on the core-block page.
+- An answer kept private never goes to the cloud, so Friday cannot use it when it
+  answers. The question about other people starts as private.
+- The quiet-hours answer does not change any setting. A separate button on that
+  screen shows the current value and writes the hours to the heartbeat ("Nabız",
+  also on `/today`). It never switches the heartbeat on or off, and the morning
+  digest does not follow these hours.
+- The questions are in `backend/memory/intro.py`, their words in `tr.intro`.
+
 ## What `make friday-stop` does
 
 Stops the web UI and speaches, quits FridayNode and stops the containers.

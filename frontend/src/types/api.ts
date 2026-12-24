@@ -1369,6 +1369,48 @@ export interface ApiSetup {
   next: SetupItemId | null;
 }
 
+// --- "Tanışalım" (Phase 23 D11, `/api/v1/memory/intro`) ---
+
+/** The ids of `QUESTIONS` in backend/memory/intro.py. */
+export type IntroQuestionId =
+  | "address"
+  | "work"
+  | "place"
+  | "rhythm"
+  | "quiet"
+  | "likes"
+  | "dislikes"
+  | "style"
+  | "goals"
+  | "people";
+
+export interface ApiIntroQuestion {
+  id: IntroQuestionId;
+  private_by_default: boolean;
+  /** How its line in the `preferences` core block starts, or null: not offered. */
+  every_chat_lead: string | null;
+  answer: {
+    text: string;
+    sensitivity: MemorySensitivity;
+    status: "pending_approval" | "approved";
+  } | null;
+}
+
+export interface ApiIntro {
+  /** The owner's personal workspace, where the answers go. */
+  workspace: string;
+  /** Answers that wait for the owner's approval. */
+  waiting: number;
+  questions: ApiIntroQuestion[];
+}
+
+export interface ApiIntroSaved {
+  question: ApiIntroQuestion;
+  /** The owner went back to an approved answer; another one no longer waits. */
+  withdrawn: boolean;
+  waiting: number;
+}
+
 // --- Connectors (Phase 5 branches 4-9) ---
 
 export type ConnectorKind = "mcp" | "native";

@@ -86,6 +86,9 @@ export const queryKeys = {
   brainStatus: () => [ALL_WORKSPACES, "brain", "status"] as const,
   // Phase 23 D10: the six setup items of the installation.
   setup: () => [ALL_WORKSPACES, "setup"] as const,
+  // Phase 23 D11: always the owner's personal workspace, which the backend picks.
+  intro: () => [ALL_WORKSPACES, "memory", "intro"] as const,
+  schedules: (workspaceId: string) => [workspaceId, "proactive", "schedules"] as const,
   activitySummary: () => [ALL_WORKSPACES, "activity", "summary"] as const,
   // The cross-workspace approvals inbox (Phase 4 branch 5): one aggregate
   // over every membership, like the activity summary. Invalidating

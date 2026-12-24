@@ -75,6 +75,8 @@ describe("query keys", () => {
       "brainStatus",
       // Phase 23 D10: one installation is set up once.
       "setup",
+      // Phase 23 D11: the answers live in the owner's personal workspace.
+      "intro",
     ]);
     const scoped = Object.entries(queryKeys).filter(([name]) => !crossWorkspace.has(name));
     for (const [name, key] of scoped) {

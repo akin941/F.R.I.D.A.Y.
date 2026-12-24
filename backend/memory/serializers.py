@@ -1,5 +1,6 @@
 from rest_framework import serializers
 
+from memory.intro import ANSWER_MAX_CHARS
 from memory.models import Memory
 
 
@@ -44,6 +45,14 @@ class MemoryCreateSerializer(serializers.Serializer):
         if not value.strip():
             raise serializers.ValidationError("content must not be empty.")
         return value
+
+
+class IntroAnswerSerializer(serializers.Serializer):
+    """One answer of "Tanışalım" (Phase 23 D11). `sensitivity` is required: a
+    question that starts as private must never become normal by omission."""
+
+    answer = serializers.CharField(max_length=ANSWER_MAX_CHARS)
+    sensitivity = serializers.ChoiceField(choices=Memory.Sensitivity.choices)
 
 
 class CoreBlockUpdateSerializer(serializers.Serializer):
