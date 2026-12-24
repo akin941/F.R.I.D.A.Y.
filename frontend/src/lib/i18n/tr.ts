@@ -951,6 +951,8 @@ export const tr = {
     to: "Bitiş",
     sameHours: "Başlangıç ve bitiş aynı olamaz.",
     length: (count: number, max: number) => `${count} / ${max} karakter`,
+    tooLong: (max: number) => `Yanıt en çok ${max} karakter olabilir; biraz kısalt.`,
+    newTab: "(yeni sekmede açılır)",
     waitingBefore: "Bu yanıtın onayını bekliyor. Değiştirirsen bekleyen öneri de değişir.",
     approvedBefore:
       "Bu yanıtı onayladın. Değiştirirsen yeni bir öneri olur; eskisi, sen Hafıza sayfasında “Unut” diyene kadar kalır.",
@@ -958,11 +960,15 @@ export const tr = {
     privacy:
       "Özel yanıtlar hiçbir zaman buluta gitmez; bu yüzden Friday sana yanıt yazarken onları kullanamaz. Özel olmayanlar, sen onayladıktan sonra, sorularını yanıtlamak için buluta gidebilir.",
     save: "Kaydet ve devam et",
+    saveOnly: "Kaydet",
+    goOn: "Devam et",
     saving: "Kaydediliyor…",
     skip: "Geç",
     back: "Geri",
     saved: "Kaydedildi; onayını bekliyor.",
     alreadyKnown: "Bu yanıt zaten hafızanda; yeni bir öneri oluşmadı.",
+    withdrawn: "Onay bekleyen diğer yanıtın geri çekildi.",
+    quietNext: "İstersen aşağıdaki bildirim ayarını da değiştir, sonra devam et.",
     keptAs: (sensitivity: string) =>
       `Bu yanıtı daha önce onayladın; hafızanda “${sensitivity}” olarak duruyor ve buradan değişmez. Değiştirebileceğin yer:`,
     saveFailed: "Yanıtın kaydedilemedi. Yazdıkların burada duruyor.",
@@ -972,7 +978,7 @@ export const tr = {
     quietSetting: {
       title: "Bildirim ayarı",
       explain:
-        "Yukarıdaki yanıt yalnızca bir hafıza önerisi; bildirimleri kendisi durdurmaz. İstersen aynı saatleri bildirim ayarına da yaz: Friday o saatlerde yeni bir şey var mı diye bakmaz. Sabah brifingi bu ayardan etkilenmez.",
+        "Yukarıdaki saatler bildirimleri kendiliğinden durdurmaz. İstersen aynı saatleri bildirim ayarına da yaz: Friday o saatlerde yeni bir şey var mı diye bakmaz. Sabah brifingi bu ayardan etkilenmez.",
       current: (hours: string) => `Şu anki ayar: ${hours}`,
       none: "Şu anki ayar: sessiz saat yok",
       off: "Nabız (bildirimler) şu an kapalı. Saatler saklanır ve nabzı açtığında geçerli olur:",
@@ -993,6 +999,28 @@ export const tr = {
       open: (count: number) => `Boş bıraktığın ${count} soru var; istediğin zaman dönebilirsin.`,
       toOpen: "Boş kalanlara dön",
       restart: "Baştan bak",
+    },
+    everyChat: {
+      title: "Her web sohbetinde geçerli olsun",
+      explain:
+        "Onayladığın bir anı her sohbette kullanılmayabilir. Hitabın ve yanıt tarzın her web sohbetinde geçerli olsun istersen, aşağıdaki satırı Friday'in her sohbetin başında okuduğu “tercihler” bloğuna ekle.",
+      where:
+        "Eklediğin satır hafıza onayını beklemez ve web sohbetlerinde yazdıklarınla birlikte buluta gider. Mac uygulamasındaki sesli konuşma ve Telegram gibi kanallar bu bloğu kullanmaz.",
+      willAdd: "Eklenecek satır:",
+      replaces: "Şu satırın yerine geçer:",
+      added: "Her web sohbetine ekleniyor:",
+      add: "Her web sohbetine ekle",
+      saved: "Satır eklendi.",
+      tooLong:
+        "“Tercihler” bloğu en çok 1000 karakter alır; bu satır sığmıyor. Bloğu ya da yanıtını kısalt.",
+      changed: "Blok bu arada değişti; hiçbir şey eklenmedi. Güncel hâline göre satıra yeniden bakıp dene.",
+      nowPrivate:
+        "Bu yanıtı özel yaptın ama eski satırı hâlâ her web sohbetine ekleniyor. İstemiyorsan aşağıdaki sayfadan sil:",
+      blockPrivate:
+        "“Tercihler” bloğunu özel işaretlemişsin; özel bir blok sohbetlere eklenmez. Kullanmak istersen işareti aşağıdaki sayfadan kaldır.",
+      loadFailed: "“Tercihler” bloğu okunamadı.",
+      saveFailed: "Satır eklenemedi.",
+      page: "Çekirdek bloklar sayfası",
     },
   },
   hud: {

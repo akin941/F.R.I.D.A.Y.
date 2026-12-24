@@ -322,3 +322,13 @@ only file 1 and 3 share is `.env.example` (one added line each). 2 starts after 
 - Start: `make friday-stop`, then as before `make up-local-tls` and, from
   `frontend/`, `npx next start -H 127.0.0.1 --port 3001`. The container set is the
   same, so nothing is left over.
+
+## Follow-ups (for the closeout)
+- **Approving text the owner has not seen.** A memory can change between the
+  moment the memory page loads and the click on "Onayla" (an edit in another tab,
+  a new answer in "Tanışalım"); the approval then covers the new text. Send the
+  `updated_at` the page showed with approve and edit, and refuse when it differs.
+  This concerns every memory proposal, so it is not solved in `feat/p23-intro`.
+- **Core blocks in the consent text.** The text before `evet` in `setup_brain`
+  does not name the core blocks, which every web chat sends. "Tanışalım" says it
+  on its own button; the consent text and `friday-brain.md` should say it too.

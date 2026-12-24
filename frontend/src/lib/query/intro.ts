@@ -2,9 +2,10 @@
 
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { fetchSchedules, saveSchedule, type ScheduleList } from "@/lib/api/proactive";
-import { apiGetJson, apiPostJson } from "@/lib/api-client";
+import { apiGetJson, apiPatchJson, apiPostJson } from "@/lib/api-client";
 import { queryKeys } from "@/lib/query/keys";
 import type {
+  ApiCoreBlock,
   ApiIntro,
   ApiIntroSaved,
   IntroQuestionId,
@@ -73,5 +74,37 @@ export function useSetQuietHours(workspaceId: string) {
           },
       );
     },
+  });
+}
+
+/** The owner-written core block that every web conversation starts with. */
+export function usePreferencesBlock(workspaceId: string) {
+  return useQuery({
+    queryKey: queryKeys.coreBlocks(workspaceId),
+    queryFn: () =>
+      apiGetJson<ApiCoreBlock[]>(
+        `/api/memory/core-blocks?workspace=${encodeURIComponent(workspaceId)}`,
+      ),
+    select: (blocks) => blocks.find((block) => block.label === "preferences"),
+  });
+}
+
+export function useAddToEveryChat(workspaceId: string) {
+  const client = useQueryClient();
+  const queryKey = queryKeys.coreBlocks(workspaceId);
+  return useMutation({
+    // `version` is the one the shown text was made from: if the block changed
+    // since, the backend refuses and the owner sees the new text first.
+    mutationFn: ({ content, version }: { id: IntroQuestionId; content: string; version: number }) =>
+      apiPatchJson<ApiCoreBlock>(
+        `/api/memory/core-blocks/preferences?workspace=${encodeURIComponent(workspaceId)}`,
+        { content, base_version: version },
+      ),
+    onSuccess: (saved) => {
+      client.setQueryData<ApiCoreBlock[]>(queryKey, (old) =>
+        old?.map((block) => (block.label === saved.label ? saved : block)),
+      );
+    },
+    onSettled: () => client.invalidateQueries({ queryKey }),
   });
 }

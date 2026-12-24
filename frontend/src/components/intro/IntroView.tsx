@@ -2,7 +2,10 @@
 
 import Link from "next/link";
 import { useEffect, useRef, useState } from "react";
+import { countChars } from "@/components/intro/every-chat";
+import { EveryChat } from "@/components/intro/EveryChat";
 import { completeHours, joinHours, splitHours } from "@/components/intro/hours";
+import { NewTabLink } from "@/components/intro/NewTabLink";
 import { QuietHoursSetting } from "@/components/intro/QuietHoursSetting";
 import { VIEW_SCROLL_ROOT } from "@/components/shell/view-scroll";
 import { Button } from "@/components/ui/button";
@@ -45,11 +48,7 @@ function memoryHref(workspaceId: string) {
 }
 
 function MemoryLink({ workspaceId }: { workspaceId: string }) {
-  return (
-    <Link href={memoryHref(workspaceId)} className="underline underline-offset-2">
-      {copy.memoryPage}
-    </Link>
-  );
+  return <NewTabLink href={memoryHref(workspaceId)}>{copy.memoryPage}</NewTabLink>;
 }
 
 function AnswerField({
@@ -64,6 +63,7 @@ function AnswerField({
   onChange: (text: string) => void;
 }) {
   const { question, hint } = copy.questions[id];
+  const over = countChars(text.trim()) - ANSWER_MAX_CHARS;
   if (id === "quiet") {
     const { start, end } = splitHours(text);
     return (
@@ -119,14 +119,19 @@ function AnswerField({
       <Textarea
         id="intro-answer"
         aria-describedby="intro-hint"
+        aria-invalid={over > 0}
         value={text}
-        maxLength={ANSWER_MAX_CHARS}
         readOnly={readOnly}
         onChange={(event) => onChange(event.target.value)}
       />
       <p className="text-xs text-muted-foreground tabular-nums">
-        {copy.length(text.length, ANSWER_MAX_CHARS)}
+        {copy.length(countChars(text.trim()), ANSWER_MAX_CHARS)}
       </p>
+      {over > 0 ? (
+        <p role="alert" className="text-sm text-danger">
+          {copy.tooLong(ANSWER_MAX_CHARS)}
+        </p>
+      ) : null}
     </div>
   );
 }
@@ -159,6 +164,7 @@ function Finish({
           </Button>
         </div>
       ) : null}
+      <EveryChat intro={intro} />
       {open > 0 ? <p className="text-sm text-muted-foreground">{copy.finish.open(open)}</p> : null}
       <div className="flex flex-wrap gap-2">
         {open > 0 ? (
@@ -199,35 +205,51 @@ function IntroFlow({ intro }: { intro: ApiIntro }) {
 
   const question = questions[step];
   const draft = question ? (drafts[question.id] ?? startingDraft(question)) : null;
+  // Saving the quiet hours stays on the question, so that the owner can still
+  // decide about the notification setting below; the same button then goes on.
+  const isQuiet = question?.id === "quiet";
+  const saved = question?.answer ? startingDraft(question) : null;
+  const quietDone =
+    isQuiet && saved?.text === draft?.text && saved?.isPrivate === draft?.isPrivate;
 
   async function submit(event: React.FormEvent) {
     event.preventDefault();
     if (!question || !draft || save.isPending) return;
+    if (quietDone) return go(step + 1);
     const { id } = question;
     const sensitivity = draft.isPrivate ? "private" : "normal";
     setNotice(null);
-    let saved;
+    let result;
     try {
-      saved = await save.mutateAsync({ id, answer: draft.text.trim(), sensitivity });
+      result = await save.mutateAsync({ id, answer: draft.text.trim(), sensitivity });
     } catch {
       return; // `save.error` is shown and the draft stays.
     }
     setDrafts((old) => ({ ...old, [id]: undefined }));
-    const { answer } = saved.question;
-    if (answer?.status !== "approved") return go(step + 1, copy.saved);
-    if (answer.sensitivity === sensitivity) return go(step + 1, copy.alreadyKnown);
-    // Approved earlier with the other privacy: nothing changed, so say so here.
-    save.reset();
-    setNotice(
-      <>
-        {copy.keptAs(tr.memory.sensitivity[answer.sensitivity])}{" "}
-        <MemoryLink workspaceId={workspace} />
-      </>,
-    );
+    const { answer } = result.question;
+    const withdrawn = result.withdrawn ? ` ${copy.withdrawn}` : "";
+    if (answer?.status === "approved" && answer.sensitivity !== sensitivity) {
+      // Approved earlier with the other privacy: that did not change, so say so here.
+      setNotice(
+        <>
+          {copy.keptAs(tr.memory.sensitivity[answer.sensitivity])}{" "}
+          <MemoryLink workspaceId={workspace} />
+          {withdrawn}
+        </>,
+      );
+      return;
+    }
+    const words = answer?.status === "approved" ? `${copy.alreadyKnown}${withdrawn}` : copy.saved;
+    if (isQuiet) setNotice(`${words} ${copy.quietNext}`);
+    else go(step + 1, words);
   }
 
   const ready =
-    question && draft && (question.id === "quiet" ? completeHours(draft.text) : draft.text.trim());
+    question &&
+    draft &&
+    (isQuiet
+      ? quietDone || completeHours(draft.text)
+      : draft.text.trim() && countChars(draft.text.trim()) <= ANSWER_MAX_CHARS);
   const duplicate = save.error instanceof ApiError && save.error.code === "memory.duplicate";
 
   return (
@@ -288,7 +310,13 @@ function IntroFlow({ intro }: { intro: ApiIntro }) {
           ) : null}
           <div className="flex flex-wrap gap-2">
             <Button type="submit" disabled={!ready || save.isPending}>
-              {save.isPending ? copy.saving : copy.save}
+              {save.isPending
+                ? copy.saving
+                : quietDone
+                  ? copy.goOn
+                  : isQuiet
+                    ? copy.saveOnly
+                    : copy.save}
             </Button>
             <Button
               type="button"
@@ -317,7 +345,7 @@ function IntroFlow({ intro }: { intro: ApiIntro }) {
           onRestart={() => go(0)}
         />
       )}
-      {question?.id === "quiet" && draft ? (
+      {isQuiet && draft ? (
         <QuietHoursSetting workspaceId={workspace} text={draft.text} />
       ) : null}
     </div>

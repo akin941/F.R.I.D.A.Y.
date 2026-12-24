@@ -1,7 +1,7 @@
 "use client";
 
-import Link from "next/link";
 import { completeHours, joinHours } from "@/components/intro/hours";
+import { NewTabLink } from "@/components/intro/NewTabLink";
 import { Button } from "@/components/ui/button";
 import { ErrorState } from "@/components/ui/error-state";
 import { tr } from "@/lib/i18n/tr";
@@ -48,9 +48,7 @@ export function QuietHoursSetting({ workspaceId, text }: { workspaceId: string; 
           {heartbeat?.enabled ? null : (
             <p className="text-muted-foreground">
               {copy.off}{" "}
-              <Link href="/today" className="underline underline-offset-2">
-                {copy.today}
-              </Link>
+              <NewTabLink href="/today">{copy.today}</NewTabLink>
             </p>
           )}
           {wanted && text === current ? null : (

@@ -119,8 +119,18 @@ page. For the owner's web session only; no model is called.
   not answered.
 - Answering again changes the proposal that still waits. An approved memory is
   never changed from here: a new answer is a new proposal, and the old one stays
-  until you forget it on the memory page. An answer you rejected or forgot is not
-  proposed again in the same words.
+  until you forget it on the memory page. If you go back to the approved answer
+  in the same words, the other one that still waits is withdrawn (deleted, so it
+  can be proposed again later) and the page says so. An answer you rejected or
+  forgot is not proposed again in the same words.
+- An approved memory is not part of every chat. For the form of address and the
+  reply style, the last screen therefore offers "Her web sohbetine ekle": it
+  shows one line and, on that click only, writes it to your `preferences` core
+  block (`/memory/core-blocks`), in place of its own earlier line. That does not
+  wait for the memory's approval. The line goes to the cloud with every web chat;
+  voice through the Mac app, Telegram and the other channels do not read this
+  block. Not offered for private answers. Rejecting or forgetting the memory does
+  not remove the line; do that on the core-block page.
 - An answer kept private never goes to the cloud, so Friday cannot use it when it
   answers. The question about other people starts as private.
 - The quiet-hours answer does not change any setting. A separate button on that

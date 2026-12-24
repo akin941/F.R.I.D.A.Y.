@@ -14,15 +14,25 @@ function pending(text: string, sensitivity: Answer["sensitivity"] = "normal"): A
   return { text, sensitivity, status: "pending_approval" };
 }
 
+const LEADS: Partial<Record<IntroQuestionId, string>> = {
+  address: "Bana hitap edilmesini istediğim ad:",
+  style: "Tercih ettiğim yanıt tarzı:",
+};
+
+function row(id: IntroQuestionId, answer: Answer | null): ApiIntroQuestion {
+  return {
+    id,
+    private_by_default: id === "people",
+    every_chat_lead: LEADS[id] ?? null,
+    answer,
+  };
+}
+
 function intro(answers: Partial<Record<IntroQuestionId, Answer>> = {}): ApiIntro {
   return {
     workspace: "w1",
     waiting: Object.values(answers).filter((a) => a.status === "pending_approval").length,
-    questions: IDS.map((id) => ({
-      id,
-      private_by_default: id === "people",
-      answer: answers[id] ?? null,
-    })),
+    questions: IDS.map((id) => row(id, answers[id] ?? null)),
   };
 }
 
@@ -35,20 +45,30 @@ const HEARTBEAT = {
   quiet_end: "07:00:00",
 };
 
-/** A small backend; `posts` and `puts` hold what it was sent. */
+function preferences(content = "", version = content ? 1 : 0, sensitivity = "normal") {
+  return { label: "preferences", content, version, sensitivity, char_budget: 1000 };
+}
+
+/** A small backend; `posts`, `puts` and `patches` hold what it was sent. */
 function backend({
   state = intro(),
   schedules = [HEARTBEAT] as object[],
+  block = preferences(),
   onPost,
   onPut,
   onGet,
+  onPatch,
 }: {
   state?: ApiIntro;
   schedules?: object[];
   onPost?: () => Response | undefined;
   onPut?: () => Response | undefined;
   onGet?: () => Response | undefined;
+  block?: ReturnType<typeof preferences>;
+  /** May change the block, as another tab would. */
+  onPatch?: (change: (next: ReturnType<typeof preferences>) => void) => Response | undefined;
 } = {}) {
+  const patches: { content: string; base_version: number }[] = [];
   const posts: { id: string; body: { answer: string; sensitivity: Answer["sensitivity"] } }[] = [];
   const puts: { url: string; body: Record<string, unknown> }[] = [];
   const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status });
@@ -64,18 +84,28 @@ function backend({
         puts.push({ url, body });
         return onPut?.() ?? json({ ...HEARTBEAT, ...body });
       }
+      if (url === "/api/memory/core-blocks?workspace=w1") return json([block]);
+      if (url === "/api/memory/core-blocks/preferences?workspace=w1") {
+        expect(init.method).toBe("PATCH");
+        patches.push(body);
+        const refused = onPatch?.((next) => (block = next));
+        if (refused) return refused;
+        block = { ...block, content: body.content, version: block.version + 1 };
+        return json(block);
+      }
       const id = url.replace("/api/memory/intro/", "");
       expect(IDS).toContain(id);
       posts.push({ id, body });
       const refused = onPost?.();
       if (refused) return refused;
       return json({
-        question: { id, private_by_default: id === "people", answer: pending(body.answer, body.sensitivity) },
+        question: row(id as IntroQuestionId, pending(body.answer, body.sensitivity)),
+        withdrawn: false,
         waiting: posts.length,
       });
     }),
   );
-  return { posts, puts };
+  return { posts, puts, patches };
 }
 
 const field = (id: IntroQuestionId) =>
@@ -211,37 +241,59 @@ describe("IntroView", () => {
     await user.type(await field("address"), "Kaptan");
     await user.click(button(copy.save));
     expect(await screen.findByText(new RegExp(copy.turnedDown))).toBeInTheDocument();
-    expect(screen.getByRole("link", { name: copy.memoryPage })).toHaveAttribute(
-      "href",
-      "/memory?workspace=w1",
-    );
+    // In a new tab: leaving the page would lose the answer.
+    const link = screen.getByRole("link", { name: `${copy.memoryPage} ${copy.newTab}` });
+    expect(link).toHaveAttribute("href", "/memory?workspace=w1");
+    expect(link).toHaveAttribute("target", "_blank");
     expect(await field("address")).toHaveValue("Kaptan");
   });
 
-  it("does not pretend that an approved answer became private", async () => {
-    const approved: Answer = { text: "Kaptan", sensitivity: "normal", status: "approved" };
-    const state = intro({ address: approved });
-    backend({
-      state,
-      onPost: () =>
-        new Response(JSON.stringify({ question: state.questions[0], waiting: 0 }), { status: 200 }),
-    });
+  it.each([false, true])(
+    "does not pretend that an approved answer became private (withdrawn: %s)",
+    async (withdrawn) => {
+      const approved: Answer = { text: "Kaptan", sensitivity: "normal", status: "approved" };
+      backend({
+        state: intro({ address: approved }),
+        onPost: () =>
+          new Response(
+            JSON.stringify({ question: row("address", approved), withdrawn, waiting: 0 }),
+          ),
+      });
+      const user = userEvent.setup();
+      renderWithClient(<IntroView />);
+      await field("work");
+      await user.click(button(copy.back));
+      expect(screen.getByText(copy.approvedBefore)).toBeInTheDocument();
+      await user.click(isPrivate());
+      await user.click(button(copy.save));
+      const notice = screen.getByRole("status");
+      await waitFor(() => expect(notice).toHaveTextContent("hafızanda “Normal” olarak duruyor"));
+      expect(notice.textContent!.includes(copy.withdrawn)).toBe(withdrawn);
+      expect(await field("address")).toBeInTheDocument();
+      expect(isPrivate()).not.toBeChecked();
+
+      await user.click(button(copy.save));
+      expect(await field("work")).toBeInTheDocument();
+      expect(screen.getByRole("status")).toHaveTextContent(copy.alreadyKnown);
+      expect(screen.getByRole("status").textContent!.includes(copy.withdrawn)).toBe(withdrawn);
+    },
+  );
+
+  it("does not cut a long answer short, but asks for a shorter one", async () => {
+    const { posts } = backend();
     const user = userEvent.setup();
     renderWithClient(<IntroView />);
+    const input = await field("address");
+    fireEvent.change(input, { target: { value: "x".repeat(501) } });
+    expect(input).toHaveValue("x".repeat(501));
+    expect(input).toHaveAttribute("aria-invalid", "true");
+    expect(screen.getByRole("alert")).toHaveTextContent(copy.tooLong(500));
+    expect(button(copy.save)).toBeDisabled();
+    fireEvent.change(input, { target: { value: `${"x".repeat(499)}👋 ` } });
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+    await user.click(button(copy.save));
     await field("work");
-    await user.click(button(copy.back));
-    expect(screen.getByText(copy.approvedBefore)).toBeInTheDocument();
-    await user.click(isPrivate());
-    await user.click(button(copy.save));
-    await waitFor(() =>
-      expect(screen.getByRole("status")).toHaveTextContent("hafızanda “Normal” olarak duruyor"),
-    );
-    expect(await field("address")).toBeInTheDocument();
-    expect(isPrivate()).not.toBeChecked();
-
-    await user.click(button(copy.save));
-    expect(await field("work")).toBeInTheDocument();
-    expect(screen.getByRole("status")).toHaveTextContent(copy.alreadyKnown);
+    expect(posts).toHaveLength(1);
   });
 
   it("shows a failed load with a retry that works", async () => {
@@ -261,11 +313,19 @@ describe("the quiet hours", () => {
     fireEvent.change(screen.getByLabelText(copy.to), { target: { value: end } });
   }
 
-  it("become a proposal and leave the setting alone", async () => {
+  it("become a proposal, leave the setting alone and wait for the owner to go on", async () => {
     const { posts, puts } = backend({ state: until("quiet") });
     renderWithClient(<IntroView />);
     await pick("23:00", "08:00");
-    await userEvent.click(button(copy.save));
+    // Nothing is saved yet, so nothing on the screen calls it a proposal.
+    expect(screen.getByTestId("quiet-setting")).not.toHaveTextContent(/öneri/);
+    await userEvent.click(button(copy.saveOnly));
+    // The setting is still there to decide about.
+    const goOn = await screen.findByRole("button", { name: copy.goOn });
+    expect(goOn).toHaveFocus();
+    expect(screen.getByText(new RegExp(copy.quietNext))).toHaveTextContent(copy.saved);
+    expect(button("Ayarı 23:00–08:00 yap")).toBeEnabled();
+    await userEvent.click(goOn);
     expect(await field("likes")).toBeInTheDocument();
     expect(posts).toEqual([
       { id: "quiet", body: { answer: "23:00–08:00", sensitivity: "normal" } },
@@ -317,7 +377,7 @@ describe("the quiet hours", () => {
     renderWithClient(<IntroView />);
     await pick("23:00", "23:00");
     expect(screen.getByRole("alert")).toHaveTextContent(copy.sameHours);
-    expect(button(copy.save)).toBeDisabled();
+    expect(button(copy.saveOnly)).toBeDisabled();
   });
 
   it("are filled in again from the earlier answer", async () => {
@@ -327,5 +387,109 @@ describe("the quiet hours", () => {
     await userEvent.click(button(copy.back));
     expect(await screen.findByLabelText(copy.from)).toHaveValue("23:30");
     expect(screen.getByLabelText(copy.to)).toHaveValue("07:15");
+  });
+});
+
+describe("the lines for every web conversation", () => {
+  const words = copy.everyChat;
+  // `people` is answered, so the page opens on the last screen.
+  const done = (answers: Partial<Record<IntroQuestionId, Answer>>) =>
+    intro({ ...answers, people: pending("Ece", "private") });
+  const addName = `${words.add}: ${copy.questions.address.question}`;
+  const LINE = "Bana hitap edilmesini istediğim ad: Kaptan";
+
+  it("are shown word for word and added only on the click, once", async () => {
+    const { patches } = backend({
+      state: done({ address: pending("Kaptan"), likes: pending("Kahve") }),
+      block: preferences("Çay severim.", 4),
+    });
+    renderWithClient(<IntroView />);
+    const add = await screen.findByRole("button", { name: addName });
+    const section = screen.getByTestId("every-chat");
+    expect(within(section).getAllByRole("listitem")).toHaveLength(1);
+    expect(section).toHaveTextContent(LINE);
+    expect(section).toHaveTextContent("Telegram gibi kanallar bu bloğu kullanmaz");
+    expect(patches).toEqual([]);
+    await userEvent.click(add);
+    expect(await screen.findByText(words.added)).toBeInTheDocument();
+    expect(patches).toEqual([{ content: `Çay severim.\n${LINE}`, base_version: 4 }]);
+    expect(screen.queryByRole("button", { name: addName })).not.toBeInTheDocument();
+  });
+
+  it("replace their own earlier line, and say which", async () => {
+    const { patches } = backend({
+      state: done({ address: pending("Kaptan") }),
+      block: preferences("Bana hitap edilmesini istediğim ad: Şef\nÇay severim."),
+    });
+    renderWithClient(<IntroView />);
+    const add = await screen.findByRole("button", { name: addName });
+    expect(screen.getByText("Bana hitap edilmesini istediğim ad: Şef")).toBeInTheDocument();
+    await userEvent.click(add);
+    await screen.findByText(words.added);
+    expect(patches[0]!.content).toBe(`${LINE}\nÇay severim.`);
+  });
+
+  it("are not offered for a private answer, and an old line is pointed out", async () => {
+    backend({
+      state: done({ address: pending("Kaptan", "private"), style: pending("Kısa", "private") }),
+      block: preferences(LINE),
+    });
+    renderWithClient(<IntroView />);
+    expect(await screen.findByText(words.nowPrivate)).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /Her web sohbetine ekle/ })).toBeNull();
+    expect(within(screen.getByTestId("every-chat")).getAllByRole("listitem")).toHaveLength(1);
+  });
+
+  it("are not offered at all when there is nothing to offer", async () => {
+    backend({ state: done({ address: pending("Kaptan", "private") }) });
+    renderWithClient(<IntroView />);
+    await screen.findByTestId("intro-finish");
+    await waitFor(() => expect(screen.queryByTestId("every-chat")).not.toBeInTheDocument());
+  });
+
+  it("say so when they do not fit", async () => {
+    const { patches } = backend({
+      state: done({ address: pending("Kaptan") }),
+      block: preferences("x".repeat(990)),
+    });
+    renderWithClient(<IntroView />);
+    expect(await screen.findByText(words.tooLong)).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: addName })).toBeDisabled();
+    expect(patches).toEqual([]);
+  });
+
+  it("are not written over a block that changed meanwhile", async () => {
+    let first = true;
+    const { patches } = backend({
+      state: done({ address: pending("Kaptan") }),
+      block: preferences("Eski", 1),
+      onPatch: (change) => {
+        if (!first) return undefined;
+        first = false;
+        change(preferences("Yeni", 2));
+        return new Response(JSON.stringify({ code: "memory.core_block.stale_version" }), {
+          status: 400,
+        });
+      },
+    });
+    renderWithClient(<IntroView />);
+    await userEvent.click(await screen.findByRole("button", { name: addName }));
+    expect(await screen.findByRole("alert")).toHaveTextContent(words.changed);
+    await userEvent.click(screen.getByRole("button", { name: addName }));
+    expect(await screen.findByText(words.added)).toBeInTheDocument();
+    expect(patches).toEqual([
+      { content: `Eski\n${LINE}`, base_version: 1 },
+      { content: `Yeni\n${LINE}`, base_version: 2 },
+    ]);
+  });
+
+  it("are not promised while the block is private", async () => {
+    backend({
+      state: done({ address: pending("Kaptan") }),
+      block: preferences("Çay", 1, "private"),
+    });
+    renderWithClient(<IntroView />);
+    expect(await screen.findByText(words.blockPrivate)).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: addName })).not.toBeInTheDocument();
   });
 });

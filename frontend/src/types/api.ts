@@ -1387,6 +1387,8 @@ export type IntroQuestionId =
 export interface ApiIntroQuestion {
   id: IntroQuestionId;
   private_by_default: boolean;
+  /** How its line in the `preferences` core block starts, or null: not offered. */
+  every_chat_lead: string | null;
   answer: {
     text: string;
     sensitivity: MemorySensitivity;
@@ -1404,6 +1406,8 @@ export interface ApiIntro {
 
 export interface ApiIntroSaved {
   question: ApiIntroQuestion;
+  /** The owner went back to an approved answer; another one no longer waits. */
+  withdrawn: boolean;
   waiting: number;
 }
 
