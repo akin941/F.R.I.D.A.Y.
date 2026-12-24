@@ -23,6 +23,7 @@ describe("activeNavHref (Phase 8A branch 6)", () => {
     expect(hrefs).toContain("/sessions");
     expect(hrefs).toContain("/memory/learning");
     expect(hrefs).toContain("/memory/graph");
+    expect(hrefs).toContain("/kurulum");
     expect(activeNavHref("/memory/graph")).toBe("/memory/graph");
   });
 

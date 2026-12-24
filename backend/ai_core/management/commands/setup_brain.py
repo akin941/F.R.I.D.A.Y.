@@ -133,6 +133,8 @@ CALL_PROBLEMS = {
 
 # With `retryable`: a 429, a timeout or a 5xx. They say nothing about the row.
 PASSING = {"rate_limit", "timeout", "provider_error"}
+# Friday's own limit refused the trial before anything was sent.
+LIMIT_SPENT = "budget_exceeded"
 
 
 # Seams for the tests.
@@ -430,7 +432,8 @@ class Command(BaseCommand):
     def try_row(self, row, was_connected):
         """One call on `row`. It is active, without personal data, only while
         the call runs; whatever ends the call early switches it off again. Only a
-        row that had passed before and now met a passing trouble stays on."""
+        row that had passed before and now met a passing trouble, or this month's
+        spent limit, stays on."""
         problem, self.passing_trouble = "interrupted", False
         self.set_provider(row.name, allow=False, activate=True, reason="trial")
         try:
@@ -466,7 +469,9 @@ class Command(BaseCommand):
         except GatewayError as error:
             code = error.reason or error.error_type
             problem = CALL_PROBLEMS.get(code, f"beklenmeyen hata ({code})")
-            self.passing_trouble = error.retryable and error.error_type in PASSING
+            self.passing_trouble = error.error_type == LIMIT_SPENT or (
+                error.retryable and error.error_type in PASSING
+            )
             self.audit_trial(row, passed=False, problem=code)
             return problem
 

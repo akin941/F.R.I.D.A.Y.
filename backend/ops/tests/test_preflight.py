@@ -893,3 +893,33 @@ def test_voice_eval_budget_check(settings):
     assert _voice_config()["voice_eval_budget"].status == WARN
     # The live voice budget check is unaffected.
     assert _voice_config()["voice_budget"].status == PASS
+
+
+# --- the bounded mode (Phase 23 D10, the setup page) --------------------------
+
+
+def test_a_time_limit_only_shortens_and_ends_with_its_block(settings, monkeypatch):
+    settings.PREFLIGHT_TIMEOUT_SECONDS = 10
+    seen = []
+    monkeypatch.setattr(
+        preflight, "redis_ping", lambda url, *, timeout: seen.append(timeout) or True
+    )
+    settings.REDIS_URL = "redis://redis:6379/0"
+    preflight.check_redis()
+    with preflight.time_limit(2):
+        preflight.check_redis()
+    with preflight.time_limit(60):
+        preflight.check_redis()
+    preflight.check_redis()
+    assert seen == [10, 2, 10, 10]
+
+
+def test_under_a_time_limit_the_first_worker_is_enough(monkeypatch):
+    from celery import current_app
+
+    calls = []
+    monkeypatch.setattr(current_app.control, "ping", lambda **kwargs: calls.append(kwargs) or [{}])
+    preflight.celery_ping(timeout=10)
+    with preflight.time_limit(2):
+        preflight.celery_ping(timeout=2)
+    assert calls == [{"timeout": 10}, {"timeout": 2, "limit": 1}]

@@ -237,6 +237,8 @@ import re
 import shlex
 import struct
 from collections import Counter
+from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass
 from pathlib import Path
 from urllib.parse import urljoin, urlparse
@@ -318,10 +320,13 @@ def redis_ping(url, *, timeout):
 
 
 def celery_ping(*, timeout):
-    """Replies from running workers (`[{worker: {"ok": "pong"}}]`)."""
+    """Replies from running workers (`[{worker: {"ok": "pong"}}]`). Without a
+    limit the call always lasts the whole timeout; under `time_limit` the
+    first reply is enough."""
     from celery import current_app
 
-    return current_app.control.ping(timeout=timeout) or []
+    limit = {} if _time_limit.get() is None else {"limit": 1}
+    return current_app.control.ping(timeout=timeout, **limit) or []
 
 
 def worker_signing_key_id(*, timeout):
@@ -442,8 +447,25 @@ def run_command(argv, *, timeout):
 # --- helpers --------------------------------------------------------------
 
 
+# Set only inside `time_limit`.
+_time_limit = ContextVar("preflight_time_limit", default=None)
+
+
+@contextmanager
+def time_limit(seconds):
+    """Every check inside waits at most `seconds` for one answer: for a caller
+    that somebody is waiting for (the setup page, Phase 23 D10)."""
+    token = _time_limit.set(seconds)
+    try:
+        yield
+    finally:
+        _time_limit.reset(token)
+
+
 def _timeout():
-    return getattr(settings, "PREFLIGHT_TIMEOUT_SECONDS", 10)
+    timeout = getattr(settings, "PREFLIGHT_TIMEOUT_SECONDS", 10)
+    limit = _time_limit.get()
+    return timeout if limit is None else min(timeout, limit)
 
 
 def _error_label(exc):
@@ -1945,6 +1967,11 @@ def _node_gateway_health():
     connected = body.get("connected_nodes")
     connected = connected if isinstance(connected, int) else 0
     return CheckResult("node_gateway", PASS, f"Redis OK, {connected} node(s) connected"), body
+
+
+def check_node_gateway():
+    """The `node_gateway` row alone (`check_nodes` has it with the others)."""
+    return [_node_gateway_health()[0]]
 
 
 def _active_nodes():

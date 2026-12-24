@@ -36,7 +36,24 @@ import type {
   GraphFactPredicate,
   GraphFactStatus,
   GraphifyRunStatus,
+  SetupItemId,
+  SetupReason,
+  SetupState,
 } from "@/types/api";
+
+/** How to leave out a part Friday works without. */
+const SETUP_LEAVE_VOICE_OFF =
+  "Ses isteğe bağlı. Kapalı kalsın istersen deploy/docker/.env dosyasına FRIDAY_START_VOICE=false satırını ekle, sonra make friday yaz.";
+const SETUP_LEAVE_MAC_OFF =
+  "Mac uygulaması isteğe bağlı. Kapalı kalsın istersen deploy/docker/.env dosyasına FRIDAY_START_MAC_APP=false satırını ekle, sonra make friday yaz.";
+
+/** What `/kurulum` says for one reason, and the one step that changes it. */
+export interface SetupWords {
+  text: string;
+  /** Quiet, under the step (or under the text where there is no step). */
+  hint?: string;
+  step?: { text: string } & ({ command: string } | { href: string; link: string });
+}
 
 /**
  * The typed Turkish message catalog (Phase 4 branch 3). Single locale, so
@@ -668,6 +685,7 @@ export const tr = {
       journey: "Yolculuk",
       media: "Görseller",
       workshop: "Atölye",
+      setup: "Kurulum",
     },
     pendingApprovals: (count: number) => `${count} bekleyen onay`,
     pendingElsewhere: (count: number) => `Diğer çalışma alanlarında ${count} bekleyen onay`,
@@ -700,6 +718,186 @@ export const tr = {
       `Bu ayın harcama sınırına (${limit}) gelindi. ${day} günü sıfırlanır; beklemeden artırmak için Mac'te \`make friday-brain\` yaz.`,
     exhaustedPlain:
       "Bu ayın harcama sınırına gelindi. Artırmak için Mac'te, Friday klasöründe `make friday-brain` yaz.",
+    setup: "Kurulum sayfası",
+  },
+  // Phase 23 D10: `/kurulum`. One sentence per reason the backend can give
+  // (backend/config/setup_page.py) and, where the owner can act, one step: a
+  // command to copy or a page to open.
+  setup: {
+    title: "Kurulum",
+    intro:
+      "Friday'in altı parçasının şu anki durumu. Yapılacak bir şey varsa yalnızca sıradaki adım gösterilir.",
+    loadFailed: "Kurulum durumu yüklenemedi.",
+    refreshFailed: "Kurulum durumu yenilenemedi; aşağıdaki bilgi eski olabilir.",
+    empty: "Gösterilecek bir parça yok.",
+    refresh: "Yeniden bak",
+    nextIs: (name: string) => `Sıradaki adım: ${name}`,
+    allReady: "Hepsi hazır; yapman gereken bir şey yok.",
+    nextStep: "Sıradaki adım",
+    copyCommand: "Komutu kopyala",
+    copyFailed: "Kopyalanamadı; komutu seçip elle kopyala.",
+    lastSeen: (when: string) => `Son görülme: ${when}.`,
+    neverSeen: "Henüz hiç bağlanmadı.",
+    unknown: "Durumu okunamadı; sayfayı yenile.",
+    items: {
+      brain: "Beyin",
+      start: "Çalışma durumu",
+      voice: "Ses",
+      mac: "Mac uygulaması",
+      google: "Google",
+      briefing: "Brifing",
+    } satisfies Record<SetupItemId, string>,
+    states: {
+      ready: "Hazır",
+      missing: "Eksik",
+      trouble: "Sorunlu",
+      off: "Kapalı",
+      later: "Sonraki aşamada gelecek",
+    } satisfies Record<SetupState, string>,
+    reasons: {
+      "brain.ready": { text: "Beyin bağlı; Friday sorularını yanıtlayabilir." },
+      "brain.missing": {
+        text: "Beyin bağlı değil; Friday sorularını yanıtlayamaz.",
+        step: {
+          text: "Beyni bağlamak için Mac'te Terminal'i aç ve Friday klasöründe bu komutu yaz:",
+          command: "make friday-brain",
+        },
+      },
+      "brain.local_only": {
+        text: "Bulut beyni bağlı değil; yalnızca bu Mac'teki bir model yanıtlayabilir. O modelin çalışıp çalışmadığı buradan görülemez.",
+        step: {
+          text: "Bulut beynini bağlamak için Mac'te Terminal'i aç ve Friday klasöründe bu komutu yaz:",
+          command: "make friday-brain",
+        },
+      },
+      "brain.other": {
+        text: "Friday'in kendi beyni bağlı değil; şimdilik başka bir model ya da deneme modeli yanıtlıyor.",
+        step: {
+          text: "Beyni bağlamak için Mac'te Terminal'i aç ve Friday klasöründe bu komutu yaz:",
+          command: "make friday-brain",
+        },
+      },
+      "brain.restricted": {
+        text: "Beyin bağlı ama kişisel veriye izinli değil; takvim ve posta gibi bilgileri kullanamaz.",
+        step: {
+          text: "İzni tamamlamak için Mac'te Terminal'i aç ve Friday klasöründe bu komutu yaz:",
+          command: "make friday-brain",
+        },
+      },
+      "brain.limit_spent": {
+        text: "Beyin bağlı ama bu ayın harcama sınırına gelindi; ücretli yanıtlar gelecek aya kadar durdu.",
+        step: {
+          text: "Beklemeden sınırı artırmak için Mac'te Terminal'i aç ve Friday klasöründe bu komutu yaz:",
+          command: "make friday-brain",
+        },
+      },
+      "brain.partly": {
+        text: "Beyin bağlı ama kurulumunda bir eksik var.",
+        step: {
+          text: "Eksiğin ne olduğunu görmek için Mac'te Terminal'i aç ve Friday klasöründe bu komutu yaz:",
+          command: "make friday-brain",
+        },
+      },
+      "start.ready": { text: "Friday açık ve çalışıyor." },
+      "start.background_down": {
+        text: "Friday açık ama arka planda çalışan bölümü yanıt vermiyor; hatırlatma ve öğrenme gibi işler bekliyor.",
+        step: {
+          text: "Duran bölümü açmak için Mac'te Terminal'i aç ve Friday klasöründe bu komutu yaz. Düzelmezse make friday-stop ile kapatıp yeniden dene.",
+          command: "make friday",
+        },
+      },
+      "start.gateway_down": {
+        text: "Friday açık ama Mac uygulamasının bağlandığı bölüm yanıt vermiyor.",
+        step: {
+          text: "Duran bölümü açmak için Mac'te Terminal'i aç ve Friday klasöründe bu komutu yaz. Düzelmezse make friday-stop ile kapatıp yeniden dene.",
+          command: "make friday",
+        },
+      },
+      "voice.ready": { text: "Ses sunucusu yanıt veriyor. Sesli sayfasında deneyebilirsin." },
+      "voice.cloud": {
+        text: "Ses bir bulut servisiyle ayarlı; çalışıp çalışmadığı buradan denenmez. Sesli sayfasında deneyebilirsin.",
+      },
+      "voice.missing": {
+        text: "Ses henüz kurulmamış; Friday yazıyla çalışır.",
+        hint: SETUP_LEAVE_VOICE_OFF,
+        step: {
+          text: "Kurulum birkaç adımdır ve İngilizce bir rehberde yazılı. Rehberi açmak için Mac'te, Friday klasöründe bu komutu yaz:",
+          command: "open -e docs/runbooks/voice-setup.md",
+        },
+      },
+      "voice.server_silent": {
+        text: "Ses ayarlı ama ses sunucusu yanıt vermiyor; Friday yazıyla çalışır.",
+        hint: SETUP_LEAVE_VOICE_OFF,
+        step: {
+          text: "Sesi açmak için Mac'te Terminal'i aç ve Friday klasöründe bu komutu yaz:",
+          command: "make friday",
+        },
+      },
+      "voice.key_refused": {
+        text: "Ses sunucusu açık ama Friday'in anahtarını kabul etmiyor; ses bu yüzden çalışmaz.",
+        hint: SETUP_LEAVE_VOICE_OFF,
+        step: {
+          text: "Sunucu eski bir anahtarla açılmış olabilir. Mac'te Terminal'i aç, Friday klasöründe önce make friday-stop, ardından bu komutu yaz:",
+          command: "make friday",
+        },
+      },
+      "voice.model_missing": {
+        text: "Ses sunucusu açık ama gereken ses modeli içinde yok.",
+        hint: SETUP_LEAVE_VOICE_OFF,
+        step: {
+          text: "Modeli indirme adımı İngilizce bir rehberde yazılı. Rehberi açmak için Mac'te, Friday klasöründe bu komutu yaz:",
+          command: "open -e docs/runbooks/voice-setup.md",
+        },
+      },
+      "voice.unconfirmed": {
+        text: "Ses sunucusunun adresinden beklenmedik bir yanıt geldi; sesin çalışıp çalışmadığı anlaşılamadı.",
+        hint: SETUP_LEAVE_VOICE_OFF,
+        step: {
+          text: "Ses sunucusunun nasıl denendiği İngilizce bir rehberde yazılı. Rehberi açmak için Mac'te, Friday klasöründe bu komutu yaz:",
+          command: "open -e docs/runbooks/voice-setup.md",
+        },
+      },
+      "voice.off": {
+        text: "Sesi sen kapattın; Friday yazıyla çalışır.",
+        hint: "Yeniden açmak için deploy/docker/.env dosyasındaki FRIDAY_START_VOICE satırını sil, sonra make friday yaz.",
+      },
+      "mac.ready": { text: "Mac uygulaması (FridayNode) açık ve bağlı." },
+      "mac.not_paired": {
+        text: "Mac uygulaması (FridayNode) Friday ile eşleşmemiş. Mac'te kurulu olup olmadığı buradan görülemez.",
+        hint: SETUP_LEAVE_MAC_OFF,
+        step: {
+          text: "Uygulama kurulu değilse önce docs/runbooks/friday-start.md rehberinin “FridayNode” bölümüne göre kur. Sonra Cihazlar sayfasında “Ağ dışı Mac için güçlü kod” düğmesine bas; çıkan kodu FridayNode menüsündeki “Eşleştir…” penceresine yaz. Pencerenin sorduğu sunucu adresi ve sertifika pini docs/runbooks/friday-node.md rehberinde yazılı.",
+          href: "/devices",
+          link: "Cihazlar sayfasını aç",
+        },
+      },
+      "mac.away": {
+        text: "Mac uygulaması (FridayNode) bağlı değil. Kapalı mı, yoksa Mac uykuda mı, buradan görülemez.",
+        hint: SETUP_LEAVE_MAC_OFF,
+        step: {
+          text: "Uygulamayı açmayı denemek için Mac'te Terminal'i aç ve Friday klasöründe bu komutu yaz. Açılmazsa imzasının süresi dolmuş olabilir; ne yapacağın docs/runbooks/friday-start.md rehberinin “FridayNode” bölümünde yazılı.",
+          command: "make friday",
+        },
+      },
+      "mac.stopped": {
+        text: "Acil durdurma açık; Mac uygulaması bağlanamaz.",
+        step: {
+          text: "Yeniden bağlanabilmesi için Cihazlar sayfasında acil durdurmayı kapat.",
+          href: "/devices",
+          link: "Cihazlar sayfasını aç",
+        },
+      },
+      "mac.off": {
+        text: "Mac uygulamasını (FridayNode) sen kapattın; Friday onsuz da çalışır.",
+        hint: "Yeniden açmak için deploy/docker/.env dosyasındaki FRIDAY_START_MAC_APP satırını sil, sonra make friday yaz.",
+      },
+      "google.later": {
+        text: "Google hesabını buradan bağlamak sonraki aşamada gelecek; şimdi yapman gereken bir şey yok.",
+      },
+      "briefing.later": {
+        text: "Sesli brifing sonraki aşamada gelecek; şimdi yapman gereken bir şey yok. Yazılı sabah brifingi Bugün sayfasında.",
+      },
+    } satisfies Record<SetupReason, SetupWords>,
   },
   hud: {
     title: "Friday HUD",

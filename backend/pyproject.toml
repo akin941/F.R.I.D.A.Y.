@@ -730,8 +730,9 @@ allow_indirect_imports = true
 
 # `ops` (Phase 5 closeout: `manage.py preflight`) is a leaf like harness:
 # it reads kernel state (gateway, connector pins, the database) to check a
-# running stack, and nothing imports it -- operations tooling must never
-# become a dependency of product code.
+# running stack, and no app imports it -- operations tooling must never
+# become a dependency of product code. Only the composition root does
+# (`config.setup_page`, Phase 23 D10: the setup page shows these checks).
 [[tool.importlinter.contracts]]
 name = "no app may import ops (ops is a leaf: operations tooling only)"
 type = "forbidden"

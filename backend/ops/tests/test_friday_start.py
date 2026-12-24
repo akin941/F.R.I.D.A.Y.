@@ -32,6 +32,7 @@ VOICE_KEY = "voice-key-77aa31c0"
 BFF_SECRET = "bff-secret-90ab12cd34"
 BRAIN_KEY_VALUE = "sk-or-v1-stored-5d2e8f"
 SECRETS = (DB_SECRET, VOICE_KEY, BFF_SECRET, BRAIN_KEY_VALUE)
+BRAIN_LINE = f"OPENROUTER_API_KEY={BRAIN_KEY_VALUE}\n"
 TEAM = "TEAMID9999"
 START = calendar.timegm((2026, 12, 20, 10, 0, 0))
 
@@ -56,6 +57,7 @@ class Mac:
         self.env = {"PATH": "/usr/bin"}
         self.commands = []  # every command line, as a list of strings
         self.events = []  # what changed, in order
+        self.compose_env = []  # what each compose command got on top
         self.clock = 0.0
         self.docker_up = True
         self.docker_opens = True
@@ -183,6 +185,7 @@ class Mac:
             return ""
         assert args[1:4] == ["compose", "-p", "friday"], args
         rest = args[4:]
+        self.compose_env.append(env)
         while rest[0] == "-f":
             rest = rest[2:]
         return self._compose(rest[0], [arg for arg in rest[1:] if not arg.startswith("-")])
@@ -997,6 +1000,21 @@ def test_the_voice_switch_also_works_for_one_run(friday):
     assert "speaches start" not in friday.mac.events
 
 
+@pytest.mark.parametrize("name", friday_start.SWITCHES)
+def test_a_switch_for_one_run_is_not_for_the_containers(friday, name):
+    """It would change their environment, and Compose would recreate them all."""
+    friday.put("deploy/docker/.env", "FRIDAY_START_VOICE=off\nFRIDAY_START_MAC_APP=no  # note\n")
+    friday.mac.env[name] = "true"
+    friday.run()
+    assert friday.mac.compose_env
+    for env in friday.mac.compose_env:
+        assert env == {"FRIDAY_START_VOICE": "off", "FRIDAY_START_MAC_APP": "no"}
+    friday.put("deploy/docker/.env", "")
+    friday.mac.compose_env.clear()
+    friday.run()
+    assert set(friday.mac.compose_env[0].values()) == {""}  # compose.yml: on
+
+
 def test_voice_without_a_key_or_an_install_is_skipped(friday):
     friday.put("deploy/docker/.env", "VOICE_API_KEY=\n")
     assert friday.run()[0] == 0
@@ -1031,6 +1049,32 @@ def test_an_expired_app_that_did_not_open_is_said_to_be_closed(friday):
     assert code == 0
     assert "  Not: FridayNode açılmadı: imzasının süresi 03.12.2026 günü doldu.\n" in output
     assert "açılmayabilir" not in output
+
+
+@pytest.mark.parametrize("value", ["false", "OFF", "0", "no"])
+def test_the_mac_app_can_be_switched_off(friday, value):
+    friday.put("deploy/docker/.env", f"{BRAIN_LINE}FRIDAY_START_MAC_APP={value}\n")
+    friday.mac.expiry = datetime(2026, 12, 3, 12, tzinfo=UTC)
+    friday.mac.fail = {"FridayNode.app": "error"}
+    code, output = friday.run()
+    assert code == 0
+    assert [line for line in output.splitlines() if "FridayNode" in line] == [
+        "5/5 FridayNode",
+        "  FridayNode ayarlarda kapalı; açılmadı.",
+    ]
+    assert "Not:" not in output
+    assert not friday.mac.ran("FridayNode")
+    dry = friday.run("start", "--dry-run")[1]
+    assert "- FridayNode'u açmaz (ayarlarda kapalı)" in dry
+    assert "imzasının" not in dry
+
+
+def test_the_mac_app_switch_leaves_an_open_app_alone(friday):
+    friday.started()
+    friday.mac.env["FRIDAY_START_MAC_APP"] = "false"
+    assert friday.run()[0] == 0
+    assert "quit app" not in friday.mac.events
+    assert "open FridayNode.app" not in friday.mac.events
 
 
 def test_a_valid_or_unreadable_profile_is_said_plainly(friday):
