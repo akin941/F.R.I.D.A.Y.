@@ -59,13 +59,14 @@ p plain file-acl own
 for a in plain rebuild ou signer adhoc; do show "$a reads own / strict" "$(p $a file-read own) / $(p $a file-read strict)"; done
 echo "== 2b. who can delete, overwrite, plant"
 for a in signer adhoc; do show "$a deletes strict" "$(p $a file-delete strict)"; done
-p plain file-acl strict > "$WORK/acl-genuine"
+# Sorted: macOS does not promise the order of the entries.
+p plain file-acl strict | grep "^ " | sort > "$WORK/acl-genuine"
 show "signer overwrites strict; app then" "$(p signer file-update strict FORGED); $(p plain file-read strict)"
-p plain file-acl strict > "$WORK/acl-overwritten"
+p plain file-acl strict | grep "^ " | sort > "$WORK/acl-overwritten"
 p signer file-add forged-only FORGED "only:$WORK/plain.app" >/dev/null
 show "signer plants an item trusting only the app; app reads" "$(p plain file-read forged-only)"
-p plain file-acl forged-only > "$WORK/acl-planted"
-sed 1d "$WORK/acl-genuine"
+p plain file-acl forged-only | grep "^ " | sort > "$WORK/acl-planted"
+cat "$WORK/acl-genuine"
 for f in overwritten planted; do
   cmp -s "$WORK/acl-genuine" "$WORK/acl-$f" && show "  access list, genuine vs $f" "IDENTICAL" || { show "  access list, genuine vs $f" "differs"; diff "$WORK/acl-genuine" "$WORK/acl-$f"; }
 done
