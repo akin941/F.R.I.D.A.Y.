@@ -487,6 +487,19 @@ def test_the_kill_switch(client, owner, with_mac):
     assert reason(client, "mac") == "mac.stopped"
 
 
+def test_the_kill_switch_shows_even_when_the_app_is_switched_off(
+    client, owner, with_brain, with_voice, with_mac, settings
+):
+    NodeKillSwitch.objects.create(user=owner, engaged_at=SEEN)
+    body = answer(client)
+    row = next(row for row in body["items"] if row["id"] == "mac")
+    assert (row["state"], row["reason"], body["next"]) == ("trouble", "mac.stopped", "mac")
+    settings.FRIDAY_START_MAC_APP = "false"
+    body = answer(client)
+    row = next(row for row in body["items"] if row["id"] == "mac")
+    assert (row["state"], row["reason"], body["next"]) == ("off", "mac.stopped", None)
+
+
 def test_neither_another_platform_nor_another_owner_counts(client, owner, mac):
     other = register_user(email="other@test.dev", password=PASSWORD)
     for node in (labelled_node(owner, "Kutu", platform="linux"), labelled_node(other, "Mac")):

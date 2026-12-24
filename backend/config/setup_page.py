@@ -16,8 +16,9 @@ and no check's detail text leaves this module: only the codes below, and a time.
 What a container cannot see is not claimed: whether the Mac app is installed or
 open is judged by its link alone, and the page says so. What the owner switched
 off for `make friday` (`FRIDAY_START_VOICE`, `FRIDAY_START_MAC_APP`) is "off",
-not a fault, unless it works all the same. Google sign-in and the spoken
-briefing are later phases. Neither is ever `next`.
+not a fault, unless it works all the same; an engaged kill switch is still
+named. Google sign-in and the spoken briefing are later phases. None of these is
+ever `next`.
 
 Cheap: the checks that wait for another process are bounded
 (`PROBE_SECONDS`) and kept for `PROBE_KEEP_SECONDS` in this process's memory,
@@ -57,7 +58,8 @@ OFF = "off"
 LATER = "later"
 
 # The web UI has words for each (frontend/src/components/setup/catalog.test.ts
-# reads this table).
+# reads this table). One exception: "mac.stopped" is OFF when the owner also
+# switched the app off (`setup_items`).
 REASONS = {
     "brain.ready": READY,
     "brain.missing": MISSING,
@@ -217,16 +219,21 @@ def setup_items(owner, *, fresh=False):
         "google": "google.later",
         "briefing": "briefing.later",
     }
+    states = {name: REASONS[reason] for name, reason in reasons.items()}
     for name, switch in (
         ("voice", settings.FRIDAY_START_VOICE),
         ("mac", settings.FRIDAY_START_MAC_APP),
     ):
-        if _switched_off(switch) and REASONS[reasons[name]] != READY:
-            reasons[name] = f"{name}.off"
+        if _switched_off(switch) and states[name] != READY:
+            states[name] = OFF
+            # An engaged kill switch stops every node, not only this app: it
+            # stays named, though nothing has to be done about it here.
+            if reasons[name] != "mac.stopped":
+                reasons[name] = f"{name}.off"
     return [
         {
             "id": name,
-            "state": REASONS[reason],
+            "state": states[name],
             "reason": reason,
             "last_seen_at": last_seen_at if reason == "mac.away" else None,
         }
