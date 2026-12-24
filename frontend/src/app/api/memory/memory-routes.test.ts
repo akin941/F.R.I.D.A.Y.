@@ -1,3 +1,5 @@
+import { readFileSync } from "node:fs";
+import path from "node:path";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { NextRequest } from "next/server";
 
@@ -39,6 +41,19 @@ function stubBackend(status = 200, body: unknown = { ok: true }) {
   );
   vi.stubGlobal("fetch", fetchMock);
   return fetchMock;
+}
+
+/** `{kind: actions}` as `memory/ingestion/digest.py` has it, read from its source. */
+function backendProposalActions(): Record<string, string[]> {
+  const file = path.resolve(__dirname, "../../../../../backend/memory/ingestion/digest.py");
+  const source = readFileSync(file, "utf8");
+  const kinds = [...source.matchAll(/^KIND_(\w+) = "([\w-]+)"$/gm)];
+  return Object.fromEntries(
+    kinds.map(([, name, kind]) => {
+      const literal = source.match(new RegExp(`^${name}_ACTIONS = \\S*\\{([^}]*)\\}`, "m"));
+      return [kind, [...(literal?.[1] ?? "").matchAll(/"(\w+)"/g)].map((m) => m[1])];
+    }),
+  );
 }
 
 const p = <T extends Record<string, string>>(value: T) => ({ params: Promise.resolve(value) });
@@ -149,6 +164,7 @@ describe("mutation routes", () => {
       { kind: "task", itemId: ID, action: "approve" },
       { kind: "memory", itemId: "nope", action: "approve" },
       { kind: "memory", itemId: ID, action: "toString" },
+      { kind: "constructor", itemId: ID, action: "assign" },
     ]) {
       expect((await POST(mutate("/x", "POST", {}), p(params))).status).toBe(404);
     }
@@ -159,6 +175,35 @@ describe("mutation routes", () => {
     const [url, init] = fetchMock.mock.calls[0]!;
     expect(url.endsWith(`/memory/learning/proposals/core-block/${ID}/approve`)).toBe(true);
     expect(init?.body).toBeUndefined();
+  });
+
+  it("proposal actions: every kind and action the backend takes goes through, and no other", async () => {
+    const { POST } = await import("@/app/api/memory/learning/proposals/[kind]/[itemId]/[action]/route");
+    cookiesMock.mockResolvedValue(cookieStore("token"));
+    const backend = backendProposalActions();
+    // The parse itself: a kind without its actions would hide a gap.
+    expect(Object.keys(backend).sort()).toEqual(["core-block", "fact", "memory"]);
+    for (const actions of Object.values(backend)) expect(actions).toContain("approve");
+
+    const every = [...new Set(Object.values(backend).flat())];
+    for (const [kind, actions] of Object.entries(backend)) {
+      for (const action of every) {
+        const fetchMock = stubBackend(200, { id: ID });
+        const response = await POST(mutate("/x", "POST", { a: 1 }), p({ kind, itemId: ID, action }));
+        const label = `${kind} ${action}`;
+        if (!actions.includes(action)) {
+          expect([label, response.status]).toEqual([label, 404]);
+          expect(fetchMock).not.toHaveBeenCalled();
+          continue;
+        }
+        expect([label, response.status]).toEqual([label, 200]);
+        const [url, init] = fetchMock.mock.calls[0]!;
+        expect(url.endsWith(`/memory/learning/proposals/${kind}/${ID}/${action}`)).toBe(true);
+        // `LearningItemActionView` reads a body for a memory and a fact's edit.
+        const withBody = kind === "memory" || (kind === "fact" && action === "edit");
+        expect([label, init?.body]).toEqual([label, withBody ? JSON.stringify({ a: 1 }) : undefined]);
+      }
+    }
   });
 
   it("forget/restore: only those two actions, no body", async () => {

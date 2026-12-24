@@ -1,6 +1,10 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { act, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import { NextRequest } from "next/server";
+import { POST as bulkApproveRoute } from "@/app/api/memory/learning/bulk-approve/route";
+import { GET as digestRoute } from "@/app/api/memory/learning/digest/route";
+import { POST as proposalRoute } from "@/app/api/memory/learning/proposals/[kind]/[itemId]/[action]/route";
 import { LearningCardView } from "@/components/memory/LearningCardView";
 import { tr } from "@/lib/i18n/tr";
 import { queryKeys } from "@/lib/query/keys";
@@ -9,6 +13,10 @@ import { renderWithClient } from "@/test/render";
 import type { ApiLearningDigest, ApiLearningFactItem, ApiLearningItem } from "@/types/api";
 
 vi.mock("next/navigation", () => ({ usePathname: () => "/memory/learning" }));
+// The web server's own session, for the tests that run its real routes.
+vi.mock("next/headers", () => ({
+  cookies: async () => ({ get: (name: string) => ({ name, value: "token" }) }),
+}));
 
 const M1 = "11111111-1111-4111-8111-111111111111";
 const M2 = "22222222-2222-4222-8222-222222222222";
@@ -413,5 +421,87 @@ describe("LearningCardView", () => {
         ],
       });
     });
+  });
+});
+
+// The tests above answer for the web server, so they cannot see a decision
+// that it refuses. Here the card's requests go through its real routes, and
+// only the backend is a stub.
+describe("the card through the web server's routes", () => {
+  function stubBackend(body: ApiLearningDigest) {
+    const backend: { path: string; body: unknown }[] = [];
+    vi.stubGlobal("fetch", async (input: string, init: RequestInit = {}) => {
+      if (!input.startsWith("/api/")) {
+        const path = new URL(input).pathname.replace(/^\/api\/v1/, "");
+        if (path === "/memory/learning/digest") return new Response(JSON.stringify(body));
+        backend.push({ path, body: init.body ? JSON.parse(init.body as string) : undefined });
+        return new Response(JSON.stringify({ ...memoryItem(), id: "x" }));
+      }
+      const headers = new Headers(init.headers);
+      headers.set("origin", "http://localhost:3001");
+      const request = new NextRequest(`http://localhost:3001${input}`, {
+        method: init.method,
+        headers,
+        body: init.body as string | undefined,
+      });
+      if (input === "/api/memory/learning/digest") return digestRoute(request);
+      if (input === "/api/memory/learning/bulk-approve") return bulkApproveRoute(request);
+      const [, kind, itemId, action] =
+        input.match(/^\/api\/memory\/learning\/proposals\/([^/]+)\/([^/]+)\/([^/]+)$/) ?? [];
+      if (!kind || !itemId || !action) return new Response(null, { status: 404 });
+      return proposalRoute(request, { params: Promise.resolve({ kind, itemId, action }) });
+    });
+    return backend;
+  }
+
+  const token = { seen_updated_at: SHOWN };
+  const text = { title: "Prefers small PRs", content: "The owner prefers small, reviewable PRs." };
+  const statement = "billing api Hetzner'da çalışıyor.";
+  const bodies: Record<ApiLearningItem["kind"], Record<string, unknown>> = {
+    memory: { approve: token, edit: { ...text, ...token }, reject: token },
+    fact: { approve: undefined, edit: { statement }, reject: undefined },
+    "core-block": { approve: undefined, reject: undefined },
+  };
+  const offered = [memoryItem(), factItem(), coreBlockItem()].flatMap((item) =>
+    item.actions.map((action) => ({ kind: item.kind, action, item })),
+  );
+
+  it.each(offered)("$kind: $action reaches the backend", async ({ kind, action, item }) => {
+    const backend = stubBackend(digest([item]));
+    renderWithClient(<LearningCardView />);
+    const card = await screen.findByTestId(`learning-item-${item.id}`);
+    const press = (name: string | RegExp) => userEvent.click(within(card).getByRole("button", { name }));
+    if (action === "approve") await press("Onayla");
+    if (action === "edit") {
+      await press("Düzenle");
+      await press(/^Kaydet/);
+    }
+    if (action === "reject") {
+      await press("Reddet");
+      await confirmInDialog("Reddet");
+    }
+    await waitFor(() =>
+      expect(backend).toEqual([
+        { path: `/memory/learning/proposals/${kind}/${item.id}/${action}`, body: bodies[kind][action] },
+      ]),
+    );
+    expect(within(card).queryByRole("alert")).not.toBeInTheDocument();
+  });
+
+  it("the bulk approval reaches the backend", async () => {
+    const log = { memory_type: "work_log", bulk_approvable: true } as Partial<ApiLearningItem>;
+    const backend = stubBackend(digest([memoryItem(log), memoryItem({ ...log, id: M2 })]));
+    renderWithClient(<LearningCardView />);
+    const bulk = await screen.findByTestId("bulk-work-log");
+    await userEvent.click(within(bulk).getByRole("button", { name: /birlikte onayla/ }));
+    await confirmInDialog("Onayla");
+    await waitFor(() =>
+      expect(backend).toEqual([
+        {
+          path: "/memory/learning/bulk-approve",
+          body: { items: [{ id: M1, ...token }, { id: M2, ...token }] },
+        },
+      ]),
+    );
   });
 });
