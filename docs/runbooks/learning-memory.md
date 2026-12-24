@@ -210,7 +210,9 @@ workspace, each with the quote it was learned from. Per item: approve, edit
 (memories) or reject. Only `work_log` items can be bulk-approved;
 `self`/`developer`/`preferences` core-block proposals are per item, and a
 core-block proposal built on an older block version is refused (re-read the
-block). Unanswered proposals expire with no effect. Voice never approves a
+block). A memory proposal that changed after the page showed it (edited in
+another tab, say) is not decided either: the card shows the current text and
+asks again. Unanswered proposals expire with no effect. Voice never approves a
 proposal (ADR-015).
 
 ## 6. Forget and restore a source

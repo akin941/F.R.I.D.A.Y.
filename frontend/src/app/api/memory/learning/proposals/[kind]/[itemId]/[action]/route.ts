@@ -8,11 +8,12 @@ interface RouteParams {
 }
 
 // Per-item decisions on a learned proposal (D10). A memory proposal takes
-// approve | edit (with optional curated fields) | reject; a core-block
-// proposal takes approve | reject only (no body). Anything else is a 404
-// before the backend is reached.
+// approve | edit (with optional curated fields) | reject, each with the
+// `seen_updated_at` of the text on the screen; a core-block proposal takes
+// approve | reject only (no body). Anything else is a 404 before the backend
+// is reached.
 const ACTIONS: Record<string, Record<string, boolean>> = {
-  memory: { approve: true, edit: true, reject: false },
+  memory: { approve: true, edit: true, reject: true },
   "core-block": { approve: false, reject: false },
 };
 

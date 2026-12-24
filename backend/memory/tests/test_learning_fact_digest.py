@@ -174,13 +174,12 @@ def test_an_earlier_valid_from_than_the_target_is_409_supersede_order(
 
 
 def test_bulk_approval_is_refused_for_facts(owner, items, web_client):
-    response = web_client(owner).post(
-        f"{BASE}/bulk-approve", {"ids": [str(items["plain"].id)]}, format="json"
-    )
+    seen = {"id": str(items["plain"].id), "seen_updated_at": items["plain"].updated_at}
+    response = web_client(owner).post(f"{BASE}/bulk-approve", {"items": [seen]}, format="json")
     assert response.status_code == 400
     assert MemoryFact.objects.get(pk=items["plain"].pk).status == "pending_approval"
     with pytest.raises(InvalidTransition):
-        digest.bulk_approve(actor=owner, channel=CHANNEL_WEB, memory_ids=[items["plain"].id])
+        digest.bulk_approve(actor=owner, channel=CHANNEL_WEB, items=[seen])
 
 
 def test_edit_through_the_digest_creates_the_owners_version(owner, items, web_client):

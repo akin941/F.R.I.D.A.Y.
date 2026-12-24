@@ -23,12 +23,14 @@ from memory.serializers import (
     IntroAnswerSerializer,
     MemoryCreateSerializer,
     MemoryCurateSerializer,
+    MemorySeenSerializer,
     MemorySerializer,
 )
 from memory.services import (
     CoreBlockInvalid,
     DuplicateMemory,
     InvalidTransition,
+    MemoryChanged,
     MemoryPermissionDenied,
     approve_memory,
     create_memory,
@@ -51,11 +53,16 @@ _TRANSITIONS = {
     "restore": restore_memory,
     "forget": forget_memory,
 }
+# The decisions on a proposal. `forget` and `restore` undo each other, and an
+# archived row cannot be edited, so they do not need what the page showed.
+_TRANSITION_BODIES = {"approve": MemoryCurateSerializer, "reject": MemorySeenSerializer}
 
 
 def _service_error_response(exc):
     if isinstance(exc, MemoryPermissionDenied):
         return service_error_response(exc, status.HTTP_403_FORBIDDEN)
+    if isinstance(exc, MemoryChanged):
+        return service_error_response(exc, status.HTTP_409_CONFLICT)
     if isinstance(exc, (InvalidTransition, DuplicateMemory)):
         return service_error_response(exc, status.HTTP_400_BAD_REQUEST)
     raise exc
@@ -152,7 +159,7 @@ class MemoryDetailView(APIView):
         serializer.is_valid(raise_exception=True)
         try:
             memory = edit_memory(memory=memory, actor=request.user, **serializer.validated_data)
-        except (MemoryPermissionDenied, InvalidTransition, DuplicateMemory) as exc:
+        except (MemoryPermissionDenied, MemoryChanged, InvalidTransition, DuplicateMemory) as exc:
             return _service_error_response(exc)
         return Response(MemorySerializer(memory).data)
 
@@ -178,13 +185,13 @@ class MemoryTransitionView(APIView):
         if memory is None:
             return Response(status=status.HTTP_404_NOT_FOUND)
         kwargs = {}
-        if action == "approve":
-            serializer = MemoryCurateSerializer(data=request.data)
+        if action in _TRANSITION_BODIES:
+            serializer = _TRANSITION_BODIES[action](data=request.data)
             serializer.is_valid(raise_exception=True)
             kwargs = serializer.validated_data
         try:
             memory = transition(memory=memory, actor=request.user, **kwargs)
-        except (MemoryPermissionDenied, InvalidTransition, DuplicateMemory) as exc:
+        except (MemoryPermissionDenied, MemoryChanged, InvalidTransition, DuplicateMemory) as exc:
             return _service_error_response(exc)
         return Response(MemorySerializer(memory).data)
 

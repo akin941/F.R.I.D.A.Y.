@@ -1,7 +1,9 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { screen, waitFor, within } from "@testing-library/react";
+import { act, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { LearningCardView } from "@/components/memory/LearningCardView";
+import { tr } from "@/lib/i18n/tr";
+import { queryKeys } from "@/lib/query/keys";
 import { calledWith, confirmInDialog } from "@/test/confirm";
 import { renderWithClient } from "@/test/render";
 import type { ApiLearningDigest, ApiLearningFactItem, ApiLearningItem } from "@/types/api";
@@ -11,6 +13,9 @@ vi.mock("next/navigation", () => ({ usePathname: () => "/memory/learning" }));
 const M1 = "11111111-1111-4111-8111-111111111111";
 const M2 = "22222222-2222-4222-8222-222222222222";
 const M3 = "33333333-3333-4333-8333-333333333333";
+// Microseconds and an offset, as the backend writes them.
+const SHOWN = "2026-11-20T06:00:00.123456+03:00";
+const NOW = "2026-11-20T09:00:00.654321+03:00";
 const P1 = "44444444-4444-4444-8444-444444444444";
 
 function memoryItem(overrides: Partial<ApiLearningItem> = {}): ApiLearningItem {
@@ -24,6 +29,7 @@ function memoryItem(overrides: Partial<ApiLearningItem> = {}): ApiLearningItem {
     sensitivity: "normal",
     source_kind: "git",
     created_at: "2026-11-20T03:00:00Z",
+    updated_at: SHOWN,
     bulk_approvable: false,
     actions: ["approve", "edit", "reject"],
     ...overrides,
@@ -166,7 +172,11 @@ describe("LearningCardView", () => {
       expect(calledWith(fetchMock, "POST", `/api/memory/learning/proposals/memory/${M1}/edit`)).toBe(true),
     );
     const call = fetchMock.mock.calls.find(([url]) => url.endsWith("/edit"))!;
-    expect(JSON.parse(call[1]!.body as string)).toMatchObject({ title: "Small PRs" });
+    expect(JSON.parse(call[1]!.body as string)).toEqual({
+      title: "Small PRs",
+      content: "The owner prefers small, reviewable PRs.",
+      seen_updated_at: SHOWN,
+    });
   });
 
   it("offers no bulk control for non-work_log items", async () => {
@@ -188,7 +198,12 @@ describe("LearningCardView", () => {
     await confirmInDialog("Onayla");
     await waitFor(() => expect(calledWith(fetchMock, "POST", "/api/memory/learning/bulk-approve")).toBe(true));
     const call = fetchMock.mock.calls.find(([url]) => url === "/api/memory/learning/bulk-approve")!;
-    expect(JSON.parse(call[1]!.body as string)).toEqual({ ids: [M1, M2] });
+    expect(JSON.parse(call[1]!.body as string)).toEqual({
+      items: [
+        { id: M1, seen_updated_at: SHOWN },
+        { id: M2, seen_updated_at: SHOWN },
+      ],
+    });
   });
 
   it("renders a fact proposal's statement, quote, validity and supersedes line", async () => {
@@ -266,5 +281,137 @@ describe("LearningCardView", () => {
     stub({ since: "2026-11-19T00:00:00Z", count: 0, workspaces: [] });
     renderWithClient(<LearningCardView />);
     expect(await screen.findByText(/İncelenecek öneri yok/)).toBeInTheDocument();
+  });
+
+  describe("when a proposal changed after it was shown", () => {
+    /** Keeps the memory rows and compares the tokens, as the real backend does. */
+    function backend(items: ApiLearningItem[]) {
+      const rows = new Map(items.map((i) => [i.id, { ...i, status: "pending_approval" }]));
+      const sent: { url: string; body: Record<string, unknown> }[] = [];
+      const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status });
+      vi.stubGlobal(
+        "fetch",
+        vi.fn(async (input: string, init?: RequestInit) => {
+          if (input === "/api/memory/learning/digest") {
+            const waiting = [...rows.values()].filter((r) => r.status === "pending_approval");
+            return json(digest(waiting as ApiLearningItem[]));
+          }
+          if (init?.method !== "POST") return json(rows.get(input.split("/")[3]!));
+          const body = JSON.parse(init.body as string);
+          sent.push({ url: input, body });
+          const asked: { id: string; seen_updated_at: string }[] = body.items ?? [
+            { id: input.split("/")[6], ...body },
+          ];
+          if (asked.some((a) => a.seen_updated_at !== (rows.get(a.id) as { updated_at?: string }).updated_at)) {
+            return json({ detail: "changed", code: "memory.changed" }, 409);
+          }
+          const fields = { ...body, seen_updated_at: undefined, items: undefined };
+          for (const { id } of asked) {
+            const status = input.endsWith("/edit") ? "pending_approval" : "approved";
+            rows.set(id, {
+              ...rows.get(id)!,
+              ...fields,
+              status,
+              updated_at: "2026-11-20T10:00:00.000001+03:00",
+            });
+          }
+          return json(rows.get(asked[0]!.id));
+        }),
+      );
+      const change = (id: string, patch: object) =>
+        rows.set(id, { ...rows.get(id)!, updated_at: NOW, ...patch } as never);
+      return { rows, sent, change };
+    }
+
+    it("shows the current text instead of approving it", async () => {
+      const { rows, sent, change } = backend([memoryItem()]);
+      renderWithClient(<LearningCardView />);
+      const card = await screen.findByTestId(`learning-item-${M1}`);
+      change(M1, { content: "The owner prefers big PRs." });
+      await userEvent.click(within(card).getByRole("button", { name: "Onayla" }));
+      expect(await within(card).findByRole("alert")).toHaveTextContent(tr.memory.changed);
+      expect(within(card).getByText("The owner prefers big PRs.")).toBeInTheDocument();
+      expect(rows.get(M1)!.status).toBe("pending_approval");
+      await userEvent.click(within(card).getByRole("button", { name: "Onayla" }));
+      await waitFor(() => expect(rows.get(M1)!.status).toBe("approved"));
+      expect(sent.map(({ body }) => body.seen_updated_at)).toEqual([SHOWN, NOW]);
+    });
+
+    it("keeps what is being typed", async () => {
+      const { sent, change } = backend([memoryItem()]);
+      renderWithClient(<LearningCardView />);
+      const card = await screen.findByTestId(`learning-item-${M1}`);
+      await userEvent.click(within(card).getByRole("button", { name: "Düzenle" }));
+      await userEvent.type(within(card).getByLabelText("Başlık"), "!");
+      change(M1, { content: "The owner prefers big PRs." });
+      await userEvent.click(within(card).getByRole("button", { name: "Kaydet" }));
+      expect(await within(card).findByRole("alert")).toHaveTextContent("The owner prefers big PRs.");
+      expect(within(card).getByLabelText("Başlık")).toHaveValue("Prefers small PRs!");
+      await userEvent.click(within(card).getByRole("button", { name: "Kaydet" }));
+      await waitFor(() => expect(sent).toHaveLength(2));
+      expect(sent[1]!.body).toEqual({
+        title: "Prefers small PRs!",
+        content: "The owner prefers big PRs.",
+        seen_updated_at: NOW,
+      });
+      // The saved row brings its own token: approving right after is no conflict.
+      await userEvent.click(await within(card).findByRole("button", { name: "Onayla" }));
+      await waitFor(() => expect(sent).toHaveLength(3));
+      expect(sent[2]!.body.seen_updated_at).toBe("2026-11-20T10:00:00.000001+03:00");
+    });
+
+    it("an open form or question keeps the version it was opened on when the card reloads", async () => {
+      const { rows, sent, change } = backend([memoryItem(), memoryItem({ id: M2 })]);
+      const { client } = renderWithClient(<LearningCardView />);
+      const first = await screen.findByTestId(`learning-item-${M1}`);
+      const second = screen.getByTestId(`learning-item-${M2}`);
+      await userEvent.click(within(first).getByRole("button", { name: "Düzenle" }));
+      await userEvent.click(within(second).getByRole("button", { name: "Reddet" }));
+      change(M1, { content: "New one." });
+      change(M2, { content: "New two." });
+      await act(() => client.refetchQueries({ queryKey: queryKeys.learningDigest() }));
+      await confirmInDialog("Reddet");
+      expect(await within(second).findByRole("alert")).toHaveTextContent(tr.memory.changed);
+      await userEvent.click(within(first).getByRole("button", { name: "Kaydet" }));
+      expect(await within(first).findByRole("alert")).toHaveTextContent("New one.");
+      expect(sent.map(({ body }) => body.seen_updated_at)).toEqual([SHOWN, SHOWN]);
+      expect([...rows.values()].map((r) => r.status)).toEqual(["pending_approval", "pending_approval"]);
+    });
+
+    it("offers nothing more for a proposal somebody decided about meanwhile", async () => {
+      const { change } = backend([memoryItem()]);
+      renderWithClient(<LearningCardView />);
+      const card = await screen.findByTestId(`learning-item-${M1}`);
+      change(M1, { status: "rejected" });
+      await userEvent.click(within(card).getByRole("button", { name: "Onayla" }));
+      expect(await within(card).findByText(tr.status.memory.rejected)).toBeInTheDocument();
+      expect(within(card).queryByRole("button")).not.toBeInTheDocument();
+    });
+
+    it("stops the whole bulk approval, also when the card reloaded behind the question", async () => {
+      const workLog = { memory_type: "work_log", bulk_approvable: true } as Partial<ApiLearningItem>;
+      const { rows, sent, change } = backend([memoryItem(workLog), memoryItem({ id: M2, ...workLog })]);
+      const { client } = renderWithClient(<LearningCardView />);
+      const bulk = await screen.findByTestId("bulk-work-log");
+      const ask = "2 günlük kaydını birlikte onayla";
+      await userEvent.click(within(bulk).getByRole("button", { name: ask }));
+      change(M2, { content: "Another log." });
+      await act(() => client.refetchQueries({ queryKey: queryKeys.learningDigest() }));
+      await confirmInDialog("Onayla");
+      expect(await within(bulk).findByText(tr.learning.card.bulkChanged)).toBeInTheDocument();
+      await waitFor(() => expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument());
+      expect(screen.getByText("Another log.")).toBeInTheDocument();
+      expect([...rows.values()].map((r) => r.status)).toEqual(["pending_approval", "pending_approval"]);
+      // Asked again, it covers what is on the screen now.
+      await userEvent.click(within(bulk).getByRole("button", { name: ask }));
+      await confirmInDialog("Onayla");
+      await waitFor(() => expect(rows.get(M2)!.status).toBe("approved"));
+      expect(sent[1]!.body).toEqual({
+        items: [
+          { id: M1, seen_updated_at: SHOWN },
+          { id: M2, seen_updated_at: NOW },
+        ],
+      });
+    });
   });
 });

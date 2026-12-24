@@ -223,7 +223,10 @@ def test_commit_and_hook_event_to_an_approved_memory_used_in_chat(
 
     # 5. Approve it (a human click, web channel).
     with django_capture_on_commit_callbacks(execute=True):
-        response = web.post(f"{LEARNING}/proposals/{item['kind']}/{item['id']}/approve", {})
+        response = web.post(
+            f"{LEARNING}/proposals/{item['kind']}/{item['id']}/approve",
+            {"seen_updated_at": item["updated_at"]},
+        )
     assert response.status_code == 200, response.content
     memory = Memory.objects.get(id=item["id"])
     assert memory.status == Memory.Status.APPROVED

@@ -217,6 +217,10 @@ export const ERROR_MESSAGES = {
     message: "Aynı hafıza kaydı bu çalışma alanında zaten var.",
     specific: true,
   },
+  "memory.changed": {
+    message: "Bu not, sen gördükten sonra değişti; hiçbir şey yapılmadı. Sayfayı yenileyip yeniden bak.",
+    specific: true,
+  },
   "memory.core_block.permission_denied": {
     message:
       "Çekirdek blokları yalnızca sahip, web oturumundan düzenleyebilir; 'self' bloğu elle düzenlenemez.",
@@ -3008,6 +3012,9 @@ export const tr = {
       normal: "Normal",
       private: "Özel",
     } satisfies Record<MemorySensitivity, string>,
+    changed: "Bu not sen bakarken değişti; hiçbir şey yapılmadı, şimdiki hali aşağıda.",
+    changedWhileEditing:
+      "Bu not sen yazarken değişti; kaydedilmedi, önce şimdiki hali, altında senin yazdıkların var.",
   },
   // Phase 8A branch 6: the learning-memory screens.
   learning: {
@@ -3061,6 +3068,7 @@ export const tr = {
       bulkDescription:
         "Yalnızca sistem günlüğü kayıtları birlikte onaylanır. Diğer öneriler tek tek karar ister.",
       bulkFailed: "Toplu onay yapılamadı.",
+      bulkChanged: "Bu kayıtlardan biri sen bakarken değişti; hiçbiri onaylanmadı, yeniden bak.",
       rejectTitle: "Öneri reddedilsin mi?",
       rejectDescription: (title: string) => `“${title}” hafızaya eklenmeyecek.`,
       fact: {

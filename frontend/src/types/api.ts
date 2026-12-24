@@ -2047,6 +2047,7 @@ interface ApiLearningItemBase {
 
 export interface ApiLearningMemoryItem extends ApiLearningItemBase {
   kind: "memory";
+  updated_at: string;
   memory_type: MemoryType;
   sensitivity: MemorySensitivity;
   actions: ("approve" | "edit" | "reject")[];

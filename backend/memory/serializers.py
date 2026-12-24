@@ -75,11 +75,23 @@ class LearningDigestQuerySerializer(serializers.Serializer):
     days = serializers.IntegerField(min_value=1, max_value=14, required=False)
 
 
+class MemorySeenSerializer(serializers.Serializer):
+    """The `updated_at` of the row as the page showed it, sent back untouched.
+    Required, so that a caller without it gets a 400 and never a decision on a
+    text nobody read (`memory.services.MemoryChanged`)."""
+
+    seen_updated_at = serializers.DateTimeField()
+
+
+class LearningBulkItemSerializer(MemorySeenSerializer):
+    id = serializers.UUIDField()
+
+
 class LearningBulkApproveSerializer(serializers.Serializer):
-    ids = serializers.ListField(child=serializers.UUIDField(), min_length=1, max_length=50)
+    items = LearningBulkItemSerializer(many=True, min_length=1, max_length=50)
 
 
-class MemoryCurateSerializer(serializers.Serializer):
+class MemoryCurateSerializer(MemorySeenSerializer):
     """Optional curated fields for edit and approve-with-curation."""
 
     title = serializers.CharField(max_length=255, required=False)

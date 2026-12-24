@@ -105,8 +105,9 @@ describe("GET routes", () => {
 
 describe("mutation routes", () => {
   const cases: [string, string, string, unknown, Record<string, string>, string][] = [
-    ["@/app/api/memory/learning/bulk-approve/route", "POST", "/api/memory/learning/bulk-approve", { ids: [ID] }, {}, "/memory/learning/bulk-approve"],
+    ["@/app/api/memory/learning/bulk-approve/route", "POST", "/api/memory/learning/bulk-approve", { items: [{ id: ID, seen_updated_at: "2026-12-24T10:00:00.123456+03:00" }] }, {}, "/memory/learning/bulk-approve"],
     ["@/app/api/memory/learning/proposals/[kind]/[itemId]/[action]/route", "POST", "/x", { title: "t" }, { kind: "memory", itemId: ID, action: "edit" }, `/memory/learning/proposals/memory/${ID}/edit`],
+    ["@/app/api/memory/learning/proposals/[kind]/[itemId]/[action]/route", "POST", "/x", { seen_updated_at: "2026-12-24T10:00:00.123456+03:00" }, { kind: "memory", itemId: ID, action: "reject" }, `/memory/learning/proposals/memory/${ID}/reject`],
     ["@/app/api/memory/ingestion/sources/[sourceId]/route", "PATCH", "/x", { enabled: true }, { sourceId: ID }, `/memory/ingestion/sources/${ID}`],
     ["@/app/api/memory/ingestion/sources/[sourceId]/rules/route", "POST", "/x", { rule_type: "repo", pattern: "1", target_workspace: WS }, { sourceId: ID }, `/memory/ingestion/sources/${ID}/rules`],
     ["@/app/api/memory/ingestion/rules/[ruleId]/route", "PATCH", "/x", { enabled: false }, { ruleId: ID }, `/memory/ingestion/rules/${ID}`],
