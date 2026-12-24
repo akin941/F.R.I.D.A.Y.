@@ -258,8 +258,8 @@ account and regular rebuilds (decision 5).
 
 **D13 — The Mac's own model.** *Measured 2026-12-24 and parked: no purpose passed, so
 nothing below is merged. Result, parked branch and conditions for reopening: ADR-023,
-"Phase 23: the Mac's own model, measured". Until then the cloud rows serve every
-purpose, under the same rules.* The design was: a small Swift helper on 127.0.0.1 with a random
+"Phase 23: the Mac's own model, measured". Until then the cloud rows serve these
+purposes, under the same rules.* The design was: a small Swift helper on 127.0.0.1 with a random
 token, OpenAI-compatible chat only, a new **local** row with its own provider
 name, inactive by default. A new row field `allowed_purposes` (JSON list, empty =
 all, as today) is enforced in `_eligible_providers` before every ordering, so the

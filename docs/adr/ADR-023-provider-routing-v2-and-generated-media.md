@@ -1063,26 +1063,36 @@ is served by the model built into macOS, and nothing was merged for it.
 ### What was measured
 Apple's on-device model (FoundationModels) on the owner's Mac: M3, 8 GB, macOS
 27.3. It is available, Turkish is supported, and prompt and answer share 8,192
-tokens. Three rounds over HTTP through a small local helper, with the seeded
-prompts, the product's own parsers and invented Turkish text; no owner data, no
-cloud call, no judge model. "Usable" means the parser accepted the answer and it
-was right; the digest texts were also read by hand.
+tokens. Two recorded rounds, 108 answers, over HTTP through a small local helper,
+with the seeded prompts, the product's own parsers and invented Turkish text; no
+owner data, no cloud call, no judge model. The script and every result are in
+`docs/research/p23-apple-local/`. "Usable" means the parser accepted the answer and
+it was right.
 
 | Purpose | Usable | Median | What went wrong |
 |---|---|---|---|
-| `router.intent` | 43 of 72 | 0.5 s | general questions became `knowledge_query`, statements became tasks, `tool_name` left out |
-| `router.task_draft` | 1 of 36 | 0.7 s | JSON in a code fence, which the parser refuses; without the fence about 6 in 10 are right, and relative dates and weekdays are often missed |
-| `memory.extraction` | 17 of 30 | 1.2 s | never "nothing to keep" (0 of 9): a greeting became a memory or an invalid type |
-| `proactive.digest` | 18 of 24 pass the number check | 1.2 s | 8 of those 18 state something false, e.g. calendar entries called approvals |
+| `router.intent` | 28 of 48 | 0.5 s | general questions became `knowledge_query` (8), statements became tasks (4), `tool_name` left out (6), an export became a task (2) |
+| `router.task_draft` | 1 of 24 | 0.75 s | 22 answers were JSON in a code fence, which the parser refuses. Without the fence 14 of 24 are right; the rest have a wrong or missing date |
+| `memory.extraction` | 11 of 20 | 1.3 s | never "nothing to keep" (0 of 6): each time a memory of an invalid type |
+| `proactive.digest` | 12 of 16 pass the number check | 1.2 s | read by hand, 9 of those 12 state something false: approvals that do not exist, due tasks called done |
 
-- **Speed:** the first answer after a pause takes 2.1–3.6 s.
-- **Memory:** about 1.8 GB more wired memory while it answers, given back within
-  15 seconds; swap grew by 0.3–0.6 GB. That is a lot next to Docker on 8 GB.
-- **Refusals:** none in these 162 answers, but the plain request "Yarın annemi
-  aramayı hatırlat." with a short prompt was declined 2 times out of 6, in ordinary
-  words that look like an answer. Harmful prompts raise a proper error.
-- **Limits:** 8 to 24 different cases per purpose, one Mac, one day. The intent
-  prompt was sent without the tool list the product adds. Pictures were not measured.
+- **Speed:** the first answer took 2.1 s. A text of 17,000 characters took 5.4 s;
+  one of 51,000 was refused after 8.1 s because it does not fit.
+- **Memory:** wired memory rose from 1.6 GB to 3.4 GB (median, at most 3.6 GB), swap
+  by 0.35 GB. That is a lot next to Docker on 8 GB.
+- **Refusals:** none in the 108 answers. The plain request "Yarın annemi aramayı
+  hatırlat." with a short prompt was declined 3 times out of 6: twice the helper
+  reported a refusal, once the model declined in ordinary words that passed as an
+  answer. The helper reports the framework's error and a known refusal phrase the
+  same way, so the record does not say which of the two it was.
+- **Limits:** 8 to 24 different cases per purpose, one Mac, one day. Titles and
+  memories were checked by a keyword only, so the real figures may be lower. The
+  intent prompt was sent without the tool list the product adds, and the digest facts
+  imitate the product's. Pictures were not measured.
+- **Observed, not recorded** (no log was kept): a first answer of 3.6 s after a longer
+  pause; the memory given back within 15 seconds while the helper kept running; an
+  error, not an answer, for harmful prompts; an invented exchange rate with guided
+  generation.
 
 ### Why the code is not merged
 With no purpose to serve, a local server, a token, a provider row and a start step
@@ -1094,8 +1104,8 @@ personal-data and budget rules above.
 
 ### Conditions for reopening
 A reason to measure again: a new version of the model, or guided generation for the
-JSON purposes. The latter settles the shape only, not wrong intents or dates; in a
-first probe it invented an exchange rate. Then all of these:
+JSON purposes. The latter settles the shape only, not wrong intents or dates. Then
+all of these:
 
 1. **Thresholds,** on at least 100 new Turkish cases per purpose (50 for the digest),
    with the complete product prompt:
@@ -1115,4 +1125,5 @@ first probe it invented an exchange rate. Then all of these:
    answering a fresh challenge on the same connection.
 3. **Memory** is measured while Docker, the web UI and voice run.
 4. The branch is rebased (its migration 0029 may need a new number), tested once with
-   a real `make friday` and from a container, and reviewed independently.
+   a real `make friday` and from a container, and reviewed independently. The new
+   measurement's script and results are committed with it, as these are.
