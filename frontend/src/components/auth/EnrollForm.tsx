@@ -55,6 +55,8 @@ function errorMessage(status: number, code: string | undefined): string {
   if (code === "pin_network_refused") return copy.pinRefused;
   if (code === "invalid_code") return copy.invalidCode;
   if (status >= 500) return copy.serverDown;
+  // Every 403 of the backend has a code; one without is the BFF's Origin check.
+  if (status === 403 && !code) return copy.wrongAddress;
   return copy.failed;
 }
 
@@ -87,7 +89,8 @@ export function EnrollForm() {
         return;
       }
       setOfferResume(false);
-      setFormError(copy.notTrusted);
+      // This route's only 403 is the Origin check, as in `errorMessage`.
+      setFormError(response.status === 403 ? copy.wrongAddress : copy.notTrusted);
     } catch {
       setFormError(copy.wentWrong);
     } finally {
