@@ -1,10 +1,10 @@
 "use client";
 
 import Link from "next/link";
-import { useState } from "react";
 import { RefreshCw } from "lucide-react";
 import { VIEW_SCROLL_ROOT } from "@/components/shell/view-scroll";
 import { Button } from "@/components/ui/button";
+import { CommandToCopy } from "@/components/ui/command-to-copy";
 import { EmptyState } from "@/components/ui/empty-state";
 import { ErrorState } from "@/components/ui/error-state";
 import { PageHeader } from "@/components/ui/page-header";
@@ -22,33 +22,6 @@ const copy = tr.setup;
 function wordsFor(item: ApiSetupItem): SetupWords {
   const words: Record<string, SetupWords> = copy.reasons;
   return words[item.reason] ?? { text: copy.unknown };
-}
-
-function CommandToCopy({ command }: { command: string }) {
-  const [result, setResult] = useState<"copied" | "failed" | null>(null);
-
-  async function copyCommand() {
-    try {
-      await navigator.clipboard.writeText(command);
-      setResult("copied");
-    } catch {
-      setResult("failed");
-    }
-  }
-
-  return (
-    <div className="flex flex-wrap items-center gap-2">
-      <code className="rounded-md bg-muted px-2 py-1 font-mono text-sm break-all select-all">
-        {command}
-      </code>
-      <Button type="button" variant="outline" size="sm" onClick={() => void copyCommand()}>
-        {copy.copyCommand}
-      </Button>
-      <span role="status" className="text-xs text-muted-foreground">
-        {result === "copied" ? tr.common.copied : result === "failed" ? copy.copyFailed : null}
-      </span>
-    </div>
-  );
 }
 
 function Hint({ text }: { text: string }) {
