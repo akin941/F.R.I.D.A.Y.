@@ -80,6 +80,8 @@ Ne gider:
   - Friday'e yazdıkların ve o sohbetin geçmişi (özel işaretli sohbetlerde de);
     sesle söylediklerin yazıya çevrilmiş olarak
   - eski bir sohbeti sorduğunda, eski sohbetlerinden bulunan kısa parçalar
+  - her sohbette, Hafıza'daki "Çekirdek bloklar": Friday'i, seni, odağını,
+    projelerini ve tercihlerini anlatan metinler (özel işaretlediklerin gitmez)
   - onayladığın normal anılar ve bilgi tabanındaki normal belgeler
   - Friday'in senin için okuduğu kişisel bilgiler: takvim, posta, bağladığın
     diğer kaynaklar ve ileride ekrandaki yazılar

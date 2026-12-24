@@ -79,7 +79,7 @@ or this month's spent limit stopped its new trial.
 
 | | |
 |---|---|
-| Sent | what you write to Friday and that chat's history; when you ask about an old chat, short pieces found in your old chats; what you say, as text; approved normal memories and normal documents; personal information Friday reads for you (calendar, mail, later the text on the screen); an attached file you allowed for the cloud |
+| Sent | what you write to Friday and that chat's history; when you ask about an old chat, short pieces found in your old chats; what you say, as text; with every chat in the web app, your core blocks ("Çekirdek bloklar" under "Hafıza": who Friday is, you, your focus, projects and preferences; not the ones you marked private; chats from other channels, such as Telegram, leave out the ones about you and your preferences); approved normal memories and normal documents; personal information Friday reads for you (calendar, mail, later the text on the screen); an attached file you allowed for the cloud |
 | Sent at night, to learn | raw text you have **not approved yet**, from the learning sources you switched on: calendar, Git commits, harness jobs, Claude Code sessions, Codex sessions, the Obsidian inbox. The page "Öğrenme kaynakları" shows which are on |
 | To | Anthropic's Claude Haiku 5.5 and Sonnet 5.6, and Amazon's Titan for searching memories; on Amazon Bedrock and Google Vertex servers, through OpenRouter |
 | Never | memories, notes and documents you marked private; a file you did not allow for the cloud, and the chat about it; screenshots; voice recordings |
