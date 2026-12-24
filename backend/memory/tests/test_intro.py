@@ -3,8 +3,10 @@ answer is an ordinary proposal that only the owner's approval turns into a
 memory."""
 
 import secrets
+import threading
 
 import pytest
+from django.db import connection, transaction
 from rest_framework.test import APIClient
 
 from accounts.authentication import TOKEN_PREFIX, hash_token
@@ -14,6 +16,7 @@ from ai_core.models import ModelUsage
 from audit.models import AuditLog
 from memory import intro
 from memory.context import MEMORY_CONTENT_MAX_CHARS, select_context_memories
+from memory.core_blocks import select_core_blocks
 from memory.models import Memory
 from memory.services import approve_memory, edit_memory, forget_memory, reject_memory
 from memory.tests.ingestion_helpers import PASSWORD
@@ -89,6 +92,17 @@ def test_answer_role_matrix(owner, personal, web_client, principal, expected):
     assert Memory.objects.exists() == (expected == 200)
 
 
+@pytest.mark.parametrize("method, path", [("get", URL), ("post", f"{URL}/work")])
+def test_the_owner_without_a_web_session_is_refused(owner, method, path):
+    """An authenticated owner whose request is no web session: only
+    `IsWebChannel` stands in the way."""
+    client = APIClient()
+    client.force_authenticate(owner)
+    response = getattr(client, method)(path, format="json")
+    assert response.status_code == 403
+    assert response.data["code"] == "channel_forbidden"
+
+
 def test_fresh_page_has_ten_open_questions(client, personal):
     response = client.get(URL)
     assert response["Cache-Control"] == "private, no-store"
@@ -111,12 +125,14 @@ def test_each_answer_becomes_an_ordinary_proposal(client, owner, personal, item)
         "question": {
             "id": item.id,
             "private_by_default": item.private,
+            "every_chat_lead": item.lead if item.id in ("address", "style") else None,
             "answer": {
                 "text": "Bir yanıt",
                 "sensitivity": "normal",
                 "status": "pending_approval",
             },
         },
+        "withdrawn": False,
         "waiting": 1,
     }
     memory = Memory.objects.get()
@@ -196,6 +212,115 @@ def test_an_approved_answer_is_never_changed_from_here(client, owner):
     assert question(client, "work")["answer"]["text"] == "Artık emekliyim"
 
 
+@pytest.mark.parametrize("sensitivity", ["normal", "private"])
+def test_going_back_to_the_approved_answer_withdraws_the_waiting_one(client, owner, sensitivity):
+    say(client, answer="A")
+    approved = approve_memory(memory=Memory.objects.get(), actor=owner)
+    say(client, "likes", "Kahve")
+    assert say(client, answer="B").data["waiting"] == 2
+
+    back = say(client, answer="A", sensitivity=sensitivity)
+    assert back.data["withdrawn"] is True
+    assert back.data["waiting"] == 1  # the other question's
+    assert back.data["question"]["answer"] == {
+        "text": "A",
+        "sensitivity": "normal",
+        "status": "approved",
+    }
+    assert question(client, "work")["answer"]["text"] == "A"
+    assert not Memory.objects.filter(content="Yaptığım iş: B").exists()
+    assert AuditLog.objects.filter(action="memory.deleted", actor=owner).count() == 1
+    assert say(client, answer="A").data["withdrawn"] is False
+
+    # Not turned down for good: B can be proposed again.
+    again = say(client, answer="B")
+    assert again.data["question"]["answer"]["status"] == "pending_approval"
+    approved.refresh_from_db()
+    assert approved.status == Memory.Status.APPROVED
+
+
+def test_the_waiting_answer_is_shown_even_if_an_approved_one_is_newer(client, owner):
+    say(client, answer="B")
+    other = Memory.objects.create(
+        workspace=Memory.objects.get().workspace,
+        memory_type="semantic",
+        status="approved",
+        source="user_created",
+        title=intro.BY_ID["work"].title,
+        content="Yaptığım iş: A",
+        fingerprint="fp-a",
+        created_by=owner,
+    )
+    assert other.created_at > Memory.objects.exclude(pk=other.pk).get().created_at
+    assert question(client, "work")["answer"]["text"] == "B"
+
+
+def _answer_in_thread(owner, workspace, answer):
+    """Starts answering "work" on a connection of its own."""
+    result = []
+
+    def run():
+        try:
+            row, _ = intro.answer_question(
+                actor=owner,
+                workspace=workspace,
+                question=intro.BY_ID["work"],
+                answer=answer,
+                sensitivity="normal",
+                channel="web",
+            )
+            result.append(row)
+        except Exception as exc:  # noqa: BLE001 -- shown by the caller's assert
+            result.append(exc)
+        finally:
+            connection.close()
+
+    thread = threading.Thread(target=run)
+    thread.start()
+    # Long enough to reach the lock; without one it is done by then.
+    thread.join(timeout=1)
+    return thread, result
+
+
+@pytest.mark.django_db(transaction=True)
+def test_an_approval_in_another_tab_is_not_overwritten(owner, personal):
+    first, _ = intro.answer_question(
+        actor=owner,
+        workspace=personal,
+        question=intro.BY_ID["work"],
+        answer="A",
+        sensitivity="normal",
+        channel="web",
+    )
+    with transaction.atomic():
+        approve_memory(memory=first, actor=owner)
+        thread, result = _answer_in_thread(owner, personal, "B")
+        assert thread.is_alive()
+    thread.join(timeout=10)
+    assert isinstance(result[0], Memory), result
+    first.refresh_from_db()
+    assert (first.status, first.content) == ("approved", "Yaptığım iş: A")
+    assert (result[0].status, result[0].content) == ("pending_approval", "Yaptığım iş: B")
+
+
+@pytest.mark.django_db(transaction=True)
+def test_first_answers_from_two_tabs_make_one_proposal(owner, personal):
+    with transaction.atomic():
+        intro.answer_question(
+            actor=owner,
+            workspace=personal,
+            question=intro.BY_ID["work"],
+            answer="A",
+            sensitivity="normal",
+            channel="web",
+        )
+        thread, result = _answer_in_thread(owner, personal, "B")
+        assert thread.is_alive()
+    thread.join(timeout=10)
+    assert isinstance(result[0], Memory), result
+    assert Memory.objects.get().content == "Yaptığım iş: B"
+
+
 @pytest.mark.parametrize("archived", [False, True])
 def test_an_answer_the_owner_turned_down_does_not_come_back(client, owner, archived):
     say(client)
@@ -268,6 +393,27 @@ def test_answers_go_to_the_personal_workspace_only(client, personal, firm):
 def test_a_bad_answer_is_refused(client, body):
     assert client.post(f"{URL}/work", body, format="json").status_code == 400
     assert not Memory.objects.exists()
+
+
+def test_leads_state_facts_not_commands():
+    """What reaches a model from memory is data; it is told to ignore orders."""
+    assert intro.BY_ID["address"].lead == "Bana hitap edilmesini istediğim ad:"
+    assert intro.BY_ID["style"].lead == "Tercih ettiğim yanıt tarzı:"
+
+
+def test_a_line_in_the_preferences_block_reaches_every_web_conversation(client, owner, personal):
+    """What the last screen's button does, over the existing endpoint. Only the
+    web gets it: the page says that the Mac app's voice and Telegram do not."""
+    line = f"{intro.BY_ID['address'].lead} Kaptan"
+    response = client.patch(
+        f"/api/v1/memory/core-blocks/preferences?workspace={personal.id}",
+        {"content": line, "base_version": 0},
+        format="json",
+    )
+    assert response.status_code == 200
+    for channel, expected in (("web", [line]), ("node_voice", []), ("telegram", []), ("cli", [])):
+        blocks = select_core_blocks(actor=owner, workspace=personal, channel=channel)
+        assert [b.content for b in blocks if b.label == "preferences"] == expected, channel
 
 
 def test_an_unknown_question_is_404(client):

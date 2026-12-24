@@ -10,11 +10,17 @@ only this module writes, so the page can be left and continued. If the owner
 renames the row, the question is simply open again.
 
 Answering again changes the proposal that still waits. A row the owner already
-approved is never touched from here: a new answer becomes a new proposal.
+approved is never touched from here: a new answer becomes a new proposal, and
+going back to the approved answer withdraws the one that waits.
 
 The content repeats what was asked (`lead`), because a memory is read without
 its question, and because the duplicate check compares content only: "Yok" to
-two questions must stay two memories.
+two questions must stay two memories. A lead states a fact: memories and core
+blocks reach the model as data, and it is told to ignore commands in them.
+
+Memories are chosen by similarity, so an answer that should count in every
+conversation (`every_chat`) is not safe there. The page offers to add its line to
+the owner's `preferences` core block, through the ordinary core-block endpoint.
 """
 
 from dataclasses import dataclass
@@ -22,7 +28,7 @@ from dataclasses import dataclass
 from django.db import transaction
 
 from memory.models import Memory, compute_fingerprint
-from memory.services import create_memory, edit_memory
+from memory.services import create_memory, delete_memory, edit_memory
 from workspaces.models import Workspace
 
 # With the lead in front this stays under `memory.context`'s limit for one
@@ -38,12 +44,20 @@ class Question:
     lead: str
     # Starts as private. The owner can still change it.
     private: bool = False
+    # Offered for the `preferences` core block on the last screen.
+    every_chat: bool = False
 
 
 # The web UI asks these in its own words, in this order
 # (frontend/src/components/intro/catalog.test.ts reads this table).
 QUESTIONS = (
-    Question("address", Memory.Type.PREFERENCE, "Tanışalım: Hitap", "Bana şöyle hitap et:"),
+    Question(
+        "address",
+        Memory.Type.PREFERENCE,
+        "Tanışalım: Hitap",
+        "Bana hitap edilmesini istediğim ad:",
+        every_chat=True,
+    ),
     Question("work", Memory.Type.SEMANTIC, "Tanışalım: İş", "Yaptığım iş:"),
     Question("place", Memory.Type.SEMANTIC, "Tanışalım: Şehir", "Yaşadığım yer:"),
     Question("rhythm", Memory.Type.SEMANTIC, "Tanışalım: Günlük düzen", "Günlük düzenim:"),
@@ -55,7 +69,13 @@ QUESTIONS = (
     ),
     Question("likes", Memory.Type.PREFERENCE, "Tanışalım: Sevdiklerim", "Sevdiğim şeyler:"),
     Question("dislikes", Memory.Type.PREFERENCE, "Tanışalım: Sevmediklerim", "Sevmediğim şeyler:"),
-    Question("style", Memory.Type.PREFERENCE, "Tanışalım: Yanıt tarzı", "Bana şöyle yanıt ver:"),
+    Question(
+        "style",
+        Memory.Type.PREFERENCE,
+        "Tanışalım: Yanıt tarzı",
+        "Tercih ettiğim yanıt tarzı:",
+        every_chat=True,
+    ),
     Question("goals", Memory.Type.SEMANTIC, "Tanışalım: Hedefler", "Şu sıralar hedefim:"),
     # Other people, who did not agree to anything: private unless the owner
     # says otherwise, so it never reaches a model.
@@ -118,21 +138,17 @@ def answer_text(question, memory):
 
 
 @transaction.atomic
-def answer_question(*, actor, workspace, question, answer, sensitivity):
-    """Returns the row that now holds the answer. Raises `DuplicateMemory` when
-    the owner already rejected or archived exactly this answer."""
-    content = f"{question.lead} {answer}"
-    known = (
-        Memory.objects.for_actor(actor, workspace=workspace)
-        .filter(fingerprint=compute_fingerprint(content), status=Memory.Status.APPROVED)
-        .first()
-    )
-    if known is not None:
-        return known
+def answer_question(*, actor, workspace, question, answer, sensitivity, channel):
+    """`(row, withdrawn)`: the row that now holds the answer, and whether a
+    different answer that still waited was withdrawn. Raises `DuplicateMemory`
+    when the owner already rejected or archived exactly this answer."""
+    # One answer at a time: two tabs must not both find nothing and create two
+    # proposals. NO KEY UPDATE, so other inserts into the workspace go on.
+    Workspace.objects.select_for_update(no_key=True).get(pk=workspace.pk)
     # Locked while still pending: an approval in another tab must not turn this
     # into an edit of an approved memory. (`for_actor()` is DISTINCT, which
     # cannot be locked; same membership join as `memory.services._locked`.)
-    waiting = (
+    waiting = list(
         Memory.objects.filter(
             workspace=workspace,
             workspace__members__user=actor,
@@ -143,11 +159,24 @@ def answer_question(*, actor, workspace, question, answer, sensitivity):
         )
         .select_for_update(of=("self",))
         .order_by("-created_at")
+    )
+    content = f"{question.lead} {answer}"
+    known = (
+        Memory.objects.for_actor(actor, workspace=workspace)
+        .filter(fingerprint=compute_fingerprint(content), status=Memory.Status.APPROVED)
         .first()
     )
-    if waiting is not None:
-        return edit_memory(memory=waiting, actor=actor, content=content, sensitivity=sensitivity)
-    return create_memory(
+    if known is not None:
+        # The owner is back at the approved answer. A different one left waiting
+        # could still be approved later, against what they said last. Deleted,
+        # not rejected: a rejected row would block the same words for good.
+        for row in waiting:
+            delete_memory(memory=row, actor=actor, channel=channel)
+        return known, bool(waiting)
+    if waiting:
+        row = edit_memory(memory=waiting[0], actor=actor, content=content, sensitivity=sensitivity)
+        return row, False
+    row = create_memory(
         workspace=workspace,
         actor=actor,
         title=question.title,
@@ -156,3 +185,4 @@ def answer_question(*, actor, workspace, question, answer, sensitivity):
         sensitivity=sensitivity,
         proposal=True,
     )
+    return row, False

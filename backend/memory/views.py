@@ -358,6 +358,8 @@ def _intro_question_payload(question, memory):
     return {
         "id": question.id,
         "private_by_default": question.private,
+        # Set when the answer is offered for the `preferences` core block.
+        "every_chat_lead": question.lead if question.every_chat else None,
         "answer": {
             "text": intro.answer_text(question, memory),
             "sensitivity": memory.sensitivity,
@@ -406,10 +408,11 @@ class IntroAnswerView(APIView):
         serializer = IntroAnswerSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
         try:
-            memory = intro.answer_question(
+            memory, withdrawn = intro.answer_question(
                 actor=request.user,
                 workspace=workspace,
                 question=question,
+                channel=request_channel(request),
                 **serializer.validated_data,
             )
         except (MemoryPermissionDenied, InvalidTransition, DuplicateMemory) as exc:
@@ -417,6 +420,7 @@ class IntroAnswerView(APIView):
         return _intro_response(
             {
                 "question": _intro_question_payload(question, memory),
+                "withdrawn": withdrawn,
                 "waiting": intro.waiting_count(actor=request.user, workspace=workspace),
             }
         )
