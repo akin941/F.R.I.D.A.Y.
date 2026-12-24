@@ -342,3 +342,17 @@ def test_env_example_documents_every_attachment_and_vision_setting(folder):
     text = (folder / ".env.example").read_text()
     for name in sorted(_forwarded_settings()):
         assert re.search(rf"^#? ?{name}=", text, re.MULTILINE), name
+
+
+def test_the_worker_gets_time_to_finish_its_task():
+    """A task is acknowledged when it starts: one killed mid-way is lost.
+    Without a value here Docker decides (3 s on the owner's Mac)."""
+    assert _yaml("compose.yml")["services"]["worker"]["stop_grace_period"] == "60s"
+
+
+@pytest.mark.parametrize("layer", ["compose.yml", "compose.daily.yml"])
+def test_the_web_server_receives_the_stop_signal(layer):
+    """`sh` as the container's first process does not pass SIGTERM on, so the
+    server must take its place."""
+    command = _yaml(layer)["services"]["web"]["command"]
+    assert re.search(r"&& exec uv run (python manage\.py runserver|gunicorn) ", command)

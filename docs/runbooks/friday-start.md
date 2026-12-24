@@ -208,6 +208,10 @@ Stops the web UI and speaches, quits FridayNode and stops the containers.
 Containers are only stopped: no container and no volume is removed. Docker
 itself stays open; quit it from its own menu if you need the memory.
 
+It usually takes a few seconds. If Friday is in the middle of a background job
+(a reminder, a learning run), the worker gets up to a minute to finish it; a job
+that needs longer is cut off.
+
 ## When something is wrong
 
 | Message | Meaning and what to do |
