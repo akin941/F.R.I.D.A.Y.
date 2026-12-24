@@ -16,14 +16,20 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { Textarea } from "@/components/ui/textarea";
 import { LearningSubnav } from "@/components/memory/LearningSubnav";
 import { useLearningDigest } from "@/components/memory/learning-queries";
+import { canSave, changedNotice, changedRow, keepTyped, seen } from "@/components/memory/seen";
 import { VIEW_SCROLL_ROOT } from "@/components/shell/view-scroll";
-import { apiPostJson, errorMessage } from "@/lib/api-client";
+import { ApiError, apiPostJson, errorMessage } from "@/lib/api-client";
 import { formatDateTime } from "@/lib/format/relative-time";
 import { tr } from "@/lib/i18n/tr";
 import { queryKeys } from "@/lib/query/keys";
 import { TONE_PILL_CLASSES } from "@/lib/theme/status";
 import { cn } from "@/lib/utils";
-import type { ApiLearningDigest, ApiLearningFactItem, ApiLearningItem } from "@/types/api";
+import type {
+  ApiLearningDigest,
+  ApiLearningFactItem,
+  ApiLearningItem,
+  ApiMemory,
+} from "@/types/api";
 
 const copy = tr.learning.card;
 
@@ -105,45 +111,92 @@ export function LearningItemCard({ item }: { item: ApiLearningItem }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [editing, setEditing] = useState(false);
-  const [title, setTitle] = useState(item.title);
-  const [content, setContent] = useState(item.content);
+  const [text, setText] = useState({ title: item.title, content: item.content });
+  // The digest reloads in the background, so a form or a dialog that is open
+  // sends the version it was opened on, not the one that came in behind it.
+  const [opened, setOpened] = useState(item);
+  // The row after a decision that was refused because it had changed.
+  const [current, setCurrent] = useState<ApiMemory | null>(null);
+  // The notice's key: a screen reader reads the next refusal out too.
+  const [refusals, setRefusals] = useState(0);
   const [statement, setStatement] = useState(item.kind === "fact" ? item.statement : "");
 
-  async function decide(action: "approve" | "reject" | "edit", body?: Record<string, string>) {
+  /** Puts the row as it is now on the card, and only there. */
+  function showRow(row: ApiMemory) {
+    const { title, content, memory_type, sensitivity, updated_at } = row;
+    const patch = { title, content, memory_type, sensitivity, updated_at };
+    queryClient.setQueryData<ApiLearningDigest>(queryKeys.learningDigest(), (prev) =>
+      prev
+        ? {
+            ...prev,
+            workspaces: prev.workspaces.map((g) => ({
+              ...g,
+              items: g.items.map((i) =>
+                i.kind === "memory" && i.id === item.id ? { ...i, ...patch } : i,
+              ),
+            })),
+          }
+        : prev,
+    );
+  }
+
+  /** True when `err` said the memory had changed and the card now shows it. */
+  async function showedChange(err: unknown): Promise<boolean> {
+    const now = item.kind === "memory" ? await changedRow(err, item.id) : null;
+    if (!now) return false;
+    const { title, content } = now;
+    setText((typed) =>
+      keepTyped(typed, { title: opened.title, content: opened.content }, { title, content }),
+    );
+    if (item.kind === "memory") setOpened({ ...item, title, content, updated_at: now.updated_at });
+    setCurrent(now);
+    setRefusals((count) => count + 1);
+    showRow(now);
+    return true;
+  }
+
+  async function decide(
+    action: "approve" | "reject" | "edit",
+    body?: Record<string, string>,
+    shown: ApiLearningItem = item,
+  ) {
     setBusy(true);
     setError(null);
     try {
-      // Memory approve/edit carry (optional) curated fields; a fact edit
-      // carries the owner's statement; every other action carries no body.
+      // A decision on a memory carries the version that was shown, and an
+      // edit its fields; a fact edit carries the owner's statement; every
+      // other action carries no body.
       const payload =
-        (item.kind === "memory" && action !== "reject") || (item.kind === "fact" && action === "edit")
-          ? (body ?? {})
-          : undefined;
-      await apiPostJson(proposalPath(item, action), payload);
+        shown.kind === "memory"
+          ? { ...body, ...seen(shown) }
+          : item.kind === "fact" && action === "edit"
+            ? body
+            : undefined;
+      const row = await apiPostJson<ApiMemory>(proposalPath(item, action), payload);
+      setCurrent(null);
       // A fact edit is applied at once as the owner's own approved version
-      // (D2), so the proposal leaves the card like an approval.
-      if (action === "edit" && item.kind === "memory") {
+      // (D2), so the proposal leaves the card like an approval. So does an
+      // edited memory that was approved elsewhere: nothing waits here.
+      if (item.kind === "memory" && action === "edit" && row.status === "pending_approval") {
         setEditing(false);
-        queryClient.setQueryData<ApiLearningDigest>(queryKeys.learningDigest(), (prev) =>
-          prev
-            ? {
-                ...prev,
-                workspaces: prev.workspaces.map((g) => ({
-                  ...g,
-                  items: g.items.map((i) => (i.id === item.id ? { ...i, title, content } : i)),
-                })),
-              }
-            : prev,
-        );
+        showRow(row);
       } else {
         removeItems([item.id]);
       }
     } catch (err) {
+      if (await showedChange(err)) return;
       setError(errorMessage(err, copy.actionFailed));
       throw err;
     } finally {
       setBusy(false);
     }
+  }
+
+  function startEditing() {
+    setText({ title: item.title, content: item.content });
+    setOpened(item);
+    setCurrent(null);
+    setEditing(true);
   }
 
   const isCoreBlock = item.kind === "core-block";
@@ -152,6 +205,8 @@ export function LearningItemCard({ item }: { item: ApiLearningItem }) {
     : item.kind === "fact"
       ? item.statement
       : item.title;
+  // Somebody decided about it meanwhile: only the words are left to show.
+  const decided = current !== null && current.status !== "pending_approval";
   const canApprove = (item.actions as string[]).includes("approve");
   const canEdit = item.kind !== "core-block" && (item.actions as string[]).includes("edit");
 
@@ -169,11 +224,22 @@ export function LearningItemCard({ item }: { item: ApiLearningItem }) {
               {tr.memory.sensitivity.private}
             </Badge>
           ) : null}
+          {decided ? <Badge variant="outline">{tr.status.memory[current.status]}</Badge> : null}
           {isCoreBlock && item.inferred ? <Badge variant="outline">{copy.inferred}</Badge> : null}
         </CardTitle>
         <p className="text-xs text-muted-foreground">{sourceLine(item)}</p>
       </CardHeader>
       <CardContent className="flex flex-col gap-3">
+        {current ? (
+          <div
+            key={refusals}
+            role="alert"
+            className="flex flex-col gap-1 rounded-md border px-3 py-2 text-sm"
+          >
+            <p>{changedNotice(current, editing)}</p>
+            {editing ? <p className="break-words whitespace-pre-wrap">{current.content}</p> : null}
+          </div>
+        ) : null}
         {editing && item.kind === "fact" ? (
           <form
             className="flex flex-col gap-2"
@@ -205,20 +271,28 @@ export function LearningItemCard({ item }: { item: ApiLearningItem }) {
             className="flex flex-col gap-2"
             onSubmit={(event) => {
               event.preventDefault();
-              void decide("edit", { title, content }).catch(() => undefined);
+              void decide("edit", text, opened).catch(() => undefined);
             }}
           >
             <Label htmlFor={`title-${item.id}`}>{copy.titleLabel}</Label>
-            <Input id={`title-${item.id}`} value={title} onChange={(e) => setTitle(e.target.value)} />
+            <Input
+              id={`title-${item.id}`}
+              value={text.title}
+              onChange={(e) => setText({ ...text, title: e.target.value })}
+            />
             <Label htmlFor={`content-${item.id}`}>{copy.contentLabel}</Label>
             <Textarea
               id={`content-${item.id}`}
-              value={content}
-              onChange={(e) => setContent(e.target.value)}
+              value={text.content}
+              onChange={(e) => setText({ ...text, content: e.target.value })}
               rows={4}
             />
             <div className="flex flex-wrap gap-2">
-              <Button type="submit" size="sm" disabled={busy || !content.trim()}>
+              <Button
+                type="submit"
+                size="sm"
+                disabled={busy || !text.content.trim() || (current !== null && !canSave(current))}
+              >
                 {busy ? copy.busy : copy.saveOnly}
               </Button>
               <Button type="button" size="sm" variant="outline" onClick={() => setEditing(false)}>
@@ -246,7 +320,7 @@ export function LearningItemCard({ item }: { item: ApiLearningItem }) {
           </p>
         ) : null}
 
-        {!editing ? (
+        {!editing && !decided ? (
           <div className="flex flex-wrap gap-2">
             {canApprove ? (
               <Button
@@ -258,7 +332,7 @@ export function LearningItemCard({ item }: { item: ApiLearningItem }) {
               </Button>
             ) : null}
             {canEdit ? (
-              <Button size="sm" variant="outline" disabled={busy} onClick={() => setEditing(true)}>
+              <Button size="sm" variant="outline" disabled={busy} onClick={startEditing}>
                 {copy.edit}
               </Button>
             ) : null}
@@ -269,11 +343,16 @@ export function LearningItemCard({ item }: { item: ApiLearningItem }) {
                 </Button>
               }
               title={copy.rejectTitle}
-              description={copy.rejectDescription(heading)}
+              description={copy.rejectDescription(
+                opened.kind === "memory" ? opened.title : heading,
+              )}
               confirmLabel={copy.reject}
               busyLabel={copy.busy}
               errorFallback={copy.actionFailed}
-              onConfirm={() => decide("reject")}
+              onOpenChange={(open) => {
+                if (open) setOpened(item);
+              }}
+              onConfirm={() => decide("reject", undefined, opened)}
             />
           </div>
         ) : null}
@@ -285,29 +364,62 @@ export function LearningItemCard({ item }: { item: ApiLearningItem }) {
 /** Bulk approval exists only for work_log items (d6); nothing else is offered it. */
 function BulkWorkLog({ items }: { items: ApiLearningItem[] }) {
   const removeItems = useRemoveItems();
-  const ids = items.filter((i) => i.kind === "memory" && i.bulk_approvable && i.memory_type === "work_log").map((i) => i.id);
-  if (ids.length < 2) return null;
+  const queryClient = useQueryClient();
+  const [changed, setChanged] = useState(false);
+  const rows = items.flatMap((i) =>
+    i.kind === "memory" && i.bulk_approvable && i.memory_type === "work_log"
+      ? [{ id: i.id, ...seen(i) }]
+      : [],
+  );
+  // What was on the screen when the question was asked: the digest may reload
+  // behind the open dialog.
+  const [asked, setAsked] = useState(rows);
+  if (rows.length < 2 && !changed) return null;
+
+  async function approveAll() {
+    try {
+      await apiPostJson("/api/memory/learning/bulk-approve", { items: asked });
+    } catch (err) {
+      if (!(err instanceof ApiError) || err.code !== "memory.changed") throw err;
+      // The dialog closes, and the cards show the new texts.
+      setChanged(true);
+      await queryClient.invalidateQueries({ queryKey: queryKeys.learningDigest() });
+      return;
+    }
+    setChanged(false);
+    removeItems(asked.map((row) => row.id));
+  }
+
   return (
     <div className="flex flex-col gap-1 rounded-md border p-3" data-testid="bulk-work-log">
       <p className="text-sm font-medium">{copy.bulkHeading}</p>
       <p className="text-xs text-muted-foreground">{copy.bulkHint}</p>
-      <ConfirmDialog
-        trigger={
-          <Button size="sm" variant="outline" className="self-start">
-            {copy.bulkApprove(ids.length)}
-          </Button>
-        }
-        title={copy.bulkTitle(ids.length)}
-        description={copy.bulkDescription}
-        confirmLabel={copy.approve}
-        busyLabel={copy.busy}
-        destructive={false}
-        errorFallback={copy.bulkFailed}
-        onConfirm={async () => {
-          await apiPostJson("/api/memory/learning/bulk-approve", { ids });
-          removeItems(ids);
-        }}
-      />
+      {changed ? (
+        <p role="alert" className="text-sm">
+          {copy.bulkChanged}
+        </p>
+      ) : null}
+      {rows.length >= 2 ? (
+        <ConfirmDialog
+          trigger={
+            <Button size="sm" variant="outline" className="self-start">
+              {copy.bulkApprove(rows.length)}
+            </Button>
+          }
+          title={copy.bulkTitle(asked.length)}
+          description={copy.bulkDescription}
+          confirmLabel={copy.approve}
+          busyLabel={copy.busy}
+          destructive={false}
+          errorFallback={copy.bulkFailed}
+          onOpenChange={(open) => {
+            if (!open) return;
+            setAsked(rows);
+            setChanged(false);
+          }}
+          onConfirm={approveAll}
+        />
+      ) : null}
     </div>
   );
 }

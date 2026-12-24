@@ -162,7 +162,11 @@ def test_a_proposal_is_used_only_after_the_owner_approved_it(client, owner, pers
     say(client, "people", "Kardeşim Ece", "private")
     assert select_context_memories(actor=owner, workspace=personal, query_text="") == []
     for memory in Memory.objects.all():
-        response = client.post(f"/api/v1/memories/{memory.id}/approve", {}, format="json")
+        response = client.post(
+            f"/api/v1/memories/{memory.id}/approve",
+            {"seen_updated_at": memory.updated_at.isoformat()},
+            format="json",
+        )
         assert response.status_code == 200
     used = select_context_memories(actor=owner, workspace=personal, query_text="")
     # The private one stays out of every model's context even when approved.

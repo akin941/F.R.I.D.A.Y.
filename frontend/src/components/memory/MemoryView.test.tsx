@@ -3,6 +3,7 @@ import { render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryView } from "@/components/memory/MemoryView";
 import type { ApiMemory } from "@/types/api";
+import { tr } from "@/lib/i18n/tr";
 import { calledWith, cancelDialog, confirmInDialog, findConfirmDialog } from "@/test/confirm";
 
 const { workspaceHolder } = vi.hoisted(() => ({
@@ -169,6 +170,16 @@ describe("MemoryView", () => {
     await userEvent.click(screen.getByRole("button", { name: "Kaydet" }));
 
     expect(await screen.findByText("Coffee (edited)")).toBeInTheDocument();
+  });
+
+  it("forgets a cancelled edit", async () => {
+    vi.stubGlobal("fetch", vi.fn(async () => jsonResponse([memory()])));
+    render(<MemoryView />);
+    await userEvent.click(await screen.findByRole("button", { name: "Düzenle" }));
+    await userEvent.type(screen.getByLabelText("Başlık"), " with milk");
+    await userEvent.click(screen.getByRole("button", { name: "İptal" }));
+    await userEvent.click(screen.getByRole("button", { name: "Düzenle" }));
+    expect(screen.getByLabelText("Başlık")).toHaveValue("Coffee");
   });
 
   it("forgets an approved memory only after confirmation", async () => {
@@ -418,5 +429,194 @@ describe("MemoryView", () => {
     await new Promise((resolve) => setTimeout(resolve, 10));
 
     expect(screen.queryByText("Workspace A draft")).not.toBeInTheDocument();
+  });
+
+  describe("when the note changed after it was shown", () => {
+    // Microseconds and an offset, as the backend writes them.
+    const SHOWN = "2026-12-24T10:00:00.123456+03:00";
+    const NOW = "2026-12-24T10:05:00.654321+03:00";
+
+    /** A backend that keeps one row and compares the token, as the real one does. */
+    function backend(row: ApiMemory, { reload = 200 } = {}) {
+      const state = { row };
+      const sent: { url: string; body: Record<string, unknown> }[] = [];
+      vi.stubGlobal(
+        "fetch",
+        vi.fn(async (input: string, init?: RequestInit) => {
+          const { row } = state;
+          if (!init?.method || init.method === "GET") {
+            if (input.startsWith("/api/memories?")) return jsonResponse([row]);
+            return input === `/api/memories/${row.id}`
+              ? jsonResponse(reload === 200 ? row : {}, reload)
+              : jsonResponse({}, 404);
+          }
+          const body = JSON.parse(init.body as string);
+          sent.push({ url: input, body });
+          if (body.seen_updated_at !== row.updated_at) {
+            return jsonResponse({ detail: "changed", code: "memory.changed" }, 409);
+          }
+          const fields = { ...body, seen_updated_at: undefined };
+          const action = input.split("/")[4];
+          const status =
+            action === "approve" ? "approved" : action === "reject" ? "rejected" : row.status;
+          state.row = { ...row, ...fields, status, updated_at: "2026-12-24T11:00:00.000001+03:00" };
+          return jsonResponse(state.row);
+        }),
+      );
+      return { state, sent };
+    }
+
+    const proposal = (overrides: Partial<ApiMemory> = {}) =>
+      memory({ status: "pending_approval", updated_at: SHOWN, ...overrides });
+
+    it("approves nothing, shows the text as it is now, and the next click covers that", async () => {
+      const { state, sent } = backend(proposal());
+      render(<MemoryView />);
+      await screen.findByText("Drinks coffee black.");
+      state.row = { ...state.row, content: "Drinks tea.", updated_at: NOW };
+
+      await userEvent.click(screen.getByRole("button", { name: "Onayla" }));
+      expect(await screen.findByText(tr.memory.changed)).toBeInTheDocument();
+      expect(screen.getByText("Drinks tea.")).toBeInTheDocument();
+      expect(screen.queryByText("Drinks coffee black.")).not.toBeInTheDocument();
+      expect(state.row.status).toBe("pending_approval");
+
+      await userEvent.click(screen.getByRole("button", { name: "Onayla" }));
+      expect(await screen.findByText("Onaylandı")).toBeInTheDocument();
+      expect(screen.queryByText(tr.memory.changed)).not.toBeInTheDocument();
+      // Sent back letter for letter.
+      expect(sent).toEqual([
+        { url: "/api/memories/m1/approve", body: { seen_updated_at: SHOWN } },
+        { url: "/api/memories/m1/approve", body: { seen_updated_at: NOW } },
+      ]);
+    });
+
+    it("keeps an edit being typed next to the current text, and the untouched fields follow it", async () => {
+      const { state, sent } = backend(proposal());
+      render(<MemoryView />);
+      await userEvent.click(await screen.findByRole("button", { name: "Düzenle" }));
+      await userEvent.clear(screen.getByLabelText("İçerik"));
+      await userEvent.type(screen.getByLabelText("İçerik"), "Drinks espresso.");
+      state.row = {
+        ...state.row,
+        title: "Hot drinks",
+        content: "Drinks tea.",
+        sensitivity: "private",
+        updated_at: NOW,
+      };
+
+      await userEvent.click(screen.getByRole("button", { name: "Kaydet" }));
+      const notice = await screen.findByRole("alert");
+      expect(notice).toHaveTextContent(tr.memory.changedWhileEditing);
+      expect(notice).toHaveTextContent("Hot drinks");
+      expect(notice).toHaveTextContent("Drinks tea.");
+      expect(notice).toHaveTextContent("Özel");
+      expect(screen.getByLabelText("İçerik")).toHaveValue("Drinks espresso.");
+      expect(screen.getByLabelText("Başlık")).toHaveValue("Hot drinks");
+      expect(state.row.content).toBe("Drinks tea.");
+
+      await userEvent.click(screen.getByRole("button", { name: "Kaydet" }));
+      expect(await screen.findByText("Drinks espresso.")).toBeInTheDocument();
+      expect(sent[1]!.body).toEqual({
+        title: "Hot drinks",
+        content: "Drinks espresso.",
+        memory_type: "preference",
+        // Marked private in the other tab; the old "normal" is not put back.
+        sensitivity: "private",
+        seen_updated_at: NOW,
+      });
+    });
+
+    it("keeps the edit even when the note was approved elsewhere meanwhile", async () => {
+      const { state } = backend(proposal());
+      render(<MemoryView />);
+      await userEvent.click(await screen.findByRole("button", { name: "Düzenle" }));
+      await userEvent.type(screen.getByLabelText("İçerik"), " Always.");
+      state.row = { ...state.row, status: "approved", updated_at: NOW };
+      await userEvent.click(screen.getByRole("button", { name: "Kaydet" }));
+      expect(await screen.findByRole("alert")).toHaveTextContent("Onaylandı");
+      expect(screen.getByLabelText("İçerik")).toHaveValue("Drinks coffee black. Always.");
+      // Giving up puts the note where it belongs now.
+      await userEvent.click(screen.getByRole("button", { name: "İptal" }));
+      expect(screen.getByText("İncelemeyi bekleyen bir şey yok.")).toBeInTheDocument();
+      expect(screen.getByText("Onaylandı")).toBeInTheDocument();
+    });
+
+    it("offers no save when the note was rejected elsewhere meanwhile", async () => {
+      const { state, sent } = backend(proposal());
+      render(<MemoryView />);
+      await userEvent.click(await screen.findByRole("button", { name: "Düzenle" }));
+      await userEvent.type(screen.getByLabelText("İçerik"), " Always.");
+      state.row = { ...state.row, status: "rejected", updated_at: NOW };
+      await userEvent.click(screen.getByRole("button", { name: "Kaydet" }));
+      expect(await screen.findByRole("alert")).toHaveTextContent(tr.memory.closedWhileEditing);
+      expect(screen.getByRole("button", { name: "Kaydet" })).toBeDisabled();
+      expect(screen.getByLabelText("İçerik")).toHaveValue("Drinks coffee black. Always.");
+      expect(sent).toHaveLength(1);
+    });
+
+    it("does not say that nothing happened when the lost answer was a yes", async () => {
+      const { state } = backend(proposal());
+      render(<MemoryView />);
+      await screen.findByText("Drinks coffee black.");
+      state.row = { ...state.row, status: "approved", updated_at: NOW };
+      await userEvent.click(screen.getByRole("button", { name: "Onayla" }));
+      expect(await screen.findByRole("alert")).toHaveTextContent(tr.memory.decided);
+      expect(screen.getByText("Onaylandı")).toBeInTheDocument();
+    });
+
+    it.each([false, true])("a second refusal is a new alert (editing: %s)", async (editing) => {
+      const { state } = backend(proposal());
+      render(<MemoryView />);
+      await screen.findByText("Drinks coffee black.");
+      if (editing) await userEvent.click(screen.getByRole("button", { name: "Düzenle" }));
+      const button = editing ? "Kaydet" : "Onayla";
+      state.row = { ...state.row, updated_at: NOW };
+      await userEvent.click(screen.getByRole("button", { name: button }));
+      const first = await screen.findByRole("alert");
+      state.row = { ...state.row, updated_at: "2026-12-24T10:06:00.000002+03:00" };
+      await userEvent.click(screen.getByRole("button", { name: button }));
+      await waitFor(() => expect(first).not.toBeInTheDocument());
+      expect(screen.getByRole("alert")).toBeInTheDocument();
+    });
+
+    it("opens the form with the current text after a refused approval", async () => {
+      const { state } = backend(proposal());
+      render(<MemoryView />);
+      await screen.findByText("Drinks coffee black.");
+      state.row = { ...state.row, content: "Drinks tea.", updated_at: NOW };
+      await userEvent.click(screen.getByRole("button", { name: "Onayla" }));
+      await screen.findByText(tr.memory.changed);
+      await userEvent.click(screen.getByRole("button", { name: "Düzenle" }));
+      expect(screen.getByLabelText("İçerik")).toHaveValue("Drinks tea.");
+      expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+    });
+
+    it("rejects nothing either, and says so on the card", async () => {
+      const { state } = backend(proposal());
+      render(<MemoryView />);
+      await screen.findByText("Drinks coffee black.");
+      state.row = { ...state.row, content: "Drinks tea.", updated_at: NOW };
+      await userEvent.click(screen.getByRole("button", { name: "Reddet" }));
+      await confirmInDialog("Evet, reddet");
+      await waitFor(() => expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument());
+      expect(screen.getByText(tr.memory.changed)).toBeInTheDocument();
+      expect(screen.getByText("Drinks tea.")).toBeInTheDocument();
+      expect(state.row.status).toBe("pending_approval");
+    });
+
+    it("never takes the new token without having shown the new text", async () => {
+      const { state, sent } = backend(proposal(), { reload: 500 });
+      render(<MemoryView />);
+      await screen.findByText("Drinks coffee black.");
+      state.row = { ...state.row, content: "Drinks tea.", updated_at: NOW };
+      for (let i = 1; i <= 2; i++) {
+        await userEvent.click(screen.getByRole("button", { name: "Onayla" }));
+        await waitFor(() => expect(sent).toHaveLength(i));
+        expect(await screen.findByRole("alert")).toHaveTextContent(/Sayfayı yenileyip/);
+      }
+      expect(sent.map(({ body }) => body.seen_updated_at)).toEqual([SHOWN, SHOWN]);
+      expect(state.row.status).toBe("pending_approval");
+    });
   });
 });

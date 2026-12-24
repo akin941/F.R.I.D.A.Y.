@@ -174,6 +174,8 @@ def answer_question(*, actor, workspace, question, answer, sensitivity, channel)
             delete_memory(memory=row, actor=actor, channel=channel)
         return known, bool(waiting)
     if waiting:
+        # No `seen_updated_at`: the owner typed the whole answer, and the row is
+        # locked above. This is what makes an open memory page out of date.
         row = edit_memory(memory=waiting[0], actor=actor, content=content, sensitivity=sensitivity)
         return row, False
     row = create_memory(

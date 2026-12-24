@@ -53,6 +53,11 @@ def make_memory(workspace, content="Drinks coffee black.", **overrides):
     return Memory.objects.create(**fields)
 
 
+def seen(memory):
+    """What a page that shows this row sends with a decision."""
+    return {"seen_updated_at": memory.updated_at.isoformat()}
+
+
 def create_payload(workspace, **overrides):
     payload = {
         "workspace": str(workspace.id),
@@ -170,7 +175,9 @@ class TestPermissionMatrix:
             status=Memory.Status.PENDING_APPROVAL,
             source=Memory.Source.AI_SUGGESTED,
         )
-        response = web_client(user).post(f"/api/v1/memories/{row.id}/{action}", format="json")
+        response = web_client(user).post(
+            f"/api/v1/memories/{row.id}/{action}", seen(row), format="json"
+        )
         assert response.status_code == expected
 
     @pytest.mark.parametrize(
@@ -186,7 +193,7 @@ class TestPermissionMatrix:
         user = user_with_role(workspace, role, f"role-{role}@test.dev")
         row = make_memory(workspace)  # created_by is None → not the actor's own
         response = web_client(user).patch(
-            f"/api/v1/memories/{row.id}", {"title": "New"}, format="json"
+            f"/api/v1/memories/{row.id}", {"title": "New", **seen(row)}, format="json"
         )
         assert response.status_code == expected
 
@@ -194,7 +201,7 @@ class TestPermissionMatrix:
         user = user_with_role(workspace, WorkspaceMember.Role.MEMBER, "m@test.dev")
         row = make_memory(workspace, created_by=user)
         response = web_client(user).patch(
-            f"/api/v1/memories/{row.id}", {"title": "Mine"}, format="json"
+            f"/api/v1/memories/{row.id}", {"title": "Mine", **seen(row)}, format="json"
         )
         assert response.status_code == 200
 
@@ -243,7 +250,9 @@ class TestDetailAndTransitions:
 
     def test_illegal_transition_is_400(self, workspace, owner, web_client):
         row = make_memory(workspace)  # approved
-        response = web_client(owner).post(f"/api/v1/memories/{row.id}/reject", format="json")
+        response = web_client(owner).post(
+            f"/api/v1/memories/{row.id}/reject", seen(row), format="json"
+        )
         assert response.status_code == 400
 
     def test_approve_with_curated_sensitivity(self, workspace, owner, web_client):
@@ -254,7 +263,7 @@ class TestDetailAndTransitions:
         )
         response = web_client(owner).post(
             f"/api/v1/memories/{row.id}/approve",
-            {"sensitivity": "private", "title": "Curated"},
+            {"sensitivity": "private", "title": "Curated", **seen(row)},
             format="json",
         )
         assert response.status_code == 200
@@ -414,7 +423,11 @@ class TestVoiceProposal:
         created = client.post(
             "/api/v1/memories", create_payload(workspace, proposal=True), format="json"
         ).json()
-        response = client.post(f"/api/v1/memories/{created['id']}/approve", format="json")
+        response = client.post(
+            f"/api/v1/memories/{created['id']}/approve",
+            {"seen_updated_at": created["updated_at"]},
+            format="json",
+        )
         assert response.status_code == 200
         assert Memory.objects.get(id=created["id"]).status == Memory.Status.APPROVED
 

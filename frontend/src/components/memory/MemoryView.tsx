@@ -237,7 +237,6 @@ export function MemoryView() {
                   >
                     <MemoryCard
                       memory={memory}
-                      variant="pending"
                       onChanged={handleChanged}
                       onDeleted={handleDeleted}
                     />
@@ -300,7 +299,6 @@ export function MemoryView() {
                   >
                     <MemoryCard
                       memory={memory}
-                      variant="list"
                       onChanged={handleChanged}
                       onDeleted={handleDeleted}
                     />

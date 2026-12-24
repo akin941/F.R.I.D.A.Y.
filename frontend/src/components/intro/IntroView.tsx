@@ -262,6 +262,12 @@ function IntroFlow({ intro }: { intro: ApiIntro }) {
         <form
           key={question.id}
           onSubmit={(event) => void submit(event)}
+          onKeyDown={(event) => {
+            // Holding Enter is one press: the repeats would press "Devam et" as
+            // soon as the quiet hours are saved. In a text they are new lines.
+            if (event.key !== "Enter" || !event.repeat) return;
+            if (!(event.target instanceof HTMLTextAreaElement)) event.preventDefault();
+          }}
           className="flex flex-col gap-4 rounded-lg border bg-card p-4 text-card-foreground"
           data-testid={`intro-${question.id}`}
         >
@@ -312,11 +318,13 @@ function IntroFlow({ intro }: { intro: ApiIntro }) {
           <div className="flex flex-wrap gap-2">
             {/* aria-disabled, never disabled: a disabled button loses the focus,
                 which should stay here while the quiet hours are saved.
-                `submit` ignores a press that comes too early. */}
+                `submit` ignores a press that comes too early. So it must not
+                look pressable either; `pointer-events-none` would do that too,
+                but then a click on it lands outside and takes the focus. */}
             <Button
               type="submit"
               aria-disabled={!ready || save.isPending}
-              className="aria-disabled:opacity-50"
+              className="aria-disabled:cursor-not-allowed aria-disabled:opacity-50 aria-disabled:hover:bg-primary aria-disabled:active:translate-y-0!"
             >
               {save.isPending
                 ? copy.saving

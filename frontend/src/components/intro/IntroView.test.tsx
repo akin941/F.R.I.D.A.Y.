@@ -364,6 +364,49 @@ describe("the quiet hours", () => {
     expect(posts).toHaveLength(1);
   });
 
+  it("do not run on to the next question while Enter is held", async () => {
+    const { posts } = backend({ state: until("quiet") });
+    renderWithClient(<IntroView />);
+    await pick("23:00", "08:00");
+    // A browser clicks the focused button for every repeat that is not
+    // prevented; jsdom and user-event know nothing of `repeat`.
+    const press = (repeat: boolean) => {
+      const target = document.activeElement!;
+      if (fireEvent.keyDown(target, { key: "Enter", repeat })) fireEvent.click(target);
+    };
+    const save = button(copy.saveOnly);
+    save.focus();
+    press(false);
+    press(true);
+    await waitFor(() => expect(save).toHaveTextContent(copy.goOn));
+    for (let i = 0; i < 5; i++) press(true);
+    expect(save).toHaveTextContent(copy.goOn);
+    expect(save).toHaveFocus();
+    expect(posts).toHaveLength(1);
+    // Released and pressed again, it goes on.
+    press(false);
+    expect(await field("likes")).toHaveFocus();
+    // In a text a held Enter still makes new lines.
+    expect(fireEvent.keyDown(screen.getByLabelText(copy.questions.likes.question), { key: "Enter", repeat: true })).toBe(true);
+  });
+
+  it("have a save button that does not look pressable while it is not", async () => {
+    backend({ state: until("quiet") });
+    renderWithClient(<IntroView />);
+    await screen.findByLabelText(copy.from);
+    const save = button(copy.saveOnly);
+    expect(save).toHaveAttribute("aria-disabled", "true");
+    expect(save).toHaveClass(
+      "aria-disabled:hover:bg-primary",
+      "aria-disabled:active:translate-y-0!",
+    );
+    // Either of these would cost the keyboard focus.
+    expect(save).toBeEnabled();
+    expect(save.className).not.toContain("aria-disabled:pointer-events-none");
+    await userEvent.click(save);
+    expect(save).toHaveFocus();
+  });
+
   it("change the setting only on its own button, after showing the current value", async () => {
     const { posts, puts } = backend({ state: until("quiet") });
     renderWithClient(<IntroView />);

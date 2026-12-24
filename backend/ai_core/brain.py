@@ -237,7 +237,12 @@ class _TotalTime:
     """Shuts a request's connection `seconds` after the start. httpx's read
     timeout starts anew with every piece, so a server that sends its headers a
     byte at a time would hold the request far longer; httpx has no limit for
-    the whole. `trace` (a documented request extension) gives the socket away."""
+    the whole. `trace` (a documented request extension) gives the socket away.
+
+    It cannot end what comes before the first byte of HTTP. The connect (to each
+    address of the name) and the TLS handshake are bounded by the connect
+    timeout (`PROBE_CONNECT_SECONDS`), not by this limit; the name lookup by
+    neither, only by the system's own resolver."""
 
     def __init__(self, seconds):
         self.over = False
