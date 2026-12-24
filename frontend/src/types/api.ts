@@ -1322,6 +1322,48 @@ export interface ApiBrainStatus {
   month: ApiBrainMonth | null;
 }
 
+// --- The setup page (Phase 23 D10, `GET /api/v1/setup`) ---
+
+export type SetupItemId = "brain" | "start" | "voice" | "mac" | "google" | "briefing";
+/** `later`: comes in a later phase; nothing for the owner to do. */
+export type SetupState = "ready" | "missing" | "trouble" | "later";
+/** The closed table `REASONS` of backend/config/setup_page.py. */
+export type SetupReason =
+  | "brain.ready"
+  | "brain.missing"
+  | "brain.local_only"
+  | "brain.other"
+  | "brain.restricted"
+  | "brain.limit_spent"
+  | "brain.partly"
+  | "start.ready"
+  | "start.background_down"
+  | "start.gateway_down"
+  | "voice.ready"
+  | "voice.missing"
+  | "voice.server_silent"
+  | "voice.model_missing"
+  | "mac.ready"
+  | "mac.not_paired"
+  | "mac.away"
+  | "mac.stopped"
+  | "google.later"
+  | "briefing.later";
+
+export interface ApiSetupItem {
+  id: SetupItemId;
+  state: SetupState;
+  reason: SetupReason;
+  /** Only for a paired Mac that is not connected; null when it never was. */
+  last_seen_at: string | null;
+}
+
+export interface ApiSetup {
+  items: ApiSetupItem[];
+  /** The one item whose next step is shown, or null. */
+  next: SetupItemId | null;
+}
+
 // --- Connectors (Phase 5 branches 4-9) ---
 
 export type ConnectorKind = "mcp" | "native";

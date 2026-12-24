@@ -11,6 +11,7 @@ import type {
   ImplStatus,
   KnowledgeStatus,
   MemoryStatus,
+  SetupState,
   TaskStatus,
 } from "@/types/api";
 
@@ -178,6 +179,14 @@ export const STATUS_TONES = {
     approved: "success",
     retired: "neutral",
   },
+  // Phase 23 D10: something the owner has not done yet is a warning; what a
+  // later phase brings is inert.
+  setup: {
+    ready: "success",
+    missing: "warning",
+    trouble: "danger",
+    later: "neutral",
+  },
 } as const satisfies {
   approval: Record<ApprovalStatus, StatusTone>;
   agent: Record<AgentStatus, StatusTone>;
@@ -197,6 +206,7 @@ export const STATUS_TONES = {
   nodeInvocation: Record<string, StatusTone>;
   flowRun: Record<"queued" | "running" | "waiting" | "succeeded" | "failed" | "cancelled", StatusTone>;
   flowVersion: Record<"draft" | "approved" | "retired", StatusTone>;
+  setup: Record<SetupState, StatusTone>;
 };
 
 export type StatusDomain = keyof typeof STATUS_TONES;

@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { screen, waitFor } from "@testing-library/react";
+import { screen, waitFor, within } from "@testing-library/react";
 import { ChatBrainLine, HudBrainPanel } from "@/components/brain/BrainLines";
 import { tr } from "@/lib/i18n/tr";
 import { POLL_MINUTE_MS } from "@/lib/query/polling";
@@ -34,6 +34,7 @@ describe("ChatBrainLine", () => {
     renderWithClient(<ChatBrainLine />);
     expect(await screen.findByText("Bu ay 1,24 $ / 10 $")).toBeInTheDocument();
     expect(screen.queryByRole("status")).not.toBeInTheDocument();
+    expect(screen.queryByRole("link")).not.toBeInTheDocument();
   });
 
   it.each<[string, ApiBrainStatus, RegExp]>([
@@ -56,6 +57,7 @@ describe("ChatBrainLine", () => {
     answer(status);
     renderWithClient(<ChatBrainLine />);
     expect(await screen.findByRole("status")).toHaveTextContent(words);
+    expect(screen.getByRole("link", { name: "Kurulum sayfası" })).toHaveAttribute("href", "/kurulum");
   });
 
   it.each([ChatBrainLine, HudBrainPanel])("says quietly that only this Mac answers", async (Line) => {
@@ -101,6 +103,10 @@ describe("HudBrainPanel", () => {
     const panel = await screen.findByRole("region", { name: tr.brain.heading });
     expect(panel).toHaveTextContent("Bu ay 1,24 $ / 10 $");
     expect(panel).toHaveTextContent(tr.brain.harnessApart);
+    expect(within(panel).getByRole("link", { name: "Kurulum sayfası" })).toHaveAttribute(
+      "href",
+      "/kurulum",
+    );
     expect(screen.queryByRole("status")).not.toBeInTheDocument();
   });
 

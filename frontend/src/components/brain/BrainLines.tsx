@@ -1,5 +1,6 @@
 "use client";
 
+import Link from "next/link";
 import { TriangleAlert } from "lucide-react";
 import { HUD_HEADING, HUD_PANEL } from "@/lib/hud/panel";
 import { formatDay, formatUsd } from "@/lib/format/money";
@@ -54,6 +55,11 @@ export function ChatBrainLine() {
       {/* Announced when it appears; the amount alone changes too often. */}
       {warning ? <p role="status">{warning}</p> : null}
       {note ? <p>{note}</p> : null}
+      {warning || note ? (
+        <Link href="/kurulum" className="underline underline-offset-2">
+          {tr.brain.setup}
+        </Link>
+      ) : null}
     </div>
   );
 }
@@ -79,6 +85,12 @@ export function HudBrainPanel() {
       ) : null}
       {note ? <p className="text-xs text-hud-caption">{note}</p> : null}
       <p className="text-xs text-hud-caption-muted">{tr.brain.harnessApart}</p>
+      <Link
+        href="/kurulum"
+        className="text-xs text-hud-caption-muted underline underline-offset-2"
+      >
+        {tr.brain.setup}
+      </Link>
     </section>
   );
 }

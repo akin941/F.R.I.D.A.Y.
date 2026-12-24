@@ -75,6 +75,25 @@ voice or the Mac app is a note ("Not: …"), never a failure. The one next step 
 the most important one: a problem of the core, then a missing brain
 (`make friday-brain`, `docs/runbooks/friday-brain.md`), then the rest.
 
+## The setup page (`/kurulum`)
+
+"Kurulum" in the menu under "Ayarlar" (also linked from the spending line in
+the HUD and, when something is wrong, in the chat). It shows brain, start,
+voice, Mac app, Google and briefing as "Hazır", "Eksik" or "Sorunlu", and the
+next step of the first item that is not ready, and only that one. For the owner's
+web session only; it changes nothing and calls no model.
+
+- It looks from inside the containers. It sees whether FridayNode is
+  connected and when it last was, not whether the app is installed, open or
+  validly signed: `make friday` says that.
+- It cannot know that you left the voice off on purpose
+  (`FRIDAY_START_VOICE=false`). Then "Ses" stays "Sorunlu" and stays the next
+  step; ignore it.
+- Google and the spoken briefing say "Sonraki aşamada gelecek" and are never
+  the next step.
+- The answers of Redis, the worker, the node gateway and the speech server are
+  at most 15 seconds old (`backend/config/setup_page.py`).
+
 ## What `make friday-stop` does
 
 Stops the web UI and speaches, quits FridayNode and stops the containers.

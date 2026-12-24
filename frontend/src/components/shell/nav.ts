@@ -8,6 +8,7 @@ import {
   Brain,
   Image as ImageIcon,
   BookOpen,
+  ListChecks,
   ListTodo,
   MonitorSmartphone,
   MessageSquare,
@@ -109,6 +110,8 @@ export const NAV_GROUPS: NavGroup[] = [
     id: "settings",
     label: groups.settings,
     items: [
+      // Phase 23 D10: what is ready and the one next step.
+      { href: "/kurulum", label: items.setup, icon: ListChecks },
       { href: "/devices", label: items.devices, icon: MonitorSmartphone },
       { href: "/integrations", label: items.integrations, icon: Plug },
       { href: "/connectors", label: items.connectors, icon: Cable },

@@ -73,6 +73,8 @@ describe("query keys", () => {
       "workshopProbe",
       // Phase 23 D9: one limit and one brain for the whole installation.
       "brainStatus",
+      // Phase 23 D10: one installation is set up once.
+      "setup",
     ]);
     const scoped = Object.entries(queryKeys).filter(([name]) => !crossWorkspace.has(name));
     for (const [name, key] of scoped) {
