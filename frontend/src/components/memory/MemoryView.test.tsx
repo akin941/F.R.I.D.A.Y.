@@ -172,6 +172,16 @@ describe("MemoryView", () => {
     expect(await screen.findByText("Coffee (edited)")).toBeInTheDocument();
   });
 
+  it("forgets a cancelled edit", async () => {
+    vi.stubGlobal("fetch", vi.fn(async () => jsonResponse([memory()])));
+    render(<MemoryView />);
+    await userEvent.click(await screen.findByRole("button", { name: "Düzenle" }));
+    await userEvent.type(screen.getByLabelText("Başlık"), " with milk");
+    await userEvent.click(screen.getByRole("button", { name: "İptal" }));
+    await userEvent.click(screen.getByRole("button", { name: "Düzenle" }));
+    expect(screen.getByLabelText("Başlık")).toHaveValue("Coffee");
+  });
+
   it("forgets an approved memory only after confirmation", async () => {
     const approved = memory();
     const fetchMock = vi.fn(async (input: string) => {
