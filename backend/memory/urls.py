@@ -23,6 +23,8 @@ from memory.views import (
     CoreBlockListView,
     CoreBlockRollbackView,
     CoreBlockVersionListView,
+    IntroAnswerView,
+    IntroView,
     MemoryDetailView,
     MemoryExportView,
     MemoryListCreateView,
@@ -55,6 +57,9 @@ urlpatterns = [
         CoreBlockRollbackView.as_view(),
         name="core-block-rollback",
     ),
+    # "Tanışalım" (Phase 23 D11): owner, web session only.
+    path("memory/intro", IntroView.as_view(), name="memory-intro"),
+    path("memory/intro/<slug:question_id>", IntroAnswerView.as_view(), name="memory-intro-answer"),
     # Phase 8A branch 1 (ADR-012): the owner's ingestion controls and the
     # D11 audit view. Owner, web channel only.
     path(
