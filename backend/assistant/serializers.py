@@ -20,6 +20,8 @@ class ConversationSerializer(serializers.ModelSerializer):
             "created_at",
             "private",
             "personal_data",
+            # Phase 23: only models on this Mac answer here (read-only).
+            "local_only",
             "origin_channel",
             # Phase 11 D5: which non-web channel opened it (read-only).
             "opened_via",

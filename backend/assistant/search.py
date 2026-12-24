@@ -17,10 +17,16 @@ conversations -- typed and spoken turns alike (a voice turn is an ordinary
 - **Scoping.** Every row comes from `Message.objects.for_actor(actor,
   workspace)` and is further restricted to conversations the actor created:
   never another member's, even in a company workspace.
+- **Kept on this Mac.** A conversation with a file the owner kept from the
+  cloud (`Conversation.local_only`, ADR-028) is left out unless the caller
+  passes `include_local_only=True`. Only the owner's own search page and a
+  chat that is itself `local_only` do: any other reader may hand the snippet
+  to a cloud model.
 
 The service makes no LLM call and writes nothing. Callers: the
 `GET /api/v1/assistant/search` view (`assistant.search_views`) and the
-`session_search` read tool (`assistant.search_tool`).
+`session_search` read tool (`assistant.search_tool`) and the MCP server's
+tool of the same name (`mcp_server.tools`).
 """
 
 from dataclasses import dataclass
@@ -120,16 +126,18 @@ def matching(queryset, text):
     )
 
 
-def scoped_messages(*, actor, workspace):
+def scoped_messages(*, actor, workspace, include_local_only=False):
     """The rows a search may ever return: `for_actor()` in `workspace`, only
-    conversations `actor` created, user/assistant turns only."""
+    conversations `actor` created, user/assistant turns only, and none of a
+    `local_only` conversation unless the caller asks (module docstring)."""
     if workspace is None:
         return Message.objects.none()
-    return Message.objects.for_actor(actor, workspace=workspace).filter(
+    rows = Message.objects.for_actor(actor, workspace=workspace).filter(
         conversation__created_by=actor,
         conversation__workspace=workspace,
         role__in=SEARCHABLE_ROLES,
     )
+    return rows if include_local_only else rows.filter(conversation__local_only=False)
 
 
 def _clip(snippet):
@@ -161,17 +169,23 @@ def plain_snippet(snippet):
     return snippet.replace(HIGHLIGHT_START, "").replace(HIGHLIGHT_STOP, "")
 
 
-def search_messages(*, actor, workspace, q, limit=10):
+def search_messages(*, actor, workspace, q, limit=10, include_local_only=False):
     """The actor's own messages in `workspace` matching `q`, best first
     (`ts_rank`, then newest). Snippets are `ts_headline` fragments capped at
     `SNIPPET_MAX_CHARS`, highlights marked with `HIGHLIGHT_START`/`STOP`.
     Raises `SearchError` for an invalid query; an actor outside the
-    workspace simply gets nothing (`for_actor`)."""
+    workspace simply gets nothing (`for_actor`). `include_local_only`: see the
+    module docstring; leave it out for anything a model may read."""
     text = normalise_query(q)
     limit = max(1, min(int(limit), MAX_LIMIT))
     query = _tsquery(text)
     rows = (
-        matching(scoped_messages(actor=actor, workspace=workspace), text)
+        matching(
+            scoped_messages(
+                actor=actor, workspace=workspace, include_local_only=include_local_only
+            ),
+            text,
+        )
         .annotate(
             headline=SearchHeadline(
                 # The highlight markers are stripped from the stored text

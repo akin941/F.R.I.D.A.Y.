@@ -326,7 +326,8 @@ class ToolCallContext:
     - `input_mode`: `text` / `voice` / "" (unknown);
     - `conversation_id` (Phase 17 D3): the chat turn's conversation, an
       opaque string; "" outside a chat turn (a flow run, a CLI read). Web
-      reads scope their URL provenance by it (`connectors.web_provenance`).
+      reads scope their URL provenance by it (`connectors.web_provenance`);
+      the past-chat search asks whether that chat is kept on this Mac.
     - `message_id` (Phase 17 D7): the id the turn's own user message will
       be saved under (fixed before the read starts, an opaque string); ""
       outside a chat turn. A delegate child records it as its

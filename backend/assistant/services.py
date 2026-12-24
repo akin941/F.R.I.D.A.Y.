@@ -147,6 +147,12 @@ def _node_action_args_prompt_version():
     return template.active_version
 
 
+def _local_only_error(reason):
+    """Why no model answers in a `local_only` conversation (`reason`: the
+    gateway's `routing_reason`)."""
+    return LOCAL_MODEL_COOLING if reason == "all_cooling" else CONVERSATION_LOCAL_ONLY
+
+
 def conversation_has_personal_data(conversation):
     """`Conversation.personal_data`, read fresh. A gateway call takes both
     limits: `assistant.context.conversation_limits`."""
@@ -613,6 +619,8 @@ def propose_node_action(
 # from the cloud and no local model may answer. Also a chat turn's error, and a
 # refused message with new attachments.
 CONVERSATION_LOCAL_ONLY = "conversation_local_only"
+# There is a local model; it only pauses after errors.
+LOCAL_MODEL_COOLING = "attachment_model_cooling"
 # The same for a channel, which has no catalog of its own.
 CONVERSATION_LOCAL_ONLY_REPLY = (
     "Bu sohbette buluta göndermemeyi seçtiğin bir dosya var; onu yalnızca bu Mac'teki bir "
@@ -875,21 +883,21 @@ def prepare_connector_read(
     limits = conversation_limits(conversation)
     local_only = limits["local_only"]
     personal_context = personal or limits["personal_data"]
-    local_model_error = (
-        CONVERSATION_LOCAL_ONLY if local_only else CONNECTOR_ERROR_LOCAL_MODEL_REQUIRED
-    )
+
+    def local_model_error(gap):
+        return _local_only_error(gap) if local_only else CONNECTOR_ERROR_LOCAL_MODEL_REQUIRED
+
     is_async = spec.mode == READ_MODE_ASYNC
     # The completion that will consume the result: this turn's chat reply,
     # or (D11) the follow-up's one `chat.followup` call.
     consumer_purpose = "chat.followup" if is_async else "chat"
     gateway = InferenceGateway()
-    if personal_context and not gateway.has_eligible_provider(
-        purpose=consumer_purpose, personal_data=True, local_only=local_only
-    ):
+    needed = {"purpose": consumer_purpose, "personal_data": True, "local_only": local_only}
+    if personal_context and not gateway.has_eligible_provider(**needed):
         return ConnectorTurn(
             tool_name=tool_name,
             outcome="local_model_required",
-            error_type=local_model_error,
+            error_type=local_model_error(gateway.provider_gap(**needed)),
         )
     try:
         arguments = _extract_connector_args(
@@ -905,7 +913,7 @@ def prepare_connector_read(
             return ConnectorTurn(
                 tool_name=tool_name,
                 outcome="local_model_required",
-                error_type=local_model_error,
+                error_type=local_model_error(exc.routing_reason),
             )
         return ConnectorTurn(tool_name=tool_name, outcome=exc.error_type, error_type=exc.error_type)
     except GatewayError as exc:
@@ -989,13 +997,12 @@ def prepare_connector_read(
     # otherwise it is dropped here, unflagged, like the pre-flight refusal.
     if not personal and getattr(result, "data_class", "") == DATA_CLASS_PERSONAL:
         personal = True
-        if not gateway.has_eligible_provider(
-            purpose="chat", personal_data=True, local_only=local_only
-        ):
+        needed["purpose"] = "chat"
+        if not gateway.has_eligible_provider(**needed):
             return ConnectorTurn(
                 tool_name=tool_name,
                 outcome="local_model_required",
-                error_type=local_model_error,
+                error_type=local_model_error(gateway.provider_gap(**needed)),
             )
     block, report = render_connector_block(result, tool=spec.name, source=spec.source)
     report["data_class"] = DATA_CLASS_PERSONAL if personal else spec.data_class
@@ -1766,7 +1773,7 @@ def build_gateway_stream(
         )
     except NoProviderAvailable as exc:
         if limits["local_only"]:
-            exc = GatewayError(CONVERSATION_LOCAL_ONLY, retryable=exc.retryable)
+            exc = GatewayError(_local_only_error(exc.routing_reason), retryable=exc.retryable)
         gateway_stream = _eager_error_stream(exc)
     except GatewayError as exc:
         gateway_stream = _eager_error_stream(exc)

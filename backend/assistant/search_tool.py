@@ -18,9 +18,14 @@ allowed; `tools` never imports `assistant`) over `assistant.search`:
   that the chat turn fences as `<connector_result source="sessions"
   tool="session_search">` (`assistant.context.render_connector_block`),
   because a past assistant reply may quote earlier untrusted content;
+- a conversation kept on this Mac (`Conversation.local_only`, ADR-028) is
+  searched only for a chat that is itself `local_only`: any other chat may be
+  answered in the cloud;
 - one `assistant.session_search` audit row per call (every outcome) with
   ids and counts only -- never the query or a snippet.
 """
+
+import uuid
 
 from django.utils import timezone
 from rest_framework import serializers
@@ -50,6 +55,8 @@ TOOL_MAX_LIMIT = 10
 TOOL_DEFAULT_LIMIT = 5
 TOOL_CHANNELS = frozenset({CHANNEL_WEB, CHANNEL_NODE_VOICE})
 NOT_FOUND_TEXT = "No past conversation of yours matches that search."
+# Said on every empty search that left them out, whether or not one matched.
+LEFT_OUT_TEXT = "Conversations kept on this Mac were not searched."
 
 
 class SessionSearchArgs(serializers.Serializer):
@@ -85,20 +92,40 @@ def _row(hit):
     }
 
 
-def read_session_search(*, workspace, actor, args, channel):
+def _asked_locally(*, workspace, actor, context):
+    """Is the chat that asks itself `local_only`? Read fresh; no chat, an
+    unknown one or a malformed id is a no."""
+    try:
+        conversation_id = uuid.UUID(str(getattr(context, "conversation_id", "") or ""))
+    except ValueError:
+        return False
+    return (
+        Conversation.objects.for_actor(actor, workspace=workspace)
+        .filter(pk=conversation_id, local_only=True)
+        .exists()
+    )
+
+
+def read_session_search(*, workspace, actor, args, channel, context=None):
     audit = {"outcome": "ok", "count": 0, "size": 0, "message_ids": []}
     try:
         _require_human_reader(workspace=workspace, actor=actor, channel=channel)
         data = validate_args(SessionSearchArgs, args)
+        local = _asked_locally(workspace=workspace, actor=actor, context=context)
         try:
             hits = search_messages(
-                actor=actor, workspace=workspace, q=data["query"], limit=data["limit"]
+                actor=actor,
+                workspace=workspace,
+                q=data["query"],
+                limit=data["limit"],
+                include_local_only=local,
             )
         except SearchError as exc:
             raise ReadToolError("invalid_arguments") from exc
         if not hits:
             audit["outcome"] = "not_found"
-            return ReadResult(text=NOT_FOUND_TEXT, size=len(NOT_FOUND_TEXT))
+            text = NOT_FOUND_TEXT if local else f"{NOT_FOUND_TEXT} {LEFT_OUT_TEXT}"
+            return ReadResult(text=text, size=len(text))
         text, size, truncated = bounded_json_lines([_row(hit) for hit in hits])
         audit.update(
             {
@@ -121,7 +148,7 @@ def read_session_search(*, workspace, actor, args, channel):
         )
 
 
-def session_search_available(workspace):
+def session_search_available(workspace, context=None):
     """Offered in every workspace that holds a conversation -- i.e. on every
     chat turn (the turn's own conversation exists before routing). Not
     keyed on messages on purpose: whether the router hears of the tool must
@@ -146,6 +173,7 @@ SPEC = ReadToolSpec(
     channels=TOOL_CHANNELS,
     execute=read_session_search,
     is_available=session_search_available,
+    accepts_context=True,
     source=SOURCE_LABEL,
     label="Geçmiş sohbetler",
 )

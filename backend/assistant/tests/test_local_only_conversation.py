@@ -13,13 +13,16 @@ from types import SimpleNamespace
 import pytest
 from django.apps import apps as django_apps
 from django.conf import settings as django_settings
+from django.core.cache import cache
 
-from ai_core.models import ModelProvider
-from assistant import trust_check
+from ai_core import routing
+from ai_core.models import ModelProvider, PromptTemplate, PromptVersion
+from assistant import services, trust_check
 from assistant.context import conversation_limits
 from assistant.models import Conversation, Message, MessageAttachment
 from assistant.services import (
     CONVERSATION_LOCAL_ONLY,
+    LOCAL_MODEL_COOLING,
     fork_conversation,
     mark_conversation_local_only,
 )
@@ -133,6 +136,165 @@ def test_without_a_local_model_the_owner_is_told_why(
     # Another conversation is untouched.
     fresh = Conversation.objects.create(workspace=workspace, created_by=owner)
     assert say(client, fresh, "merhaba")[-1]["type"] == "done"
+
+
+def test_a_local_model_that_only_pauses_is_not_a_missing_one(
+    client, conversation, owner, workspace, models, rows, settings
+):
+    events(send(client, conversation, reference(add_text(owner, workspace))))
+    models.calls.clear()
+    settings.AI_ROUTING_CHAINS = {"chat": ["local"]}
+    cache.set(routing._COOLDOWN_KEY.format(rows.local.pk), 1, timeout=60)
+    assert say(client, conversation, "devam et")[-1] == {
+        "type": "error",
+        "error_type": LOCAL_MODEL_COOLING,
+    }
+    assert "chat" not in {call["purpose"] for call in models.calls}
+
+
+# --- readers from outside the conversation
+
+
+@pytest.fixture
+def searching(monkeypatch):
+    """The next turns of any conversation search the old ones for the marker."""
+    prompt, _ = PromptTemplate.objects.get_or_create(
+        name=services._CONNECTOR_ARGS_PROMPT_NAME, defaults={"purpose": "x"}
+    )
+    prompt.active_version = PromptVersion.objects.create(template=prompt, version=99, content="x")
+    prompt.save(update_fields=["active_version"])
+    intent = {"intent": "connector_read", "tool_name": "session_search"}
+    monkeypatch.setattr(services, "parse_intent", lambda _text: dict(intent))
+    monkeypatch.setattr(services, "parse_connector_args", lambda _text: {"query": MARKER})
+
+
+def test_another_conversation_never_reads_the_answer_about_the_file(
+    client, conversation, owner, workspace, models, rows, searching
+):
+    models.answer = MARKER
+    events(send(client, conversation, reference(add_text(owner, workspace, MARKER))))
+    assert Message.objects.filter(conversation=conversation, content=MARKER).exists()
+    models.answer = "tamam"
+    models.calls.clear()
+
+    fresh = Conversation.objects.create(workspace=workspace, created_by=owner)
+    assert say(client, fresh, "geçen gün ne konuşmuştuk?")[-1]["type"] == "done"
+    [asked] = models.of("chat")
+    assert asked["row"] == "cloud"
+    assert "were not searched" in json.dumps(asked["messages"])
+    assert MARKER not in json.dumps([call["messages"] for call in models.calls])
+
+    # One that is itself kept on this Mac may look, and its model is local.
+    models.calls.clear()
+    mark_conversation_local_only(conversation=fresh, actor=owner)
+    assert say(client, fresh, "peki şimdi?")[-1]["type"] == "done"
+    assert MARKER in json.dumps([call["messages"] for call in models.of("chat")])
+    assert {call["row"] for call in models.calls} == {"local"}
+
+
+def test_the_owners_own_search_page_still_shows_it(client, conversation, owner, workspace):
+    mark_conversation_local_only(conversation=conversation, actor=owner)
+    Message.objects.create(
+        workspace=workspace, conversation=conversation, role="assistant", content=MARKER
+    )
+    found = client.get("/api/v1/assistant/search", {"q": MARKER, "workspace": str(workspace.pk)})
+    assert [hit["conversation_id"] for hit in found.json()["results"]] == [str(conversation.pk)]
+
+
+def test_the_owners_api_says_which_conversations_are_kept_here(client, conversation, owner):
+    def listed():
+        workspace = {"workspace": str(conversation.workspace_id)}
+        rows = client.get("/api/v1/ai/conversations", workspace).json()
+        return {row["id"]: row["local_only"] for row in rows}
+
+    assert listed() == {str(conversation.pk): False}
+    mark_conversation_local_only(conversation=conversation, actor=owner)
+    assert listed() == {str(conversation.pk): True}
+
+
+OWN = "its own conversation, with that conversation's limits"
+WRITES = "writes a new message; reads none"
+SCREEN = "the owner's own client; no model"
+# Every place that touches message rows, and why it is safe for a `local_only`
+# conversation. A new one fails the test below until it is judged and added.
+READERS = {
+    "assistant/attachment_turns.py _store_message": WRITES,
+    "assistant/context.py build_context": OWN,
+    "assistant/experience.py build_record": "candidates() leaves private and local_only out",
+    "assistant/followups.py _append": WRITES,
+    "assistant/followups.py compose_followup": OWN,
+    "assistant/intent_views.py ConfirmIntentDraftView.post": SCREEN,
+    "assistant/intent_views.py _confirm": SCREEN,
+    "assistant/search.py explain_search": "a query plan; no row",
+    "assistant/search.py scoped_messages": "leaves them out unless asked",
+    "assistant/search.py search_messages": "leaves them out unless asked",
+    "assistant/search_tool.py read_session_search": "asks only for a local_only conversation",
+    "assistant/search_views.py SessionSearchView.get": SCREEN,
+    "assistant/services.py _persist_assistant_message": WRITES,
+    "assistant/services.py fork_conversation": "the copy inherits the mark",
+    "assistant/trust_check.py _source_message": OWN,
+    "assistant/trust_check.py collect_evidence": OWN,
+    "assistant/views.py ConversationMessageListView._learn_turn": WRITES,
+    "assistant/views.py ConversationMessageListView.get": SCREEN,
+    "assistant/views.py ConversationMessageListView.post": WRITES,
+    "assistant/views.py with_origin_channel": "the channel only",
+    "channels/pipeline.py _run_turn": WRITES,
+    "integrations/facade_mapping.py resolve_conversation": "ids only",
+    "integrations/openai_facade.py _start_friday": WRITES,
+    "mcp_server/tools.py session_search": "never asks for them",
+    "memory/jobs.py message_range": "a private conversation is not extracted",
+    "ops/preflight.py _check_attachment_effects": "counts only",
+    "tasks/views.py _resolve_draft_source": "the id of the owner's own message",
+}
+_MANAGERS = {"objects", "all_objects", "_default_manager", "_base_manager"}
+
+
+def _readers(node, where=""):
+    """The functions under `node` that use `Message`'s manager, a conversation's
+    `messages`, or the shared search."""
+    for child in ast.iter_child_nodes(node):
+        inside = where
+        if isinstance(child, ast.FunctionDef | ast.ClassDef):
+            inside = f"{where}.{child.name}".lstrip(".")
+        elif isinstance(child, ast.Attribute):
+            of = getattr(child.value, "id", None) or getattr(child.value, "attr", "")
+            if (child.attr in _MANAGERS and of == "Message") or (
+                child.attr == "messages" and "conversation" in of.lower()
+            ):
+                yield where
+        elif isinstance(child, ast.Call):
+            name = getattr(child.func, "id", getattr(child.func, "attr", ""))
+            if name in {"search_messages", "scoped_messages"}:
+                yield where
+        yield from _readers(child, inside)
+
+
+def test_every_reader_of_messages_is_known():
+    backend = Path(django_settings.BASE_DIR)
+    found = set()
+    for path in backend.rglob("*.py"):
+        name = path.relative_to(backend)
+        if {"tests", "migrations", ".venv"} & set(name.parts):
+            continue
+        text = path.read_text()
+        if "essage" in text:
+            found |= {f"{name} {where}" for where in _readers(ast.parse(text))}
+    assert found == set(READERS)
+
+
+def test_only_two_callers_ask_for_what_is_kept_here():
+    backend = Path(django_settings.BASE_DIR)
+    asking = {
+        str(path.relative_to(backend))
+        for path in backend.rglob("*.py")
+        if not {"tests", ".venv"} & set(path.relative_to(backend).parts)
+        and "include_local_only=" in path.read_text()
+    }
+    assert asking == {
+        "assistant/search.py",
+        "assistant/search_tool.py",
+        "assistant/search_views.py",
+    }
 
 
 def test_a_fork_keeps_the_limit(client, conversation, owner, workspace, models, rows):

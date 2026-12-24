@@ -53,6 +53,7 @@ from ai_core.gateway import InferenceGateway
 from assistant.models import Conversation, Message
 from assistant.services import (
     CONVERSATION_LOCAL_ONLY,
+    LOCAL_MODEL_COOLING,
     build_gateway_stream,
     classify_intent,
     iter_assistant_reply_events,
@@ -80,6 +81,8 @@ FACADE_INTENTS = frozenset(
     {Message.Intent.CHAT, Message.Intent.MEMORY_QUERY, Message.Intent.KNOWLEDGE_QUERY}
 )
 EPHEMERAL_PURPOSE = "facade.ephemeral"
+# No model may answer now: 503, not a failure of the provider (502).
+UNAVAILABLE = frozenset({"no_provider", CONVERSATION_LOCAL_ONLY, LOCAL_MODEL_COOLING})
 CONVERSATION_HEADER = "X-Friday-Conversation-Id"
 # Accepted on requests from clients configured before the rename.
 LEGACY_CONVERSATION_HEADER = "X-Jarvis-Conversation-Id"
@@ -488,7 +491,7 @@ def _collect(events):
             elif event["type"] == "error":
                 error_type = event["error_type"]
                 raise FacadeError(
-                    503 if error_type in ("no_provider", CONVERSATION_LOCAL_ONLY) else 502,
+                    503 if error_type in UNAVAILABLE else 502,
                     f"The model provider failed ({error_type}).",
                     openai_type="server_error",
                     code=error_type,

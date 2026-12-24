@@ -186,6 +186,7 @@ def candidates(now):
         Conversation.objects.filter(
             private=False,
             personal_data=False,
+            local_only=False,  # already private; said again because this is learned from
             opened_via="",
             workspace__type=Workspace.Type.PERSONAL,
             created_by=F("workspace__owner"),
