@@ -194,6 +194,100 @@ def test_edit_through_the_digest_creates_the_owners_version(owner, items, web_cl
     assert MemoryFact.all_objects.get(pk=items["plain"].pk).status == "rejected"
 
 
+# A decision on a fact carries no `seen_updated_at`: what the card shows of a
+# fact cannot change under the owner, because every change is a new row.
+def _shown(row):
+    """Every column behind the text of a fact on the card, as stored now."""
+    return (
+        MemoryFact.all_objects.filter(pk=row.pk)
+        .values_list(
+            "statement",
+            "provenance_quote",
+            "predicate",
+            "subject_id",
+            "subject__kind",
+            "subject__name",
+            "object_entity_id",
+            "object_entity__kind",
+            "object_entity__name",
+            "object_text",
+            "valid_from",
+            "confidence",
+            "sensitivity",
+        )
+        .get()
+    )
+
+
+FACTS = "/api/v1/memory/graph/facts"
+CHANGES = {
+    "statement": "Billing api artık başka yerde.",
+    "object_text": "gcp",
+    "sensitivity": "private",
+}
+
+
+@pytest.mark.parametrize("row", ["fact", "plain", "target"])
+@pytest.mark.parametrize("through", ["card", "graph", "supersede"])
+def test_an_edit_never_changes_a_fact_in_place(owner, items, target, web_client, row, through):
+    """`target` is an approved fact, the other two wait for a decision."""
+    edited = {**items, "target": target}[row]
+    before, count = _shown(edited), MemoryFact.all_objects.count()
+    changes = {**CHANGES, "valid_from": timezone.now().isoformat()}
+    client = web_client(owner)
+    if through == "card":
+        url = f"{BASE}/proposals/fact/{edited.pk}/edit"
+        response = client.post(url, changes, format="json")
+    elif through == "graph":
+        response = client.patch(f"{FACTS}/{edited.pk}", changes, format="json")
+    else:
+        del changes["sensitivity"]
+        response = client.post(f"{FACTS}/{edited.pk}/supersede", changes, format="json")
+    # The card edits what it lists, and only an approved fact is superseded.
+    refused = {("card", "target"): 404, ("supersede", "fact"): 409, ("supersede", "plain"): 409}
+    expected = refused.get((through, row), 200)
+    assert response.status_code == expected, response.content
+    assert _shown(edited) == before
+    if expected != 200:
+        assert MemoryFact.all_objects.count() == count
+        return
+    assert MemoryFact.all_objects.count() == count + 1
+    version = MemoryFact.objects.get(pk=response.json()["id"])
+    assert version.pk != edited.pk
+    assert (version.statement, version.object_text) == (CHANGES["statement"], "gcp")
+
+
+def test_nothing_else_changes_the_text_of_a_waiting_fact(
+    owner, personal, git, items, target, web_client
+):
+    """Learning the same subject again, a forget and its undo, the trash and
+    its undo, and the decision itself."""
+    waiting = items["fact"]
+    before = _shown(waiting)
+    again = graph_services.propose_fact(
+        workspace=personal,
+        subject=target.subject,
+        predicate=waiting.predicate,
+        object_text="gcp",
+        statement="Billing API artık GCP'de.",
+        valid_from=timezone.now(),
+        provenance_quote=QUOTE,
+        ingestion_source=git,
+    )
+    assert again.pk != waiting.pk and _shown(waiting) == before
+    operation = uuid.uuid4()
+    assert graph_services.forget_source_facts(git, operation)["facts_rejected"] == 3
+    assert _shown(waiting) == before
+    assert graph_services.restore_source_facts(git, operation)["facts"] == 3
+    assert _shown(waiting) == before
+    client = web_client(owner)
+    assert client.delete(f"{FACTS}/{waiting.pk}").status_code == 204
+    assert client.post(f"{FACTS}/{waiting.pk}/restore").status_code == 200
+    assert _shown(waiting) == before
+    assert client.post(f"{BASE}/proposals/fact/{waiting.pk}/approve").status_code == 200
+    assert _shown(waiting) == before
+
+
 def test_private_facts_are_listed_to_the_owner_web_session_only(
     owner, personal, git, target, web_client
 ):
