@@ -34,6 +34,9 @@ budget over every gateway call (see "As landed — Phase 23 branch 1").
 Amended 2026-12-24 by Phase 23 branch 2 (`feat/p23-brain-setup`): the three
 OpenRouter brain rows, the owner's consent and trial before personal data, and
 the month's spend on screen (see "As landed — Phase 23 branch 2").
+Amended 2026-12-24 (**Proposed**): the Mac's own model was measured, serves no
+purpose, and its code is not merged (see "Phase 23: the Mac's own model,
+measured").
 
 **Implements the ADR-003 amendment of 2026-11-20** ("each attempt is its
 own `ModelUsage` row") and corrects the gateway's former "exactly one row
@@ -1051,3 +1054,76 @@ cause in `start.log`.
 OpenRouter's real answers: the envelope and fields of `GET /key`, whether an
 upstream name is reported at all, the exact error bodies, and how both Claude
 models behave with the profile above.
+
+## Phase 23: the Mac's own model, measured
+
+Status: Proposed, 2026-12-24 (Phase 23 D13). **Conclusion: none yet.** No purpose
+is served by the model built into macOS, and nothing was merged for it.
+
+### What was measured
+Apple's on-device model (FoundationModels) on the owner's Mac: M3, 8 GB, macOS
+27.3. It is available, Turkish is supported, and prompt and answer share 8,192
+tokens. Two recorded rounds, 108 answers, over HTTP through a small local helper,
+with the seeded prompts, the product's own parsers and invented Turkish text; no
+owner data, no cloud call, no judge model. The script and every result are in
+`docs/research/p23-apple-local/`. "Usable" means the parser accepted the answer and
+it was right.
+
+| Purpose | Usable | Median | What went wrong |
+|---|---|---|---|
+| `router.intent` | 28 of 48 | 0.5 s | questions became `knowledge_query` (8: 6 general, 2 about memory) or a task (2, about memory), statements became tasks (2), `tool_name` left out (6), an export became a task (2) |
+| `router.task_draft` | 1 of 24 | 0.75 s | 22 answers were JSON in a code fence, which the parser refuses. Without the fence 14 of 24 are right; the rest have a wrong or missing date |
+| `memory.extraction` | 11 of 20 | 1.3 s | never "nothing to keep" (0 of 6): each time a memory of an invalid type |
+| `proactive.digest` | 12 of 16 pass the number check | 1.2 s | read by hand, 9 of those 12 state something false: approvals that do not exist, due tasks called done |
+
+- **Speed:** the first answer took 2.1 s. A text of 17,000 characters took 5.4 s;
+  one of 51,000 was refused after 8.1 s because it does not fit.
+- **Memory:** wired memory rose from 1.6 GB to 3.4 GB (median, at most 3.6 GB), swap
+  by 0.35 GB. That is a lot next to Docker on 8 GB.
+- **Refusals:** none in the 108 answers. The plain request "Yarın annemi aramayı
+  hatırlat." with a short prompt was declined 3 times out of 6: twice the helper
+  reported a refusal, once the model declined in ordinary words that passed as an
+  answer. The helper reports the framework's error and a known refusal phrase the
+  same way, so the record does not say which of the two it was.
+- **Limits:** 8 to 24 different cases per purpose, one Mac, one day. Titles and
+  memories were checked by a keyword only, so the real figures may be lower. The
+  intent prompt was sent without the tool list the product adds, and the digest facts
+  imitate the product's. Pictures were not measured.
+- **Observed, not recorded** (no log was kept): a first answer of 3.6 s after a longer
+  pause; the memory given back within 15 seconds while the helper kept running; an
+  error, not an answer, for harmful prompts; an invented exchange rate with guided
+  generation.
+
+### Why the code is not merged
+With no purpose to serve, a local server, a token, a provider row and a start step
+are only cost and attack surface. The work is parked on `feat/p23-apple-local`, tip
+`9a57f60bcc11f0ac7bfa4697bc55dd674ee8dfae`: the helper, the row field
+`allowed_purposes` with its audited command, the inactive row `apple-local`, the
+start and stop step, and their tests. These purposes use the cloud rows, under the
+personal-data and budget rules above.
+
+### Conditions for reopening
+A reason to measure again: a new version of the model, or guided generation for the
+JSON purposes. The latter settles the shape only, not wrong intents or dates. Then
+all of these:
+
+1. **Thresholds,** on at least 100 new Turkish cases per purpose (50 for the digest),
+   with the complete product prompt:
+
+   | Purpose | Required |
+   |---|---|
+   | `router.intent` | 95 % right; an ordinary sentence never becomes `tool_request` |
+   | `router.task_draft` | 98 % parsed, 95 % with the right title and date, no invented date |
+   | `memory.extraction` | 95 % right, and "nothing to keep" right in 95 % of such cases |
+   | `proactive.digest` | no false statement, read by a person |
+   | all | at most 1 % refusals; median 1.5 s or less |
+
+   Each purpose is decided alone. `chat` stays excluded.
+2. **The port risk is solved first.** While the helper does not run, another program
+   on the Mac can listen on its port and would receive the token and the text. The
+   helper must prove that it is Friday's before either is sent, for example by
+   answering a fresh challenge on the same connection.
+3. **Memory** is measured while Docker, the web UI and voice run.
+4. The branch is rebased (its migration 0029 may need a new number), tested once with
+   a real `make friday` and from a container, and reviewed independently. The new
+   measurement's script and results are committed with it, as these are.

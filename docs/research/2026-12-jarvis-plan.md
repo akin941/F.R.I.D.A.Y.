@@ -23,8 +23,10 @@ benzer projeler (§C), CLAUDE.md, ADR-001..028, `docs/VISION_FRIDAY_2.md`,
   Denedim: Türkçe konuşuyor, ekran görüntüsü okuyor, araç çağırıyor, ısındıktan
   sonra yaklaşık 0,6 saniyede yanıt veriyor. Ama sıradan cümleleri bazen
   reddediyor ve niyeti yanlış anlıyor. **Yardımcı olur, ana beyin olamaz.**
+  *(Not, 2026-12-24: ölçüldü, hiçbir iş için yeterli değil; kodu birleştirilmedi. Küçük işleri de aynı kurallarla bulut satırı yapar. ADR-023.)*
 - **Öneri:** ana beyin bulutta (aylık üst sınırla), ekran görüntüleri ve küçük
   işler Mac'te.
+  *(Not, 2026-12-24: küçük işler de şimdilik bulutta; Mac'teki model ölçümü geçemedi. Ekran görüntüleri için karar Phase 27'de.)*
 - **Sıra:** 23 Uyanış → 24 Konuşma → 25 İş bitirme → 26 Kendiliğinden konuşma →
   27 Görme → 28 Eller. Her aşamanın sonunda günlük hayatta kullanılan bir şey olur.
 - **Sahipten altı karar** gerekiyor (§F). Kodlamaya başlamak için ilk ikisi yeter.
@@ -95,7 +97,7 @@ incelemesi, APPROVE olmadan birleşme yok. Büyüklükler dal sayısıdır.
 | `spike/p23-node-signing` → `feat/p23-node-signing` | Mac uygulamasını süresi dolan profilden kurtarmak: anahtarlık erişim grubu olmadan imzalanabiliyor mu? Anahtarın saklanma yeri değişirse ADR-013'e ek gerekir. Olmazsa ücretli Apple hesabı seçeneği sahibe sunulur |
 | `feat/p23-setup-page` | `/kurulum`: beyin, ses, Mac, Google, brifing için canlı durum ve sıradaki tek adım. Mevcut preflight ve `core.probes` denetimlerini kullanır, yenisini yazmaz |
 | `feat/p23-intro` | "Tanışalım": yaklaşık on soru (hitap, iş, düzen, sevdikleri, rahatsız edilmeyecek saatler). Yanıtlar normal hafıza önerisi olur, sahip onaylar |
-| `feat/p23-apple-local` | macOS modelini Friday'e bağlayan küçük yerel yardımcı; `ai_core` için yeni sağlayıcı satırı, her çağrıda ModelUsage. Yalnızca 127.0.0.1 ve belirteçli. Modelin reddi hata sayılır ve **kişisel veri içermeyen** çağrılar bulut satırına düşer; kişisel olanlar düşmez (ADR-023) |
+| `feat/p23-apple-local` | macOS modelini Friday'e bağlayan küçük yerel yardımcı; `ai_core` için yeni sağlayıcı satırı, her çağrıda ModelUsage. Yalnızca 127.0.0.1 ve belirteçli. Modelin reddi hata sayılır ve **kişisel veri içermeyen** çağrılar bulut satırına düşer; kişisel olanlar düşmez (ADR-023). **Not, 2026-12-24: ölçüldü, park edildi, birleştirilmedi;** yerine aynı kurallarla bulut satırı kullanılır |
 
 **Kabul:** Kapalı bir Mac'te tek komuttan sonra Friday Türkçe yanıt verir; hafızada en
 az beş onaylı bilgi vardır; harcama ekranda görünür.
@@ -153,7 +155,7 @@ sayılır; günlük bütçe hiç aşılmaz.
 | Dal | İçerik |
 |---|---|
 | `feat/p27-screen-read` | **ADR-032, ADR-014 ve ADR-012'ye ek.** Sohbete ekran görüntüsü yüklemek bugün var; yeni olan tek tuşla okumak. Yalnızca sahibin tuşuyla, yalnızca öndeki pencere, bir kez. Önce uygulamanın kendi metni, yetmezse görüntü |
-| `feat/p27-on-device-vision` | Görüntü Mac'teki modelle metne çevrilir; **görüntü Mac'ten çıkmaz ve saklanmaz**. Buluta gidecek metin önce gösterilir, gizli bilgiler maskelenir |
+| `feat/p27-on-device-vision` | Görüntü Mac'teki modelle metne çevrilir; **görüntü Mac'ten çıkmaz ve saklanmaz**. Buluta gidecek metin önce gösterilir, gizli bilgiler maskelenir. **Not, 2026-12-24: Mac'teki model park edildi, görüntüde ölçülmedi.** Phase 27 önce bunu ölçer. Geçmezse bulut satırına yalnızca Mac'te uygulamadan ya da görüntüden çıkarılan metin, aynı kurallarla gider; görüntü yine gitmez |
 | `feat/p27-context-turn` | Okunan metin o tura eklenir; güvenilmeyen veri sayılır, içindeki yönergeler uygulanmaz, hafızaya yazılmaz |
 
 Parola yöneticisi, banka ve gizli pencere listesi baştan yasaktır. Sürekli ekran kaydı
@@ -218,7 +220,7 @@ Her aşamadan sonra aynı on istek denenir. Bugünkü sonuç: **0/10** (çalış
 | Yine kod yazılır, kullanılmaz | Phase 23 kabulü canlı kullanım ister; bitmeden 24 başlamaz |
 | Posta veya web sayfasındaki gizli yönergeler | Okunan her şey veri sayılır; döngüde yazma yok; kişisel veri ile web aynı sohbette yok |
 | Sürekli konuşan, bıktıran asistan | Günlük bütçe, sessiz saatler, "önce haber ver", tek tuşla susturma |
-| 8 GB bellek | Ana beyin bulutta; ses ve yerel yardımcı gerektiğinde yüklenir; bellek izlenir |
+| 8 GB bellek | Ana beyin bulutta; ses ve yerel yardımcı gerektiğinde yüklenir; bellek izlenir. **Not, 2026-12-24: yerel yardımcı park edildi, yüklenmiyor;** yanıt verirken yaklaşık 1,8 GB istiyordu |
 | macOS modeli değişir veya reddeder | Hiçbir yetenek yalnızca ona bağlı değil. İstisna: ekran görüntüsü; o zaman özellik çalışmaz, görüntü buluta gönderilmez |
 | Bulut faturası | Kapı çağrıdan önce sınırı denetler; dolunca durur |
 
