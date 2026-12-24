@@ -75,6 +75,9 @@ class Mac:
         self.ui_starts = True
         self.speech_starts = True
         self.expiry = datetime(2027, 1, 1, 12, tzinfo=UTC)
+        self.terminal = True
+        self.pairing = {"browsers": 1, "local_pin": True, "owner": True}
+        self.manage_answers = {}  # a manage.py command -> what it answers instead
 
     # --- helpers for the tests
 
@@ -104,6 +107,9 @@ class Mac:
         return [line for line in lines if all(word in line for word in words)]
 
     # --- Host
+
+    def is_terminal(self):
+        return self.terminal
 
     def which(self, name):
         return f"/fake/bin/{name}"
@@ -188,7 +194,18 @@ class Mac:
         self.compose_env.append(env)
         while rest[0] == "-f":
             rest = rest[2:]
+        if rest[0] == "exec":
+            assert rest[1:7] == ["-T", "web", "uv", "run", "python", "manage.py"], args
+            self.compose_env.pop()  # it starts no container
+            return self._manage(rest[7:])
         return self._compose(rest[0], [arg for arg in rest[1:] if not arg.startswith("-")])
+
+    def _manage(self, args):
+        assert self.containers["web"]["status"] == "running"
+        if args[0] in self.manage_answers:
+            return self.manage_answers[args[0]]
+        assert args == ["pairing_status"], args
+        return f"{friday_start.json.dumps(self.pairing)}\n"
 
     def _compose(self, verb, services):
         self.events.append(" ".join([verb, *services]))
@@ -1141,6 +1158,56 @@ def test_the_brain_key_is_only_asked_whether_it_exists(friday):
     assert BRAIN_KEY_VALUE not in output + friday.log()
 
 
+def test_no_paired_browser_comes_before_the_brain_and_the_rest(friday):
+    without_a_brain(friday)
+    friday.mac.pairing["browsers"] = 0
+    friday.mac.disk = 8 * friday_start.GB
+    code, output = friday.run()
+    assert code == 0
+    assert "Not: Eşleşmiş bir tarayıcı yok; açılan sayfa senden bir kod isteyecek." in output
+    assert "Not: Beyin bağlı değil" in output and "Not: Diskte 8 GB" in output
+    assert next_step(output) == "tarayıcını eşleştirmek için `make friday-pair` yaz."
+    assert not friday.mac.ran("issue_pairing_code")  # only made when asked for
+
+
+def test_a_core_problem_comes_before_the_browser(friday):
+    friday.started()
+    friday.mac.pairing["browsers"] = 0
+    friday.put("frontend/src/page.tsx", "two")
+    friday.mac.fail = {"npm run build": "error"}
+    code, output = friday.run()
+    assert code != 0 and "Eşleşmiş bir tarayıcı yok" in output
+    assert next_step(output).startswith("Ayrıntı şu dosyanın sonunda")
+
+
+def test_a_paired_browser_is_not_mentioned(friday):
+    _, output = friday.run()
+    assert "tarayıcı" not in output
+    assert next_step(output) == "açılan sayfadan devam et."
+
+
+@pytest.mark.parametrize(
+    "answer",
+    [
+        Result(1, b"", b"Unknown command: 'pairing_status'"),
+        Result(124, b"", b"timeout"),
+        Result(0, b"", b""),
+        Result(0, b"\xff\n", b""),
+        Result(0, b"[]\n", b""),
+        Result(0, b'{"browsers": "0", "local_pin": true, "owner": true}\n', b""),
+        Result(0, b'{"browsers": 0}\n', b""),
+        Result(1, b'{"browsers": 0, "local_pin": true, "owner": true}\n', b""),
+    ],
+)
+def test_a_browser_check_without_an_answer_never_breaks_the_start(friday, answer):
+    without_a_brain(friday)
+    friday.mac.manage_answers = {"pairing_status": answer}
+    code, output = friday.run()
+    assert code == 0 and "Friday hazır" in output
+    assert "Not: Eşleşmiş bir tarayıcı olup olmadığına bakamadım." in output
+    assert next_step(output) == "beyni bağlamak için `make friday-brain` yaz."
+
+
 def test_a_dry_run_names_the_missing_brain(friday):
     assert "make friday-brain" not in friday.run("start", "--dry-run")[1]
     without_a_brain(friday)
@@ -1509,7 +1576,7 @@ def test_the_service_lists_match_compose():
         assert path.is_file(), name
 
 
-@pytest.mark.parametrize("name", ["friday_start.py", "friday_brain.py"])
+@pytest.mark.parametrize("name", ["friday_start.py", "friday_brain.py", "friday_pair.py"])
 def test_the_scripts_run_on_the_macos_python_with_the_standard_library_only(name):
     source = SCRIPT.with_name(name).read_text(encoding="utf-8")
     tree = ast.parse(source, feature_version=(3, 9))
@@ -1523,7 +1590,7 @@ def test_the_scripts_run_on_the_macos_python_with_the_standard_library_only(name
 
 
 @pytest.mark.skipif(sys.platform != "darwin", reason="macOS's own Python")
-@pytest.mark.parametrize("name", ["friday_start.py", "friday_brain.py"])
+@pytest.mark.parametrize("name", ["friday_start.py", "friday_brain.py", "friday_pair.py"])
 def test_the_scripts_load_on_the_macos_python(name):
     load = "import runpy, sys; runpy.run_path(sys.argv[1], run_name='loaded')"
     command = ["/usr/bin/python3", "-I", "-c", load, str(SCRIPT.with_name(name))]
@@ -1536,8 +1603,9 @@ def test_make_only_calls_the_script():
     recipe = r"^friday{}:\n\t@python3 -I deploy/host/friday_start\.py {}\n\n"
     assert re.search(recipe.format("", r"start \$\(FRIDAY_ARGS\)"), makefile, re.MULTILINE)
     assert re.search(recipe.format("-stop", "stop"), makefile, re.MULTILINE)
-    brain = r"^friday-brain:\n\t@python3 -I deploy/host/friday_brain\.py\n\n"
-    assert re.search(brain, makefile, re.MULTILINE)
+    for name in ("brain", "pair"):
+        own = rf"^friday-{name}:\n\t@python3 -I deploy/host/friday_{name}\.py\n\n"
+        assert re.search(own, makefile, re.MULTILINE)
 
 
 def test_the_set_aside_folders_are_ignored_by_git():

@@ -1,14 +1,15 @@
 # Runbook — start and stop Friday with one command
 
 Phase 23 D8 (`docs/prompts/phase-23-awakening/brief.md`). For the owner's Mac.
-Two commands, typed in a terminal in the Friday folder:
+Three commands, typed in a terminal in the Friday folder:
 
 ```bash
 make friday         # start everything, or bring it up to date
+make friday-pair    # once per browser: a code that lets it open Friday
 make friday-stop    # stop everything; no data is touched
 ```
 
-Running either twice is safe. Friday does not start at login (owner decision),
+Running any of them twice is safe. Friday does not start at login (owner decision),
 and nothing it starts listens beyond `127.0.0.1`. The messages are in Turkish
 and end with exactly one next step, "Sıradaki adım: …".
 
@@ -76,8 +77,57 @@ what changed.
 
 Then it opens `http://localhost:3001` and prints the summary. A problem with the
 voice or the Mac app is a note ("Not: …"), never a failure. The one next step is
-the most important one: a problem of the core, then a missing brain
-(`make friday-brain`, `docs/runbooks/friday-brain.md`), then the rest.
+the most important one: a problem of the core, then no paired browser
+(`make friday-pair`, below), then a missing brain (`make friday-brain`,
+`docs/runbooks/friday-brain.md`), then the rest.
+
+## The first browser (`make friday-pair`)
+
+Friday opens only in browsers you paired. A new one lands on `/enroll` and asks
+for a code. With Friday running:
+
+```bash
+make friday-pair
+```
+
+It shows a code of eight digits in the terminal and opens
+`http://localhost:3001/enroll`. Type the code there (with or without the space)
+and press "Cihazı eşleştir". The code lives for five minutes and works once; a
+new one is one command away. Do not share it: whoever enters it uses Friday as
+you. A browser stays paired until you remove it on the page "Cihazlar", clear
+its cookies or leave it unused for a long time. Each browser is paired by itself.
+
+- Use the address with `localhost`, not `127.0.0.1`: the page refuses a code
+  entered on another address.
+- **No code is made without being asked for.** `make friday` only says that none
+  is paired ("Not: Eşleşmiş bir tarayıcı yok; …"). A code made at every start
+  would usually run out before anyone needed it, and would be a key to Friday on
+  a screen nobody is looking at.
+- The code is shown in the terminal only: it is not in `start.log`, in a file, on
+  a command line or in the address that is opened. The command refuses to run
+  without a terminal (exit 20), so its output cannot be sent to a file. Friday
+  keeps a hash of the code and an audit entry (`accounts.pairing_code.issued`).
+- **Why the short code works here:** the web page of `make friday` runs without a
+  proxy, so the server does not learn the browser's address. The settings of this
+  stack accept a PIN then; everything listens on `127.0.0.1` only. Where a
+  PIN would be refused (the daily and home-server stacks), the command asks the
+  server first and shows a strong code instead: longer, 30 minutes.
+- Whether a browser is paired is asked with `manage.py pairing_status` in `web`:
+  one line with a count and two yes/no answers, no names. If it cannot be asked,
+  `make friday` says so and goes on. It counts any paired browser, also one on
+  another device or one whose cookies were cleared; if the page asks for a code
+  although nothing was said, run `make friday-pair`.
+- All devices lost or cleared? The same command lets you in again.
+
+### No owner yet
+
+"Friday'in sahibi henüz tanımlı değil": a new, empty database has no owner
+account. Create it once, with your own address, then run `make friday-pair`
+again. It asks for a new password, which only Django's admin page uses:
+
+```bash
+docker exec -it friday-web-1 uv run python manage.py bootstrap_owner --email you@example.com
+```
 
 ## The setup page (`/kurulum`)
 
@@ -124,8 +174,14 @@ itself stays open; quit it from its own menu if you need the memory.
 | "8000 numaralı kapıyı başka bir program kullanıyor…" | The same for the voice; the rest of Friday runs. |
 | "Bu bilgisayardaki Friday başka bir klasörden kurulmuş; ona dokunmadım." | The running containers belong to another copy of the repository. Run the command there. |
 | "Friday şu an başka bir düzenle çalışıyor (…)." | The daily or home-server stack runs. `make friday-stop` first if you want to leave it. |
+| "Eşleşmiş bir tarayıcı yok; açılan sayfa senden bir kod isteyecek." | `make friday-pair`, then type the code on the page. |
+| "Eşleşmiş bir tarayıcı olup olmadığına bakamadım. …" | Friday runs; only this question got no answer. If the page asks for a code: `make friday-pair`. |
+| "Friday şu an çalışmıyor ya da henüz tam açılmadı." | From `make friday-pair`: run `make friday`, wait for its end, then again. |
+| "Friday yanıt vermedi; kod alamadım." | The same; the reason is at the end of `start.log` or in `make logs`. |
+| On `/enroll`: "Bu kod yanlış, süresi dolmuş ya da daha önce kullanılmış. …" | The page does not say which, on purpose. Check the digits, or take a new code. Five wrong tries end every open PIN. |
+| On `/enroll`: "Çok fazla deneme yapıldı. …" | Wait a few minutes, then a new code. |
 | "Beyin bağlı değil; Friday açılır ama sorularını yanıtlayamaz." | No OpenRouter key is stored: `make friday-brain`. |
-| "Friday'in bir komutu başka bir pencerede zaten çalışıyor." | `make friday`, `friday-stop` or `friday-brain` runs in another window. Wait for it. |
+| "Friday'in bir komutu başka bir pencerede zaten çalışıyor." | `make friday`, `friday-stop`, `friday-brain` or `friday-pair` runs in another window. Wait for it. |
 
 The number in `make: *** [friday] Error N`:
 
@@ -140,6 +196,10 @@ The number in `make: *** [friday] Error N`:
 | 15 | another program holds port 3001 |
 | 16 | the containers belong to another folder or another mode |
 | 17 | the command already runs |
+| 20 | `make friday-pair` without a terminal |
+| 24 | `make friday-pair` while Friday does not run |
+| 25 | `make friday-pair` without an owner account |
+| 26 | `make friday-pair` got no code from the server |
 | 130 | interrupted |
 
 ### FridayNode: "imzasının süresi … günü doldu"

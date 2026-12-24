@@ -50,7 +50,10 @@ In step 4:
    the server and the cost. OpenRouter does not always name the server; then the
    line says "adı bildirilmedi". That is no failure: the request itself allowed
    only the servers listed below. A name that is not on the list is one.
-6. **"Beyin bağlı."** Then `make friday`, and ask Friday something.
+6. **"Beyin bağlı."** Then `make friday`, and ask Friday something. If no
+   browser is paired yet, the last line says `make friday-pair` instead: without
+   one there is no page to ask on (`docs/runbooks/friday-start.md`, "The first
+   browser").
 
 A model is switched on, and allowed to see personal data, only after its trial
 passed. One that failed stays off and the others work. A model that already

@@ -66,6 +66,9 @@ uv run python manage.py issue_pairing_code            # 8-digit PIN, 5 min, LAN 
 # or: issue_pairing_code --strong                     # strong code, 30 min, any network
 ```
 
+On the owner's Mac, `make friday` and then `make friday-pair` do the second step
+(`docs/runbooks/friday-start.md`).
+
 Open the web app (`/enroll`), enter the code and a device name. Further
 devices are paired from a trusted session (Entegrasyonlar → Cihazlar → "Yeni
 cihaz eşleştir"); from outside the LAN use a strong code or the remote access

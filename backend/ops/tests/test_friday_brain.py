@@ -45,14 +45,10 @@ class BrainMac(Mac):
 
     def __init__(self, repo, home):
         super().__init__(repo, home)
-        self.terminal = True
         self.typed = []  # what the owner types at the hidden prompt
         self.setup_exit = 0
         self.setups = []
         self.migrate_check = Result(0, b"", b"")
-
-    def is_terminal(self):
-        return self.terminal
 
     def read_hidden(self, prompt):
         self.events.append("ask key")
@@ -460,6 +456,35 @@ def test_an_unfinished_setup_is_not_called_connected(friday, setup_exit, code):
     assert "Beyin bağlı." not in output
     if setup_exit != 130:
         assert "Sıradaki adım: onu düzelt, sonra yine `make friday-brain` yaz." in output
+
+
+def test_without_a_paired_browser_that_is_the_next_step(friday):
+    friday.mac.pairing["browsers"] = 0
+    code, output = friday.brain("")
+    assert code == 0 and "Beyin bağlı." in output
+    last = "Sıradaki adım: tarayıcını eşleştirmek için `make friday-pair` yaz."
+    assert output.splitlines()[-1] == last
+
+    friday.mac.setup_exit = 1  # what is missing in the brain comes first
+    assert "friday-pair" not in friday.brain("")[1]
+
+
+def test_without_a_web_page_friday_is_started_before_the_browser_is_paired(friday):
+    friday.run("stop")
+    friday.mac.pairing["browsers"] = 0
+    code, output = friday.brain("")
+    assert code == 0
+    assert output.splitlines()[-1] == (
+        "Sıradaki adım: önce `make friday`, o bitince tarayıcını eşleştirmek için "
+        "`make friday-pair` yaz."
+    )
+
+
+def test_a_browser_check_without_an_answer_does_not_spoil_the_success(friday):
+    friday.mac.manage_answers = {"pairing_status": Result(1, b"", b"error")}
+    code, output = friday.brain("")
+    assert code == 0
+    assert output.splitlines()[-1] == "Sıradaki adım: `make friday` yaz ve Friday'e bir soru sor."
 
 
 def test_the_compose_files_friday_runs_with_are_kept(friday):
